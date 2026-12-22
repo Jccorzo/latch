@@ -1,0 +1,289 @@
+//! The requests this library builds, sent to the reference relay.
+//!
+//! The relay is `latch-dev-relay`, started in this process on a free port of
+//! the loopback address. The workstation is the one of the conformance
+//! suite: it talks to the relay over its WebSocket. The phone is this
+//! library: every request it sends was built and signed by the exported
+//! functions, and every answer is read by them.
+//!
+//! This is what checks the request builders against
+//! `docs/protocol/05-phone-api.md`: the paths, the signing, the bodies, the
+//! success answers and the error body.
+
+mod common;
+
+use std::time::Duration;
+
+use common::*;
+use latch_conformance::actors::{PairedDevice, Workstation};
+use latch_conformance::net::{HttpResponse, Net, Url};
+use latch_crypto::keys::SigningIdentity;
+use latch_crypto_ffi::*;
+use latch_dev_relay::{Config, Relay};
+use latch_proto::event::{BlobRef, DiffSummary, RiskLevel as ProtoRiskLevel};
+use latch_proto::ids::new_id;
+use latch_proto::relay::{RelayFrame, WorkstationFrame};
+
+/// Sends a request exactly as this library built it: its method, the path
+/// and query of its URL, its headers and its body.
+async fn send(net: &Net, request: &HttpRequest) -> HttpResponse {
+    let url = Url::parse(&request.url).expect("the URL this library built is a URL");
+    let headers: Vec<(&str, String)> = request.headers.iter().map(|h| (h.name.as_str(), h.value.clone())).collect();
+    net.request(&request.method, &url, &headers, request.body.clone()).await.expect("the relay answers")
+}
+
+/// What the app keeps for one pairing.
+struct Stored {
+    auth_key: Vec<u8>,
+    device_id: String,
+    relay_url: String,
+    state: Vec<u8>,
+    keystore: Keystore,
+}
+
+impl Stored {
+    fn sign(&self, request: &RelayRequest) -> HttpRequest {
+        sign_request(self.auth_key.clone(), self.device_id.clone(), self.relay_url.clone(), request.clone()).unwrap()
+    }
+
+    async fn poll(&self, net: &Net, after_seq: u64) -> EventsResponse {
+        let answer = send(net, &self.sign(&events_request(self.device_id.clone(), after_seq).unwrap())).await;
+        assert_eq!(answer.status, 200, "{}", answer.describe());
+        parse_events_response(answer.body).unwrap()
+    }
+
+    fn open(&mut self, envelope: &[u8]) -> IncomingMessage {
+        let opened = open_envelope(self.state.clone(), envelope.to_vec()).unwrap();
+        self.state = opened.new_state;
+        opened.message
+    }
+}
+
+fn refusal(answer: &HttpResponse) -> RelayRefusal {
+    let refusal = parse_error_response(answer.status, answer.body.clone()).unwrap();
+    assert!(refusal.message.is_some(), "the reference relay answers with the protocol's error body");
+    refusal
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_phones_requests_work_against_the_reference_relay() {
+    let relay = Relay::spawn(Config::default()).await.expect("the relay starts");
+    let net = Net::new(Duration::from_secs(20), None).unwrap();
+    let relay_url = Url::parse(&relay.base_url).unwrap();
+    let mut workstation = Workstation::connect(&net, &relay_url).await.unwrap();
+
+    // The workstation opens a slot and shows a link. The relay is on plain
+    // http on this machine, the one case in which a link may say http.
+    let (slot_id, _) = workstation.open_slot().await.unwrap();
+    let offer = workstation.offer(&slot_id);
+    let link = offer.link().to_app_url();
+    assert_eq!(parse_pairing_link(link.clone()).unwrap().relay_url, relay.base_url);
+
+    // The phone answers: `POST /v1/pair/{slot_id}/complete`, not signed.
+    let keystore = Keystore::new();
+    let keys = create_device_keys().unwrap();
+    let auth_key = keys.auth_key.clone();
+    let push = PushRegistration {
+        service: PushService::Apns,
+        token: Some("first-token".into()),
+        live_activity_token: None,
+        environment: Some(PushEnvironment::Sandbox),
+    };
+    let pairing = respond_to_pairing(link, keys, keystore.public_sec1(), device_info(), Some(push)).unwrap();
+    let mut phone = Stored {
+        auth_key,
+        device_id: pairing.device_id.clone(),
+        relay_url: pairing.relay_url.clone(),
+        state: pairing.state.clone(),
+        keystore,
+    };
+    let answer = send(&net, &pairing.request).await;
+    assert_eq!((answer.status, answer.body.len()), (204, 0), "{}", answer.describe());
+    // The slot is answered once. A second answer is 410 `expired`.
+    let again = send(&net, &pairing.request).await;
+    assert_eq!(again.status, 410, "{}", again.describe());
+    assert_eq!(refusal(&again).code, RelayErrorCode::Expired);
+
+    // Signed requests work from here on, before the workstation has
+    // accepted: the relay took the auth key from the pairing request.
+    let waiting = phone.poll(&net, 0).await;
+    assert!(!waiting.paired);
+    assert!(waiting.envelopes.is_empty());
+
+    // The workstation checks the handshake and accepts.
+    let (device, handshake) = workstation.wait_completed(&slot_id).await.unwrap();
+    assert_eq!(device.device_id, phone.device_id);
+    let accepted = offer.accept(&handshake).expect("the workstation accepts the phone's keys and identifier");
+    assert_eq!(accepted.code, pairing.code);
+    assert_eq!(device.auth_key, accepted.device.auth_key);
+    workstation.send(&WorkstationFrame::PairAccept { slot_id: slot_id.clone(), device: device.clone() }).await.unwrap();
+    workstation.devices.insert(
+        device.device_id.clone(),
+        PairedDevice { session: accepted.session, decision_key: accepted.device.decision_key.clone() },
+    );
+    let seen = workstation.frames_until_pong().await.unwrap();
+    assert!(!seen.iter().any(|frame| matches!(frame, RelayFrame::Error { .. })), "{seen:?}");
+    assert!(phone.poll(&net, 0).await.paired);
+
+    // `PUT /v1/devices/{device_id}/push-token`: 204, no body.
+    let push = PushRegistration {
+        service: PushService::Fcm,
+        token: Some("second-token".into()),
+        live_activity_token: None,
+        environment: None,
+    };
+    let answer = send(&net, &phone.sign(&push_token_request(phone.device_id.clone(), push).unwrap())).await;
+    assert_eq!((answer.status, answer.body.len()), (204, 0), "{}", answer.describe());
+
+    // An event travels: `GET /v1/devices/{device_id}/events?after={seq}`.
+    let event = workstation.approval_event(Duration::from_secs(120), ProtoRiskLevel::Medium);
+    workstation.deliver(&phone.device_id, &event).await.unwrap();
+    let queued = phone.poll(&net, 0).await;
+    assert_eq!(queued.envelopes.len(), 1);
+    assert_eq!(queued.envelopes[0].event_id, event.event_id);
+    assert_eq!(queued.envelopes[0].kind, DeliveryKind::Alert);
+    let seq = queued.envelopes[0].seq;
+    let IncomingMessage::Event { summary, event_json } = phone.open(&queued.envelopes[0].envelope) else {
+        panic!("the envelope holds an event");
+    };
+    assert_eq!(summary.event_id, event.event_id);
+    assert!(summary.accepted_decisions.contains(&DecisionKind::Steer));
+    // Asked again after that number, the relay has nothing new.
+    assert!(phone.poll(&net, seq).await.envelopes.is_empty());
+
+    // Requests the relay refuses, read from its error body.
+    let request = events_request(phone.device_id.clone(), 0).unwrap();
+    // Signed with a key that is not this device's.
+    let other_key = create_device_keys().unwrap().auth_key;
+    let forged = sign_request(other_key, phone.device_id.clone(), phone.relay_url.clone(), request.clone()).unwrap();
+    let answer = send(&net, &forged).await;
+    assert_eq!(answer.status, 401, "{}", answer.describe());
+    assert_eq!(
+        (refusal(&answer).code, refusal(&answer).sealed_envelope),
+        (RelayErrorCode::Unauthorized, SealedEnvelopeRule::SendAgain)
+    );
+    // Signed correctly, and then sent with another query: the signature
+    // covers the path and query.
+    let mut moved = phone.sign(&request);
+    moved.url = moved.url.replace("after=0", "after=1");
+    let answer = send(&net, &moved).await;
+    assert_eq!((answer.status, refusal(&answer).code), (401, RelayErrorCode::Unauthorized), "{}", answer.describe());
+    // A decision for an event the relay does not hold: the envelope is dead.
+    let prepared = prepare_decision(
+        phone.state.clone(),
+        event_json.clone(),
+        DecisionKind::Steer,
+        options_for(DecisionKind::Steer, UserPresence::DeviceUnlocked),
+    )
+    .unwrap();
+    let signature = phone.keystore.sign_der(&prepared.signing_input);
+    let before = phone.state.clone();
+    let sealed =
+        finish_decision(before.clone(), prepared.prepared.clone(), signature.clone(), SignatureEncoding::Der).unwrap();
+    phone.state = sealed.new_state.clone();
+    let mut elsewhere = sealed.request.clone();
+    elsewhere.path = "/v1/events/evt_never_sent/decision".into();
+    let answer = send(&net, &phone.sign(&elsewhere)).await;
+    assert_eq!(answer.status, 404, "{}", answer.describe());
+    let refused = refusal(&answer);
+    assert_eq!((refused.code, refused.sealed_envelope), (RelayErrorCode::NotFound, SealedEnvelopeRule::TakeBack));
+    // Nothing was opened since the seal, so the earlier state goes back.
+    assert_eq!(phone.state, sealed.new_state);
+    phone.state = before;
+
+    // The decision itself: `POST /v1/events/{event_id}/decision`, 204.
+    let sealed = finish_decision(phone.state.clone(), prepared.prepared, signature, SignatureEncoding::Der).unwrap();
+    phone.state = sealed.new_state.clone();
+    assert_eq!(sealed.request.path, format!("/v1/events/{}/decision", event.event_id));
+    let answer = send(&net, &phone.sign(&sealed.request)).await;
+    assert_eq!((answer.status, answer.body.len()), (204, 0), "{}", answer.describe());
+    // The workstation gets it from the relay, opens it with the first number
+    // of the phone's chain, and its check passes.
+    let (from, ciphertext) = workstation.wait_decision(&event.event_id).await.unwrap();
+    assert_eq!(from, phone.device_id);
+    assert_eq!(ciphertext, sealed.envelope);
+    let decision = workstation.open_decision(&phone.device_id, &ciphertext).unwrap();
+    let decision_key = workstation.devices[&phone.device_id].decision_key.clone();
+    assert_eq!(
+        latch_crypto::decision::check(&event, &decision, &phone.device_id, &decision_key, workstation.relay_now()),
+        Ok(())
+    );
+    assert_eq!(decision.decision.steer_text.as_deref(), Some("Do it another way."));
+
+    // A diff too large for an event: `GET /v1/blobs/{blob_id}` answers with
+    // the stored bytes themselves.
+    let diff = b"+ a line of a large diff\n".repeat(2_000);
+    let blob = latch_crypto::blob::seal(&diff);
+    let request_id = new_id("req_");
+    workstation
+        .send(&WorkstationFrame::BlobRequest {
+            request_id: request_id.clone(),
+            size: blob.ciphertext.len() as u64,
+            ciphertext_sha256: blob.ciphertext_sha256,
+        })
+        .await
+        .unwrap();
+    let (blob_id, upload_url) = workstation
+        .wait_for("blob.ticket", |frame| match frame {
+            RelayFrame::BlobTicket { request_id: id, blob_id, upload_url, .. } if *id == request_id => {
+                Some((blob_id.clone(), upload_url.clone()))
+            }
+            _ => None,
+        })
+        .await
+        .unwrap();
+    let mut review = workstation.approval_event(Duration::from_secs(120), ProtoRiskLevel::Low);
+    review.event_type = latch_proto::event::EventType::DiffReview;
+    review.action = None;
+    review.integrity.action_sha256 = None;
+    review.diff_summary = Some(DiffSummary {
+        files_changed: 3,
+        insertions: 2_000,
+        deletions: 0,
+        inline_hunks: None,
+        external_blob: Some(BlobRef {
+            blob_id: blob_id.clone(),
+            key: blob.key.to_vec(),
+            ciphertext_sha256: blob.ciphertext_sha256,
+            size: blob.ciphertext.len() as u64,
+        }),
+    });
+    workstation.deliver(&phone.device_id, &review).await.unwrap();
+    let queued = phone.poll(&net, seq).await;
+    assert_eq!(queued.envelopes.len(), 1);
+    let IncomingMessage::Event { summary, event_json } = phone.open(&queued.envelopes[0].envelope) else {
+        panic!("the envelope holds an event");
+    };
+    let download = summary.blob.expect("the summary names the blob").request;
+    assert_eq!(download.path, format!("/v1/blobs/{blob_id}"));
+    // Not uploaded yet: 404 `not_found`.
+    let answer = send(&net, &phone.sign(&download)).await;
+    assert_eq!((answer.status, refusal(&answer).code), (404, RelayErrorCode::NotFound), "{}", answer.describe());
+    let uploaded = net.request("PUT", &Url::parse(&upload_url).unwrap(), &[], blob.ciphertext.clone()).await.unwrap();
+    assert!(uploaded.ok(), "{}", uploaded.describe());
+    let answer = send(&net, &phone.sign(&download)).await;
+    assert_eq!(answer.status, 200, "{}", answer.describe());
+    assert_eq!(open_blob(event_json, answer.body).unwrap(), diff);
+    // A download without the signature headers is refused.
+    let unsigned = HttpRequest {
+        method: "GET".into(),
+        url: format!("{}/v1/blobs/{blob_id}", relay.base_url),
+        headers: vec![],
+        body: vec![],
+    };
+    let answer = send(&net, &unsigned).await;
+    assert_eq!((answer.status, refusal(&answer).code), (401, RelayErrorCode::Unauthorized), "{}", answer.describe());
+
+    // A phone the relay has never heard of gets the same 401 as a bad
+    // signature: the relay does not say which it was.
+    let stranger = SigningIdentity::generate();
+    let request = events_request("dev_unknown".into(), 0).unwrap();
+    let signed = sign_request(stranger.to_bytes().to_vec(), "dev_unknown".into(), relay.base_url.clone(), request);
+    let answer = send(&net, &signed.unwrap()).await;
+    assert_eq!((answer.status, refusal(&answer).code), (401, RelayErrorCode::Unauthorized), "{}", answer.describe());
+
+    // Nothing unexpected is waiting on the workstation's socket.
+    let seen = workstation.frames_until_pong().await.unwrap();
+    assert!(!seen.iter().any(|frame| matches!(frame, RelayFrame::Error { .. })), "{seen:?}");
+    relay.shutdown().await;
+}

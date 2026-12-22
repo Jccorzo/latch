@@ -1,6 +1,8 @@
 //! Checks on a decision returned by a phone.
 
-use latch_proto::decision::{Decision, DecisionSignature, SignatureAlg, SignedDecision, UserPresence};
+#[cfg(feature = "software-signer")]
+use latch_proto::decision::DecisionSignature;
+use latch_proto::decision::{Decision, SignatureAlg, SignedDecision, UserPresence};
 use latch_proto::event::Event;
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{DerSignature, VerifyingKey};
