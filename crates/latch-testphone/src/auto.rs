@@ -61,10 +61,11 @@ impl Verb {
     }
 }
 
-/// Adds the default text to a decision that is incomplete without one.
+/// The text a decision of this kind carries: the given text, or the default
+/// one, for the kinds that take text, and none for every other kind. A
+/// workstation refuses a decision that carries a field its kind does not use.
 pub fn text_for(kind: DecisionKind, text: Option<String>) -> Option<String> {
-    let needs_text = matches!(kind, DecisionKind::Steer | DecisionKind::RequestChanges);
-    text.or_else(|| needs_text.then(|| DEFAULT_TEXT.to_owned()))
+    kind.takes_steer_text().then(|| text.unwrap_or_else(|| DEFAULT_TEXT.to_owned()))
 }
 
 /// One rule of a script. Every condition that is present must hold; a rule
@@ -282,4 +283,23 @@ pub fn run(
         std::thread::sleep(options.poll_interval);
     }
     Ok(summary)
+}
+
+#[cfg(test)]
+mod text_tests {
+    use super::*;
+
+    #[test]
+    fn text_goes_only_on_the_kinds_that_take_it() {
+        for kind in DecisionKind::ALL {
+            let given = text_for(kind, Some("use a transaction".into()));
+            let default = text_for(kind, None);
+            if kind.takes_steer_text() {
+                assert_eq!(given.as_deref(), Some("use a transaction"), "{kind:?}");
+                assert_eq!(default.as_deref(), Some(DEFAULT_TEXT), "{kind:?}");
+            } else {
+                assert_eq!((given, default), (None, None), "{kind:?}");
+            }
+        }
+    }
 }

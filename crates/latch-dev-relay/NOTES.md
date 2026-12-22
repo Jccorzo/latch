@@ -7,8 +7,9 @@ must pass it.
 
 ## Workstation login
 
-- The relay host in the hello signature is the `Host` header of the WebSocket request, lower-cased, port included when the client sent one; `public_url` replaces it behind a proxy. **[suite]** checks that a signature naming another host is refused.
-- A client must sign exactly what its WebSocket library sends as `Host`, lower-cased. Libraries differ on a default port that is written out in the URL (`ws://host:80/`): tungstenite 0.29 sends the URL's host and port as written. Clients should leave default ports out of the URL.
+- The relay host in the hello signature follows the specification (`docs/protocol/02-relay.md`, "The relay host") through `latch_proto::relay::signing_host`: the `Host` header of the WebSocket request, lower-cased, with the port dropped when it is 80, the default of the plain HTTP this relay serves. `public_url` replaces the header behind a proxy and goes through the same rule, so `https://relay.example:443` gives `relay.example`. **[suite]** checks that a signature naming another host is refused.
+- A client signs `signing_host` of the URL it dials. A default port written out in the URL (`ws://host:80/`) no longer matters: client and relay both leave it out of the signed host.
+- A `Host` header that is not `host[:port]` gets 400 `bad_request` on the WebSocket request.
 - The challenge nonce is 32 random bytes, new for every connection. **[suite]** checks at least 16 bytes and that two connections differ.
 - `protocol_versions` in `challenge` is `[0]`. A hello with any other version gets `error` with `unsupported_version`, then the socket is closed. **[suite]**
 - A hello whose signature does not verify, or whose identity key differs from the one first seen for that `workstation_id`, gets `error` with `unauthorized`, then the socket is closed. **[suite]**
@@ -22,7 +23,7 @@ must pass it.
 - An authenticated connection has no idle timeout. The relay does not send pings of its own.
 - Text that is not a known frame, and any binary message, gets `error` with `bad_request`; the connection stays open.
 - `error.reference` is the `request_id`, `event_id` or `slot_id` of the frame that was refused, and absent for errors about the connection itself.
-- Identifiers (`workstation_id`, `device_id`, `event_id`) must be 1 to 64 characters from `A-Z a-z 0-9 _ - .`, because they appear in URL paths.
+- Identifiers (`workstation_id`, `device_id`, `event_id`, `blob_id`) must pass the shared rule `latch_proto::ids::is_valid_id`: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, and not `.` or `..`.
 
 ## Pairing
 
@@ -70,10 +71,11 @@ must pass it.
 
 - The signed path is the request target exactly as sent: path and query, such as `/v1/devices/dev_1/events?after=3`. **[suite]** checks that a signature over another path or query is refused.
 - Missing headers, an unknown device, a bad timestamp, a timestamp more than five minutes from the relay's clock, and a signature that does not verify are all 401 `unauthorized`. **[suite]** accepts 401 or 403. Exactly five minutes off is accepted.
+- `Latch-Timestamp` must be plain decimal digits (`latch_proto::phone::parse_timestamp`): a sign, a leading zero, white space or a fraction is 401, even when the signature would verify for the number.
 - For `/v1/devices/{device_id}/...` the `Latch-Device` header must equal the path's device; otherwise 401. **[suite]** checks 4xx.
 - The relay does not remember signatures, so a captured request can be replayed until its timestamp is five minutes old. Open question for the specification.
 - `push-token` replaces the whole registration and answers 204. The dev relay stores it only to name the push service in its log; tokens are never logged.
-- Every refused HTTP request has a JSON body `{"code": <ErrorCode>, "message": <text>}` (`latch_dev_relay::ErrorBody`). Statuses: `bad_request` 400, `unauthorized` 401, `not_found` 404, `expired` 410, `too_large` 413, `rate_limited` and `quota_exceeded` 429, `internal` 500. The protocol crate has no type for this body yet.
+- Every refused HTTP request has a JSON body `{"code": <ErrorCode>, "message": <text>}`. The type is `latch_proto::phone::ErrorBody` (`latch_dev_relay::ErrorBody` is the same type, re-exported), and the status for each code is `latch_proto::phone::http_status`: `bad_request` and `unsupported_version` 400, `unauthorized` 401, `not_found` 404, `expired` 410, `too_large` 413, `rate_limited` and `quota_exceeded` 429, `internal` 500. This is now in the specification (`docs/protocol/05-phone-api.md`, "Answers").
 
 ## Blobs
 
