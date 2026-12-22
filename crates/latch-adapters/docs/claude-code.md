@@ -2,11 +2,16 @@
 
 This file records where each fact used by `src/claude/` comes from.
 
-**Read this first.** "Verified" below means "Claude Code's documentation says
-so, on the page and date given". Nothing in this adapter has been run against
-a live Claude Code session yet. The tests drive the hook with sample payloads
-and a stand-in daemon. Everything that needs a real session is listed under
-[To verify](#to-verify).
+**Read this first.** Two words are used with a fixed meaning.
+
+- **Verified** means "Claude Code's documentation says so, on the page and
+  date given".
+- **Observed** means "seen in a real run of Claude Code 2.1.355 on Linux on
+  2026-12-22". The runs are described under [Real runs](#real-runs). An
+  observation holds for that version, that system and the cases that were
+  run. It says nothing about macOS, Windows or other versions.
+
+What neither covers is listed under [To verify](#to-verify).
 
 ## Sources
 
@@ -21,9 +26,26 @@ All pages were read on 2026-12-22.
 | env | <https://code.claude.com/docs/en/env-vars> |
 | setup | <https://code.claude.com/docs/en/setup> |
 
-One thing was observed directly instead of read: `claude --version` printed
-`2.1.355 (Claude Code)` on one Linux machine on 2026-12-22. No session was
-started.
+## Real runs
+
+Claude Code `2.1.355 (Claude Code)` was run 15 times on one Linux machine on
+2026-12-22, with its smallest model (`haiku`), in an empty temporary project
+with its own project settings file and a temporary configuration directory.
+13 runs used `claude -p`. 2 runs were interactive, driven through a
+pseudo-terminal by a script, to see the screen.
+
+- **Recording runs.** Hooks that only saved their input were registered for
+  every event. That gave the payloads now under `tests/fixtures/claude/` (see
+  [Sample payloads](#sample-payloads)).
+- **Runs with the real stack.** `latchd`, `latch-dev-relay` and a paired
+  `latch-testphone` were started, the hooks were installed by `latch init`,
+  and the test phone approved, denied or steered. These runs are now the
+  script `verify/claude-code.sh` at the root of the repository; `verify/README.md`
+  says how to repeat them.
+- **Timing runs.** Hooks that sleep were registered with a short `timeout`.
+
+Each case was run once, with one model. A different model may word its tool
+calls differently, but the hook behaviour does not depend on the model.
 
 ## Verified against the documentation
 
@@ -80,20 +102,80 @@ started.
 | Do hooks fire with `--dangerously-skip-permissions`? | Yes: "`PreToolUse` hooks fire before any permission-mode check, in every permission mode", and a `deny` holds in `bypassPermissions` mode. | guide, "Hooks and permission modes" |
 | Do hooks fire for subagents? | Yes: hooks from settings files also run inside subagents, with `agent_id` and `agent_type` in the input. | hooks, "Hook locations" |
 
+All four answers were also seen in real runs, except that `--bare` was not
+tried. See [Observed in real runs](#observed-in-real-runs).
+
 ### Installation layout
 
 | Fact | Source |
 |:--|:--|
 | The native installer makes `~/.local/bin/claude` a link to `~/.local/share/claude/versions/<version>`. | setup |
-| `claude --version` prints the version first, as in `2.1.89 (Claude Code)`. | setup; observed |
+| `claude --version` prints the version first, as in `2.1.89 (Claude Code)`. | setup; observed: `2.1.355 (Claude Code)` |
+
+## Observed in real runs
+
+Every row was seen with Claude Code 2.1.355 on Linux. "Stack" means a run
+with the real daemon, relay and test phone.
+
+### Input
+
+| Observation | Run |
+|:--|:--|
+| Every field name the adapter reads is the name Claude Code sends: `session_id`, `cwd`, `hook_event_name`, `permission_mode`, `tool_name`, `tool_input`, `agent_id`, `agent_type`, `message`, `title`, `notification_type`, `last_assistant_message`. No type in `src/claude/input.rs` had to change. | recording |
+| Fields the documentation's examples do not all show: `prompt_id` on every event but `SessionStart`; `effort` (`{"level": ...}`), `model` and `context_window` (`{"context_window_size": ...}`) on tool and stop events. The adapter ignores them. | recording |
+| `permission_mode` is `default` in a normal run and `bypassPermissions` under `--permission-mode bypassPermissions`. `Notification`, `SessionStart`, `SessionEnd` and `SubagentStart` carry no `permission_mode`. | recording |
+| `tool_input` is `{command, description}` for `Bash`, `{file_path, content}` for `Write`, `{file_path, old_string, new_string, replace_all}` for `Edit`, `{file_path}` for `Read`. | recording |
+| The tool that starts a subagent is named `Agent`. Calls made inside the subagent carry `agent_id` and `agent_type` (`general-purpose`), and the main session's `session_id`. | recording |
+| `PermissionRequest` input has `tool_name`, `tool_input` and `permission_suggestions`, and no `tool_use_id`. | recording |
+| `Notification` of type `permission_prompt` has the message `Claude needs your permission` and no `title`. It came 6 seconds after the permission dialog appeared. Type `idle_prompt` has `Claude is waiting for your input`, no `title`, and came 60 seconds after the reply. | interactive |
+| No `Notification` fires in a `-p` run. | recording, stack |
+| `SubagentStop` has `agent_transcript_path`, `last_assistant_message`, `stop_hook_active`, `background_tasks` and `session_crons`. | recording |
+
+### When hooks run
+
+| Observation | Run |
+|:--|:--|
+| Hooks from the project settings file run under `claude -p`. | recording |
+| `PreToolUse` fires for every tool call, also for the ones Claude Code allows by itself (`Read`, `echo hello`). | recording |
+| `PreToolUse` fires under `--permission-mode bypassPermissions`. | stack |
+| `PreToolUse` fires for a tool call made by a subagent, and for the `Agent` call that starts it. | stack |
+| In an interactive session no hook runs before the workspace trust dialog is accepted. `SessionStart` ran right after it was. | interactive |
+| A hook added to the project settings file while a session runs is used from the next prompt on, without a restart. | interactive |
+| `PermissionRequest` fires when Claude Code is about to ask the user. In a `-p` run it fires just before Claude Code refuses the call. It does not fire for calls that need no permission (`Read`, `echo hello`), and not for a call that a `PreToolUse` hook allowed or denied. | recording, stack |
+| A `-p` run in a new directory runs hooks at once. It shows no trust dialog. | recording |
+
+### What an answer does
+
+| Observation | Run |
+|:--|:--|
+| `PreToolUse` `allow` runs a call that the `-p` run would otherwise refuse (`touch <file>`). The model gets the tool's normal result. | stack |
+| `PreToolUse` `deny` stops the call in default mode, in `bypassPermissions` mode and inside a subagent. The model receives `PreToolUse:Bash hook error: <reason>`, and acts on the text of a steer. | stack |
+| `PreToolUse` `allow` with `updatedInput` runs the changed command and not the original. `PostToolUse` then shows the changed input. The model is not told that the input changed, and reported the original command as done. | stack |
+| No output from `PreToolUse` leaves the call to Claude Code. In a `-p` run a call that needs permission is then refused by Claude Code ("... but you haven't granted it yet"), and the model sees that refusal. So an `ask` from Latch in a `-p` run is a refusal, never a prompt. | stack |
+| `PermissionRequest` `{"decision": {"behavior": "allow"}}` runs the call, in a `-p` run too. | stack |
+| `PermissionRequest` `{"decision": {"behavior": "deny", "message": ...}}` stops the call. The model receives the message alone, with no "hook error" in front. | stack |
+| `PermissionRequest` `allow` with `updatedInput` runs the changed command. | stack |
+| With the daemon stopped the hook ends in about 30 ms with no output, and Claude Code goes on as if no hook were installed. | stack |
+
+### Waiting, timeouts and the screen
+
+| Observation | Run |
+|:--|:--|
+| A hook that waits for the phone holds the tool call for as long as it waits. A wait of 60 seconds was seen, ended by the daemon's own time limit. | stack |
+| At the handler's `timeout` Claude Code sends the hook `SIGTERM`, records the outcome `cancelled`, and goes on as if the hook had printed nothing. Seen with `timeout: 3`: the signal came after 3.0 seconds. An answer printed later is not used. | timing |
+| A `timeout` of 86400 on a `Stop` hook was accepted and the hook ran. Whether a wait that long is really allowed was not tested. | timing |
+| While a `PreToolUse` hook waits, an interactive session shows a line like `running PreToolUse hook · 3s` under the spinner, and no dialog. `Esc` ends the wait: the hook gets `SIGTERM`, the call does not run, and the session asks what to do instead. | interactive |
+| While a `PermissionRequest` hook waits, an interactive session shows its normal permission dialog at the same time. `Esc` in the dialog sends the hook `SIGTERM` and the call does not run. | interactive |
 
 ## Decisions made in this adapter
 
-- **Events.** The installer registers `PreToolUse`, `Notification`, `Stop` and
-  `SubagentStop`. `PostToolUse` is not registered: the local protocol has no
-  message for a finished tool call, and the daemon already sees every call
-  through `PreToolUse`. The handler accepts a `PostToolUse` payload and does
-  nothing.
+- **Events.** By default the installer registers `PreToolUse`,
+  `Notification`, `Stop` and `SubagentStop`, and `PreToolUse` asks the daemon
+  about every tool call. `PostToolUse` is not registered: the local protocol
+  has no message for a finished tool call, and the daemon already sees every
+  call through `PreToolUse`. The handler accepts a `PostToolUse` payload and
+  does nothing. See [PreToolUse or PermissionRequest](#pretooluse-or-permissionrequest)
+  for why `PermissionRequest` is handled but not registered by default.
 - **Shell form, not exec form.** The command is written as one string,
   `<binary> hook claude`, quoted for a POSIX shell when the path needs it. A
   Claude Code that did not know `args` would run the binary with no
@@ -142,86 +224,182 @@ started.
   change and never replaced. A file that is not valid JSON, or where `hooks`
   is not shaped as documented, is left alone and reported as an error.
 
+## PreToolUse or PermissionRequest
+
+Claude Code has two events at which a hook can decide a tool call. Both were
+run for real, and the adapter handles both.
+
+| | `PreToolUse` | `PermissionRequest` |
+|:--|:--|:--|
+| Fires | before every tool call, in every mode | only when Claude Code is about to ask the user |
+| In `bypassPermissions` mode | fires | expected not to fire: nothing asks there (not observed) |
+| Calls Claude Code allows by itself | seen by the hook | not seen |
+| The user's own allow rules | the hook is asked first | expected to be respected: a call a rule allows needs no prompt (not tested with a rule) |
+| Interactive session while the hook waits | spinner line, no dialog | the normal dialog is on the screen as well |
+| Text of a denial, as the model gets it | `PreToolUse:Bash hook error: <reason>` | `<reason>` |
+| Changed arguments | `updatedInput` | `updatedInput` |
+
+Rows marked "expected" follow from what the event is for and were not run;
+they are item 17 under [To verify](#to-verify). Every other row was observed.
+
+`PermissionRequest` is the better place for "approve from the phone": the
+phone is asked exactly when a person would have been asked, the person at the
+desk can still answer in the terminal, and the user's own rules keep working.
+`PreToolUse` is the only place for "enforce Latch's policy": it is the only
+event in `bypassPermissions` mode, and the only one that sees calls Claude
+Code would allow without asking.
+
+The adapter therefore has two ways of asking, chosen with `HookEnv::gate_on`
+and installed with `install_with`:
+
+- `GateOn::EveryToolCall` (the default). The daemon is asked from
+  `PreToolUse` for every call. `PermissionRequest` is not registered.
+- `GateOn::PermissionPrompts`. The daemon is asked from `PermissionRequest`.
+  `PreToolUse` stays registered, and asks the daemon only in
+  `bypassPermissions` mode, where nothing else would.
+
+**The default stays `EveryToolCall`**, for these reasons:
+
+1. It is the arrangement that was run end to end with the real stack in
+   every case: allow by policy, approve, deny, steer, changed arguments,
+   daemon stopped, time limit, bypass mode, subagent. The other arrangement
+   passed one run of four steps.
+2. Under `PermissionPrompts`, outside bypass mode, Latch's policy is not
+   applied to calls Claude Code allows by itself. A Latch rule that denies a
+   command would do nothing for a command the user's own rules allow.
+3. Registering both events with a full question on each would ask the phone
+   twice for one call whenever the first answer is "no decision": after the
+   daemon's time limit, and when the user has an `ask` rule.
+4. `latch hook claude` and `latch init` do not yet have a setting that
+   selects the other way.
+
+The cost of the default is known: with a daemon that sends medium-risk calls
+to the phone, every `Write` and `Edit` goes to the phone while the user is
+away, including the ones the user's own rules or `acceptEdits` mode would
+have allowed; and a person at the desk sees a spinner, not a dialog, while
+the phone is asked.
+
+**To verify, and the next step:** the arrangement that fits both jobs is
+`PreToolUse` for policy only (deny what the policy denies, never send to the
+phone) and `PermissionRequest` for the phone. The local protocol cannot
+express the first half today: a `gate` operation always may go to the phone.
+It needs a way to ask "what does the policy alone say". Until then
+`PermissionPrompts` is the closest, with the gap named in reason 2.
+
 ## To verify
 
-Each of these needs a real Claude Code session, or information the
-documentation does not give.
+Each of these needs a real Claude Code session that was not run, another
+system, or information the documentation does not give. What was run is under
+[Observed in real runs](#observed-in-real-runs).
 
-1. **To verify:** the four answers in "Questions the whole adapter depends
-   on" hold in practice: the hook is called, and a `deny` stops the call,
-   in an interactive session, under `-p`, under
-   `--dangerously-skip-permissions`, and for a tool call made by a subagent.
-2. **To verify:** a `timeout` of 600 is honoured for the full ten minutes,
-   and whether a larger value is accepted. No maximum is documented.
-3. **To verify:** what the user sees in the terminal while the hook waits for
-   the phone, and whether pressing `Esc` cancels the wait cleanly.
-4. **To verify:** in a `-p` run with no permission host, a call that would
-   prompt is denied (documented). So when Latch answers `ask` in such a run,
-   the result is a denial by Claude Code, not a prompt. The documented way to
-   answer at that point is a `PermissionRequest` hook, which this adapter
-   does not handle yet.
-5. **To verify:** an already running session picks up the hooks after
-   `install` without a restart. The page says the file watcher "normally"
-   does this.
-6. **To verify:** in an interactive session, hooks are held back until the
-   workspace trust dialog is accepted (documented), so the first tool calls
-   in a new folder may not reach Latch.
-7. **To verify:** `allow` with `updatedInput` runs the changed call without
-   a prompt in each permission mode. The page describes extra rules for auto
-   mode when `updatedInput` comes without a decision; Latch always sends it
-   with `allow`.
-8. **To verify:** `allow` with the unchanged input approves an `ExitPlanMode`
-   plan.
-9. **To verify:** whether a `Notification` fires while `AskUserQuestion`
+1. **To verify:** a `deny` stops the call in an interactive session. The
+   hook was seen to be called there and to hold the call, but the only
+   interactive answers tried were "no answer" and `Esc`. The denial itself
+   was observed under `-p`, in bypass mode and in a subagent.
+2. **To verify:** a `timeout` of 600 is honoured for the full ten minutes.
+   Observed: a `timeout` of 3 ends the hook after 3.0 seconds, a wait of 60
+   seconds is not cut short, and a value of 86400 is accepted in the file.
+   No maximum is documented.
+3. **To verify:** a hook's `allow` or `deny` on `PermissionRequest` closes
+   the dialog that an interactive session shows at the same time. The dialog
+   was seen next to a waiting hook; the hook's answer was only tried in `-p`
+   runs.
+4. **To verify:** `allow` with `updatedInput` runs the changed call without
+   a prompt in `acceptEdits`, `plan`, `auto` and `dontAsk` mode. Observed in
+   `default` mode only. The page describes extra rules for auto mode when
+   `updatedInput` comes without a decision; Latch always sends it with
+   `allow`.
+5. **To verify:** `allow` with the unchanged input approves an `ExitPlanMode`
+   plan. No run used plan mode.
+6. **To verify:** whether a `Notification` fires while `AskUserQuestion`
    waits for an answer. If none does, the phone never learns that the agent
-   is waiting on a question.
-10. **To verify:** the input field names of the `Monitor` tool. Its command
-    line is not copied into `command`; it is still inside `args`.
-11. **To verify:** `PreToolUse` does not fire for `@` file mentions, for
-    shell commands a skill injects while loading, or for `EndConversation`
-    (documented). Latch does not see those.
-12. **To verify:** in some setups a "mod" can approve a call that a
-    `PreToolUse` hook denied (guide, "Hooks and permission modes"). What
-    that means for a Latch `deny` has not been looked at.
-13. **To verify:** the npm install layout assumed by version detection: the
-    `claude` program is a link into a package directory whose `package.json`
-    has the name `@anthropic-ai/claude-code`.
-14. **To verify:** payloads from older Claude Code versions. Every field
-    except `hook_event_name` is optional in the parser, but no old payload
-    was tested.
-15. **To verify:** Windows. The daemon client has no named-pipe transport
+   is waiting on a question. No run used that tool.
+7. **To verify:** the input field names of the `Monitor` tool. Its command
+   line is not copied into `command`; it is still inside `args`.
+8. **To verify:** `PreToolUse` does not fire for `@` file mentions, for
+   shell commands a skill injects while loading, or for `EndConversation`
+   (documented). Latch does not see those.
+9. **To verify:** in some setups a "mod" can approve a call that a
+   `PreToolUse` hook denied (guide, "Hooks and permission modes"). What
+   that means for a Latch `deny` has not been looked at.
+10. **To verify:** the two install layouts assumed by version detection. The
+    machine used for the real runs had neither: `claude` was a link to
+    `<directory>/bin/claude` with no `versions` directory and no
+    `package.json` above it, so `detect` found the program and no version.
+    `latch init` still worked. Asking the program itself with
+    `claude --version` is the only way that worked there.
+11. **To verify:** payloads from older Claude Code versions. Every field
+    except `hook_event_name` is optional in the parser, but only 2.1.355 was
+    run.
+12. **To verify:** macOS. Nothing here was run on a Mac.
+13. **To verify:** Windows. The daemon client has no named-pipe transport
     yet, so the hook always fails open there. The shell-form command would
     also need different quoting when Claude Code runs hooks in PowerShell.
-16. **To verify:** the `latch` binary keeps unwinding panics. If it were
+14. **To verify:** the `latch` binary keeps unwinding panics. If it were
     built with `panic = "abort"`, a bug would end the hook with a signal,
     which Claude Code treats as a non-blocking error and shows as a "hook
     failed" notice. The call would still go ahead.
+15. **To verify:** a `-p` run started with `--bare` runs no hooks
+    (documented), and the page says `--bare` will become the default for
+    `-p`. Not run. If it becomes the default, a `-p` run needs a flag for
+    Latch to see anything.
+16. **To verify:** the names of permission modes. The command line of
+    2.1.355 lists `manual` where the hook input says `default`. Only
+    `default` and `bypassPermissions` were seen in hook input.
+17. **To verify:** `PermissionRequest` does not fire in `bypassPermissions`
+    mode, does not fire for a call one of the user's allow rules covers, and
+    does fire for a call made by a subagent. In the one bypass run and the
+    one subagent run, Latch denied the call at `PreToolUse`, so the
+    permission step was never reached. `GateOn::PermissionPrompts` depends
+    on the first of these.
 
 ## Sample payloads
 
-The files in `tests/fixtures/claude/` are hook inputs used by the tests. They
-were written by hand for this repository; none was captured from a running
-session.
+The files in `tests/fixtures/claude/` are hook inputs used by the tests.
 
-"Verified" means every field name and value type matches an example or a
-field table on the hooks page. "Assumed" means the fields are documented one
-by one, but the page shows no complete payload of this kind, so the
-combination is a guess.
+**Captured** files (`captured_*.json`) are inputs that Claude Code 2.1.355
+sent to a recording hook on Linux on 2026-12-22. Before they were committed,
+`verify/scrub-hook-input.py` replaced the session id, the prompt id, tool use
+ids and agent ids with fixed made-up values, replaced the project directory
+with `/home/dev/src/latch-verify` and the transcript paths with made-up
+paths, and replaced the text of replies with `(text removed)`. Field names, field
+order, value types, tool inputs and message texts of notifications are as
+sent.
+
+**Written by hand** files have no `captured_` in the name. "Verified" means
+every field name and value type matches an example or a field table on the
+hooks page. "Assumed" means the fields are documented one by one, but the
+page shows no complete payload of this kind, so the combination is a guess.
 
 | File | Event | Status |
 |:--|:--|:--|
-| `pre_tool_use_bash.json` | `PreToolUse`, `Bash` | Verified |
-| `pre_tool_use_write.json` | `PreToolUse`, `Write`, with `effort`, `model`, `context_window` | Assumed |
-| `pre_tool_use_edit_bypass.json` | `PreToolUse`, `Edit`, in `bypassPermissions` mode | Assumed |
-| `pre_tool_use_subagent.json` | `PreToolUse` inside a subagent | Assumed |
-| `pre_tool_use_mcp.json` | `PreToolUse`, an MCP tool, with `mcp_server` | Assumed |
-| `pre_tool_use_exit_plan_mode.json` | `PreToolUse`, `ExitPlanMode` | Assumed |
-| `pre_tool_use_ask_user_question.json` | `PreToolUse`, `AskUserQuestion` | Assumed |
-| `post_tool_use_write.json` | `PostToolUse`, `Write` | Verified |
-| `notification_permission_prompt.json` | `Notification`, `permission_prompt` | Verified |
-| `notification_idle_prompt.json` | `Notification`, `idle_prompt`, with `title` | Assumed (message text invented) |
-| `notification_auth_success.json` | `Notification`, `auth_success` | Assumed (message text invented) |
-| `stop.json` | `Stop` | Verified |
-| `subagent_stop.json` | `SubagentStop` | Verified |
-| `subagent_stop_internal.json` | `SubagentStop` with an empty `agent_type` | Assumed |
-| `permission_request.json` | `PermissionRequest`, which the adapter ignores | Verified |
+| `captured_pre_tool_use_bash.json` | `PreToolUse`, `Bash`, a command Claude Code allows by itself | Captured, 2.1.355 |
+| `captured_pre_tool_use_bash_bypass.json` | `PreToolUse`, `Bash`, in `bypassPermissions` mode | Captured, 2.1.355 |
+| `captured_pre_tool_use_read.json` | `PreToolUse`, `Read` | Captured, 2.1.355 |
+| `captured_pre_tool_use_write.json` | `PreToolUse`, `Write` | Captured, 2.1.355 |
+| `captured_pre_tool_use_edit.json` | `PreToolUse`, `Edit` | Captured, 2.1.355 |
+| `captured_pre_tool_use_agent.json` | `PreToolUse`, `Agent`: the call that starts a subagent | Captured, 2.1.355 |
+| `captured_pre_tool_use_subagent.json` | `PreToolUse`, `Bash`, inside a subagent | Captured, 2.1.355 |
+| `captured_permission_request_bash.json` | `PermissionRequest`, `Bash` | Captured, 2.1.355 |
+| `captured_permission_request_write.json` | `PermissionRequest`, `Write` | Captured, 2.1.355 |
+| `captured_post_tool_use_bash.json` | `PostToolUse`, `Bash` | Captured, 2.1.355 |
+| `captured_post_tool_use_read.json` | `PostToolUse`, `Read` | Captured, 2.1.355 |
+| `captured_notification_permission_prompt.json` | `Notification`, `permission_prompt` | Captured, 2.1.355, interactive |
+| `captured_notification_idle_prompt.json` | `Notification`, `idle_prompt` | Captured, 2.1.355, interactive |
+| `captured_stop.json` | `Stop` | Captured, 2.1.355 |
+| `captured_subagent_start.json` | `SubagentStart`, which the adapter ignores | Captured, 2.1.355 |
+| `captured_subagent_stop.json` | `SubagentStop` | Captured, 2.1.355 |
+| `captured_session_start.json` | `SessionStart`, which the adapter ignores | Captured, 2.1.355 |
+| `captured_session_end.json` | `SessionEnd`, which the adapter ignores | Captured, 2.1.355 |
+| `pre_tool_use_bash.json` | `PreToolUse`, `Bash` | Written by hand. Verified. Also used by the daemon's tests |
+| `pre_tool_use_edit_bypass.json` | `PreToolUse`, `Edit`, in `bypassPermissions` mode | Written by hand. Assumed. Also used by the daemon's tests |
+| `pre_tool_use_mcp.json` | `PreToolUse`, an MCP tool, with `mcp_server` | Written by hand. Assumed |
+| `pre_tool_use_exit_plan_mode.json` | `PreToolUse`, `ExitPlanMode` | Written by hand. Assumed |
+| `pre_tool_use_ask_user_question.json` | `PreToolUse`, `AskUserQuestion` | Written by hand. Assumed |
+| `post_tool_use_write.json` | `PostToolUse`, `Write` | Written by hand. Verified |
+| `notification_auth_success.json` | `Notification`, `auth_success` | Written by hand. Assumed (message text invented) |
+| `subagent_stop_internal.json` | `SubagentStop` with an empty `agent_type` | Written by hand. Assumed |
+
+Seven hand-written files that a capture now covers were removed: the `Write`
+and subagent `PreToolUse` inputs, the two prompt notifications, `Stop`,
+`SubagentStop` and `PermissionRequest`.

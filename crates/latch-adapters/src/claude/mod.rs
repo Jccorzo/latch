@@ -21,13 +21,13 @@ mod install;
 mod output;
 
 pub use detect::{detect, detect_in, query_version, version_from_output, DetectEnv, Detection};
-pub use hook::{run_hook, HookEnv, CLIENT_NAME, EXIT_OK};
+pub use hook::{run_hook, GateOn, HookEnv, CLIENT_NAME, EXIT_OK};
 pub use input::{Event, HookInput};
 pub use install::{
-    hook_command, install, installed_events, uninstall, Change, ChangeKind, GATE_HOOK_TIMEOUT_SECS, HOOK_EVENTS,
-    NOTIFY_HOOK_TIMEOUT_SECS,
+    events_for, hook_command, install, install_with, installed_events, uninstall, Change, ChangeKind,
+    GATE_HOOK_TIMEOUT_SECS, HOOK_EVENTS, NOTIFY_HOOK_TIMEOUT_SECS, PERMISSION_EVENT,
 };
-pub use output::{deny_reason, pre_tool_use_output};
+pub use output::{deny_reason, permission_request_output, pre_tool_use_output};
 
 /// Value of `adapter` on every event from this module.
 pub const ADAPTER: &str = "A1";
