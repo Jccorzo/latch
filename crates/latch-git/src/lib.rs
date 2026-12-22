@@ -127,11 +127,11 @@ pub use path::FilePath;
 pub use revert::{FailedFile, RevertReport};
 pub use workspace::{Snapshot, Workspace};
 
-/// Largest patch, in bytes, that travels inside the event. `latch-proto` sets no limit of its own.
-pub const MAX_INLINE_BYTES: usize = 3 * 1024;
+/// Largest patch, in bytes, that travels inside the event. This is the protocol's limit.
+pub const MAX_INLINE_BYTES: usize = latch_proto::event::INLINE_PATCH_MAX_BYTES;
 
-/// Largest sealed diff, in bytes of ciphertext. `latch-proto` sets no limit of its own.
-pub const MAX_BLOB_BYTES: usize = 5_000_000;
+/// Largest sealed diff, in bytes of ciphertext. This is the protocol's limit.
+pub const MAX_BLOB_BYTES: usize = latch_proto::event::BLOB_MAX_BYTES;
 
 /// Largest patch that is kept: [`MAX_BLOB_BYTES`] less the nonce and tag of a sealed blob.
 pub const MAX_PATCH_BYTES: usize = MAX_BLOB_BYTES - 40;
