@@ -60,14 +60,21 @@ What is ignored is counted in the daemon log (`policy.config`,
 Two limits of this rule:
 
 - A repository can still be a nuisance: it can deny or ask about everything.
-- A `.latch.toml` with a mistake in it sets aside your own file as well. See
-  the next paragraph.
+- A `.latch.toml` with a mistake in it makes Latch ask about every action in
+  that repository. See the next paragraph.
 
-**When a policy file is wrong**, Latch does not fall back to its defaults. It
-asks about every action until the file is fixed, and logs `policy.config` with
-`locked_down: true`. **Your deny rules do not apply in that state.** What they
-would have stopped is asked instead, and temporary grants from the phone still
-count. A repository can cause this with a broken `.latch.toml`.
+**When a policy file is wrong**, Latch does not fall back to its defaults:
+
+- **A broken `.latch.toml`** is not used at all. Your own file stays in force,
+  deny rules included. Every action in that repository that you do not deny is
+  asked about.
+- **A broken `config.toml`** is replaced by a policy that asks about every
+  action, with the deny rules that can still be read from the file. A
+  repository's file still adds its rules.
+
+In both cases no allow rule and no temporary grant counts until the file is
+fixed, and the daemon log has `policy.config` with `locked_down: true` and the
+mistakes under `problems`. `latch status` shows one of them.
 `latch doctor` finds errors in `config.toml`. It does not look at
 `.latch.toml` or `daemon.toml`.
 
