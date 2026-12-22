@@ -77,10 +77,11 @@ pub enum LatchError {
     /// more than `max_grant_ttl_seconds()`.
     #[error("the pattern grant is blank or its lifetime is out of range")]
     InvalidGrant,
-    /// The event is high or critical risk and the decision would let the
-    /// action run, so it must carry `UserPresence.Biometric`.
-    #[error("this decision needs biometric confirmation")]
-    BiometricRequired,
+    /// The decision's user presence is weaker than this event and kind
+    /// need: `NotVerified` for any decision, or less than `Biometric` for
+    /// one of `EventSummary.biometric_decisions`.
+    #[error("this decision needs a stronger user presence")]
+    PresenceRequired,
     /// The signature is not in the stated encoding, or was not made by the
     /// decision key given at pairing over the signing input. Nothing was
     /// sealed and the session state is unchanged.

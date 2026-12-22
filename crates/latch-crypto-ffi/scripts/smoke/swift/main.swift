@@ -76,20 +76,16 @@ let workstation = try Workstation(program: CommandLine.arguments[1])
 let v = versions()
 print("binding \(v.bindingVersion), protocol \(v.protocolVersion), schema \(v.schemaVersion)")
 
-// Pair. The public keys go in as 04 || X || Y. A real app makes the presence
-// key in the Secure Enclave with an access rule that asks for a biometric
-// check at every use; here both are plain software keys.
+// Pair. The public key goes in as 04 || X || Y.
 let info = try parsePairingLink(link: workstation.link)
 check(info.workstationLabel == "Smoke test")
 let decisionKey = P256.Signing.PrivateKey()
-let presenceKey = P256.Signing.PrivateKey()
 check(decisionKey.publicKey.x963Representation.count == 65)
 let keys = try createDeviceKeys()
 let pairing = try respondToPairing(
     link: workstation.link,
     keys: keys,
     decisionPublicKey: decisionKey.publicKey.x963Representation,
-    presencePublicKey: presenceKey.publicKey.x963Representation,
     device: DeviceInfo(label: "Swift smoke test", platform: .ios),
     push: PushRegistration(service: .noPush)
 )
@@ -99,21 +95,6 @@ check(accepted[0] == pairing.code, "the two sides show different codes")
 check(accepted[1] == pairing.deviceId)
 var state = pairing.state
 check(accepted[2] == hex(try sessionInfo(state: state).decisionPublicKey), "the workstation got another decision key")
-check(accepted[3] == hex(try sessionInfo(state: state).presencePublicKey), "the workstation got another presence key")
-do {
-    _ = try respondToPairing(
-        link: workstation.link,
-        keys: try createDeviceKeys(),
-        decisionPublicKey: decisionKey.publicKey.x963Representation,
-        presencePublicKey: decisionKey.publicKey.x963Representation,
-        device: DeviceInfo(label: "Swift smoke test", platform: .ios),
-        push: PushRegistration(service: .noPush)
-    )
-    check(false, "one key was accepted for both purposes")
-} catch LatchError.InvalidKey {
-} catch {
-    check(false, "expected InvalidKey, got \(error)")
-}
 
 // The pairing confirmation.
 let pairedEnvelope = unhex(workstation.ask("paired", "envelope"))
@@ -145,9 +126,9 @@ do {
     _ = try prepareDecision(
         state: state, eventJson: highJson, kind: .approve, options: DecisionOptions(userPresence: .deviceUnlocked))
     check(false, "a high-risk approval without biometrics was prepared")
-} catch LatchError.BiometricRequired {
+} catch LatchError.PresenceRequired {
 } catch {
-    check(false, "expected BiometricRequired, got \(error)")
+    check(false, "expected PresenceRequired, got \(error)")
 }
 let approve = try prepareDecision(
     state: state, eventJson: highJson, kind: .approve, options: DecisionOptions(userPresence: .biometric))
@@ -160,19 +141,7 @@ do {
 } catch {
     check(false, "expected InvalidSignature, got \(error)")
 }
-// A biometric decision is signed with the presence key. The decision key's
-// signature over the same bytes is refused.
-check(approve.signingKey == .presence)
-do {
-    let unlocked = try decisionKey.signature(for: approve.signingInput)
-    _ = try finishDecision(
-        state: state, prepared: approve.prepared, signature: unlocked.derRepresentation, encoding: .der)
-    check(false, "a biometric decision signed with the decision key was accepted")
-} catch LatchError.InvalidSignature {
-} catch {
-    check(false, "expected InvalidSignature, got \(error)")
-}
-let der = try presenceKey.signature(for: approve.signingInput).derRepresentation
+let der = try decisionKey.signature(for: approve.signingInput).derRepresentation
 let sealedApprove = try finishDecision(state: state, prepared: approve.prepared, signature: der, encoding: .der)
 state = sealedApprove.newState
 let answer = workstation.ask("decision \(hex(sealedApprove.request.body))", "accepted")
@@ -210,7 +179,6 @@ do {
 } catch {
     check(false, "expected InvalidGrant, got \(error)")
 }
-check(steer.signingKey == .decision)
 let raw = try decisionKey.signature(for: steer.signingInput).rawRepresentation
 check(raw.count == 64)
 let sealedSteer = try finishDecision(state: state, prepared: steer.prepared, signature: raw, encoding: .raw)
@@ -231,11 +199,11 @@ check(noticeSummary.acknowledgeOnly)
 check(noticeSummary.acceptedDecisions == [.approve])
 check(noticeSummary.biometricDecisions.isEmpty)
 let seen = try prepareDecision(
-    state: state, eventJson: noticeJson, kind: .approve, options: DecisionOptions(userPresence: .notVerified))
+    state: state, eventJson: noticeJson, kind: .approve, options: DecisionOptions(userPresence: .deviceUnlocked))
 let seenSignature = try decisionKey.signature(for: seen.signingInput).derRepresentation
 let sealedSeen = try finishDecision(state: state, prepared: seen.prepared, signature: seenSignature, encoding: .der)
 state = sealedSeen.newState
-check(workstation.ask("decision \(hex(sealedSeen.request.body))", "accepted") == "APPROVE none")
+check(workstation.ask("decision \(hex(sealedSeen.request.body))", "accepted") == "APPROVE device_unlocked")
 check(try sessionInfo(state: state).generation == 7)
 
 // The workstation says it refused a decision.

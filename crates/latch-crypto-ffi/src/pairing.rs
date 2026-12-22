@@ -1,6 +1,5 @@
 //! Pairing: from a scanned link to a session.
 
-use latch_crypto::decision::{validate_device_keys, DevicePublicKeys};
 use latch_proto::ids::{new_id, DEVICE_PREFIX};
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
@@ -178,12 +177,9 @@ pub struct PairingResponse {
 /// - `link`: the scanned text.
 /// - `keys`: from [`crate::create_device_keys`], made for this pairing.
 /// - `decision_public_key`: the public half of the P-256 key the hardware
-///   keystore holds for decisions made with the device unlocked. Either the
-///   65-byte uncompressed point (`04 || X || Y`, what iOS exports) or the
-///   91-byte X.509 form (what Android's `getEncoded()` returns).
-/// - `presence_public_key`: the public half of the second P-256 key, the one
-///   the keystore releases only after a biometric check. Same two forms. It
-///   must be another key than `decision_public_key`.
+///   keystore holds. Either the 65-byte uncompressed point (`04 || X || Y`,
+///   what iOS exports) or the 91-byte X.509 form (what Android's
+///   `getEncoded()` returns).
 /// - `push`: the phone's push tokens, when it has them already.
 ///
 /// Nothing is sent. The pairing is complete once the workstation's user
@@ -195,7 +191,6 @@ pub fn respond_to_pairing(
     link: String,
     keys: DeviceKeys,
     decision_public_key: Vec<u8>,
-    presence_public_key: Vec<u8>,
     device: DeviceInfo,
     push: Option<PushRegistration>,
 ) -> Result<PairingResponse, LatchError> {
@@ -206,12 +201,7 @@ pub fn respond_to_pairing(
 
         let auth = auth_identity(&auth_key)?;
         let agreement = secret32(&agreement_key)?;
-        let public = DevicePublicKeys {
-            decision_key: crate::keys::decision_public_key(&decision_public_key)?,
-            presence_key: crate::keys::decision_public_key(&presence_public_key)?,
-        };
-        // Refuses one key given twice, as the workstation would.
-        validate_device_keys(public.as_keys())?;
+        let decision_key = crate::keys::decision_public_key(&decision_public_key)?;
         let mut link = parse_link(&text)?;
 
         let description = DeviceDescription {
@@ -221,8 +211,7 @@ pub fn respond_to_pairing(
                 Platform::Ios => DevicePlatform::Ios,
                 Platform::Android => DevicePlatform::Android,
             },
-            decision_key: public.decision_key.clone(),
-            presence_key: public.presence_key.clone(),
+            decision_key: decision_key.clone(),
             auth_key: auth.public().to_vec(),
             app_version: device.app_version,
         };
@@ -242,7 +231,7 @@ pub fn respond_to_pairing(
         };
         Ok(PairingResponse {
             request: http_request(&link.relay, &request, None)?,
-            state: PhoneState::new(response.session, public).to_bytes(),
+            state: PhoneState::new(response.session, decision_key).to_bytes(),
             device_id: description.device_id,
             workstation_id: link.workstation_id,
             workstation_label: link.workstation_label,

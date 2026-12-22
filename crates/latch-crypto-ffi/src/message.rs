@@ -151,8 +151,9 @@ pub struct EventSummary {
     /// to approve or deny.
     pub acknowledge_only: bool,
     /// Those of `accepted_decisions` that must carry
-    /// `UserPresence.Biometric`: the ones that let a high or critical action
-    /// run. Empty at lower risk.
+    /// `UserPresence.Biometric`: `Revert`, and the ones that let a high or
+    /// critical action run. An event that names no risk counts as high
+    /// here. Every other accepted decision needs `DeviceUnlocked` or more.
     pub biometric_decisions: Vec<DecisionKind>,
     /// True when the workstation scrubbed what the event shows: a secret
     /// replaced by a marker, long text cut, or a part left out. Say so next

@@ -9,7 +9,7 @@
 //!
 //! | Input | Output |
 //! |:--|:--|
-//! | `accept <handshake>` | `code <six digits> <device id> <decision key> <presence key>` |
+//! | `accept <handshake>` | `code <six digits> <device id> <decision key>` |
 //! | `paired` | `envelope <bytes>`: the pairing confirmation |
 //! | `event <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request |
 //! | `notice <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request whose agent cannot be held back |
@@ -20,7 +20,6 @@
 
 use std::io::{BufRead, Write};
 
-use latch_crypto::decision::DevicePublicKeys;
 use latch_crypto::keys::SigningIdentity;
 use latch_crypto::pairing::{AcceptedPairing, PairingOffer};
 use latch_proto::event::{Action, Capabilities, Event, EventType, Integrity, RiskLevel, WorkstationRef};
@@ -86,11 +85,10 @@ impl Workstation {
                 let offer = self.offer.take().ok_or("the offer was already used")?;
                 let accepted = offer.accept(&handshake).map_err(|e| e.to_string())?;
                 let answer = format!(
-                    "code {} {} {} {}",
+                    "code {} {} {}",
                     accepted.code,
                     accepted.device.device_id,
-                    hex::encode(&accepted.device.decision_key),
-                    hex::encode(&accepted.device.presence_key)
+                    hex::encode(&accepted.device.decision_key)
                 );
                 self.pairing = Some(accepted);
                 Ok(answer)
@@ -121,12 +119,11 @@ impl Workstation {
                     return Err("the phone sent a message of an unknown type".to_owned());
                 };
                 // The same check the daemon runs before it lets an action go.
-                let keys = DevicePublicKeys::of(&pairing.device);
                 match latch_crypto::decision::check(
                     event,
                     &decision,
                     &pairing.device.device_id,
-                    keys.as_keys(),
+                    &pairing.device.decision_key,
                     unix_ms(),
                 ) {
                     Ok(()) => Ok(format!(

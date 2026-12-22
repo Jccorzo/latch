@@ -72,15 +72,7 @@ fn pair_receive_and_approve() {
         live_activity_token: None,
         environment: Some(PushEnvironment::Sandbox),
     };
-    let response = respond_to_pairing(
-        link_text,
-        keys,
-        keystore.public_sec1(),
-        keystore.presence_sec1(),
-        device_info(),
-        Some(push),
-    )
-    .unwrap();
+    let response = respond_to_pairing(link_text, keys, keystore.public_sec1(), device_info(), Some(push)).unwrap();
     assert_eq!(response.workstation_id, link.workstation_id);
     assert_eq!(response.workstation_label, "Test laptop");
     assert_eq!(response.relay_url, "https://relay.example/base/");
@@ -111,7 +103,6 @@ fn pair_receive_and_approve() {
     assert_eq!(accepted.device.platform, DevicePlatform::Ios);
     assert_eq!(accepted.device.app_version.as_deref(), Some("1.2.3"));
     assert_eq!(accepted.device.decision_key, keystore.public_sec1());
-    assert_eq!(accepted.device.presence_key, keystore.presence_sec1());
     assert_eq!(accepted.device.auth_key, auth_public);
     assert_eq!(accepted.device_agreement_key, agreement_public);
     let mut workstation = Workstation {
@@ -134,7 +125,6 @@ fn pair_receive_and_approve() {
     assert_eq!(first.device_id, phone.device_id);
     assert_eq!(first.workstation_id, workstation.workstation_id);
     assert_eq!(first.decision_public_key, phone.keystore.public_sec1());
-    assert_eq!(first.presence_public_key, phone.keystore.presence_sec1());
     assert_eq!(first.generation, 0);
 
     // The phone asks the relay what it holds. The signature covers the path
@@ -259,33 +249,18 @@ fn a_wrong_signature_is_refused_before_anything_is_sealed() {
     };
 
     // Signed by a key that is not the one given at pairing.
-    assert_eq!(prepared.signing_key, DecisionSigningKey::Decision);
     let other = Keystore::new();
-    assert_eq!(
-        finish(other.sign_der(prepared.signing_key, &prepared.signing_input)).err(),
-        Some(LatchError::InvalidSignature)
-    );
-    // Signed by the other of the phone's own two keys.
-    assert_eq!(
-        finish(phone.keystore.sign_der(DecisionSigningKey::Presence, &prepared.signing_input)).err(),
-        Some(LatchError::InvalidSignature)
-    );
+    assert_eq!(finish(other.sign_der(&prepared.signing_input)).err(), Some(LatchError::InvalidSignature));
     // Signed by the right key over other bytes.
     let mut other_bytes = prepared.signing_input.clone();
     *other_bytes.last_mut().unwrap() ^= 1;
-    assert_eq!(
-        finish(phone.keystore.sign_der(prepared.signing_key, &other_bytes)).err(),
-        Some(LatchError::InvalidSignature)
-    );
+    assert_eq!(finish(phone.keystore.sign_der(&other_bytes)).err(), Some(LatchError::InvalidSignature));
     // Signed over a hash of the input, a likely mistake with a keystore API
     // that takes a digest.
     let digest = <sha2::Sha256 as sha2::Digest>::digest(&prepared.signing_input);
-    assert_eq!(
-        finish(phone.keystore.sign_der(prepared.signing_key, &digest)).err(),
-        Some(LatchError::InvalidSignature)
-    );
+    assert_eq!(finish(phone.keystore.sign_der(&digest)).err(), Some(LatchError::InvalidSignature));
     // The right signature in the other encoding.
-    let raw = phone.keystore.sign_raw(prepared.signing_key, &prepared.signing_input);
+    let raw = phone.keystore.sign_raw(&prepared.signing_input);
     assert_eq!(finish(raw).err(), Some(LatchError::InvalidSignature));
     // Not a signature.
     assert_eq!(finish(vec![]).err(), Some(LatchError::InvalidSignature));
@@ -302,15 +277,11 @@ fn a_wrong_signature_is_refused_before_anything_is_sealed() {
 #[test]
 fn raw_signatures_and_x509_public_keys_are_accepted() {
     // The key in the form Android's `getEncoded()` returns.
-    let (mut workstation, mut phone) =
-        pair_with(Keystore::new(), |keystore| (keystore.public_x509(), keystore.presence_x509()));
+    let (mut workstation, mut phone) = pair_with(Keystore::new(), |keystore| keystore.public_x509());
     assert_eq!(phone.keystore.public_x509().len(), 91);
-    // The workstation got the 65-byte points all the same.
+    // The workstation got the 65-byte point all the same.
     assert_eq!(workstation.device.decision_key, phone.keystore.public_sec1());
-    assert_eq!(workstation.device.presence_key, phone.keystore.presence_sec1());
-    let info = session_info(phone.state.clone()).unwrap();
-    assert_eq!(info.decision_public_key, phone.keystore.public_sec1());
-    assert_eq!(info.presence_public_key, phone.keystore.presence_sec1());
+    assert_eq!(session_info(phone.state.clone()).unwrap().decision_public_key, phone.keystore.public_sec1());
 
     let event = workstation.event(ProtoRiskLevel::Critical);
     let (summary, json) = phone.open_event(&workstation.seal_event(&event));
@@ -320,15 +291,6 @@ fn raw_signatures_and_x509_public_keys_are_accepted() {
         vec![DecisionKind::Approve, DecisionKind::ApprovePattern, DecisionKind::EditArgs]
     );
     let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::Biometric)).unwrap();
-    // A biometric decision is signed with the presence key. The decision
-    // key's signature over the same bytes is refused: an app cannot claim a
-    // biometric check that the keystore did not make.
-    assert_eq!(prepared.signing_key, DecisionSigningKey::Presence);
-    let by_decision_key = phone.keystore.sign_der(DecisionSigningKey::Decision, &prepared.signing_input);
-    assert_eq!(
-        finish_decision(phone.state.clone(), prepared.prepared.clone(), by_decision_key, SignatureEncoding::Der).err(),
-        Some(LatchError::InvalidSignature)
-    );
 
     // The workstation's session has opened nothing from the phone yet, so a
     // copy of it opens the phone's first envelope, however often it is made.
@@ -345,7 +307,7 @@ fn raw_signatures_and_x509_public_keys_are_accepted() {
     };
 
     // The signature as `r || s`. What travels is DER whatever came in.
-    let raw = phone.keystore.sign_raw(prepared.signing_key, &prepared.signing_input);
+    let raw = phone.keystore.sign_raw(&prepared.signing_input);
     assert_eq!(raw.len(), 64);
     let signature = Signature::from_slice(&raw).unwrap();
     assert_eq!(finish_and_check(raw, SignatureEncoding::Raw), signature.to_der().as_bytes());
@@ -400,8 +362,8 @@ fn the_state_round_trips_and_only_moves_forward() {
     phone.state = second.new_state;
     let event = workstation.event(ProtoRiskLevel::Low);
     let (_, json) = phone.open_event(&workstation.seal_event(&event));
-    let prepared = phone.prepare(&json, DecisionKind::Deny, options(UserPresence::NotVerified)).unwrap();
-    let signature = phone.keystore.sign_der(prepared.signing_key, &prepared.signing_input);
+    let prepared = phone.prepare(&json, DecisionKind::Deny, options(UserPresence::DeviceUnlocked)).unwrap();
+    let signature = phone.keystore.sign_der(&prepared.signing_input);
     let finish = |state: &[u8]| {
         finish_decision(state.to_vec(), prepared.prepared.clone(), signature.clone(), SignatureEncoding::Der).unwrap()
     };
@@ -427,32 +389,24 @@ fn damaged_states_are_refused() {
     assert!(session_info(good.clone()).is_ok());
 
     let mut cases: Vec<(&str, Vec<u8>)> = vec![("empty", vec![]), ("text", b"not a state".to_vec())];
-    assert_eq!(&good[..4], b"LPS2");
-    for (name, digit) in [("a later layout", b'3'), ("the one-key layout of protocol version 0", b'1')] {
-        let mut other_version = good.clone();
-        other_version[3] = digit;
-        cases.push((name, other_version));
-    }
-    cases.push(("header only", good[..142].to_vec()));
+    assert_eq!(&good[..4], b"LPS1");
+    let mut other_version = good.clone();
+    other_version[3] = b'2';
+    cases.push(("another layout", other_version));
+    cases.push(("header only", good[..77].to_vec()));
     cases.push(("cut short", good[..good.len() - 10].to_vec()));
     let mut bad_key = good.clone();
     bad_key[12] = 0x05;
     cases.push(("decision key is not a point", bad_key));
-    let mut bad_key = good.clone();
-    bad_key[77] = 0x05;
-    cases.push(("presence key is not a point", bad_key));
-    let mut same_key = good.clone();
-    same_key.copy_within(12..77, 77);
-    cases.push(("one key in both places", same_key));
     // The session inside is JSON; a session of a version this library does
     // not read is refused, not guessed at.
-    let text = String::from_utf8(good[142..].to_vec()).unwrap();
+    let text = String::from_utf8(good[77..].to_vec()).unwrap();
     assert!(text.contains("\"state_version\":2"));
-    let mut newer = good[..142].to_vec();
+    let mut newer = good[..77].to_vec();
     newer.extend_from_slice(text.replace("\"state_version\":2", "\"state_version\":3").as_bytes());
     cases.push(("session of another version", newer));
     // A workstation's session in a phone's state.
-    let mut workstation_side = good[..142].to_vec();
+    let mut workstation_side = good[..77].to_vec();
     workstation_side.extend_from_slice(&workstation.session.to_bytes());
     cases.push(("a workstation's session", workstation_side));
 
@@ -680,7 +634,7 @@ fn an_event_that_cannot_be_held_back_is_only_acknowledged() {
             "{kind:?}"
         );
     }
-    let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::NotVerified)).unwrap();
+    let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::DeviceUnlocked)).unwrap();
     let sealed = phone.sign_and_finish(&prepared).unwrap();
     let decision = workstation.open_decision(&sealed.request.body);
     assert_eq!(workstation.check(&notice, &decision), Ok(()));
@@ -692,8 +646,12 @@ fn an_event_that_cannot_be_held_back_is_only_acknowledged() {
     let (summary, json) = phone.open_event(&workstation.seal_event(&risky));
     assert!(summary.acknowledge_only);
     assert_eq!(summary.biometric_decisions, vec![]);
-    let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::NotVerified)).unwrap();
-    assert_eq!(prepared.signing_key, DecisionSigningKey::Decision);
+    // Like every decision, it is not taken from a locked device.
+    assert_eq!(
+        phone.prepare(&json, DecisionKind::Approve, options(UserPresence::NotVerified)).err(),
+        Some(LatchError::PresenceRequired)
+    );
+    let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::DeviceUnlocked)).unwrap();
     let sealed = phone.sign_and_finish(&prepared).unwrap();
     let decision = workstation.open_decision(&sealed.request.body);
     assert_eq!(workstation.check(&risky, &decision), Ok(()));
@@ -789,7 +747,7 @@ fn a_seal_is_taken_back_only_when_nothing_was_opened_since() {
     let (mut workstation, mut phone) = pair();
     let event = workstation.event(ProtoRiskLevel::Low);
     let (_, json) = phone.open_event(&workstation.seal_event(&event));
-    let prepared = phone.prepare(&json, DecisionKind::Deny, options(UserPresence::NotVerified)).unwrap();
+    let prepared = phone.prepare(&json, DecisionKind::Deny, options(UserPresence::DeviceUnlocked)).unwrap();
 
     // Sealed, stored, sent, and refused for good by the relay.
     let before = phone.state.clone();
@@ -846,7 +804,6 @@ fn the_specifications_vectors_are_read_the_same_way() {
             vector["url"].as_str().unwrap().to_owned(),
             keys,
             Keystore::new().public_sec1(),
-            Keystore::new().presence_sec1(),
             device_info(),
             None,
         )
@@ -860,15 +817,7 @@ fn the_specifications_vectors_are_read_the_same_way() {
         assert_eq!(parse_pairing_link(url.clone()).err(), Some(LatchError::InvalidPairingLink), "{name}");
         let keys = create_device_keys().unwrap();
         assert_eq!(
-            respond_to_pairing(
-                url,
-                keys,
-                Keystore::new().public_sec1(),
-                Keystore::new().presence_sec1(),
-                device_info(),
-                None
-            )
-            .err(),
+            respond_to_pairing(url, keys, Keystore::new().public_sec1(), device_info(), None).err(),
             Some(LatchError::InvalidPairingLink),
             "{name}"
         );

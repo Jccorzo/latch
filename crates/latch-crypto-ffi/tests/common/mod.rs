@@ -20,71 +20,37 @@ use p256::pkcs8::EncodePublicKey;
 
 pub const RELAY: &str = "https://relay.example";
 
-/// Plays the phone's hardware keystore: two P-256 keys that this library
-/// never sees, the decision key and the presence key. It signs a message the
-/// way the platforms do, hashing it with SHA-256 first. A real keystore asks
-/// for a fingerprint or face before it uses the presence key; this one signs
-/// whenever it is asked.
-pub struct Keystore {
-    decision: SigningKey,
-    presence: SigningKey,
-}
-
-fn new_key() -> SigningKey {
-    loop {
-        if let Ok(key) = SigningKey::from_slice(&random_bytes::<32>()) {
-            return key;
-        }
-    }
-}
-
-fn sec1(key: &SigningKey) -> Vec<u8> {
-    key.verifying_key().to_sec1_point(false).as_bytes().to_vec()
-}
-
-fn x509(key: &SigningKey) -> Vec<u8> {
-    key.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec()
-}
+/// Plays the phone's hardware keystore: a P-256 key that this library never
+/// sees. It signs a message the way the platforms do, hashing it with
+/// SHA-256 first.
+pub struct Keystore(SigningKey);
 
 impl Keystore {
     pub fn new() -> Self {
-        Keystore { decision: new_key(), presence: new_key() }
-    }
-
-    /// The decision public key as iOS exports it: `04 || X || Y`.
-    pub fn public_sec1(&self) -> Vec<u8> {
-        sec1(&self.decision)
-    }
-
-    /// The decision public key as Android's `getEncoded()` returns it.
-    pub fn public_x509(&self) -> Vec<u8> {
-        x509(&self.decision)
-    }
-
-    /// The presence public key as iOS exports it.
-    pub fn presence_sec1(&self) -> Vec<u8> {
-        sec1(&self.presence)
-    }
-
-    /// The presence public key as Android's `getEncoded()` returns it.
-    pub fn presence_x509(&self) -> Vec<u8> {
-        x509(&self.presence)
-    }
-
-    fn key(&self, key: DecisionSigningKey) -> &SigningKey {
-        match key {
-            DecisionSigningKey::Decision => &self.decision,
-            DecisionSigningKey::Presence => &self.presence,
+        loop {
+            if let Ok(key) = SigningKey::from_slice(&random_bytes::<32>()) {
+                return Keystore(key);
+            }
         }
     }
 
-    pub fn sign_der(&self, key: DecisionSigningKey, message: &[u8]) -> Vec<u8> {
-        let signature: DerSignature = self.key(key).sign(message);
+    /// The public key as iOS exports it: `04 || X || Y`.
+    pub fn public_sec1(&self) -> Vec<u8> {
+        self.0.verifying_key().to_sec1_point(false).as_bytes().to_vec()
+    }
+
+    /// The public key as Android's `getEncoded()` returns it.
+    pub fn public_x509(&self) -> Vec<u8> {
+        self.0.verifying_key().to_public_key_der().unwrap().as_bytes().to_vec()
+    }
+
+    pub fn sign_der(&self, message: &[u8]) -> Vec<u8> {
+        let signature: DerSignature = self.0.sign(message);
         signature.as_bytes().to_vec()
     }
 
-    pub fn sign_raw(&self, key: DecisionSigningKey, message: &[u8]) -> Vec<u8> {
-        let signature: Signature = self.key(key).sign(message);
+    pub fn sign_raw(&self, message: &[u8]) -> Vec<u8> {
+        let signature: Signature = self.0.sign(message);
         signature.to_bytes().to_vec()
     }
 }
@@ -126,18 +92,15 @@ pub fn device_info() -> DeviceInfo {
 /// Pairs a phone, through the binding, with a workstation, through
 /// `latch-crypto`. The workstation has not yet sent anything.
 pub fn pair() -> (Workstation, Phone) {
-    pair_with(Keystore::new(), |keystore| (keystore.public_sec1(), keystore.presence_sec1()))
+    pair_with(Keystore::new(), |keystore| keystore.public_sec1())
 }
 
-/// Pairs with the two public keys in the form `public_keys` gives them:
-/// the decision key first, then the presence key.
-pub fn pair_with(keystore: Keystore, public_keys: impl Fn(&Keystore) -> (Vec<u8>, Vec<u8>)) -> (Workstation, Phone) {
+pub fn pair_with(keystore: Keystore, public_key: impl Fn(&Keystore) -> Vec<u8>) -> (Workstation, Phone) {
     let offer = offer(RELAY);
     let keys = create_device_keys().unwrap();
     let (auth, agreement) = (keys.auth_key.clone(), keys.agreement_key.clone());
-    let (decision_key, presence_key) = public_keys(&keystore);
     let response =
-        respond_to_pairing(offer.link().to_app_url(), keys, decision_key, presence_key, device_info(), None).unwrap();
+        respond_to_pairing(offer.link().to_app_url(), keys, public_key(&keystore), device_info(), None).unwrap();
     let complete: PairCompleteRequest = serde_json::from_slice(&response.request.body).unwrap();
     let workstation_id = offer.link().workstation_id.clone();
     // Accepting uses the offer up. The workstation checks the phone's
@@ -225,8 +188,7 @@ impl Workstation {
 
     /// The workstation's own check of a decision.
     pub fn check(&self, event: &Event, signed: &SignedDecision) -> Result<(), latch_crypto::decision::DecisionError> {
-        let keys = latch_crypto::decision::DevicePublicKeys::of(&self.device);
-        latch_crypto::decision::check(event, signed, &self.device.device_id, keys.as_keys(), unix_ms())
+        latch_crypto::decision::check(event, signed, &self.device.device_id, &self.device.decision_key, unix_ms())
     }
 }
 
@@ -255,10 +217,9 @@ impl Phone {
         prepare_decision(self.state.clone(), event_json.to_owned(), kind, options)
     }
 
-    /// Signs in the keystore with the key the prepared decision names,
-    /// finishes, and stores the new state.
+    /// Signs in the keystore, finishes, and stores the new state.
     pub fn sign_and_finish(&mut self, prepared: &PreparedDecision) -> Result<SealedDecision, LatchError> {
-        let signature = self.keystore.sign_der(prepared.signing_key, &prepared.signing_input);
+        let signature = self.keystore.sign_der(&prepared.signing_input);
         let sealed = finish_decision(self.state.clone(), prepared.prepared.clone(), signature, SignatureEncoding::Der)?;
         self.state = sealed.new_state.clone();
         Ok(sealed)

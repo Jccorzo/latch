@@ -1,10 +1,9 @@
 //! Making a decision in two steps, with the signature made outside.
 //!
-//! The phone's two signing keys live in its hardware keystore, so this
-//! library cannot sign. [`prepare_decision`] builds the decision and returns
-//! the bytes to sign and which of the two keys must sign them; the app signs
-//! in the keystore; [`finish_decision`] checks the signature and only then
-//! seals the envelope.
+//! The decision key lives in the phone's hardware keystore, so this library
+//! cannot sign. [`prepare_decision`] builds the decision and returns the
+//! bytes to sign; the app signs them in the keystore; [`finish_decision`]
+//! checks the signature and only then seals the envelope.
 
 use latch_crypto::decision::{check, check_unsigned, DecisionError};
 use latch_crypto::keys::random_bytes;
@@ -25,33 +24,25 @@ use crate::state::PhoneState;
 
 const PREPARED_VERSION: u8 = 1;
 
-/// How the phone made sure its owner took the decision. The workstation
-/// refuses a decision that lets a high or critical action run unless this is
-/// `Biometric`. Report what really happened.
+/// How the phone made sure its owner took the decision. Report what really
+/// happened: this is the app's own statement, it is signed with the
+/// decision, and nothing else proves it.
 ///
-/// This value also chooses the signing key: a `Biometric` decision must be
-/// signed with the presence key, which the keystore releases only after a
-/// biometric check, and every other decision with the decision key. So a
-/// decision cannot say `Biometric` without the check having happened.
+/// The workstation takes no decision that says `NotVerified`. It takes a
+/// `Revert`, and a decision that lets a high or critical action run, only
+/// with `Biometric`; `EventSummary.biometric_decisions` lists those for an
+/// event. Every other decision needs `DeviceUnlocked` or more. The rule is
+/// `latch_proto::event::required_presence`, the same function the
+/// workstation uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum UserPresence {
     /// Nothing was checked: decided from a notification without unlocking.
     NotVerified,
     /// The device was unlocked.
     DeviceUnlocked,
-    /// Face or fingerprint was checked for this decision, by the keystore,
-    /// when it released the presence key.
+    /// Face, fingerprint or the device passcode was checked for this
+    /// decision.
     Biometric,
-}
-
-/// Which of the phone's two hardware keys signs a decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum DecisionSigningKey {
-    /// The decision key: usable while the device is unlocked.
-    Decision,
-    /// The presence key: the keystore asks for a biometric check each time
-    /// it is used.
-    Presence,
 }
 
 /// How far a pattern grant reaches.
@@ -108,14 +99,9 @@ pub fn max_grant_ttl_seconds() -> u32 {
 /// A decision that waits for its signature.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PreparedDecision {
-    /// Sign exactly these bytes with the key `signing_key` names: ECDSA over
-    /// P-256 with SHA-256. Give the keystore the message, not a hash of it.
+    /// Sign exactly these bytes with the decision key: ECDSA over P-256 with
+    /// SHA-256. Give the keystore the message, not a hash of it.
     pub signing_input: Vec<u8>,
-    /// The key that must sign. `Presence` when the decision's user presence
-    /// is `Biometric`, otherwise `Decision`. A signature by the other key is
-    /// refused by `finish_decision`, and would be refused by the
-    /// workstation.
-    pub signing_key: DecisionSigningKey,
     /// Hand this back to [`finish_decision`] unchanged. Keep it in memory
     /// only; it is of no use after that call.
     pub prepared: Vec<u8>,
@@ -171,7 +157,7 @@ fn refusal(error: DecisionError) -> LatchError {
         }
         DecisionError::Expired => LatchError::EventExpired,
         DecisionError::NotAccepted => LatchError::DecisionNotAccepted,
-        DecisionError::PresenceRequired => LatchError::BiometricRequired,
+        DecisionError::PresenceRequired => LatchError::PresenceRequired,
         DecisionError::Incomplete => LatchError::DecisionIncomplete,
         DecisionError::UnexpectedField => LatchError::DecisionUnexpectedField,
         DecisionError::InvalidGrant => LatchError::InvalidGrant,
@@ -190,7 +176,7 @@ fn refusal(error: DecisionError) -> LatchError {
 ///
 /// Errors: `InvalidState`, `InvalidArgument` (the event or the edited
 /// arguments are not valid JSON), `WrongSession` (the event is from another
-/// workstation), `EventExpired`, `DecisionNotAccepted`, `BiometricRequired`,
+/// workstation), `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`,
 /// `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`.
 #[uniffi::export]
 pub fn prepare_decision(
@@ -245,13 +231,9 @@ pub fn prepare_decision(
         // Every rule of the workstation's check except the signature.
         check_unsigned(&event, &decision, state.session.device_id(), decision.decided_at_unix_ms).map_err(refusal)?;
         let signing_input = decision.signing_input();
-        let signing_key = match decision.user_presence {
-            ProtoUserPresence::Biometric => DecisionSigningKey::Presence,
-            ProtoUserPresence::None | ProtoUserPresence::DeviceUnlocked => DecisionSigningKey::Decision,
-        };
         let prepared =
             serde_json::to_vec(&Prepared { v: PREPARED_VERSION, decision, event }).map_err(|_| LatchError::Internal)?;
-        Ok(PreparedDecision { signing_input, signing_key, prepared })
+        Ok(PreparedDecision { signing_input, prepared })
     })
 }
 
@@ -272,21 +254,19 @@ fn signature_to_der(signature: &[u8], encoding: SignatureEncoding) -> Result<Vec
 /// - `state`: the session state as stored now, not a copy kept from before
 ///   the user was asked.
 /// - `prepared`: from [`prepare_decision`].
-/// - `signature`: what the keystore returned for `signing_input`, signed
-///   with the key the prepared decision's `signing_key` names.
+/// - `signature`: what the keystore returned for `signing_input`.
 /// - `encoding`: `Der` for iOS `SecKeyCreateSignature` with
 ///   `ecdsaSignatureMessageX962SHA256` and for Android `SHA256withECDSA`;
 ///   `Raw` for CryptoKit's `rawRepresentation`.
 ///
 /// Before anything is sealed, the decision goes through the same check the
-/// workstation runs, against the two public keys given at pairing: the
-/// presence key for a decision whose user presence is `Biometric`, the
-/// decision key for any other. If it fails, the session has not moved and
-/// the state passed in is still current.
+/// workstation runs, against the decision public key given at pairing. If it
+/// fails, the session has not moved and the state passed in is still
+/// current.
 ///
 /// Errors: `InvalidState`, `InvalidArgument` (`prepared` is damaged),
 /// `InvalidSignature`, `WrongSession` (`state` is another session's),
-/// `EventExpired`, `DecisionNotAccepted`, `BiometricRequired`,
+/// `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`,
 /// `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`,
 /// `TooLarge`.
 #[uniffi::export]
@@ -312,7 +292,7 @@ pub fn finish_decision(
             decision,
             signature: DecisionSignature { alg: SignatureAlg::Es256, sig: signature_to_der(&signature, encoding)? },
         };
-        check(&event, &signed, state.session.device_id(), state.keys.as_keys(), unix_ms()).map_err(refusal)?;
+        check(&event, &signed, state.session.device_id(), &state.decision_public_key, unix_ms()).map_err(refusal)?;
 
         let message = PhoneMessage::Decision { decision: Box::new(signed) };
         let plaintext = serde_json::to_vec(&message).map_err(|_| LatchError::Internal)?;

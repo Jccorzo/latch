@@ -50,7 +50,7 @@ const ERRORS: [&str; 21] = [
     "DecisionIncomplete",
     "DecisionUnexpectedField",
     "InvalidGrant",
-    "BiometricRequired",
+    "PresenceRequired",
     "InvalidSignature",
     "BlobMismatch",
     "Internal",

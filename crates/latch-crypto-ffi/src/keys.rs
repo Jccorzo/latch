@@ -1,10 +1,8 @@
 //! The phone's keys.
 //!
-//! A phone has four. The decision key and the presence key (both P-256)
-//! are made and kept in the phone's hardware keystore and never come here;
-//! only their public halves do. The presence key is made with an access rule
-//! that asks for a biometric check at every use. The other two keys are
-//! made here and handed to the app to store.
+//! A phone has three. The decision key (P-256) is made and kept in the
+//! phone's hardware keystore and never comes here; only its public half
+//! does. The other two are made here and handed to the app to store.
 
 use latch_crypto::decision::validate_decision_key;
 use latch_crypto::keys::{AgreementKeypair, SigningIdentity};
@@ -64,8 +62,7 @@ pub(crate) fn auth_identity(bytes: &[u8]) -> Result<SigningIdentity, LatchError>
     Ok(SigningIdentity::from_bytes(&*secret32(bytes)?))
 }
 
-/// Reads a decision public key or a presence public key and returns it as
-/// 65 bytes.
+/// Reads a decision public key and returns it as 65 bytes.
 ///
 /// Two forms are accepted, and they cannot be confused: they differ in
 /// length and in their first byte.
