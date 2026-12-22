@@ -94,10 +94,11 @@ If a call fails, the session has not moved. Keep the state you have.
 every sealed decision. Of two states of the same session, the higher number is
 the newer one. Use it to refuse a stale write.
 
-**Seal last.** Sealing uses up a number of the session at once, and a
-workstation gives up on a session when more than 256 numbers in a row never
-arrive (`docs/protocol/03-envelope.md`, "A message that was sealed and not
-sent"). So call `finishDecision` only when the decision is about to be sent:
+**Seal last.** `finishDecision` seals and commits in one step: it uses up a
+number of the session at once, and the workstation has to step over every
+number that never arrives (`docs/protocol/03-envelope.md`, "When to commit";
+this library follows point 6 there). So call `finishDecision` only when the
+decision is about to be sent:
 not while the phone is offline, and not for an event that has expired.
 `prepareDecision` checks the expiry and everything else that can be checked
 without the signature; the app checks that it can reach the relay.
@@ -431,7 +432,8 @@ The condition matters. The earlier state also holds the receiving side of the
 session as it was before the seal. If an envelope was opened since, going back
 would undo that opening, and the same envelope would be accepted a second
 time. Leaving the state costs one number of the session; the workstation
-tolerates a gap. The library cannot check the condition for the app, because
+steps over a gap of up to 65536 numbers, so taking a seal back is a courtesy
+and never a need. The library cannot check the condition for the app, because
 it keeps nothing between calls.
 
 So the app keeps two things from before each `finishDecision` until the relay
@@ -614,8 +616,9 @@ the current one.
 | `MalformedEnvelope` | The envelope is too short or of a version this library does not read | Drop the envelope |
 | `WrongSession` | The envelope travels the other way, or the event or prepared decision belongs to another session | Use the state of the right session |
 | `AuthenticationFailed` | The envelope or blob was changed, or was made with another key | Drop it |
-| `Replay` | The envelope was opened before, or is older than the session remembers | Drop it. Normal when the app and its extension both fetch |
-| `TooFarAhead` | More than 256 envelopes before this one never arrived | The session cannot catch up. Pair again |
+| `Replay` | The envelope was opened before | Drop it. Normal when the app and its extension both fetch |
+| `TooOld` | The envelope is older than the keys the session keeps: more than 256 later envelopes were skipped after it, or it was opened long ago | Drop it. Its content is lost; the session works as before |
+| `TooFarAhead` | More than 65536 envelopes before this one never arrived | Drop it. If every new envelope fails this way, the session cannot catch up: pair again |
 | `TooLarge` | The message does not fit in one envelope, which holds 64 KB | Shorten the text |
 | `EventExpired` | The event's time to answer is over | Tell the user |
 | `DecisionNotAccepted` | The event does not take this kind of decision | Offer only `acceptedDecisions` |

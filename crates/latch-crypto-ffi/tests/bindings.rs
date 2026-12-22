@@ -32,7 +32,7 @@ const FUNCTIONS: [&str; 17] = [
 ];
 
 /// Every case of `LatchError`.
-const ERRORS: [&str; 20] = [
+const ERRORS: [&str; 21] = [
     "InvalidPairingLink",
     "InvalidKey",
     "InvalidState",
@@ -42,6 +42,7 @@ const ERRORS: [&str; 20] = [
     "WrongSession",
     "AuthenticationFailed",
     "Replay",
+    "TooOld",
     "TooFarAhead",
     "TooLarge",
     "EventExpired",

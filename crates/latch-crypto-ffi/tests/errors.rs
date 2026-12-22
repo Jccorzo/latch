@@ -231,19 +231,33 @@ fn envelope_errors() {
     // Replay: the envelope opened above.
     assert_eq!(open_envelope(phone.state.clone(), envelope).err(), Some(LatchError::Replay));
 
-    // TooFarAhead: 257 envelopes never arrived.
-    let mut last = Vec::new();
-    for _ in 0..258 {
-        last = workstation.seal_paired();
-    }
-    assert_eq!(open_envelope(phone.state.clone(), last).err(), Some(LatchError::TooFarAhead));
-    // 256 missing is the most the session takes.
+    // TooOld: 257 envelopes were skipped, and keys are kept for the last
+    // 256 of them only. The session carries on.
     let (mut workstation, phone) = pair();
-    let mut last = Vec::new();
-    for _ in 0..257 {
-        last = workstation.seal_paired();
-    }
-    assert!(open_envelope(phone.state.clone(), last).is_ok());
+    let sealed: Vec<Vec<u8>> = (0..259).map(|_| workstation.seal_paired()).collect();
+    let after_jump = open_envelope(phone.state.clone(), sealed[257].clone()).unwrap().new_state;
+    assert_eq!(open_envelope(after_jump.clone(), sealed[0].clone()).err(), Some(LatchError::TooOld));
+    assert!(open_envelope(after_jump.clone(), sealed[1].clone()).is_ok());
+    assert!(open_envelope(after_jump, sealed[258].clone()).is_ok());
+}
+
+/// A gap longer than 65536 envelopes is the one a session cannot step over.
+/// The header is not encrypted, so an envelope that claims to be that far
+/// ahead is made here by changing the sequence number of a real one.
+#[test]
+fn too_far_ahead() {
+    let (mut workstation, phone) = pair();
+    let envelope = workstation.seal_paired();
+    let claims = |seq: u64| {
+        let mut changed = envelope.clone();
+        changed[7..15].copy_from_slice(&seq.to_be_bytes());
+        open_envelope(phone.state.clone(), changed).err()
+    };
+    assert_eq!(claims(65_537), Some(LatchError::TooFarAhead));
+    // 65536 ahead is within reach: the session walks there and finds that
+    // the envelope is not what it claims.
+    assert_eq!(claims(65_536), Some(LatchError::AuthenticationFailed));
+    assert!(open_envelope(phone.state.clone(), envelope.clone()).is_ok());
 }
 
 #[test]

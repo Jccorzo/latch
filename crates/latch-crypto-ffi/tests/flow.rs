@@ -380,9 +380,9 @@ fn damaged_states_are_refused() {
     // The session inside is JSON; a session of a version this library does
     // not read is refused, not guessed at.
     let text = String::from_utf8(good[77..].to_vec()).unwrap();
-    assert!(text.contains("\"state_version\":1"));
+    assert!(text.contains("\"state_version\":2"));
     let mut newer = good[..77].to_vec();
-    newer.extend_from_slice(text.replace("\"state_version\":1", "\"state_version\":2").as_bytes());
+    newer.extend_from_slice(text.replace("\"state_version\":2", "\"state_version\":3").as_bytes());
     cases.push(("session of another version", newer));
     // A workstation's session in a phone's state.
     let mut workstation_side = good[..77].to_vec();
