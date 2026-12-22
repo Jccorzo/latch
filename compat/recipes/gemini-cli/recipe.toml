@@ -1,0 +1,50 @@
+schema_version = 1
+tool = "gemini-cli"
+adapter = "A1"
+checked = "2026-12-22"
+state = "waiting"
+waiting_for = "`latch hook gemini`; the hook is library code that no command runs"
+script = "compat/recipes/gemini-cli/run.py"
+uses = [
+  "compat/recipes/_lib/recipe.py",
+  "compat/recipes/_lib/scripted_model.py",
+]
+
+[install]
+command = "npm install -g @google/gemini-cli"
+source = "https://www.npmjs.com/package/@google/gemini-cli"
+version_command = "gemini --version"
+version_seen = "0.74.1"
+
+[integration]
+steps = [
+  "Build Latch with `cargo build --release --locked -p latch-cli -p latch-daemon` and put `latch` and `latchd` on your PATH (docs/install.md).",
+]
+planned = [
+  "Add `latch hook gemini` as the command for `BeforeTool`, `AfterAgent` and `Notification` to `~/.gemini/settings.json`.",
+  "For approvals from the phone alone, start Gemini CLI with `--approval-mode yolo`.",
+]
+
+[account]
+needs = "A result needs `--model NAME`. A Gemini API key. The recipe uses a new home for Gemini CLI, so a Google sign-in is not found."
+variables = ["GEMINI_API_KEY"]
+
+[run]
+command = "gemini --prompt PROMPT --output-format stream-json --approval-mode yolo --skip-trust"
+config_variables = ["GEMINI_CLI_HOME"]
+
+[scenarios]
+automated = ["approve-runs", "deny-blocks", "timeout-falls-back", "daemon-stopped", "steer-reaches-model", "bypass-mode", "run-complete", "relay-unreachable"]
+person = []
+
+[facts]
+seen = [
+  "With the stand-in model (`run.py --scripted-model --all`), every automated scenario passed once. That tests the recipe and the hook, not a model. The hook command was not in `latch`: a test build that connects the library code to `latch hook` was used.",
+]
+read = [
+  "A hook of Gemini CLI can refuse a call but not approve it (crates/latch-adapters/docs/gemini.md). So all runs use `--approval-mode yolo`, and when Latch gives no answer the command runs.",
+]
+to_verify = [
+  "To verify: Whether a real model follows the recipe's prompt, and the text sent from the phone.",
+  "To verify: A session at a terminal in the default approval mode: after an approval on the phone, Gemini CLI is expected to ask again.",
+]

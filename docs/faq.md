@@ -9,7 +9,7 @@ The hooks are built and tested with sample input. Nobody has run them in a live
 session. The same holds for Codex.
 
 **Which tools have been tested?**
-None: 0 of 616 in the [compatibility lab](../compat/README.md).
+None: 0 of 620 in the [compatibility lab](../compat/README.md).
 
 **Is there a phone app?**
 Not here. The phone apps and the hosted relay are separate and not open source.

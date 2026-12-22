@@ -4,8 +4,10 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::evidence;
 use crate::matrix::{self, Entry, Status};
 use crate::private_text;
+use crate::recipe::{self, Recipe, State};
 use crate::results::{combined_status, same_day_duplicates, TestResult};
 
 /// Valid results by entry id.
@@ -17,6 +19,8 @@ pub struct Lab {
     pub entries: Vec<Entry>,
     /// Only results without a problem of their own. An invalid file earns nothing.
     pub results: Results,
+    /// Only recipes without a problem.
+    pub recipes: Vec<Recipe>,
     pub problems: Vec<String>,
 }
 
@@ -28,6 +32,9 @@ impl Lab {
             Ok(text) => (lab.entries, lab.problems) = matrix::parse(&text),
             Err(e) => lab.problems.push(format!("matrix.csv: {e}")),
         }
+        let (recipes, problems) = recipe::load(dir, &lab.entries);
+        lab.recipes = recipes;
+        lab.problems.extend(problems);
         lab.load_results(&dir.join("results"));
         lab.check_statuses();
         lab.check_readme(dir);
@@ -50,8 +57,16 @@ impl Lab {
                 continue;
             };
             let mut valid = Vec::new();
-            for (file, path) in list(&path, &mut self.problems) {
-                match load_result(&entry, &file, &path) {
+            let files = list(&path, &mut self.problems);
+            let recipe = self.recipes.iter().find(|r| r.tool == name).cloned();
+            for (file, path) in &files {
+                if let Some(stem) = file.strip_suffix(".log") {
+                    if !files.iter().any(|(other, _)| other.strip_suffix(".toml") == Some(stem)) {
+                        self.problems.push(format!("results/{name}/{file}: there is no {stem}.toml beside it"));
+                    }
+                    continue;
+                }
+                match load_result(&entry, recipe.as_ref(), file, path) {
                     Ok(result) => valid.push(result),
                     Err(found) => {
                         self.problems.extend(found.into_iter().map(|p| format!("results/{name}/{file}: {p}")))
@@ -120,7 +135,7 @@ impl Lab {
 }
 
 /// Reads one result file and checks it against its place and its entry.
-fn load_result(entry: &Entry, file: &str, path: &Path) -> Result<TestResult, Vec<String>> {
+fn load_result(entry: &Entry, recipe: Option<&Recipe>, file: &str, path: &Path) -> Result<TestResult, Vec<String>> {
     let Some(stem) = file.strip_suffix(".toml") else {
         return Err(vec!["a result file ends in .toml".into()]);
     };
@@ -138,6 +153,19 @@ fn load_result(entry: &Entry, file: &str, path: &Path) -> Result<TestResult, Vec
     if let Some(adapter) = result.adapter.filter(|a| !entry.adapters.contains(a)) {
         problems.push(format!("adapter {adapter} is not in the matrix row; add it there if that is what you tested"));
     }
+    if let Some(waiting) = recipe.filter(|r| r.state == State::Waiting && result.adapter == Some(r.adapter)) {
+        problems.push(format!("recipes/{} says this cannot run yet: {}", waiting.tool, waiting.waiting_for));
+    }
+    if let Some(run) = &result.recipe_run {
+        if recipe.and_then(|r| r.script.as_deref()) != Some(run.script.as_str()) {
+            problems.push(format!("recipe_run.script `{}` is not the script of this tool's recipe", run.script));
+        }
+        let log = path.with_extension("log");
+        match fs::read(&log) {
+            Ok(bytes) => problems.extend(evidence::log_problems(&bytes, run, &result)),
+            Err(e) => problems.push(format!("the log {stem}.log of the recipe run: {e}")),
+        }
+    }
     if problems.is_empty() {
         Ok(result)
     } else {
@@ -147,6 +175,10 @@ fn load_result(entry: &Entry, file: &str, path: &Path) -> Result<TestResult, Vec
 
 /// Parses a result file. The error is one line.
 pub fn parse_result(text: &str) -> Result<TestResult, String> {
+    from_toml(text)
+}
+
+pub(crate) fn from_toml<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
     toml::from_str(text).map_err(|e: toml::de::Error| {
         let line = e.span().map(|span| text[..span.start.min(text.len())].lines().count().max(1));
         let place = line.map(|n| format!("near line {n}: ")).unwrap_or_default();
@@ -155,7 +187,7 @@ pub fn parse_result(text: &str) -> Result<TestResult, String> {
 }
 
 /// Names and paths in a directory, sorted, so problems come out in the same order everywhere.
-fn list(dir: &Path, problems: &mut Vec<String>) -> Vec<(String, PathBuf)> {
+pub(crate) fn list(dir: &Path, problems: &mut Vec<String>) -> Vec<(String, PathBuf)> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) => {

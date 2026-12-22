@@ -437,7 +437,7 @@ open; this is a limit of the approach.
 | Daemon, relay and test phone together | Automated tests on one machine (`latch-daemon/tests/`), refusals included |
 | Policy | Tables of commands with their expected risk, and wrapped variants (`latch-policy/tests/commands.rs`) |
 | Live Claude Code or Codex | **Not tested** |
-| Any tool in the compatibility lab | **0 of 616 tested** |
+| Any tool in the compatibility lab | **0 of 620 tested** |
 | macOS on real hardware | **Not tested** |
 
 If you find something, report it privately as [SECURITY.md](../SECURITY.md)

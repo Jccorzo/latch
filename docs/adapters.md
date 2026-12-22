@@ -4,7 +4,7 @@ An adapter is the piece that connects one kind of tool to `latchd`. The plan
 has eight types, A1 to A8. **Two have code today: A1 for Claude Code and Codex,
 and A2 as a library that no command starts yet.**
 
-**0 of 616 tools in the compatibility lab have been tested.** No adapter has
+**0 of 620 tools in the compatibility lab have been tested.** No adapter has
 run against a live agent. The count comes from
 
 ```sh

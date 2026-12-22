@@ -1,0 +1,52 @@
+schema_version = 1
+tool = "goose"
+adapter = "A1"
+checked = "2026-12-22"
+state = "waiting"
+waiting_for = "`latch hook goose`; the hook is library code that no command runs"
+script = "compat/recipes/goose/run.py"
+uses = [
+  "compat/recipes/_lib/recipe.py",
+  "compat/recipes/_lib/scripted_model.py",
+]
+
+[install]
+command = "curl -fsSL https://github.com/aaif-goose/goose/releases/download/stable/download_cli.sh | CONFIGURE=false bash"
+source = "https://github.com/aaif-goose/goose"
+version_command = "goose --version"
+version_seen = "1.64.0"
+
+[integration]
+steps = [
+  "Build Latch with `cargo build --release --locked -p latch-cli -p latch-daemon` and put `latch` and `latchd` on your PATH (docs/install.md).",
+]
+planned = [
+  "Write a plugin with `latch hook goose` as the command for `PreToolUse` and `Stop` to `~/.agents/plugins/latch/`.",
+  "For approvals from the phone alone, set `GOOSE_MODE=auto`.",
+]
+
+[account]
+needs = "Any model provider Goose supports. The script takes one of these keys and, without --model, uses an Anthropic model."
+variables = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY"]
+
+[run]
+command = "goose run --text PROMPT --no-session --output-format stream-json --provider PROVIDER --model MODEL"
+config_variables = ["GOOSE_PATH_ROOT"]
+
+[scenarios]
+automated = ["approve-runs", "deny-blocks", "timeout-falls-back", "daemon-stopped", "steer-reaches-model", "bypass-mode", "run-complete", "relay-unreachable"]
+person = []
+
+[facts]
+seen = [
+  "With the stand-in model (`run.py --scripted-model --all`), every automated scenario passed once. That tests the recipe and the hook, not a model. The hook command was not in `latch`: a test build that connects the library code to `latch hook` was used.",
+  "Hooks run in `goose run`, also from a plugin in the project's `.agents/plugins/`.",
+  "The archive of the GitHub release was used here, not the install script.",
+]
+read = [
+  "A hook of Goose can refuse a call but not approve it (crates/latch-adapters/docs/goose.md). So all runs use GOOSE_MODE=auto, and when Latch gives no answer the command runs.",
+]
+to_verify = [
+  "To verify: Whether a real model follows the recipe's prompt, and the text sent from the phone.",
+  "To verify: Goose with GOOSE_MODE=approve at a terminal.",
+]

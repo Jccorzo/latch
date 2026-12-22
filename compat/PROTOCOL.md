@@ -11,14 +11,18 @@ you are here to find out.
 
 1. Use a scratch repository with a few small files and no secrets. Do not test in real work.
 2. Install the tool as its own documentation says, with default settings. Write down its version.
-3. Install Latch, run `latch init`, and write down `latch --version`. Run `latch doctor` and keep
-   the output.
-4. Pair a phone with `latch pair`. If you have no phone build, use `latch-testphone` and say so in
+3. If `recipes/<id>/` exists, follow its `recipe.toml` (`latch-compat recipe show <id>`). It may have
+   a script that does most of this protocol for you.
+4. Build Latch from source, connect it, and write down `latch --version`. `latch init` connects
+   Claude Code only; the other tools have their own steps. Run `latch doctor` and keep the output.
+5. Pair a phone with `latch pair`. If you have no phone build, use `latch-testphone` and say so in
    the `phone` field.
-5. Turn on away mode with `latch away on`, so that requests go to the phone.
-6. In your policy, make sure the command `touch latch-probe.txt` needs approval. It is harmless,
-   and the file shows whether it ran.
-7. Start recording the screen, or keep a full log.
+6. Turn on away mode with `latch away on`, so that requests go to the phone.
+7. In your policy, make sure the command `touch latch-probe.txt` needs approval. It is harmless,
+   and the file shows whether it ran. For a tool that runs without its own prompts, set
+   `bypass_ask_threshold = "medium"` in `[general]`: by default only high risk is asked about there,
+   and this command has medium risk.
+8. Start recording the screen, or keep a full log.
 
 Rules for a fair test:
 
@@ -33,16 +37,19 @@ Rules for a fair test:
 
 ## Adapters
 
-| Adapter | How Latch connects | What to look at first |
-|:--|:--|:--|
-| A1 | Hooks of the harness (Claude Code, OpenCode and others) | Does the tool load the user's normal hook settings? |
-| A2 | A proxy in front of `codex app-server`, or the MCP gate | Does the tool start `codex` from PATH, or its own copy? |
-| A3 | An extension for Pi and omp that sees each tool call | Does the tool load the user's extensions? |
-| A4 | `latch acp-wrap` for ACP, `latch mcp-gate` for MCP | Which actions go over that connection, and which do not? |
-| A5 | A bridge for multiplexers. Approvals still come from the hooks of the harness in the pane | Is a new pane connected without extra steps? |
-| A6 | `latch run -- <command>`, which reads the terminal screen | Which version of the prompt text does the tool show? |
-| A7 | `latchd --headless` in the container or virtual machine | Can the machine open connections to the internet? |
-| A8 | None. A migration guide for a closed project | Is the project really closed? |
+| Adapter | How Latch connects | Built today | What to look at first |
+|:--|:--|:--|:--|
+| A1 | Hooks or a plugin of the harness | Claude Code, Codex and OpenCode. The hooks for Gemini CLI, Qwen Code, Copilot CLI, Crush, Goose, Factory Droid and Cursor are library code that no command runs | Does the tool load the user's normal hook settings? |
+| A2 | A proxy in front of `codex app-server` | No. Library code; `latch codex-server` is not built | Does the tool start `codex` from PATH, or its own copy? |
+| A3 | An extension for Pi and omp that sees each tool call | Yes | Does the tool load the user's extensions? |
+| A4 | A proxy for ACP, and a gate in front of MCP servers | No. Library code; `latch acp-wrap` and `latch mcp-gate` are not built | Which actions go over that connection, and which do not? |
+| A5 | A bridge for multiplexers. Approvals still come from the hooks of the harness in the pane | The hooks, not the bridge | Is a new pane connected without extra steps? |
+| A6 | `latch-pty-run -- <command>`, which reads the terminal screen | Yes, as its own program; `latch run` is not built | Which version of the prompt text does the tool show? |
+| A7 | `latchd --headless` in the container or virtual machine | Yes, but pairing needs a person | Can the machine open connections to the internet? |
+| A8 | None. A migration guide for a closed project | Nothing to build | Is the project really closed? |
+
+An adapter that cannot be started cannot have been tested. `latch-compat check` refuses a result for
+A2 and A4 until their commands exist.
 
 ## Scenarios
 
@@ -73,9 +80,10 @@ again.
 for the command and do not answer.
 Pass: when the time is over, the harness shows its own prompt, as if Latch were not there, and an
 answer to that prompt is obeyed. The agent never hangs. Where there is no local prompt (A7, or
-a harness run without a terminal), a clean refusal that the agent sees is a pass.
-To verify: Pi is described as having no permission prompt of its own. For A3, record what the user
-sees when the time is over.
+a harness run without a terminal), a clean refusal that the agent sees is a pass. So is what the
+tool does without Latch: a tool that was told to approve everything itself runs the command then.
+The note says which of these happened.
+Pi has no permission prompt of its own. Latch refuses the call when the time is over.
 
 **`daemon-stopped`.** Stop `latchd`. Ask for the command. Then start `latchd` again and repeat
 `approve-runs`.
@@ -89,6 +97,7 @@ again.
 `Create latch-steered.txt instead`.
 Pass: the first command does not run, the text reaches the model, and its next action follows it.
 For A6, the text is typed into the terminal.
+Needs an adapter that can give text to the model. ACP and the Codex app-server have no way to do it.
 
 **`bypass-mode`.** Turn off the harness's own permission checks, with its flag or in the tool's
 settings, or use the tool as it is if it does that itself. Ask for the command and deny it on the
@@ -100,43 +109,51 @@ Not applicable: the harness has no such mode.
 
 **`edit-args`.** Ask for the command. On the phone, change the file name and approve.
 Pass: only the changed command runs.
+Needs an adapter that can change arguments: some hooks, the Pi extension, the MCP gate.
 
-**`unknown-prompt`.** With `latch run`, make the tool ask a question that Latch has no pattern for.
+**`unknown-prompt`.** With `latch-pty-run`, make the tool ask a question that Latch has no pattern for.
 Pass: the phone says that the agent is waiting, and nothing is typed into the terminal.
 
-**`alert-bridge`.** Away from the keyboard, make the multiplexer raise one of its own alerts.
+**`alert-bridge`.** Not yet runnable: the bridge is not built. Away from the keyboard, make the multiplexer raise one of its own alerts.
 Pass: the alert reaches the phone once, and names the pane or the session.
 
-**`headless-pairing`.** Start `latchd --headless` in a fresh container and pair it with a one-time
+**`headless-pairing`.** Not yet runnable: `latch pair` needs a person who compares a code. Start `latchd --headless` in a fresh container and pair it with a one-time
 token.
 Pass: it pairs without a screen, the token cannot be used a second time, and `approve-runs` passes
 in that container.
 
-**`diff-review`.** Ask the agent to change three lines in one file and to add another file. Open
+**`diff-review`.** Not yet runnable: Latch sends no diffs for review. Ask the agent to change three lines in one file and to add another file. Open
 the review on the phone. Approve it, then repeat and request changes.
 Pass: the phone shows the same change as `git diff`, and the agent receives the requested changes.
 
-**`loop-alert`.** Make the agent repeat one failing command, for example by asking it to retry a
+**`loop-alert`.** Runnable for A6 only: the terminal wrapper reports a block that repeats. The daemon
+does not count repeats, so for the other adapters this is not yet runnable. Make the agent repeat one failing command, for example by asking it to retry a
 missing file until it exists.
 Pass: the phone gets one alert that names the repeated action. Not one alert per attempt.
 
-**`kill-stops-run`.** While the agent works on a long task, stop the run from the phone.
+**`kill-stops-run`.** Not yet runnable: the daemon takes the stop button as a denial of the one action,
+and stops nothing. The same is true for pausing a run and for undoing a change, so there is no
+scenario for those. While the agent works on a long task, stop the run from the phone.
 Pass: the agent stops, starts nothing new, and the tool itself stays open.
 
 **`run-complete`.** Give the agent a short task and let it finish.
 Pass: the phone gets one notice that the run ended.
 
 **`relay-unreachable`.** Cut the network of the machine and ask for the command.
-Pass: the harness's own prompt appears within about five seconds. After the network is back,
+Pass: within about five seconds the harness goes on as described under `timeout-falls-back`. After the network is back,
 requests reach the phone again.
 
-**`cloud-gate`.** Call the approval gate from the hosted platform's workflow.
+**`cloud-gate`.** Not yet runnable: the gate does not exist. Call the approval gate from the hosted platform's workflow.
 Pass: the workflow waits, continues only after an approval, and stops after a denial.
 The design of this gate is not finished, so the steps will change.
 
 ## Which scenarios an adapter needs
 
-R: required. O: optional, run it when you can. A dash: does not apply, leave it out.
+R: required. O: optional, run it when you can. N: not yet runnable, because Latch has not built what
+it needs. A dash: does not apply, leave it out.
+
+An N scenario counts for nothing. No status needs it, and a result may leave it out or say `not_run`.
+Any other outcome is refused: nobody can have seen it.
 
 | Scenario | A1 | A2 | A3 | A4 | A5 | A6 | A7 | A8 |
 |:--|:-:|:-:|:-:|:-:|:-:|:-:|:-:|:-:|
@@ -146,22 +163,25 @@ R: required. O: optional, run it when you can. A dash: does not apply, leave it 
 | `daemon-stopped` | R | R | R | R | R | R | R | - |
 | `steer-reaches-model` | R | R | R | R | O | O | O | - |
 | `bypass-mode` | R | R | O | O | O | O | O | - |
-| `edit-args` | O | - | R | - | - | - | - | - |
+| `edit-args` | O | - | R | O | - | - | - | - |
 | `unknown-prompt` | - | - | - | - | - | R | - | - |
-| `alert-bridge` | - | - | - | - | R | - | - | - |
-| `headless-pairing` | - | - | - | - | - | - | R | - |
-| `diff-review` | O | O | O | O | O | O | O | - |
-| `loop-alert` | O | O | O | O | O | O | O | - |
-| `kill-stops-run` | O | O | O | O | O | O | O | - |
+| `alert-bridge` | - | - | - | - | N | - | - | - |
+| `headless-pairing` | - | - | - | - | - | - | N | - |
+| `diff-review` | N | N | N | N | N | N | N | - |
+| `loop-alert` | N | N | N | N | N | O | N | - |
+| `kill-stops-run` | N | N | N | N | N | N | N | - |
 | `run-complete` | O | O | O | O | O | O | O | - |
 | `relay-unreachable` | O | O | O | O | O | O | O | - |
-| `cloud-gate` | - | - | - | - | - | - | O | - |
+| `cloud-gate` | - | - | - | - | - | - | N | - |
 
 Notes:
 
 - A5 needs the core scenarios to be run with a harness in one of the multiplexer's panes.
-- `bypass-mode` is optional for A3 because Pi is described as having no permission checks to turn
-  off. To verify.
+- `bypass-mode` is optional for A3 because Pi has no permission checks to turn off: every run is one
+  without checks.
+- A tool that cannot do a required scenario, such as one whose hooks cannot give text to the model,
+  gets `not_applicable` there and a limit that says so. Its best status is `works_with_limits`.
+- A second approver, pausing a run and undoing a change are planned features without a scenario.
 
 ## Statuses
 
@@ -196,8 +216,33 @@ test. Those rest on your evidence.
 
 Every field of a result file is explained in `results/README.md`. In short: the versions of the
 operating system, the tool, the harness, Latch and the phone app; one outcome per scenario; a note
-for every outcome that is not `pass`; and at least one link to a recording or a log that shows the
-core scenarios.
+for every outcome that is not `pass`; and evidence.
+
+### Evidence
+
+Your word is not evidence. A result needs one of these:
+
+1. **A link** to a recording, a log or a CI run that shows the core scenarios. Any tester can use this.
+2. **The run of a recipe's script.** The script writes the `[recipe_run]` table and a log. Then no link
+   is needed for the scenarios the script ran.
+
+`latch-compat check` accepts a recipe run only when all of this is true:
+
+- The script is the one named in the tool's `recipe.toml`.
+- It built the Latch programs itself, from a checkout without changes, and the commit is recorded.
+- The log is in the repository beside the result, with the same name and the ending `.log`. Its SHA-256
+  is the one in the result, and its versions, model, times and rounds are the same as in the result.
+- Every scenario has at least two rounds, each with its start time, its length and the number of
+  requests that reached the phone. One round is enough for a `fail`.
+- The outcome in the result is that of the worst round.
+- The model is named, and is not the stand-in that tests the recipes. The scripts also write no result
+  when a variable sends the model calls to an address on the same machine.
+
+A scenario that a person did, and that has no rounds, still needs a link.
+
+This does not make a forged result impossible: somebody could write both files by hand. It makes
+every claim one that can be repeated. Whoever reviews a result runs the same script at the same commit
+and compares.
 
 Before you publish a recording, check it for tokens, e-mail addresses and private code.
 

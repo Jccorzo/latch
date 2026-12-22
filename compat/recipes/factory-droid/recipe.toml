@@ -1,0 +1,45 @@
+schema_version = 1
+tool = "factory-droid"
+adapter = "A1"
+checked = "2026-12-22"
+state = "waiting"
+waiting_for = "`latch hook droid`; the hook is library code that no command runs"
+
+[install]
+command = "npm install -g droid"
+source = "https://www.npmjs.com/package/droid"
+version_command = "droid --version"
+version_seen = "1.39.0 (npm package @factory/cli)"
+
+[integration]
+steps = [
+  "Build Latch with `cargo build --release --locked -p latch-cli -p latch-daemon` and put `latch` and `latchd` on your PATH (docs/install.md).",
+]
+planned = [
+  "Add `latch hook droid` as the command for `PreToolUse`, `Notification` and `Stop` to `~/.factory/hooks.json`.",
+]
+
+[account]
+needs = "A Factory account and an API key."
+variables = ["FACTORY_API_KEY"]
+
+[run]
+command = "droid exec --output-format stream-json --auto low PROMPT"
+config_variables = []
+
+[scenarios]
+automated = []
+person = ["approve-runs", "deny-blocks", "timeout-falls-back", "daemon-stopped", "steer-reaches-model", "bypass-mode", "edit-args", "run-complete", "relay-unreachable"]
+
+[facts]
+seen = [
+  "`droid --version` and `droid exec --help` ran. No run was made: Droid needs an account.",
+]
+read = [
+  "Droid documents no variable for its configuration directory `~/.factory`. A script could not promise to stay away from yours, so there is none. Use another user account of the machine, or a container.",
+]
+to_verify = [
+  "To verify: That hooks run in `droid exec`.",
+  "To verify: The form of `hooks.json`: crates/latch-adapters/docs/droid.md has an outer `hooks` object, and other notes on the internet say there is none.",
+  "To verify: `--auto low` asks before the probe command. `--skip-permissions-unsafe` turns the checks off.",
+]

@@ -1,0 +1,51 @@
+schema_version = 1
+tool = "openai-codex"
+adapter = "A1"
+checked = "2026-12-22"
+state = "runnable"
+script = "compat/recipes/openai-codex/run.py"
+uses = [
+  "compat/recipes/_lib/recipe.py",
+  "compat/recipes/_lib/scripted_model.py",
+]
+
+[install]
+command = "npm install -g @openai/codex"
+source = "https://www.npmjs.com/package/@openai/codex"
+version_command = "codex --version"
+version_seen = "codex-cli 0.179.0"
+
+[integration]
+steps = [
+  "Build Latch with `cargo build --release --locked -p latch-cli -p latch-daemon` and put `latch` and `latchd` on your PATH (docs/install.md).",
+  "Add `latch hook codex` as a command hook for `PermissionRequest`, `PreToolUse`, `Stop` and `SubagentStop` to `~/.codex/hooks.json`. `compat/recipes/openai-codex/run.py` writes the same file for its test.",
+  "Start Codex and approve the new hooks when it asks. Codex skips a hook that nobody approved.",
+]
+
+[account]
+needs = "A result needs `--model NAME`. An OpenAI API key. The recipe uses a new CODEX_HOME, so a ChatGPT sign-in is not found."
+variables = ["CODEX_API_KEY"]
+
+[run]
+command = "codex exec --json --skip-git-repo-check --dangerously-bypass-hook-trust PROMPT"
+config_variables = ["CODEX_HOME"]
+
+[scenarios]
+automated = ["approve-runs", "deny-blocks", "timeout-falls-back", "daemon-stopped", "steer-reaches-model", "bypass-mode", "run-complete", "relay-unreachable"]
+person = ["edit-args"]
+
+[facts]
+seen = [
+  "With the stand-in model (`run.py --scripted-model --all`), every automated scenario passed once. That tests the recipe and the hook, not a model.",
+  "Codex 0.179.0 refuses `approval_policy = \"untrusted\"`; the recipe uses `on-request` with the read-only sandbox, where a command that writes a file needs approval.",
+  "The error text of `codex exec` without a sign-in names CODEX_API_KEY.",
+  "With no answer from Latch, `codex exec` refuses the command by itself, as it does without Latch.",
+]
+read = [
+  "crates/latch-adapters/docs/codex.md: Codex runs a hook from a user file only after it was approved.",
+]
+to_verify = [
+  "To verify: Whether a real model follows the recipe's prompt, and the text sent from the phone.",
+  "To verify: That a model asks to leave the sandbox when the prompt tells it to.",
+  "To verify: The step where a person approves the hooks inside Codex; the script skips it with a flag and says so as a limit.",
+]

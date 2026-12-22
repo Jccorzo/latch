@@ -1,0 +1,50 @@
+schema_version = 1
+tool = "mcp-server"
+generic = true
+adapter = "A4"
+checked = "2026-12-22"
+state = "waiting"
+waiting_for = "`latch mcp-gate`; the gate is library code that no command runs"
+script = "compat/recipes/mcp-server/run.py"
+uses = [
+  "compat/recipes/mcp-server/client.py",
+  "compat/recipes/_lib/recipe.py",
+]
+
+[install]
+command = "npm install -g @modelcontextprotocol/server-filesystem"
+source = "https://www.npmjs.com/package/@modelcontextprotocol/server-filesystem"
+version_command = "compat/recipes/mcp-server/client.py version mcp-server-filesystem ."
+version_seen = "secure-filesystem-server 2.5.0"
+
+[integration]
+steps = [
+  "Build Latch with `cargo build --release --locked -p latch-cli -p latch-daemon` and put `latch` and `latchd` on your PATH (docs/install.md).",
+]
+planned = [
+  "Where the client's settings start the server, put `latch mcp-gate --name files --` in front of its command.",
+]
+
+[account]
+needs = "None. No agent and no model takes part."
+variables = []
+
+[run]
+command = "compat/recipes/mcp-server/client.py write FILE latch mcp-gate --name files -- mcp-server-filesystem DIR"
+config_variables = ["XDG_CONFIG_HOME"]
+
+[scenarios]
+automated = ["approve-runs", "deny-blocks", "timeout-falls-back", "daemon-stopped", "edit-args", "relay-unreachable"]
+person = []
+
+[scenarios.not_possible]
+steer-reaches-model = "no model takes part; the text comes back as the result of the call"
+bypass-mode = "a server has no permission checks to turn off"
+
+[facts]
+seen = [
+  "Every automated scenario passed once. `latch mcp-gate` is not built: a test build that connects the library code to the command was used.",
+  "When Latch gives no answer the call goes to the server, which has no prompt of its own.",
+]
+read = ["crates/latch-adapters/docs/mcp.md: what the gate does."]
+to_verify = ["To verify: The gate in the settings of a real MCP client."]

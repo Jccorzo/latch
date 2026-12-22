@@ -8,6 +8,7 @@ use std::path::Path;
 
 use crate::check::Lab;
 use crate::matrix::{Adapter, Entry, Lifecycle, Status};
+use crate::recipe::Recipe;
 use crate::results::{current, NotApplicableReason, Outcome, TestResult};
 use crate::scenarios::{Need, Scenario};
 
@@ -25,7 +26,11 @@ pub fn render(lab: &Lab) -> Vec<Page> {
         .iter()
         .map(|entry| Page {
             path: format!("{}.md", entry.docs_slug),
-            text: entry_page(entry, &current(lab.results_of(&entry.id))),
+            text: entry_page(
+                entry,
+                &current(lab.results_of(&entry.id)),
+                lab.recipes.iter().find(|recipe| recipe.tool == entry.id),
+            ),
         })
         .collect();
     pages.push(Page { path: "index.md".into(), text: index_page(lab) });
@@ -64,7 +69,7 @@ fn index_page(lab: &Lab) -> String {
     text
 }
 
-fn entry_page(entry: &Entry, results: &[&TestResult]) -> String {
+fn entry_page(entry: &Entry, results: &[&TestResult], recipe: Option<&Recipe>) -> String {
     let mut text = format!("# Latch and {}\n\n", escape(&entry.name));
     match entry.lab_status {
         Status::NotTested => {
@@ -89,7 +94,7 @@ fn entry_page(entry: &Entry, results: &[&TestResult]) -> String {
         results_section(&mut text, results);
     }
     if entry.lab_status != Status::NotApplicable {
-        adapter_sections(&mut text, entry, results);
+        adapter_sections(&mut text, entry, results, recipe);
     }
     text += "---\n\nThis page is generated from the compatibility lab. To add or correct a result, see \
              `compat/README.md` in the Latch repository.\n";
@@ -129,7 +134,8 @@ fn results_section(text: &mut String, results: &[&TestResult]) {
         }
         if let Some(adapter) = result.adapter.filter(|_| !result.scenarios.is_empty()) {
             text.push_str("| Scenario | Outcome | Note |\n|:--|:--|:--|\n");
-            for scenario in Scenario::ALL.into_iter().filter(|s| s.need(adapter) != Need::None) {
+            for scenario in Scenario::ALL.into_iter().filter(|s| !matches!(s.need(adapter), Need::None | Need::NotYet))
+            {
                 let note = result.scenarios.get(&scenario).map_or("", |s| s.note.as_str());
                 let outcome: Outcome = result.outcome(scenario);
                 let _ = writeln!(text, "| {} | {} | {} |", scenario.title(), outcome.label(), escape(note));
@@ -142,7 +148,7 @@ fn results_section(text: &mut String, results: &[&TestResult]) {
     }
 }
 
-fn adapter_sections(text: &mut String, entry: &Entry, results: &[&TestResult]) {
+fn adapter_sections(text: &mut String, entry: &Entry, results: &[&TestResult], recipe: Option<&Recipe>) {
     let untested = results.is_empty();
     // A test says which adapter was really used. Before one, the matrix says which is planned.
     let adapter = results.first().and_then(|r| r.adapter).or(entry.primary_adapter());
@@ -150,7 +156,7 @@ fn adapter_sections(text: &mut String, entry: &Entry, results: &[&TestResult]) {
         text.push_str("## Connection\n\nNobody has chosen an adapter for this tool yet.\n\n");
         return;
     };
-    let (expected, setup) = template(adapter);
+    let [expected, setup, planned] = template(adapter);
     let fill = |part: &str| part.replace("{{name}}", &escape(&entry.name));
 
     if untested {
@@ -171,16 +177,42 @@ fn adapter_sections(text: &mut String, entry: &Entry, results: &[&TestResult]) {
     if adapter == Adapter::A8 {
         return;
     }
-    if untested {
-        text.push_str("## Planned setup\n\nLatch is not released. These steps are the plan, and may change.\n\n");
+    text.push_str("## Setup\n\nLatch is not released. These steps use what is in the repository today.\n\n");
+    // A recipe was written for this tool. The template only knows the adapter.
+    if let Some(recipe) = recipe.filter(|r| r.adapter == adapter) {
+        let mut steps = recipe.integration.steps.clone();
+        if recipe.integration.planned.is_empty() {
+            steps.push("Start `latchd`. Run `latch pair`, then `latch away on`.".into());
+            steps.push("Ask the agent to run a harmless command, and look for the request.".into());
+        }
+        if steps.is_empty() {
+            text.push_str("Latch cannot be connected to this tool yet.\n\n");
+        }
+        for (number, step) in steps.iter().enumerate() {
+            let _ = writeln!(text, "{}. {}", number + 1, escape_code(step));
+        }
+        if !steps.is_empty() {
+            text.push('\n');
+        }
+        let planned: Vec<String> =
+            recipe.integration.planned.iter().map(|step| format!("- {}", escape_code(step))).collect();
+        planned_section(text, &planned.join("\n"));
+        let _ = write!(text, "How to test it: `compat/recipes/{}/recipe.toml`.\n\n", recipe.tool);
     } else {
-        text.push_str("## Setup\n\n");
+        let _ = write!(text, "{}\n\n", fill(setup));
+        planned_section(text, &fill(planned));
     }
-    let _ = write!(text, "{}\n\n", fill(setup));
 }
 
-/// The two parts of an adapter's template: what is expected, and the setup steps.
-fn template(adapter: Adapter) -> (&'static str, &'static str) {
+fn planned_section(text: &mut String, planned: &str) {
+    if !planned.is_empty() {
+        let _ = write!(text, "Planned, not built yet:\n\n{planned}\n\n");
+    }
+}
+
+/// The three parts of an adapter's template: what is expected, the steps that
+/// exist today, and what is planned.
+pub fn template(adapter: Adapter) -> [&'static str; 3] {
     let text = match adapter {
         Adapter::A1 => include_str!("../templates/adapter-a1.md"),
         Adapter::A2 => include_str!("../templates/adapter-a2.md"),
@@ -191,8 +223,34 @@ fn template(adapter: Adapter) -> (&'static str, &'static str) {
         Adapter::A7 => include_str!("../templates/adapter-a7.md"),
         Adapter::A8 => include_str!("../templates/adapter-a8.md"),
     };
-    let (expected, setup) = text.split_once("<!-- setup -->").expect("every template has a setup part");
-    (expected.trim_start_matches("<!-- expected -->").trim(), setup.trim())
+    let (expected, rest) = text.split_once("<!-- setup -->").expect("every template has a setup part");
+    let (setup, planned) = rest.split_once("<!-- planned -->").expect("every template has a planned part");
+    [expected.trim_start_matches("<!-- expected -->").trim(), setup.trim(), planned.trim()]
+}
+
+/// Like [`escape`], but text between backticks stays code.
+fn escape_code(text: &str) -> String {
+    let parts: Vec<&str> = text.split('`').collect();
+    if parts.len().is_multiple_of(2) {
+        return escape(text);
+    }
+    let mut out = String::new();
+    for (index, part) in parts.iter().enumerate() {
+        if index % 2 == 1 {
+            let _ = write!(out, "`{}`", part.split_whitespace().collect::<Vec<_>>().join(" "));
+        } else {
+            // `escape` trims, so the spaces beside the code are put back.
+            let (left, right) = (part.starts_with(char::is_whitespace), part.ends_with(char::is_whitespace));
+            let inner = escape(part);
+            let _ = write!(
+                out,
+                "{}{inner}{}",
+                if left { " " } else { "" },
+                if right && !inner.is_empty() { " " } else { "" }
+            );
+        }
+    }
+    out
 }
 
 /// Makes contributed text safe on one line of Markdown: it cannot add HTML,
