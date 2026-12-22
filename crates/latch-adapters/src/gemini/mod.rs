@@ -139,7 +139,8 @@ pub fn before_tool_output(outcome: &GateOutcome) -> Option<String> {
         (Verdict::Allow, Some(_)) => Some(deny(hookkit::EDIT_NOT_APPLIED)),
         // Gemini CLI goes on to its own checks either way. `ask` is never
         // printed: it would force a prompt at a terminal nobody may be at.
-        (Verdict::Allow, None) | (Verdict::Ask, _) => None,
+        // A verdict this build does not know is no opinion either.
+        _ => None,
     }
 }
 

@@ -285,9 +285,10 @@ impl PermissionRequest {
     pub fn answer(&self, outcome: &GateOutcome) -> Option<Answer> {
         let first = |kind: &str| self.options.iter().find(|option| option.kind == kind);
         let allow = match outcome.verdict {
-            Verdict::Ask => return None,
             Verdict::Allow => outcome.edited_args.is_none(),
             Verdict::Deny => false,
+            // `ask`, and any verdict this build does not know: no answer.
+            _ => return None,
         };
         if allow {
             let by_a_person = matches!(outcome.decided_by, DecidedBy::Phone | DecidedBy::Local);

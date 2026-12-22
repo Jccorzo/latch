@@ -108,8 +108,9 @@ pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
         (Verdict::Deny, _) => block(&hookkit::deny_reason(outcome)),
         // Goose's hooks cannot change what runs.
         (Verdict::Allow, Some(_)) => block(hookkit::EDIT_NOT_APPLIED),
-        // Goose goes on to its own approval settings either way.
-        (Verdict::Allow, None) | (Verdict::Ask, _) => None,
+        // Goose goes on to its own approval settings either way. A verdict
+        // this build does not know is no opinion either.
+        _ => None,
     }
 }
 

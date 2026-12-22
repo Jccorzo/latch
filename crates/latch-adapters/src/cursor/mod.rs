@@ -97,11 +97,12 @@ pub struct HookInput {
 pub fn permission_output(outcome: &GateOutcome) -> Option<String> {
     let deny = |reason: &str| json!({ "permission": "deny", "user_message": reason, "agent_message": reason });
     let answer = match (outcome.verdict, &outcome.edited_args) {
-        (Verdict::Ask, _) => return None,
         (Verdict::Deny, _) => deny(&hookkit::deny_reason(outcome)),
         (Verdict::Allow, None) => json!({ "permission": "allow" }),
         // Cursor's hooks cannot change what runs.
         (Verdict::Allow, Some(_)) => deny(hookkit::EDIT_NOT_APPLIED),
+        // `ask`, and any verdict this build does not know: no opinion.
+        _ => return None,
     };
     Some(hookkit::line(&answer))
 }

@@ -208,8 +208,10 @@ impl ToolCall {
             }
             (Verdict::Allow, Some(_)) => Decision::Refuse(BAD_EDIT.to_owned()),
             (Verdict::Deny, _) => Decision::Refuse(deny_reason(outcome.decided_by, outcome.reason.as_deref())),
-            (Verdict::Ask, _) if fail_closed => Decision::Refuse(NOT_APPROVED.to_owned()),
-            (Verdict::Ask, _) => Decision::Forward,
+            // `ask`, and any verdict this build does not know: Latch has no
+            // decision, and the setting says what that means.
+            _ if fail_closed => Decision::Refuse(NOT_APPROVED.to_owned()),
+            _ => Decision::Forward,
         }
     }
 }

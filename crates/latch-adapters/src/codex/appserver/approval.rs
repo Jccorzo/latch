@@ -179,9 +179,10 @@ impl ApprovalRequest {
     /// something the user did not approve.
     pub fn response(&self, outcome: &GateOutcome) -> Option<Value> {
         let allow = match outcome.verdict {
-            Verdict::Ask => return None,
             Verdict::Allow => outcome.edited_args.is_none(),
             Verdict::Deny => false,
+            // `ask`, and any verdict this build does not know: no answer.
+            _ => return None,
         };
         let older = matches!(self, ApprovalRequest::ExecCommandV1(_) | ApprovalRequest::ApplyPatchV1(_));
         let decision = match (older, allow) {

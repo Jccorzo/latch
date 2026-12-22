@@ -106,7 +106,6 @@ pub fn canonical_tool(native: &str) -> String {
 pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
     let deny = |reason: &str| json!({ "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason });
     let specific = match (outcome.verdict, &outcome.edited_args) {
-        (Verdict::Ask, _) => return None,
         (Verdict::Deny, _) => deny(&hookkit::deny_reason(outcome)),
         (Verdict::Allow, None) => json!({
             "hookEventName": "PreToolUse",
@@ -120,6 +119,8 @@ pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
             "updatedInput": args,
         }),
         (Verdict::Allow, Some(_)) => deny(hookkit::EDIT_NOT_APPLIED),
+        // `ask`, and any verdict this build does not know: no opinion.
+        _ => return None,
     };
     Some(hookkit::line(&json!({ "hookSpecificOutput": specific })))
 }
