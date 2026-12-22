@@ -363,8 +363,10 @@ With a real MCP client and a real MCP server:
 11. The configuration shapes under "Wrapping a server by hand".
 12. The daemon notices the closed connection on macOS. Its own notes say
     this was checked on Linux only.
-13. Windows: the adapter compiles there, but the local socket is not
-    supported yet, so every call gets no decision.
+13. Windows: the adapter is compiled and linted for it and was never run
+    there. The question to the daemon goes through `latch_client` on
+    Windows, which cannot be interrupted: when the client cancels a call,
+    the daemon is not told until its own wait ends.
 
 ## Sample messages
 

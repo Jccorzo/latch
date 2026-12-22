@@ -284,8 +284,11 @@ mod tests {
     fn a_remembered_version_is_used_for_the_same_program_for_a_day() {
         let dir = scratch_dir("version");
         let file = dir.join("cache").join(VERSION_CACHE_FILE);
-        let program =
-            Identity { program: "/opt/claude-code/bin/claude".into(), bytes: 4096, modified_ms: 1_700_000_000_123 };
+        let program = Identity {
+            program: "/usr/local/lib/claude/bin/claude".into(),
+            bytes: 4096,
+            modified_ms: 1_700_000_000_123,
+        };
         assert_eq!(remembered_version(&file, &program, 5_000), None, "nothing is remembered yet");
 
         remember_version(&file, &program, Some("2.1.355"), 5_000);
@@ -310,7 +313,7 @@ mod tests {
     fn no_version_is_remembered_for_an_hour() {
         let dir = scratch_dir("failure");
         let file = dir.join(VERSION_CACHE_FILE);
-        let program = Identity { program: "/opt/claude-code/bin/claude".into(), bytes: 1, modified_ms: 2 };
+        let program = Identity { program: "/usr/local/lib/claude/bin/claude".into(), bytes: 1, modified_ms: 2 };
         remember_version(&file, &program, None, 5_000);
         assert_eq!(remembered_version(&file, &program, 5_000 + 59 * 60), Some(None));
         assert_eq!(remembered_version(&file, &program, 5_000 + 60 * 60), None);

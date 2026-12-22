@@ -97,6 +97,10 @@ Any other tool is sent under its own name.
 5. That a `timeout` of 600 seconds is accepted.
 6. That nothing printed, with exit code 0, leaves the dialog to the user.
 7. The implementation: only the documentation was read.
+8. Windows. The installer writes the hook command quoted for a POSIX shell on
+   every system, and nothing was run on Windows. How Qwen Code starts a hook
+   command there is not known. The Claude Code, Codex and Copilot CLI
+   installers write a separate Windows form; this one does not yet.
 
 ## Sample payloads
 

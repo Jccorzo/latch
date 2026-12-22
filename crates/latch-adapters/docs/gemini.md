@@ -128,6 +128,10 @@ reliably when either part contains an underscore).
    for anything other than permission prompts.
 8. The published documentation, which could not be read, and whether it
    promises anything about the stability of hooks.
+9. Windows. The installer writes the hook command quoted for a POSIX shell on
+   every system, and nothing was run on Windows. How Gemini CLI starts a hook
+   command there is not known. The Claude Code, Codex and Copilot CLI
+   installers write a separate Windows form; this one does not yet.
 
 ## Sample payloads
 

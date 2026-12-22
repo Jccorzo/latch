@@ -386,8 +386,11 @@ With a real editor and a real agent:
     this was checked on Linux only.
 11. A version 2 editor and agent: the request shapes, and the `state_update`
     that ends a turn.
-12. Windows: the adapter compiles there, but the local socket is not
-    supported yet, so it is a plain pipe.
+12. Windows: the adapter is compiled and linted for it and was never run
+    there. The question to the daemon goes through `latch_client` on
+    Windows, which cannot be interrupted: a question that is taken back is
+    marked and its late answer is not used, but the daemon is not told
+    until its own wait ends, so the phone can keep showing it.
 
 ## Sample messages
 

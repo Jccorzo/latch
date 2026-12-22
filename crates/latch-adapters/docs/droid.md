@@ -90,6 +90,10 @@ every tool, so there may be more that should be mapped.
 8. Whether hooks run in `droid exec` (the non-interactive mode).
 9. What `session_id` a `SubagentStop` input carries: the parent's or one of
    the sub-droid's own. The report is filed under whichever it is.
+10. Windows. The installer writes the hook command quoted for a POSIX shell on
+    every system, and nothing was run on Windows. How Droid starts a hook
+    command there is not known. The Claude Code, Codex and Copilot CLI
+    installers write a separate Windows form; this one does not yet.
 
 ## Sample payloads
 

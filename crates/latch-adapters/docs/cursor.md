@@ -97,6 +97,10 @@ two hooks this adapter installs.
    in every version; an older spelling in camel case is remembered.
 9. Whether Cursor has an event for a sub-agent that finishes. If it has, it
    should be reported the way the other adapters report it.
+10. Windows. The installer writes the hook command quoted for a POSIX shell on
+    every system, and nothing was run on Windows. How Cursor starts a hook
+    command there is not known. The Claude Code, Codex and Copilot CLI
+    installers write a separate Windows form; this one does not yet.
 
 ## Sample payloads
 
