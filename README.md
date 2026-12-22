@@ -34,7 +34,7 @@ decision.
 cargo test --workspace
 ```
 
-Rust 1.85 or newer.
+Rust 1.88 or newer.
 
 ## Security
 

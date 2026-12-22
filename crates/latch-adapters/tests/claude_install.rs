@@ -1,0 +1,616 @@
+//! `claude::install`, `claude::uninstall` and `claude::detect_in` on files in
+//! temporary directories. Nothing here reads or writes the real `~/.claude`.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::Scratch;
+use latch_adapters::claude::{
+    detect_in, install, installed_events, uninstall, ChangeKind, DetectEnv, Detection, GATE_HOOK_TIMEOUT_SECS,
+    HOOK_EVENTS, NOTIFY_HOOK_TIMEOUT_SECS,
+};
+use latch_adapters::ordered_json::Node;
+use latch_adapters::settings_file::SettingsError;
+use serde_json::{json, Value};
+
+const LATCH: &str = "/usr/local/bin/latch";
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_str(&read(path)).unwrap()
+}
+
+/// What install writes into an empty settings file.
+const FRESH: &str = r#"{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/latch hook claude",
+            "timeout": 600
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/latch hook claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/latch hook claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/local/bin/latch hook claude",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+"#;
+
+/// A settings file with many unrelated keys, in an order that sorting would
+/// change.
+const UNRELATED: &str = r#"{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": ["Bash(npm run lint)", "Bash(npm run test *)"],
+    "deny": ["Read(./.env)", "Read(./.env.*)"],
+    "defaultMode": "acceptEdits"
+  },
+  "model": "opus",
+  "env": { "NODE_ENV": "development", "API_TIMEOUT_MS": "120000" },
+  "cleanupPeriodDays": 20,
+  "statusLine": { "type": "command", "command": "~/.claude/statusline.sh", "padding": 0 },
+  "alwaysThinkingEnabled": false,
+  "ratio": 0.75,
+  "nothing": null
+}
+"#;
+
+/// A settings file where the user already has hooks, some on the same events.
+const USER_HOOKS: &str = r#"{
+  "permissions": { "allow": ["Bash(cargo test *)"] },
+  "hooks": {
+    "PostToolUse": [
+      { "matcher": "Edit|Write", "hooks": [{ "type": "command", "command": "~/.claude/hooks/format.sh" }] }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "if": "Bash(rm *)", "command": "~/.claude/hooks/block-rm.sh", "args": [] },
+          { "type": "http", "url": "http://localhost:8080/hooks/pre-tool-use", "timeout": 30 }
+        ]
+      }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "afplay /System/Library/Sounds/Glass.aiff", "async": true }] }
+    ],
+    "SessionStart": [
+      { "matcher": "startup", "hooks": [{ "type": "command", "command": "echo 'latch hook claude is not this'" }] }
+    ]
+  },
+  "model": "sonnet"
+}
+"#;
+
+fn latch_entry(timeout: u64) -> Value {
+    json!({ "hooks": [{ "type": "command", "command": format!("{LATCH} hook claude"), "timeout": timeout }] })
+}
+
+// ---------------------------------------------------------------------------
+// install
+// ---------------------------------------------------------------------------
+
+#[test]
+fn installing_where_there_is_no_file_creates_one() {
+    let scratch = Scratch::new();
+    let path = scratch.path.join(".claude").join("settings.json");
+    let change = install(&path, Path::new(LATCH)).unwrap();
+    assert_eq!(change.kind, ChangeKind::Created);
+    assert_eq!(change.path, path);
+    assert_eq!(change.backup, None);
+    assert_eq!(change.events, HOOK_EVENTS);
+    assert!(!change.hooks_disabled);
+    assert_eq!(read(&path), FRESH);
+    assert_eq!(scratch.names(".claude"), ["settings.json"]);
+    assert_eq!((GATE_HOOK_TIMEOUT_SECS, NOTIFY_HOOK_TIMEOUT_SECS), (600, 10), "FRESH above assumes these");
+}
+
+#[test]
+fn installing_into_an_empty_file_or_empty_object_gives_the_same_result() {
+    for original in ["", "\n", "{}", "{ }\n"] {
+        let scratch = Scratch::new();
+        let path = scratch.write("settings.json", original);
+        let change = install(&path, Path::new(LATCH)).unwrap();
+        assert_eq!(change.kind, ChangeKind::Updated, "original {original:?}");
+        assert_eq!(read(&path), FRESH);
+        let backup = change.backup.expect("a backup of the original");
+        assert_eq!(backup, scratch.path.join("settings.json.latch-backup"));
+        assert_eq!(read(&backup), original);
+    }
+}
+
+#[test]
+fn installing_twice_changes_nothing_the_second_time() {
+    for original in ["{}", UNRELATED, USER_HOOKS] {
+        let scratch = Scratch::new();
+        let path = scratch.write("settings.json", original);
+        install(&path, Path::new(LATCH)).unwrap();
+        let after_first = read(&path);
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+
+        let change = install(&path, Path::new(LATCH)).unwrap();
+        assert_eq!(change.kind, ChangeKind::Unchanged);
+        assert_eq!(change.backup, None);
+        assert!(change.events.is_empty());
+        assert_eq!(read(&path), after_first);
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), modified, "the file was rewritten");
+        assert_eq!(read(&scratch.path.join("settings.json.latch-backup")), original);
+        assert_eq!(scratch.names(""), ["settings.json", "settings.json.latch-backup"]);
+    }
+}
+
+#[test]
+fn unrelated_settings_are_kept_in_their_order() {
+    let scratch = Scratch::new();
+    let path = scratch.write("settings.json", UNRELATED);
+    let change = install(&path, Path::new(LATCH)).unwrap();
+    assert_eq!(change.kind, ChangeKind::Updated);
+
+    let before: Value = serde_json::from_str(UNRELATED).unwrap();
+    let mut after = read_json(&path);
+    let hooks = after.as_object_mut().unwrap().remove("hooks").expect("hooks were added");
+    assert_eq!(after, before, "every other key must be unchanged");
+    assert_eq!(hooks["PreToolUse"], json!([latch_entry(600)]));
+
+    // Key order as written by the user, with `hooks` added at the end.
+    let text = read(&path);
+    let position = |key: &str| text.find(&format!("\n  \"{key}\":")).unwrap_or_else(|| panic!("{key} is missing"));
+    let order = [
+        "$schema",
+        "permissions",
+        "model",
+        "env",
+        "cleanupPeriodDays",
+        "statusLine",
+        "alwaysThinkingEnabled",
+        "ratio",
+        "nothing",
+        "hooks",
+    ];
+    for pair in order.windows(2) {
+        assert!(position(pair[0]) < position(pair[1]), "{} must come before {}", pair[0], pair[1]);
+    }
+    assert!(text.contains("\"ratio\": 0.75"));
+    assert!(text.find("\"NODE_ENV\"").unwrap() < text.find("\"API_TIMEOUT_MS\"").unwrap());
+}
+
+#[test]
+fn the_users_own_hooks_on_the_same_events_are_kept() {
+    let scratch = Scratch::new();
+    let path = scratch.write("settings.json", USER_HOOKS);
+    let change = install(&path, Path::new(LATCH)).unwrap();
+    assert_eq!(change.events, ["PreToolUse", "Stop", "Notification", "SubagentStop"]);
+
+    let before: Value = serde_json::from_str(USER_HOOKS).unwrap();
+    let after = read_json(&path);
+    assert_eq!(after["permissions"], before["permissions"]);
+    assert_eq!(after["model"], before["model"]);
+    // Events Latch does not use are untouched.
+    assert_eq!(after["hooks"]["PostToolUse"], before["hooks"]["PostToolUse"]);
+    assert_eq!(after["hooks"]["SessionStart"], before["hooks"]["SessionStart"]);
+    // On shared events the user's groups come first, unchanged, then Latch's.
+    assert_eq!(after["hooks"]["PreToolUse"], json!([before["hooks"]["PreToolUse"][0], latch_entry(600)]));
+    assert_eq!(after["hooks"]["Stop"], json!([before["hooks"]["Stop"][0], latch_entry(10)]));
+    assert_eq!(after["hooks"]["Notification"], json!([latch_entry(10)]));
+    assert_eq!(after["hooks"]["SubagentStop"], json!([latch_entry(10)]));
+    // Existing events keep their place; new ones are added after them.
+    let events: Vec<&String> = after["hooks"].as_object().unwrap().keys().collect();
+    assert_eq!(events.len(), 6);
+    let text = read(&path);
+    let position = |key: &str| text.find(&format!("\"{key}\": [")).unwrap();
+    assert!(position("PostToolUse") < position("PreToolUse"));
+    assert!(position("SessionStart") < position("Notification"));
+    assert!(text.find("\"hooks\": {").unwrap() < text.find("\"model\"").unwrap(), "`hooks` must stay before `model`");
+}
+
+#[test]
+fn a_binary_path_with_spaces_is_quoted_and_found_again() {
+    let scratch = Scratch::new();
+    let path = scratch.write("settings.json", "{}");
+    let binary = Path::new("/Users/dev/My Tools/latch");
+    install(&path, binary).unwrap();
+    assert_eq!(
+        read_json(&path)["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        "'/Users/dev/My Tools/latch' hook claude"
+    );
+    assert_eq!(install(&path, binary).unwrap().kind, ChangeKind::Unchanged);
+    assert_eq!(installed_events(&path).unwrap(), HOOK_EVENTS);
+}
+
+#[test]
+fn installing_from_a_new_location_updates_the_entries_in_place() {
+    let scratch = Scratch::new();
+    let path = scratch.write("settings.json", USER_HOOKS);
+    install(&path, Path::new("/opt/old/latch")).unwrap();
+    // The user adds a field to Latch's handler; it must survive the update.
+    let mut edited = read_json(&path);
+    edited["hooks"]["PreToolUse"][1]["hooks"][0]["statusMessage"] = json!("Waiting for approval");
+    std::fs::write(&path, serde_json::to_string_pretty(&edited).unwrap()).unwrap();
+
+    let change = install(&path, Path::new(LATCH)).unwrap();
+    assert_eq!(change.kind, ChangeKind::Updated);
+    assert_eq!(change.backup, None, "the first backup is kept");
+    // The edit above went through `serde_json`, which sorts keys, so the
+    // events are now in alphabetical order in the file.
+    assert_eq!(change.events, ["Notification", "PreToolUse", "Stop", "SubagentStop"]);
+    let after = read_json(&path);
+    assert_eq!(
+        after["hooks"]["PreToolUse"][1]["hooks"][0],
+        json!({
+            "type": "command",
+            "command": "/usr/local/bin/latch hook claude",
+            "timeout": 600,
+            "statusMessage": "Waiting for approval"
+        })
+    );
+    assert!(!read(&path).contains("/opt/old/latch"));
+    for event in HOOK_EVENTS {
+        let groups = after["hooks"][*event].as_array().unwrap();
+        let latch_handlers = groups
+            .iter()
+            .flat_map(|group| group["hooks"].as_array().unwrap())
+            .filter(|handler| handler["command"].as_str().is_some_and(|c| c.ends_with("latch hook claude")))
+            .count();
+        assert_eq!(latch_handlers, 1, "{event} must have exactly one Latch handler");
+    }
+    assert_eq!(read(&scratch.path.join("settings.json.latch-backup")), USER_HOOKS);
+}
+
+#[test]
+fn old_shapes_of_the_latch_entry_are_cleaned_up() {
+    // A duplicate on PreToolUse, an exec-form entry sharing a group with the
+    // user's handler on Stop, and an entry on PostToolUse, which Latch does
+    // not register.
+    let original = json!({
+        "hooks": {
+            "PreToolUse": [
+                { "hooks": [{ "type": "command", "command": "/opt/old/latch hook claude", "timeout": 60 }] },
+                { "matcher": "Bash", "hooks": [{ "type": "command", "command": "/opt/old/latch hook claude" }] }
+            ],
+            "Stop": [
+                { "hooks": [
+                    { "type": "command", "command": "say done" },
+                    { "type": "command", "command": "/opt/old/latch", "args": ["hook", "claude"] }
+                ] }
+            ],
+            "PostToolUse": [
+                { "hooks": [{ "type": "command", "command": "/opt/old/latch hook claude" }] }
+            ]
+        }
+    });
+    let scratch = Scratch::new();
+    let path = scratch.write("settings.json", &original.to_string());
+    install(&path, Path::new(LATCH)).unwrap();
+    let after = read_json(&path);
+    assert_eq!(after["hooks"]["PreToolUse"], json!([latch_entry(600)]));
+    assert_eq!(
+        after["hooks"]["Stop"],
+        json!([{ "hooks": [
+            { "type": "command", "command": "say done" },
+            { "type": "command", "command": "/usr/local/bin/latch hook claude", "timeout": 10 }
+        ] }])
+    );
+    assert!(after["hooks"].get("PostToolUse").is_none(), "{after}");
+    assert_eq!(installed_events(&path).unwrap(), ["PreToolUse", "Stop", "Notification", "SubagentStop"]);
+}
+
+#[test]
+fn disabled_hooks_are_reported() {
+    let scratch = Scratch::new();
+    let path = scratch.write("settings.json", r#"{"disableAllHooks": true}"#);
+    let change = install(&path, Path::new(LATCH)).unwrap();
+    assert!(change.hooks_disabled);
+    assert_eq!(read_json(&path)["disableAllHooks"], true);
+    assert!(install(&path, Path::new(LATCH)).unwrap().hooks_disabled);
+}
+
+// ---------------------------------------------------------------------------
+// Files that must not be touched
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_file_that_is_not_valid_json_is_never_overwritten() {
+    let broken = [
+        "{ \"model\": \"opus\", ",
+        "{ \"model\": \"opus\", }",
+        "// my settings\n{ \"model\": \"opus\" }",
+        "model = opus",
+        "{\"a\":1}{\"b\":2}",
+    ];
+    for original in broken {
+        let scratch = Scratch::new();
+        let path = scratch.write("settings.json", original);
+        for result in [install(&path, Path::new(LATCH)), uninstall(&path)] {
+            assert!(matches!(result, Err(SettingsError::InvalidJson { .. })), "{original:?}: {result:?}");
+        }
+        assert!(installed_events(&path).is_err());
+        assert_eq!(read(&path), original);
+        assert_eq!(scratch.names(""), ["settings.json"], "no backup or temporary file may be left");
+    }
+}
+
+#[test]
+fn a_file_with_an_unexpected_layout_is_never_overwritten() {
+    let odd = [
+        "[]",
+        "\"just a string\"",
+        "{\"hooks\": []}",
+        "{\"hooks\": \"none\"}",
+        "{\"hooks\": {\"PreToolUse\": {\"hooks\": []}}}",
+        "{\"hooks\": {\"Stop\": \"say done\"}}",
+    ];
+    for original in odd {
+        let scratch = Scratch::new();
+        let path = scratch.write("settings.json", original);
+        let result = install(&path, Path::new(LATCH));
+        assert!(matches!(result, Err(SettingsError::UnexpectedShape { .. })), "{original:?}: {result:?}");
+        assert_eq!(read(&path), original);
+        assert_eq!(scratch.names(""), ["settings.json"]);
+    }
+}
+
+#[test]
+fn odd_entries_next_to_valid_ones_are_left_alone() {
+    // Things Claude Code would ignore or reject, in places Latch does not
+    // need to change. They must come through as they are.
+    let original = json!({
+        "hooks": {
+            "PreToolUse": ["not a group", { "matcher": "Bash" }, { "hooks": "not a list" }, { "hooks": [] }],
+            "PostToolUse": "not a list",
+            "Stop": []
+        }
+    });
+    let scratch = Scratch::new();
+    let path = scratch.write("settings.json", &original.to_string());
+    install(&path, Path::new(LATCH)).unwrap();
+    let after = read_json(&path);
+    let mut expected = original["hooks"]["PreToolUse"].as_array().unwrap().clone();
+    expected.push(latch_entry(600));
+    assert_eq!(after["hooks"]["PreToolUse"], Value::Array(expected));
+    assert_eq!(after["hooks"]["PostToolUse"], "not a list");
+    assert_eq!(after["hooks"]["Stop"], json!([latch_entry(10)]));
+
+    uninstall(&path).unwrap();
+    assert_eq!(read_json(&path)["hooks"]["PreToolUse"], original["hooks"]["PreToolUse"]);
+    assert_eq!(read_json(&path)["hooks"]["PostToolUse"], "not a list");
+}
+
+// ---------------------------------------------------------------------------
+// uninstall
+// ---------------------------------------------------------------------------
+
+#[test]
+fn install_then_uninstall_gives_back_the_original_settings() {
+    for original in ["{}", UNRELATED, USER_HOOKS] {
+        let scratch = Scratch::new();
+        let path = scratch.write("settings.json", original);
+        install(&path, Path::new(LATCH)).unwrap();
+        let change = uninstall(&path).unwrap();
+        assert_eq!(change.kind, ChangeKind::Updated);
+        assert_eq!(change.backup, None, "the backup from install is kept, not replaced");
+
+        let before: Value = serde_json::from_str(original).unwrap();
+        assert_eq!(read_json(&path), before);
+        // Same content and same key order: the file is the original, with
+        // only the white space normalised.
+        assert_eq!(read(&path), Node::parse(original).unwrap().to_pretty_string());
+        assert_eq!(read(&scratch.path.join("settings.json.latch-backup")), original);
+
+        let again = uninstall(&path).unwrap();
+        assert_eq!(again.kind, ChangeKind::Unchanged);
+    }
+}
+
+#[test]
+fn uninstall_keeps_key_order_and_the_users_hooks() {
+    let scratch = Scratch::new();
+    let path = scratch.write("settings.json", USER_HOOKS);
+    install(&path, Path::new(LATCH)).unwrap();
+    let change = uninstall(&path).unwrap();
+    assert_eq!(change.events, ["PreToolUse", "Stop", "Notification", "SubagentStop"]);
+    let text = read(&path);
+    let position = |needle: &str| text.find(needle).unwrap_or_else(|| panic!("{needle} is missing"));
+    assert!(position("\"permissions\"") < position("\"hooks\""));
+    assert!(position("\"hooks\": {") < position("\"model\""));
+    assert!(position("\"PostToolUse\"") < position("\"PreToolUse\""));
+    assert!(position("\"PreToolUse\"") < position("\"Stop\""));
+    assert!(position("\"Stop\"") < position("\"SessionStart\""));
+    assert!(text.contains("echo 'latch hook claude is not this'"), "a command that only mentions latch is the user's");
+    assert!(!text.contains("Notification") && !text.contains("SubagentStop"));
+}
+
+#[test]
+fn uninstall_where_latch_was_never_installed_changes_nothing() {
+    let scratch = Scratch::new();
+    let missing = scratch.path.join("missing").join("settings.json");
+    let change = uninstall(&missing).unwrap();
+    assert_eq!(change.kind, ChangeKind::Unchanged);
+    assert!(!missing.exists() && !missing.parent().unwrap().exists(), "uninstall must not create anything");
+    assert_eq!(installed_events(&missing).unwrap(), Vec::<String>::new());
+
+    for original in ["{}", UNRELATED, USER_HOOKS, "", "{\"hooks\": {}}"] {
+        let path = scratch.write("settings.json", original);
+        let change = uninstall(&path).unwrap();
+        assert_eq!(change.kind, ChangeKind::Unchanged, "{original:?}");
+        assert_eq!(read(&path), original);
+        assert_eq!(scratch.names(""), ["settings.json"]);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_settings_file_keeps_its_link_and_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new();
+    let target = scratch.write("dotfiles/claude/settings.json", UNRELATED);
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600)).unwrap();
+    std::fs::create_dir_all(scratch.path.join("home/.claude")).unwrap();
+    let link = scratch.path.join("home/.claude/settings.json");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    let change = install(&link, Path::new(LATCH)).unwrap();
+    assert_eq!(change.path, target);
+    assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink(), "the link was replaced by a file");
+    assert_eq!(installed_events(&link).unwrap(), HOOK_EVENTS);
+    assert_eq!(std::fs::metadata(&target).unwrap().permissions().mode() & 0o777, 0o600);
+    let backup = change.backup.unwrap();
+    assert_eq!(backup, scratch.path.join("dotfiles/claude/settings.json.latch-backup"));
+    assert_eq!(std::fs::metadata(&backup).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(scratch.names("home/.claude"), ["settings.json"]);
+}
+
+// ---------------------------------------------------------------------------
+// detect
+// ---------------------------------------------------------------------------
+
+#[cfg(unix)]
+fn executable(scratch: &Scratch, relative: &str, content: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = scratch.write(relative, content);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path
+}
+
+#[test]
+fn nothing_installed_is_reported_as_not_installed() {
+    let scratch = Scratch::new();
+    std::fs::create_dir_all(scratch.path.join("bin")).unwrap();
+    let env = DetectEnv {
+        path: Some(scratch.path.join("bin").into_os_string()),
+        home: Some(scratch.path.join("home")),
+        config_dir: None,
+    };
+    let found = detect_in(&env);
+    assert_eq!(found, Detection::default());
+    assert!(!found.installed());
+    assert_eq!(found.settings_path(), None);
+    assert!(!detect_in(&DetectEnv::default()).installed());
+}
+
+#[test]
+fn a_config_directory_alone_counts_as_installed() {
+    let scratch = Scratch::new();
+    std::fs::create_dir_all(scratch.path.join("home/.claude")).unwrap();
+    let env = DetectEnv { path: None, home: Some(scratch.path.join("home")), config_dir: None };
+    let found = detect_in(&env);
+    assert!(found.installed());
+    assert_eq!(found.binary, None);
+    assert_eq!(found.settings_path(), Some(scratch.path.join("home/.claude/settings.json")));
+
+    // CLAUDE_CONFIG_DIR moves it.
+    std::fs::create_dir_all(scratch.path.join("work-config")).unwrap();
+    let env = DetectEnv {
+        path: None,
+        home: Some(scratch.path.join("home")),
+        config_dir: Some(scratch.path.join("work-config")),
+    };
+    assert_eq!(detect_in(&env).config_dir, Some(scratch.path.join("work-config")));
+    // An override that does not exist hides the default directory too.
+    let env =
+        DetectEnv { path: None, home: Some(scratch.path.join("home")), config_dir: Some(scratch.path.join("missing")) };
+    assert!(!detect_in(&env).installed());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_native_install_is_found_on_path_with_its_version() {
+    let scratch = Scratch::new();
+    let real = executable(&scratch, "home/.local/share/claude/versions/2.1.89", "#!/bin/sh\n");
+    std::fs::create_dir_all(scratch.path.join("home/.local/bin")).unwrap();
+    let launcher = scratch.path.join("home/.local/bin/claude");
+    std::os::unix::fs::symlink(&real, &launcher).unwrap();
+    std::fs::create_dir_all(scratch.path.join("empty")).unwrap();
+    // A file named `claude` that is not executable, earlier on PATH, is skipped.
+    scratch.write("notes/claude", "not a program");
+    let path = std::env::join_paths([
+        scratch.path.join("empty"),
+        scratch.path.join("notes"),
+        scratch.path.join("home/.local/bin"),
+    ])
+    .unwrap();
+    let found = detect_in(&DetectEnv { path: Some(path), home: Some(scratch.path.join("home")), config_dir: None });
+    assert!(found.installed());
+    assert_eq!(found.binary, Some(launcher));
+    assert_eq!(found.version.as_deref(), Some("2.1.89"));
+    assert_eq!(found.config_dir, None, "no ~/.claude was created in this test");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_npm_install_reads_the_version_from_its_package_file() {
+    let scratch = Scratch::new();
+    let package = "lib/node_modules/@anthropic-ai/claude-code";
+    let script = executable(&scratch, &format!("{package}/cli.js"), "#!/usr/bin/env node\n");
+    scratch.write(&format!("{package}/package.json"), r#"{"name":"@anthropic-ai/claude-code","version":"2.1.90"}"#);
+    std::fs::create_dir_all(scratch.path.join("bin")).unwrap();
+    std::os::unix::fs::symlink(&script, scratch.path.join("bin/claude")).unwrap();
+    let env = DetectEnv { path: Some(scratch.path.join("bin").into_os_string()), home: None, config_dir: None };
+    assert_eq!(detect_in(&env).version.as_deref(), Some("2.1.90"));
+
+    // Another package's file is not trusted for the version.
+    scratch.write(&format!("{package}/package.json"), r#"{"name":"some-other-tool","version":"9.9.9"}"#);
+    let found = detect_in(&env);
+    assert!(found.installed());
+    assert_eq!(found.version, None);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_version_can_be_asked_from_the_program_with_a_time_limit() {
+    use latch_adapters::claude::query_version;
+    use std::time::{Duration, Instant};
+    let scratch = Scratch::new();
+    let good = executable(&scratch, "good/claude", "#!/bin/sh\necho '2.1.355 (Claude Code)'\n");
+    assert_eq!(query_version(&good, Duration::from_secs(10)).as_deref(), Some("2.1.355"));
+    // Found on PATH, but in a layout that does not give the version away.
+    let env = DetectEnv { path: Some(scratch.path.join("good").into_os_string()), home: None, config_dir: None };
+    assert_eq!(detect_in(&env), Detection { binary: Some(good), config_dir: None, version: None });
+
+    let odd = executable(&scratch, "odd/claude", "#!/bin/sh\necho 'usage: claude [options]'\nexit 3\n");
+    assert_eq!(query_version(&odd, Duration::from_secs(10)), None);
+    assert_eq!(query_version(&scratch.path.join("missing/claude"), Duration::from_secs(10)), None);
+
+    let slow = executable(&scratch, "slow/claude", "#!/bin/sh\nexec sleep 30\n");
+    let started = Instant::now();
+    assert_eq!(query_version(&slow, Duration::from_millis(200)), None);
+    assert!(started.elapsed() < Duration::from_secs(5), "waited {:?}", started.elapsed());
+}

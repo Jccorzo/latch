@@ -1,0 +1,36 @@
+//! The hook-native adapter (A1) for Claude Code.
+//!
+//! Claude Code runs configured commands at fixed points of a session and
+//! gives them a JSON description of the event on standard input. This module
+//! has the three parts Latch needs for that:
+//!
+//! - [`run_hook`]: the body of `latch hook claude`. It reads the event, asks
+//!   `latchd` for a decision when a tool is about to run, and prints the
+//!   answer in the format Claude Code expects.
+//! - [`install`] and [`uninstall`]: add or remove the hook entries in a
+//!   Claude Code `settings.json`.
+//! - [`detect`]: is Claude Code on this machine, and which version.
+//!
+//! What was checked against Claude Code's documentation, and what is still
+//! an assumption, is written down in `docs/claude-code.md` in this crate.
+
+mod detect;
+mod hook;
+mod input;
+mod install;
+mod output;
+
+pub use detect::{detect, detect_in, query_version, version_from_output, DetectEnv, Detection};
+pub use hook::{run_hook, HookEnv, CLIENT_NAME, EXIT_OK};
+pub use input::{Event, HookInput};
+pub use install::{
+    hook_command, install, installed_events, uninstall, Change, ChangeKind, GATE_HOOK_TIMEOUT_SECS, HOOK_EVENTS,
+    NOTIFY_HOOK_TIMEOUT_SECS,
+};
+pub use output::{deny_reason, pre_tool_use_output};
+
+/// Value of `adapter` on every event from this module.
+pub const ADAPTER: &str = "A1";
+
+/// Value of `harness` on every event from this module.
+pub const HARNESS: &str = "claude-code";

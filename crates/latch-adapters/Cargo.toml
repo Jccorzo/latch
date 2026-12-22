@@ -1,0 +1,15 @@
+[package]
+name = "latch-adapters"
+description = "Latch adapters for coding-agent harnesses: hook handlers and installers"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+latch-proto.workspace = true
+latch-client.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

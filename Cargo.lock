@@ -662,6 +662,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "latch-adapters"
+version = "0.0.1"
+dependencies = [
+ "latch-client",
+ "latch-proto",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "latch-client"
 version = "0.0.1"
 dependencies = [

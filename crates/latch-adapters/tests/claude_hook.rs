@@ -1,0 +1,700 @@
+//! `claude::run_hook` against a stand-in daemon on a real Unix socket.
+//!
+//! The first half checks what is sent to the daemon and the exact text
+//! printed for Claude Code. The second half checks failing open: for every
+//! way things can go wrong, exit code 0 and nothing on standard output.
+
+#![cfg(unix)]
+
+mod common;
+
+use std::io::{Cursor, Read, Write};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use common::{fixture, fixture_dir, fixture_in, hello, FakeDaemon, Reply, Scratch};
+use latch_adapters::claude::{run_hook, HookEnv, CLIENT_NAME, EXIT_OK};
+use latch_proto::event::{AgentInfo, Capabilities, RunSummary};
+use latch_proto::local::{
+    ActionInput, DecidedBy, GateOutcome, LocalErrorCode, Notice, Operation, Outcome, Verdict, LOCAL_PROTOCOL_VERSION,
+};
+use serde_json::json;
+
+const SESSION: &str = "0b7f6c1e-3a52-4d0e-9f1b-6f2f4c8a9d10";
+
+/// A hook environment inside `home`, with limits short enough for tests.
+fn env_in(home: &Path) -> HookEnv {
+    let mut env = HookEnv::for_home(home);
+    env.gate_deadline = Duration::from_secs(10);
+    env.notify_deadline = Duration::from_secs(10);
+    env.input_deadline = Duration::from_secs(10);
+    env
+}
+
+struct Run {
+    code: i32,
+    stdout: String,
+    elapsed: Duration,
+}
+
+fn run(input: Vec<u8>, env: &HookEnv) -> Run {
+    let mut stdout = Vec::new();
+    let started = Instant::now();
+    let code = run_hook(Cursor::new(input), &mut stdout, env);
+    Run { code, stdout: String::from_utf8(stdout).unwrap(), elapsed: started.elapsed() }
+}
+
+fn assert_silent(run: &Run) {
+    assert_eq!(run.code, 0, "the hook must exit with 0");
+    assert_eq!(run.stdout, "", "the hook must print nothing");
+}
+
+fn outcome(verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>) -> GateOutcome {
+    GateOutcome {
+        verdict,
+        decided_by,
+        reason: reason.map(str::to_owned),
+        edited_args: None,
+        event_id: Some("evt_0001".into()),
+    }
+}
+
+/// A checkout of `orders-api` on a feature branch, with a subdirectory.
+fn repository(scratch: &Scratch) -> std::path::PathBuf {
+    scratch.write("orders-api/.git/HEAD", "ref: refs/heads/fix/retry-backoff\n");
+    let nested = scratch.path.join("orders-api/src");
+    std::fs::create_dir_all(&nested).unwrap();
+    nested
+}
+
+fn log_text(home: &Path) -> String {
+    std::fs::read_to_string(home.join("logs/hooks.log")).unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// PreToolUse: what is sent, and what is printed for each verdict
+// ---------------------------------------------------------------------------
+
+#[test]
+fn allow_prints_the_allow_decision_and_sends_the_full_action() {
+    let scratch = Scratch::new();
+    let cwd = repository(&scratch);
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Phone, None));
+    let mut env = env_in(&scratch.path);
+    env.harness_version = Some("2.1.355".into());
+    env.launched_by = Some("example-wrapper".into());
+
+    let result = run(fixture_in("pre_tool_use_bash.json", &cwd), &env);
+
+    assert_eq!(result.code, EXIT_OK);
+    assert_eq!(
+        result.stdout,
+        concat!(
+            r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","#,
+            r#""permissionDecisionReason":"Latch: allowed (decided by: phone)"}}"#,
+            "\n"
+        )
+    );
+
+    let requests = daemon.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert_eq!(
+        requests[0].operation,
+        Operation::Hello { client: CLIENT_NAME.into(), local_protocol_version: LOCAL_PROTOCOL_VERSION }
+    );
+    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms } = &requests[1].operation else {
+        panic!("expected gate, got {:?}", requests[1].operation);
+    };
+    assert_eq!(
+        agent,
+        &AgentInfo {
+            adapter: "A1".into(),
+            harness: "claude-code".into(),
+            version: Some("2.1.355".into()),
+            session_id: SESSION.into(),
+            repo_name: Some("orders-api".into()),
+            worktree: Some("fix/retry-backoff".into()),
+            launched_by: Some("example-wrapper".into()),
+            bypass_mode: false,
+        }
+    );
+    assert_eq!(
+        action,
+        &ActionInput {
+            tool: "Bash".into(),
+            command: Some("npm run db:migrate -- --env production".into()),
+            args: Some(fixture("pre_tool_use_bash.json")["tool_input"].clone()),
+            cwd: Some(cwd.to_str().unwrap().to_owned()),
+        }
+    );
+    assert_eq!(
+        capabilities,
+        &Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false }
+    );
+    assert_eq!(diff, &None);
+    // The daemon is told to answer before the hook's own deadline.
+    let max_wait = max_wait_ms.expect("max_wait_ms must be sent");
+    let deadline = env.gate_deadline.as_millis() as u64;
+    assert!(max_wait >= deadline / 2 && max_wait < deadline, "max_wait_ms {max_wait} for a deadline of {deadline}");
+}
+
+#[test]
+fn deny_from_the_phone_carries_the_users_words_to_the_model() {
+    let scratch = Scratch::new();
+    let reason = "run it against staging first.";
+    let _daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Phone, Some(reason)));
+    let result = run(fixture_in("pre_tool_use_bash.json", &scratch.path), &env_in(&scratch.path));
+    assert_eq!(result.code, 0);
+    assert_eq!(
+        result.stdout,
+        concat!(
+            r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","#,
+            r#""permissionDecisionReason":"User feedback via Latch: run it against staging first."}}"#,
+            "\n"
+        )
+    );
+}
+
+#[test]
+fn deny_reasons_differ_by_who_decided() {
+    let cases = [
+        (DecidedBy::Phone, None, "The user denied this action via Latch."),
+        (DecidedBy::Local, Some("not on this branch"), "User feedback via Latch: not on this branch"),
+        (DecidedBy::Policy, Some("force push"), "Blocked by the user's Latch policy: force push"),
+        (
+            DecidedBy::Timeout,
+            Some("Stop and summarise what you were doing."),
+            "Latch: the user did not answer in time. Stop and summarise what you were doing.",
+        ),
+    ];
+    for (decided_by, reason, expected) in cases {
+        let scratch = Scratch::new();
+        let _daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, decided_by, reason));
+        let result = run(fixture_in("pre_tool_use_bash.json", &scratch.path), &env_in(&scratch.path));
+        assert_eq!(result.code, 0);
+        let expected_line = format!(
+            r#"{{"hookSpecificOutput":{{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"{expected}"}}}}"#
+        );
+        assert_eq!(result.stdout, format!("{expected_line}\n"), "decided by {decided_by:?}");
+    }
+}
+
+#[test]
+fn ask_prints_nothing_so_claude_code_uses_its_own_prompt() {
+    for decided_by in [DecidedBy::Present, DecidedBy::Timeout, DecidedBy::Offline, DecidedBy::Quota] {
+        let scratch = Scratch::new();
+        let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Ask, decided_by, Some("not shown")));
+        let result = run(fixture_in("pre_tool_use_bash.json", &scratch.path), &env_in(&scratch.path));
+        assert_silent(&result);
+        assert_eq!(daemon.operations().len(), 1, "the daemon must still have been asked");
+    }
+}
+
+#[test]
+fn arguments_edited_on_the_phone_are_returned_as_updated_input() {
+    let scratch = Scratch::new();
+    let edited = json!({"command": "npm run db:status", "description": "Check first", "timeout": 60000});
+    let mut answer = outcome(Verdict::Allow, DecidedBy::Phone, None);
+    answer.edited_args = Some(edited);
+    let _daemon = FakeDaemon::answering(&scratch.path, answer);
+    let result = run(fixture_in("pre_tool_use_bash.json", &scratch.path), &env_in(&scratch.path));
+    assert_eq!(result.code, 0);
+    assert_eq!(
+        result.stdout,
+        concat!(
+            r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","#,
+            r#""permissionDecisionReason":"Latch: allowed (decided by: phone)","#,
+            r#""updatedInput":{"command":"npm run db:status","description":"Check first","timeout":60000}}}"#,
+            "\n"
+        )
+    );
+}
+
+#[test]
+fn edited_arguments_that_cannot_be_applied_deny_the_original_call() {
+    let scratch = Scratch::new();
+    let mut answer = outcome(Verdict::Allow, DecidedBy::Phone, None);
+    answer.edited_args = Some(json!("npm run db:status"));
+    let _daemon = FakeDaemon::answering(&scratch.path, answer);
+    let result = run(fixture_in("pre_tool_use_bash.json", &scratch.path), &env_in(&scratch.path));
+    assert_eq!(result.code, 0);
+    let printed: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(printed["hookSpecificOutput"]["permissionDecision"], "deny");
+    assert!(printed["hookSpecificOutput"].get("updatedInput").is_none());
+}
+
+#[test]
+fn bypass_mode_is_reported_to_the_daemon() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Policy, None));
+    let result = run(fixture_in("pre_tool_use_edit_bypass.json", &scratch.path), &env_in(&scratch.path));
+    assert_eq!(result.code, 0);
+    let operations = daemon.operations();
+    let Operation::Gate { agent, action, .. } = &operations[0] else { panic!("{operations:?}") };
+    assert!(agent.bypass_mode);
+    assert_eq!(action.tool, "Edit");
+    assert_eq!(action.command, None, "only shell tools have a command");
+    assert_eq!(action.args, Some(fixture("pre_tool_use_edit_bypass.json")["tool_input"].clone()));
+}
+
+#[test]
+fn tool_calls_inside_a_subagent_and_from_mcp_servers_are_gated_like_any_other() {
+    for (name, tool) in [
+        ("pre_tool_use_subagent.json", "Bash"),
+        ("pre_tool_use_mcp.json", "mcp__github__create_issue"),
+        ("pre_tool_use_write.json", "Write"),
+    ] {
+        let scratch = Scratch::new();
+        let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Phone, Some("wait")));
+        let result = run(fixture_in(name, &scratch.path), &env_in(&scratch.path));
+        assert_eq!(result.code, 0);
+        assert!(result.stdout.contains(r#""permissionDecision":"deny""#), "{name}: {}", result.stdout);
+        let operations = daemon.operations();
+        let Operation::Gate { agent, action, .. } = &operations[0] else { panic!("{operations:?}") };
+        assert_eq!(action.tool, tool);
+        assert_eq!(agent.session_id, SESSION, "a subagent's call belongs to the main session");
+        assert_eq!(action.args, Some(fixture(name)["tool_input"].clone()));
+    }
+}
+
+#[test]
+fn approving_a_plan_sends_its_input_back_so_the_plan_prompt_is_skipped() {
+    let scratch = Scratch::new();
+    let _daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Phone, None));
+    let result = run(fixture_in("pre_tool_use_exit_plan_mode.json", &scratch.path), &env_in(&scratch.path));
+    let printed: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(printed["hookSpecificOutput"]["permissionDecision"], "allow");
+    assert_eq!(
+        printed["hookSpecificOutput"]["updatedInput"],
+        fixture("pre_tool_use_exit_plan_mode.json")["tool_input"]
+    );
+}
+
+#[test]
+fn questions_to_the_user_are_not_sent_for_a_decision() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Phone, None));
+    let result = run(fixture_in("pre_tool_use_ask_user_question.json", &scratch.path), &env_in(&scratch.path));
+    assert_silent(&result);
+    assert!(daemon.requests().is_empty(), "{:?}", daemon.requests());
+}
+
+// ---------------------------------------------------------------------------
+// The other events
+// ---------------------------------------------------------------------------
+
+#[test]
+fn notification_is_forwarded_as_attention() {
+    let scratch = Scratch::new();
+    let cwd = repository(&scratch);
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Ask, DecidedBy::Present, None));
+    let result = run(fixture_in("notification_permission_prompt.json", &cwd), &env_in(&scratch.path));
+    assert_silent(&result);
+    let operations = daemon.operations();
+    assert_eq!(operations.len(), 1);
+    let Operation::Notify { agent, notice } = &operations[0] else { panic!("{operations:?}") };
+    assert_eq!(notice, &Notice::Attention { message: "Claude needs your permission to use Bash".into() });
+    assert_eq!(agent.session_id, SESSION);
+    assert_eq!(agent.repo_name.as_deref(), Some("orders-api"));
+    assert_eq!(agent.worktree.as_deref(), Some("fix/retry-backoff"));
+    assert!(!agent.bypass_mode);
+
+    let result = run(fixture_in("notification_idle_prompt.json", &cwd), &env_in(&scratch.path));
+    assert_silent(&result);
+    let operations = daemon.operations();
+    let Operation::Notify { notice, .. } = &operations[1] else { panic!("{operations:?}") };
+    assert_eq!(notice, &Notice::Attention { message: "Claude Code: Claude is waiting for your input".into() });
+}
+
+#[test]
+fn notifications_that_need_nothing_from_the_user_are_not_forwarded() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Ask, DecidedBy::Present, None));
+    let result = run(fixture_in("notification_auth_success.json", &scratch.path), &env_in(&scratch.path));
+    assert_silent(&result);
+    assert!(daemon.requests().is_empty());
+}
+
+#[test]
+fn stop_is_forwarded_as_run_complete() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Ask, DecidedBy::Present, None));
+    let result = run(fixture_in("stop.json", &scratch.path), &env_in(&scratch.path));
+    assert_silent(&result);
+    let operations = daemon.operations();
+    let Operation::Notify { notice, .. } = &operations[0] else { panic!("{operations:?}") };
+    assert_eq!(
+        notice,
+        &Notice::RunComplete {
+            summary: RunSummary {
+                outcome: "completed".into(),
+                message: Some("The retry queue is in place and all 42 tests pass.".into()),
+                duration_ms: None,
+            }
+        }
+    );
+}
+
+#[test]
+fn subagent_stop_is_forwarded_only_for_real_subagents() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Ask, DecidedBy::Present, None));
+    let result = run(fixture_in("subagent_stop.json", &scratch.path), &env_in(&scratch.path));
+    assert_silent(&result);
+    let operations = daemon.operations();
+    assert_eq!(operations.len(), 1);
+    let Operation::Notify { notice, .. } = &operations[0] else { panic!("{operations:?}") };
+    assert_eq!(
+        notice,
+        &Notice::RunComplete {
+            summary: RunSummary {
+                outcome: "completed".into(),
+                message: Some("Subagent Explore finished: Found three call sites that retry without a cap.".into()),
+                duration_ms: None,
+            }
+        }
+    );
+
+    let result = run(fixture_in("subagent_stop_internal.json", &scratch.path), &env_in(&scratch.path));
+    assert_silent(&result);
+    assert_eq!(daemon.operations().len(), 1, "an agent without a type is Claude Code's own and is not reported");
+}
+
+#[test]
+fn post_tool_use_and_unknown_events_do_nothing() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Phone, None));
+    for name in ["post_tool_use_write.json", "permission_request.json"] {
+        let result = run(fixture_in(name, &scratch.path), &env_in(&scratch.path));
+        assert_silent(&result);
+    }
+    let future = br#"{"hook_event_name":"SomethingAddedLater","session_id":"s","tool_name":"Bash"}"#.to_vec();
+    assert_silent(&run(future, &env_in(&scratch.path)));
+    assert!(daemon.requests().is_empty(), "{:?}", daemon.requests());
+}
+
+#[test]
+fn a_daemon_error_on_notify_is_silent_too() {
+    let scratch = Scratch::new();
+    let _daemon = FakeDaemon::start(&scratch.path, |request| match &request.operation {
+        Operation::Hello { .. } => Reply::Send(hello()),
+        _ => Reply::Send(Outcome::Error { code: LocalErrorCode::Internal, message: "boom".into() }),
+    });
+    for name in ["stop.json", "notification_permission_prompt.json", "subagent_stop.json"] {
+        assert_silent(&run(fixture_in(name, &scratch.path), &env_in(&scratch.path)));
+    }
+    assert!(log_text(&scratch.path).contains("Stop: not sent"), "{}", log_text(&scratch.path));
+}
+
+// ---------------------------------------------------------------------------
+// Failing open
+// ---------------------------------------------------------------------------
+
+#[test]
+fn every_fixture_is_silent_without_a_daemon() {
+    let scratch = Scratch::new();
+    let mut count = 0;
+    for entry in std::fs::read_dir(fixture_dir()).unwrap() {
+        let name = entry.unwrap().file_name().to_string_lossy().into_owned();
+        if !name.ends_with(".json") {
+            continue;
+        }
+        let result = run(fixture_in(&name, &scratch.path), &env_in(&scratch.path));
+        assert_silent(&result);
+        assert!(result.elapsed < Duration::from_secs(2), "{name} took {:?}", result.elapsed);
+        count += 1;
+    }
+    assert_eq!(count, 15, "a fixture was added or removed; update docs/claude-code.md");
+    let log = log_text(&scratch.path);
+    assert!(log.contains("PreToolUse Bash: no decision: latchd is not reachable"), "{log}");
+}
+
+#[test]
+fn a_stale_socket_file_with_no_listener_is_silent() {
+    let scratch = Scratch::new();
+    drop(std::os::unix::net::UnixListener::bind(scratch.path.join("latchd.sock")).unwrap());
+    assert!(scratch.path.join("latchd.sock").exists());
+    let result = run(fixture_in("pre_tool_use_bash.json", &scratch.path), &env_in(&scratch.path));
+    assert_silent(&result);
+    assert!(result.elapsed < Duration::from_secs(2));
+}
+
+#[test]
+fn a_daemon_that_closes_early_is_silent() {
+    // Closes on hello, and closes on gate after a normal hello.
+    for close_on_hello in [true, false] {
+        let scratch = Scratch::new();
+        let _daemon = FakeDaemon::start(&scratch.path, move |request| match &request.operation {
+            Operation::Hello { .. } if !close_on_hello => Reply::Send(hello()),
+            _ => Reply::Close,
+        });
+        let result = run(fixture_in("pre_tool_use_bash.json", &scratch.path), &env_in(&scratch.path));
+        assert_silent(&result);
+        assert!(result.elapsed < Duration::from_secs(2), "took {:?}", result.elapsed);
+    }
+}
+
+#[test]
+fn a_daemon_that_is_too_slow_is_given_up_on_at_the_deadline() {
+    let scratch = Scratch::new();
+    let slow = outcome(Verdict::Deny, DecidedBy::Phone, Some("too late"));
+    let daemon = FakeDaemon::start(&scratch.path, move |request| match &request.operation {
+        Operation::Hello { .. } => Reply::Send(hello()),
+        _ => Reply::SendAfter(Duration::from_millis(2500), Outcome::Gate { outcome: slow.clone() }),
+    });
+    let mut env = env_in(&scratch.path);
+    env.gate_deadline = Duration::from_millis(300);
+    let result = run(fixture_in("pre_tool_use_bash.json", &scratch.path), &env);
+    assert_silent(&result);
+    assert!(result.elapsed >= Duration::from_millis(250), "gave up early: {:?}", result.elapsed);
+    // Well before the daemon's answer at 2.5 seconds, with room for a busy machine.
+    assert!(result.elapsed < Duration::from_millis(1500), "waited past the deadline: {:?}", result.elapsed);
+    let operations = daemon.operations();
+    let Operation::Gate { max_wait_ms, .. } = &operations[0] else { panic!("{operations:?}") };
+    let max_wait = max_wait_ms.unwrap();
+    assert!(max_wait > 0 && max_wait < 300, "max_wait_ms {max_wait} must be inside the 300 ms deadline");
+    assert!(log_text(&scratch.path).contains("no decision"), "{}", log_text(&scratch.path));
+}
+
+#[test]
+fn a_daemon_that_never_answers_is_given_up_on_at_the_deadline() {
+    // Silent from the first message, and silent after a normal hello.
+    for silent_on_hello in [true, false] {
+        let scratch = Scratch::new();
+        let _daemon = FakeDaemon::start(&scratch.path, move |request| match &request.operation {
+            Operation::Hello { .. } if !silent_on_hello => Reply::Send(hello()),
+            _ => Reply::Silent,
+        });
+        let mut env = env_in(&scratch.path);
+        env.gate_deadline = Duration::from_millis(300);
+        env.notify_deadline = Duration::from_millis(300);
+        for name in ["pre_tool_use_bash.json", "stop.json"] {
+            let result = run(fixture_in(name, &scratch.path), &env);
+            assert_silent(&result);
+            assert!(result.elapsed < Duration::from_secs(3), "{name}: waited {:?}", result.elapsed);
+        }
+    }
+}
+
+#[test]
+fn replies_that_make_no_sense_are_silent() {
+    let unexpected: Vec<Box<dyn Fn() -> Reply + Send>> = vec![
+        Box::new(|| Reply::Raw("this is not json".into())),
+        Box::new(|| {
+            Reply::Raw(r#"{"id":"2","result":"gate","outcome":{"verdict":"maybe","decided_by":"phone"}}"#.into())
+        }),
+        Box::new(|| Reply::Raw(r#"{"id":"2","result":"something-new"}"#.into())),
+        Box::new(|| Reply::Send(Outcome::Ok)),
+        Box::new(|| Reply::Send(Outcome::Error { code: LocalErrorCode::Internal, message: "boom".into() })),
+        Box::new(|| Reply::Send(Outcome::Devices { devices: Vec::new() })),
+    ];
+    for reply in unexpected {
+        let scratch = Scratch::new();
+        let _daemon = FakeDaemon::start(&scratch.path, move |request| match &request.operation {
+            Operation::Hello { .. } => Reply::Send(hello()),
+            _ => reply(),
+        });
+        let result = run(fixture_in("pre_tool_use_bash.json", &scratch.path), &env_in(&scratch.path));
+        assert_silent(&result);
+        assert!(result.elapsed < Duration::from_secs(2));
+    }
+}
+
+#[test]
+fn a_daemon_that_refuses_the_protocol_version_is_silent() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::start(&scratch.path, |_| {
+        Reply::Send(Outcome::Error { code: LocalErrorCode::UnsupportedVersion, message: "too old".into() })
+    });
+    assert_silent(&run(fixture_in("pre_tool_use_bash.json", &scratch.path), &env_in(&scratch.path)));
+    assert!(daemon.operations().is_empty(), "nothing may be sent after a refused hello");
+}
+
+#[test]
+fn input_that_is_not_a_hook_payload_is_silent() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Phone, None));
+    let inputs: Vec<Vec<u8>> = vec![
+        Vec::new(),
+        b"   \n".to_vec(),
+        b"not json at all".to_vec(),
+        b"{\"hook_event_name\":\"PreToolUse\",".to_vec(),
+        b"[1,2,3]".to_vec(),
+        b"null".to_vec(),
+        b"{}".to_vec(),
+        br#"{"hook_event_name":42}"#.to_vec(),
+        br#"{"hook_event_name":"PreToolUse","tool_name":{"not":"a string"}}"#.to_vec(),
+        br#"{"hook_event_name":"PreToolUse"}"#.to_vec(),
+        br#"{"hook_event_name":"PreToolUse","tool_name":""}"#.to_vec(),
+        vec![0xff, 0xfe, 0x00, 0x80],
+    ];
+    for input in inputs {
+        let shown = String::from_utf8_lossy(&input).into_owned();
+        let result = run(input, &env_in(&scratch.path));
+        assert_eq!((result.code, result.stdout.as_str()), (0, ""), "input: {shown}");
+    }
+    assert!(daemon.requests().is_empty(), "{:?}", daemon.requests());
+}
+
+#[test]
+fn a_tool_call_with_few_fields_is_still_gated() {
+    // Only the event and the tool name: an older or trimmed-down payload.
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Policy, None));
+    let result = run(br#"{"hook_event_name":"PreToolUse","tool_name":"Bash"}"#.to_vec(), &env_in(&scratch.path));
+    assert!(result.stdout.contains(r#""permissionDecision":"deny""#));
+    let operations = daemon.operations();
+    let Operation::Gate { agent, action, .. } = &operations[0] else { panic!("{operations:?}") };
+    assert_eq!(agent.session_id, "unknown");
+    assert_eq!((agent.repo_name.as_deref(), agent.worktree.as_deref()), (None, None));
+    assert_eq!(action, &ActionInput { tool: "Bash".into(), command: None, args: None, cwd: None });
+}
+
+#[test]
+fn input_larger_than_the_limit_is_silent_and_not_sent() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Phone, None));
+    let env = env_in(&scratch.path);
+    // A valid payload whose file content alone is over the default limit.
+    let mut payload = fixture("pre_tool_use_write.json");
+    payload["tool_input"]["content"] = json!("x".repeat(env.max_input_bytes + 1));
+    let result = run(serde_json::to_vec(&payload).unwrap(), &env);
+    assert_silent(&result);
+    assert!(result.elapsed < Duration::from_secs(5), "took {:?}", result.elapsed);
+    assert!(daemon.requests().is_empty());
+    assert!(log_text(&scratch.path).contains("larger than"), "{}", log_text(&scratch.path));
+}
+
+#[test]
+fn a_large_input_under_the_limit_is_sent_whole() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Policy, None));
+    let mut payload = fixture("pre_tool_use_write.json");
+    payload["tool_input"]["content"] = json!("line of text\n".repeat(100_000));
+    let result = run(serde_json::to_vec(&payload).unwrap(), &env_in(&scratch.path));
+    assert!(result.stdout.contains(r#""permissionDecision":"allow""#), "{}", result.stdout);
+    let operations = daemon.operations();
+    let Operation::Gate { action, .. } = &operations[0] else { panic!("{operations:?}") };
+    assert_eq!(action.args.as_ref().unwrap()["content"].as_str().unwrap().len(), 1_300_000);
+}
+
+/// Standard input that stays open and never delivers anything.
+struct NeverEnds;
+
+impl Read for NeverEnds {
+    fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+        std::thread::sleep(Duration::from_secs(30));
+        Ok(0)
+    }
+}
+
+#[test]
+fn input_that_never_arrives_is_given_up_on() {
+    let scratch = Scratch::new();
+    let mut env = env_in(&scratch.path);
+    env.input_deadline = Duration::from_millis(200);
+    let mut stdout = Vec::new();
+    let started = Instant::now();
+    let code = run_hook(NeverEnds, &mut stdout, &env);
+    assert_eq!((code, stdout.len()), (0, 0));
+    assert!(started.elapsed() < Duration::from_secs(2), "waited {:?}", started.elapsed());
+    assert!(log_text(&scratch.path).contains("did not arrive in time"));
+}
+
+/// Standard input that fails, or panics, when read.
+struct Broken {
+    panic: bool,
+}
+
+impl Read for Broken {
+    fn read(&mut self, _buffer: &mut [u8]) -> std::io::Result<usize> {
+        if self.panic {
+            panic!("simulated bug while reading input");
+        }
+        Err(std::io::Error::other("simulated read failure"))
+    }
+}
+
+#[test]
+fn a_read_error_or_a_panic_is_silent() {
+    let scratch = Scratch::new();
+    for panic in [false, true] {
+        let mut stdout = Vec::new();
+        let code = run_hook(Broken { panic }, &mut stdout, &env_in(&scratch.path));
+        assert_eq!((code, stdout.len()), (0, 0), "panic: {panic}");
+    }
+    let log = log_text(&scratch.path);
+    assert!(log.contains("simulated read failure"), "{log}");
+    assert!(log.contains("panic: simulated bug while reading input"), "{log}");
+}
+
+/// Standard output that cannot be written, as when Claude Code has gone away.
+struct ClosedPipe {
+    panic: bool,
+}
+
+impl Write for ClosedPipe {
+    fn write(&mut self, _buffer: &[u8]) -> std::io::Result<usize> {
+        if self.panic {
+            panic!("simulated bug while writing output");
+        }
+        Err(std::io::ErrorKind::BrokenPipe.into())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn output_that_cannot_be_written_still_exits_with_zero() {
+    let scratch = Scratch::new();
+    let _daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Phone, Some("no")));
+    for panic in [false, true] {
+        let input = Cursor::new(fixture_in("pre_tool_use_bash.json", &scratch.path));
+        assert_eq!(run_hook(input, ClosedPipe { panic }, &env_in(&scratch.path)), 0);
+    }
+    let log = log_text(&scratch.path);
+    assert!(log.contains("could not be written to standard output"), "{log}");
+    assert!(log.contains("panic: simulated bug while writing output"), "{log}");
+}
+
+#[test]
+fn the_hook_works_with_logging_off_or_impossible() {
+    let scratch = Scratch::new();
+    let _daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Phone, Some("no")));
+    let blocker = scratch.write("blocker", "");
+    for log_path in [None, Some(blocker.join("logs").join("hooks.log"))] {
+        let mut env = env_in(&scratch.path);
+        env.log_path = log_path;
+        let result = run(fixture_in("pre_tool_use_bash.json", &scratch.path), &env);
+        assert!(result.stdout.contains(r#""permissionDecision":"deny""#));
+        assert_silent(&run(b"garbage".to_vec(), &env));
+    }
+    assert!(!scratch.path.join("logs").exists());
+}
+
+// ---------------------------------------------------------------------------
+// The log
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_log_records_the_verdict_but_never_the_command_or_the_reason() {
+    let scratch = Scratch::new();
+    let secret_reason = "use the staging password hunter2 instead";
+    let _daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Phone, Some(secret_reason)));
+    let env = env_in(&scratch.path);
+    let result = run(fixture_in("pre_tool_use_bash.json", &scratch.path), &env);
+    assert!(result.stdout.contains("hunter2"), "the reason must reach the model");
+    // A payload that does not parse, holding text that must not be copied.
+    assert_silent(&run(br#"{"hook_event_name":"PreToolUse","tool_name":["db:migrate secret"]}"#.to_vec(), &env));
+    assert_silent(&run(fixture_in("stop.json", &scratch.path), &env));
+
+    let log = log_text(&scratch.path);
+    assert!(log.contains("PreToolUse Bash: deny (decided by Phone)"), "{log}");
+    assert!(log.contains("the hook input is not understood"), "{log}");
+    assert!(log.contains("Stop: sent"), "{log}");
+    for private in ["db:migrate", "production", "secret", "hunter2", "retry queue", SESSION] {
+        assert!(!log.contains(private), "the log holds {private:?}:\n{log}");
+    }
+}
