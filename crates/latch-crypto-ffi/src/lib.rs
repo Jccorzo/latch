@@ -48,8 +48,8 @@ pub use message::{
 };
 pub use notice::{check_session_broken, session_broken_request, SessionBroken};
 pub use pairing::{
-    parse_pairing_link, respond_to_pairing, DeviceInfo, PairingLinkInfo, PairingResponse, Platform, PushEnvironment,
-    PushRegistration, PushService,
+    pairing_code, parse_pairing_link, respond_to_pairing, DeviceInfo, PairingLinkInfo, PairingResponse, Platform,
+    PushEnvironment, PushRegistration, PushService,
 };
 pub use relay::{
     decode_base64url, events_request, parse_error_response, parse_events_response, push_token_request, sign_request,

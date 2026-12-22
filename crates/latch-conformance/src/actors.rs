@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use latch_crypto::decision::SoftwareDecisionKey;
 use latch_crypto::keys::{AgreementKeypair, SigningIdentity};
-use latch_crypto::pairing::{self, PairingOffer};
+use latch_crypto::pairing::{self, PairingOffer, PendingCode};
 use latch_crypto::session::Session;
 use latch_proto::decision::{Decision, DecisionKind, SignedDecision, UserPresence};
 use latch_proto::encoding::b64_encode;
@@ -250,9 +250,26 @@ impl Workstation {
     pub async fn pair(&mut self, phone: &mut Phone) -> Result<(), String> {
         let (slot_id, _) = self.open_slot().await?;
         let offer = self.offer(&slot_id);
-        let phone_code = phone.answer(&offer.link().to_app_url()).await?;
+        let pending_code = phone.answer(&offer.link().to_app_url()).await?;
         let (device, handshake) = self.wait_completed(&slot_id).await?;
         let accepted = offer.accept(&handshake).map_err(|e| format!("the handshake did not verify: {e}"))?;
+        // The handshake is read: the workstation reveals the value its link
+        // committed to. The phone has no code before it has checked it.
+        self.send(&WorkstationFrame::PairReveal { slot_id: slot_id.clone(), value: accepted.reveal.to_vec() }).await?;
+        let seen = self.frames_until_pong().await?;
+        if let Some(RelayFrame::Error { code, message, .. }) =
+            seen.iter().find(|f| matches!(f, RelayFrame::Error { .. }))
+        {
+            return Err(format!("pair.reveal was refused: {code:?} {message}"));
+        }
+        let revealed = phone
+            .events(0)
+            .await?
+            .pairing_reveal
+            .ok_or("the events answer of a pending device has no pairing_reveal after pair.reveal")?;
+        let phone_code = pending_code
+            .reveal(&revealed)
+            .map_err(|e| format!("the relay passed on a value that is not the one the workstation revealed: {e}"))?;
         if accepted.code != phone_code {
             return Err("the two sides computed different confirmation codes".to_owned());
         }
@@ -511,8 +528,12 @@ impl Phone {
     }
 
     /// Builds the body of `POST /v1/pair/{slot}/complete` for a scanned link
-    /// and keeps the session. Returns the body and the confirmation code.
-    pub fn prepare_answer(&mut self, link_text: &str) -> Result<(PairingLink, PairCompleteRequest, String), String> {
+    /// and keeps the session. Returns the body and what becomes the
+    /// confirmation code once the workstation has revealed its value.
+    pub fn prepare_answer(
+        &mut self,
+        link_text: &str,
+    ) -> Result<(PairingLink, PairCompleteRequest, PendingCode), String> {
         // The phone only ever sees the link as text.
         let link = PairingLink::parse(link_text).map_err(|e| format!("the pairing link does not parse: {e}"))?;
         let response = pairing::respond(&link, &self.description(), &self.agreement.private)
@@ -528,7 +549,7 @@ impl Phone {
                 environment: None,
             }),
         };
-        Ok((link, request, response.code))
+        Ok((link, request, response.pending_code))
     }
 
     /// Posts a pairing answer to a slot.
@@ -538,8 +559,9 @@ impl Phone {
         self.net.request("POST", &url, &[("content-type", "application/json".to_owned())], body).await
     }
 
-    /// Scans a link and answers it. Returns the confirmation code.
-    pub async fn answer(&mut self, link_text: &str) -> Result<String, String> {
+    /// Scans a link and answers it. Returns what becomes the confirmation
+    /// code once the workstation has revealed its value.
+    pub async fn answer(&mut self, link_text: &str) -> Result<PendingCode, String> {
         let (link, request, code) = self.prepare_answer(link_text)?;
         let response = self.complete(&link.slot_id, &request).await?;
         if !response.ok() {

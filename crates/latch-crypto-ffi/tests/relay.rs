@@ -114,7 +114,15 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     let (device, handshake) = workstation.wait_completed(&slot_id).await.unwrap();
     assert_eq!(device.device_id, phone.device_id);
     let accepted = offer.accept(&handshake).expect("the workstation accepts the phone's keys and identifier");
-    assert_eq!(accepted.code, pairing.code);
+    // The workstation reveals its value through the relay. Until then the
+    // phone has nothing to show.
+    assert_eq!(waiting.pairing_reveal, None);
+    let reveal = WorkstationFrame::PairReveal { slot_id: slot_id.clone(), value: accepted.reveal.to_vec() };
+    workstation.send(&reveal).await.unwrap();
+    let seen = workstation.frames_until_pong().await.unwrap();
+    assert!(!seen.iter().any(|frame| matches!(frame, RelayFrame::Error { .. })), "{seen:?}");
+    let revealed = phone.poll(&net, 0).await.pairing_reveal.expect("the relay hands the value to the pending device");
+    assert_eq!(pairing_code(pairing.pending_code.clone(), revealed).unwrap(), accepted.code);
     assert_eq!(device.auth_key, accepted.device.auth_key);
     workstation.send(&WorkstationFrame::PairAccept { slot_id: slot_id.clone(), device: device.clone() }).await.unwrap();
     workstation.devices.insert(

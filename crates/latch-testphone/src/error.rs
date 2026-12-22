@@ -24,6 +24,17 @@ pub enum Error {
     BadId(String),
     #[error("the downloaded blob does not match its hash")]
     BlobHash,
+    /// The value handed over as the workstation's reveal is not the one
+    /// the pairing link committed to. The pairing was abandoned: no code,
+    /// and the keys and the session of this attempt were deleted.
+    #[error(
+        "the pairing was stopped: the value the relay passed on is not the one the workstation's link committed \
+         to. Somebody may be interfering with this pairing. No code is shown; start again with a new link"
+    )]
+    RevealMismatch,
+    /// The workstation sent no value in time, so there is no code to show.
+    #[error("the workstation did not answer the pairing in time; no code can be shown. Start again with a new link")]
+    NoReveal,
     #[error("no paired phone in {}", .0.display())]
     NoState(PathBuf),
     #[error("{} already holds a paired phone; use another directory or delete it", .0.display())]

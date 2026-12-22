@@ -112,7 +112,8 @@ pub fn pair_with(keystore: Keystore, public_key: impl Fn(&Keystore) -> Vec<u8>) 
     // Accepting uses the offer up. The workstation checks the phone's
     // identifier and both public keys here.
     let accepted = offer.accept(&complete.handshake).unwrap();
-    assert_eq!(accepted.code, response.code);
+    // The phone has a code only once it holds the workstation's value.
+    assert_eq!(pairing_code(response.pending_code.clone(), accepted.reveal.to_vec()).unwrap(), accepted.code);
     let workstation = Workstation {
         session: accepted.session,
         device: accepted.device,

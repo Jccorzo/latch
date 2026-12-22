@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use latch_crypto::decision::DecisionError;
 use latch_crypto::keys::{verify_signature, SigningIdentity};
-use latch_crypto::pairing::PairingOffer;
+use latch_crypto::pairing::{AcceptedPairing, PairingOffer};
 use latch_crypto::session::Session;
 use latch_proto::decision::{GrantScope, PatternGrant, SignedDecision};
 use latch_proto::encoding::b64_decode;
@@ -24,6 +24,15 @@ use latch_proto::relay::DeliveryKind;
 pub struct Inner {
     /// Open slots, and the answer once a phone gave one.
     slots: HashMap<String, Option<PairCompleteRequest>>,
+    /// The workstation's offer for a slot. The workstation of these tests
+    /// has no connection of its own, so the relay double reads the
+    /// handshake for it the moment the phone's request arrives, as a
+    /// connected workstation would.
+    offers: HashMap<String, PairingOffer>,
+    /// What reading the handshake gave, by slot.
+    accepted: HashMap<String, AcceptedPairing>,
+    /// What to hand the phone as the workstation's revealed value.
+    pub reveal: Reveal,
     devices: HashMap<String, Device>,
     blobs: HashMap<String, Vec<u8>>,
     /// Events a decision may name.
@@ -41,9 +50,22 @@ pub struct Inner {
     pub state_snapshots: Vec<Vec<u8>>,
 }
 
+/// What the relay double does with the workstation's revealed value.
+#[derive(Default, Clone)]
+pub enum Reveal {
+    /// Passes it on.
+    #[default]
+    Honest,
+    /// Never passes anything on.
+    Withheld,
+    /// Passes these bytes on in its place.
+    Replaced(Vec<u8>),
+}
+
 struct Device {
     auth_key: Vec<u8>,
     paired: bool,
+    pairing_reveal: Option<Vec<u8>>,
     queue: Vec<QueuedEvent>,
     resolved: Vec<String>,
     session_broken: Option<latch_proto::notice::SessionBrokenNotice>,
@@ -129,8 +151,20 @@ impl Inner {
             let parsed: PairCompleteRequest = serde_json::from_slice(&body).unwrap();
             return match self.slots.get_mut(*slot) {
                 Some(answer @ None) => {
+                    // The workstation reads the handshake, and only then
+                    // lets go of its value.
+                    let accepted = self.offers.remove(*slot).and_then(|offer| offer.accept(&parsed.handshake).ok());
+                    let pairing_reveal = match (&self.reveal, &accepted) {
+                        (Reveal::Honest, Some(accepted)) => Some(accepted.reveal.to_vec()),
+                        (Reveal::Replaced(other), Some(_)) => Some(other.clone()),
+                        _ => None,
+                    };
+                    if let Some(accepted) = accepted {
+                        self.accepted.insert((*slot).to_owned(), accepted);
+                    }
                     let device = Device {
                         auth_key: parsed.device.auth_key.clone(),
+                        pairing_reveal,
                         paired: false,
                         queue: vec![],
                         resolved: vec![],
@@ -162,6 +196,7 @@ impl Inner {
                     events,
                     resolved: device.resolved.clone(),
                     paired: device.paired,
+                    pairing_reveal: device.pairing_reveal.clone(),
                     session_broken: device.session_broken.clone(),
                 };
                 (200, serde_json::to_vec(&response).unwrap())
@@ -218,8 +253,6 @@ pub struct Workstation {
     pub relay: Relay,
     /// The link to show to the phone.
     pub link: PairingLink,
-    /// The offer behind the link. It answers one handshake and is then gone.
-    offer: Option<PairingOffer>,
     slot: String,
     pub peer: Option<Peer>,
     /// The workstation's identity key, whose public half is in the link.
@@ -241,14 +274,18 @@ impl Workstation {
         relay.inner().slots.insert(slot.clone(), None);
         let identity = SigningIdentity::generate();
         let offer = PairingOffer::new(&relay.url, &slot, WORKSTATION, "laptop", identity.public(), None);
-        Workstation { relay, link: offer.link().clone(), offer: Some(offer), slot, peer: None, identity }
+        let link = offer.link().clone();
+        // The offer answers one handshake, when the phone's request comes.
+        relay.inner().offers.insert(slot.clone(), offer);
+        Workstation { relay, link, slot, peer: None, identity }
     }
 
-    /// Reads the phone's handshake. The user has not confirmed the code yet.
+    /// Takes what reading the phone's handshake gave. The user has not
+    /// confirmed the code yet.
     pub fn read_handshake(&mut self) {
         let answer = self.relay.inner().slots[&self.slot].clone().expect("no phone answered the slot");
-        let offer = self.offer.take().expect("the offer was already used: an offer answers one handshake");
-        let accepted = offer.accept(&answer.handshake).unwrap();
+        let accepted =
+            self.relay.inner().accepted.remove(&self.slot).expect("the handshake was refused, or was already taken");
         assert_eq!(accepted.device.device_id, answer.device.device_id);
         assert_eq!(accepted.device.auth_key, answer.device.auth_key);
         assert_eq!(answer.push.unwrap().service, PushService::None);

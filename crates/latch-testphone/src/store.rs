@@ -186,6 +186,19 @@ impl Store {
         Ok(state)
     }
 
+    /// Deletes the state file: the keys and the session of a pairing that
+    /// was abandoned. A missing file is not an error.
+    pub fn discard(&self) -> Result<()> {
+        for name in [STATE_FILE, TEMP_FILE] {
+            let path = self.dir.join(name);
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&path)(e)),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Replaces the state file. After a crash the file holds either the old
     /// state or the new one, never a part of either.
     pub fn save(&self, state: &State) -> Result<()> {

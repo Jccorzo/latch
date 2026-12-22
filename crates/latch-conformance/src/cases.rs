@@ -108,6 +108,7 @@ pub(crate) const CASES: &[Case] = &[
     case!("pair.slot_lifecycle", "A slot lasts five minutes and is answered once", slot_lifecycle),
     case!("pair.pending_then_paired", "A device is pending until pair.accept", pending_then_paired),
     case!("pair.reject", "A rejected device is not paired", pair_reject),
+    case!("pair.reveal", "The value a workstation reveals reaches the pending device unchanged, once", pair_reveal),
     case!(
         "pair.accept_names_the_device",
         "pair.accept for a different key does not pair the device that answered",
@@ -445,7 +446,7 @@ async fn slot_lifecycle(context: Context) -> CaseResult {
     let offer = workstation.offer(&slot_id);
     let link = offer.link().to_app_url();
     let mut phone = Phone::new(&context.net, &context.relay);
-    let (_, request, phone_code) = phone.prepare_answer(&link)?;
+    let (_, request, pending_code) = phone.prepare_answer(&link)?;
 
     let wrong_slot = new_id(SLOT_PREFIX);
     let response = phone.complete(&wrong_slot, &request).await?;
@@ -457,6 +458,7 @@ async fn slot_lifecycle(context: Context) -> CaseResult {
     ensure!(device == phone.relay_device(), "pair.completed carries a different device than the phone sent");
     ensure!(handshake == request.handshake, "pair.completed carries a different handshake than the phone sent");
     let accepted = offer.accept(&handshake).map_err(|e| format!("the handshake did not verify: {e}"))?;
+    let phone_code = pending_code.reveal(&accepted.reveal).map_err(|e| format!("the phone refused the value: {e}"))?;
     ensure!(accepted.code == phone_code, "the two sides computed different confirmation codes");
 
     // Single use: neither a second phone nor the first one can answer again.
@@ -509,6 +511,72 @@ async fn pending_then_paired(context: Context) -> CaseResult {
         workstation.hello.devices
     );
     Ok("paired:false before pair.accept, paired:true after, listed in hello_ack".to_owned())
+}
+
+async fn pair_reveal(context: Context) -> CaseResult {
+    let mut workstation = Workstation::connect(&context.net, &context.relay).await?;
+    let mut other = Workstation::connect(&context.net, &context.relay).await?;
+    let mut phone = Phone::new(&context.net, &context.relay);
+    let (slot_id, _) = workstation.open_slot().await?;
+    let offer = workstation.offer(&slot_id);
+    let reveal = |value: &[u8]| WorkstationFrame::PairReveal { slot_id: slot_id.clone(), value: value.to_vec() };
+
+    // Before a phone has answered there is nobody to reveal to.
+    workstation.send(&reveal(&[7; 32])).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(!errors(&seen).is_empty(), "pair.reveal for a slot no phone has answered was not refused");
+
+    let pending_code = phone.answer(&offer.link().to_app_url()).await?;
+    let (_, handshake) = workstation.wait_completed(&slot_id).await?;
+    let accepted = offer.accept(&handshake).map_err(|e| format!("the handshake did not verify: {e}"))?;
+    let before = phone.events(0).await?;
+    ensure!(before.pairing_reveal.is_none(), "the events answer carries a pairing_reveal that nobody sent");
+    ensure!(!before.paired, "the device is reported as paired before pair.accept");
+
+    // Not from another workstation, and not a value of another length.
+    other.send(&reveal(&[7; 32])).await?;
+    let seen = other.frames_until_pong().await?;
+    ensure!(!errors(&seen).is_empty(), "another workstation's pair.reveal for this slot was not refused");
+    for bad in [&[][..], &[7; 31], &[7; 33]] {
+        workstation.send(&reveal(bad)).await?;
+        let seen = workstation.frames_until_pong().await?;
+        ensure!(!errors(&seen).is_empty(), "a pair.reveal value of {} bytes was not refused", bad.len());
+    }
+    ensure!(phone.events(0).await?.pairing_reveal.is_none(), "a refused pair.reveal reached the device all the same");
+
+    // The value itself: passed on byte for byte, in every answer, while
+    // the pairing waits.
+    workstation.send(&reveal(&accepted.reveal)).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(errors(&seen).is_empty(), "pair.reveal was refused: {:?}", errors(&seen));
+    for after in [0, 5] {
+        let answer = phone.events(after).await?;
+        ensure!(!answer.paired, "pair.reveal paired the device");
+        ensure!(
+            answer.pairing_reveal.as_deref() == Some(&accepted.reveal[..]),
+            "the device was handed {:?}, not the value the workstation revealed",
+            answer.pairing_reveal.as_deref().map(latch_proto::encoding::b64_encode)
+        );
+    }
+
+    // Sent again, nothing changes. Another value is refused and the first
+    // one stays: a value is revealed once.
+    workstation.send(&reveal(&accepted.reveal)).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(errors(&seen).is_empty(), "the same pair.reveal sent again was refused: {:?}", errors(&seen));
+    workstation.send(&reveal(&[7; 32])).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(!errors(&seen).is_empty(), "a second, different pair.reveal was not refused");
+    let kept = phone.events(0).await?.pairing_reveal;
+    ensure!(kept.as_deref() == Some(&accepted.reveal[..]), "a second pair.reveal replaced the first value");
+
+    // What the phone does with it: the value matches the link, and both
+    // sides have the same code.
+    let code = pending_code
+        .reveal(&kept.unwrap_or_default())
+        .map_err(|e| format!("the value does not match the commitment in the link: {e}"))?;
+    ensure!(code == accepted.code, "the two sides computed different confirmation codes");
+    Ok("absent before pair.reveal, then handed to the pending device unchanged; a second value is refused".to_owned())
 }
 
 async fn pair_reject(context: Context) -> CaseResult {

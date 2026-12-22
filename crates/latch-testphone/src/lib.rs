@@ -15,6 +15,7 @@ mod http;
 mod store;
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use latch_crypto::decision::SoftwareDecisionKey;
 use latch_crypto::keys::{random_bytes, AgreementKeypair, SigningIdentity};
@@ -129,15 +130,33 @@ pub struct TestPhone {
     client: RelayClient,
 }
 
+/// How long [`TestPhone::pair`] waits for the workstation's revealed value.
+pub const REVEAL_WAIT: Duration = Duration::from_secs(30);
+
+/// How often the phone asks the relay for the revealed value.
+const REVEAL_POLL: Duration = Duration::from_millis(50);
+
 impl TestPhone {
     /// Answers a pairing link and returns the phone with the six-digit code to
     /// show. The pairing is complete once the workstation accepts it, which
     /// [`TestPhone::poll`] reports.
     ///
+    /// There is no code until the workstation has revealed the value its
+    /// link committed to. This waits for that value for up to
+    /// [`REVEAL_WAIT`] and checks it against the link. If the value is not
+    /// the committed one, the error is [`Error::RevealMismatch`]; if none
+    /// comes, [`Error::NoReveal`]. Either way no code exists and what this
+    /// attempt saved is deleted.
+    ///
     /// `state_dir` must be missing, empty, or hold a phone whose pairing was
     /// never accepted.
     pub fn pair(link_text: &str, state_dir: &Path, label: &str) -> Result<(Self, String)> {
-        Self::pair_with(link_text, state_dir, label, None)
+        Self::pair_with(link_text, state_dir, label, None, REVEAL_WAIT)
+    }
+
+    /// As [`TestPhone::pair`], waiting for the revealed value for `wait`.
+    pub fn pair_within(link_text: &str, state_dir: &Path, label: &str, wait: Duration) -> Result<(Self, String)> {
+        Self::pair_with(link_text, state_dir, label, None, wait)
     }
 
     /// As [`TestPhone::pair`], for a phone that was paired with this
@@ -150,10 +169,16 @@ impl TestPhone {
         label: &str,
         replaces_device_id: &str,
     ) -> Result<(Self, String)> {
-        Self::pair_with(link_text, state_dir, label, Some(replaces_device_id))
+        Self::pair_with(link_text, state_dir, label, Some(replaces_device_id), REVEAL_WAIT)
     }
 
-    fn pair_with(link_text: &str, state_dir: &Path, label: &str, replaces: Option<&str>) -> Result<(Self, String)> {
+    fn pair_with(
+        link_text: &str,
+        state_dir: &Path,
+        label: &str,
+        replaces: Option<&str>,
+        reveal_wait: Duration,
+    ) -> Result<(Self, String)> {
         let link = PairingLink::parse(link_text.trim())?;
         let path = format!("/v1/pair/{}/complete", path_segment(&link.slot_id)?);
         let store = Store::create(state_dir)?;
@@ -195,7 +220,40 @@ impl TestPhone {
         };
         client.post_json(&path, &request, None)?;
         let phone = TestPhone { store, state, session: response.session, auth_key, decision_key, client };
-        Ok((phone, response.code))
+        // No code yet. The workstation reveals its value once it has read
+        // the handshake; the code needs that value, and the value must be
+        // the one the link committed to.
+        let code = phone.wait_for_reveal(reveal_wait).and_then(|value| Ok(response.pending_code.reveal(&value)?));
+        match code {
+            Ok(code) => Ok((phone, code)),
+            Err(e) => {
+                // The pairing is over. Nothing of it is kept.
+                phone.store.discard()?;
+                Err(match e {
+                    Error::Crypto(CryptoError::RevealMismatch) => Error::RevealMismatch,
+                    other => other,
+                })
+            }
+        }
+    }
+
+    /// Asks the relay for the value the workstation revealed, until it is
+    /// there or `wait` is over. Nothing the relay holds is consumed.
+    fn wait_for_reveal(&self, wait: Duration) -> Result<Vec<u8>> {
+        let deadline = Instant::now() + wait;
+        let path = format!("/v1/devices/{}/events?after={}", self.state.device_id, self.state.last_seq);
+        loop {
+            match self.client.get_json::<DeviceEventsResponse>(&path, &self.signer()) {
+                Ok(DeviceEventsResponse { pairing_reveal: Some(value), .. }) => return Ok(value),
+                Ok(_) => {}
+                Err(e) if e.is_temporary() => {}
+                Err(e) => return Err(e),
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::NoReveal);
+            }
+            std::thread::sleep(REVEAL_POLL);
+        }
     }
 
     /// Loads the phone saved in `state_dir`.

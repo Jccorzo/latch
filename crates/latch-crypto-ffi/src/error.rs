@@ -105,6 +105,13 @@ pub enum LatchError {
     /// sealed and the session state is unchanged.
     #[error("the signature is malformed or does not verify")]
     InvalidSignature,
+    /// The value handed over as the workstation's reveal is not the one the
+    /// pairing link committed to. Stop the pairing: show no code, delete
+    /// the state and the keys of this attempt, and tell the user that
+    /// somebody may be interfering. Report it; do not retry with another
+    /// value.
+    #[error("the revealed pairing value does not match the pairing link")]
+    PairingRevealMismatch,
     /// The downloaded blob is not the one the event names.
     #[error("the blob does not match the hash in its event")]
     BlobMismatch,
@@ -133,6 +140,7 @@ impl From<CryptoError> for LatchError {
             // The bindings derive the identifier from the key, so this is
             // reached only through an argument that names another device.
             CryptoError::DeviceId => LatchError::InvalidArgument("device_id"),
+            CryptoError::RevealMismatch => LatchError::PairingRevealMismatch,
             CryptoError::Signature => LatchError::InvalidSignature,
             CryptoError::State => LatchError::InvalidState,
             CryptoError::UnknownSession => LatchError::UnknownSession,

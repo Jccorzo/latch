@@ -9,7 +9,7 @@
 //!
 //! | Input | Output |
 //! |:--|:--|
-//! | `accept <handshake>` | `code <six digits> <device id> <decision key>` |
+//! | `accept <handshake>` | `code <six digits> <device id> <decision key> <revealed value>` |
 //! | `paired` | `envelope <bytes>`: the pairing confirmation |
 //! | `event <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request |
 //! | `notice <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request whose agent cannot be held back |
@@ -90,11 +90,15 @@ impl Workstation {
                 let handshake = hex::decode(argument).map_err(|e| e.to_string())?;
                 let offer = self.offer.take().ok_or("the offer was already used")?;
                 let accepted = offer.accept(&handshake).map_err(|e| e.to_string())?;
+                // The last word is the value the link committed to. The
+                // workstation lets go of it here, after it has read the
+                // handshake, and the phone needs it to work out its code.
                 let answer = format!(
-                    "code {} {} {}",
+                    "code {} {} {} {}",
                     accepted.code,
                     accepted.device.device_id,
-                    hex::encode(&accepted.device.decision_key)
+                    hex::encode(&accepted.device.decision_key),
+                    hex::encode(accepted.reveal)
                 );
                 self.pairing = Some(accepted);
                 Ok(answer)

@@ -225,6 +225,10 @@ pub struct EventsResponse {
     pub envelopes: Vec<QueuedEnvelope>,
     /// Events decided elsewhere. Clear them from the screen.
     pub resolved: Vec<String>,
+    /// During pairing: the value the workstation revealed, once it has read
+    /// this phone's pairing message. Pass it to `pairing_code`, which
+    /// checks it and gives the six digits to show. Absent before that.
+    pub pairing_reveal: Option<Vec<u8>>,
     /// A notice from the workstation that it cannot use this pairing's
     /// session, when the relay holds one. Pass it to
     /// `check_session_broken` before believing it: the relay repeats it in
@@ -261,7 +265,13 @@ pub fn parse_events_response(body: Vec<u8>) -> Result<EventsResponse, LatchError
             Some(notice) => Some(serde_json::to_vec(notice).map_err(|_| LatchError::Internal)?),
             None => None,
         };
-        Ok(EventsResponse { paired: response.paired, envelopes, resolved: response.resolved, session_broken })
+        Ok(EventsResponse {
+            paired: response.paired,
+            envelopes,
+            resolved: response.resolved,
+            pairing_reveal: response.pairing_reveal,
+            session_broken,
+        })
     })
 }
 

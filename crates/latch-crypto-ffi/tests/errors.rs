@@ -31,8 +31,13 @@ fn invalid_pairing_link() {
     let mut bad = vec![
         String::new(),
         "https://example.com".to_owned(),
-        "latch://pair?v=0".to_owned(),
-        good.replace("v=0", "v=1"),
+        "latch://pair?v=1".to_owned(),
+        // The version before this one, and one that does not exist yet.
+        good.replace("v=1", "v=0"),
+        good.replace("v=1", "v=2"),
+        // No commitment, and one that is too short.
+        good.split("&c=").next().unwrap().to_owned(),
+        good.replace("&c=", "&c=AAAA&x="),
         // A relay URL that requests could not be built on.
         good.replace("https%3A%2F%2Frelay.example", "https%3A%2F%2Fuser%40relay.example"),
         good.replace("https%3A%2F%2Frelay.example", "https%3A%2F%2Frelay.example%2F%3Fa%3D1"),

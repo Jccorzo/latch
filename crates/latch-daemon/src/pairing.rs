@@ -10,6 +10,11 @@
 //!    with it, and any difference refuses the pairing ([`vet`]). Opening the
 //!    handshake has already checked that the device identifier is the one
 //!    the device's request key gives.
+//!    When the answer passes, the value the link committed to is sent to
+//!    the relay for the phone (`pair.reveal`). The phone has no code to
+//!    show before it has checked that value. The value is sent at no
+//!    other time: not before a handshake was read, and not for an answer
+//!    that was refused.
 //! 3. `pair.wait` returns the six-digit code for the user to compare.
 //! 4. `pair.confirm` stores the device, tells the relay (`pair.accept`) and
 //!    sends `Paired` as the first envelope of the new session. Only when the
@@ -192,6 +197,16 @@ impl Engine {
                 vet(&from_relay, &accepted, already, state.devices.len()).map(|()| accepted)
             }
         };
+        // The handshake is read and the offer is gone, so the value the
+        // link committed to can go to the phone now. Without it the phone
+        // shows no code, and there is nothing for the user to compare.
+        let checked = checked.and_then(|accepted| {
+            let reveal = WorkstationFrame::PairReveal { slot_id: slot_id.clone(), value: accepted.reveal.to_vec() };
+            match self.link.send(&reveal) {
+                Ok(()) => Ok(accepted),
+                Err(_) => Err("the relay connection was lost before the phone could be answered"),
+            }
+        });
         let mut state = self.state();
         let Some(slot) = state.slots.get_mut(&slot_id) else { return };
         match checked {

@@ -11,11 +11,12 @@ use std::path::PathBuf;
 use uniffi::{GenerateOptions, TargetLanguage};
 
 /// Every exported function, as Swift and Kotlin spell it.
-const FUNCTIONS: [&str; 20] = [
+const FUNCTIONS: [&str; 21] = [
     "versions",
     "createDeviceKeys",
     "parsePairingLink",
     "respondToPairing",
+    "pairingCode",
     "signRequest",
     "eventsRequest",
     "pushTokenRequest",
@@ -35,12 +36,13 @@ const FUNCTIONS: [&str; 20] = [
 ];
 
 /// Every case of `LatchError`.
-const ERRORS: [&str; 24] = [
+const ERRORS: [&str; 25] = [
     "InvalidPairingLink",
     "InvalidKey",
     "InvalidState",
     "InvalidArgument",
     "PairingFailed",
+    "PairingRevealMismatch",
     "MalformedEnvelope",
     "WrongSession",
     "AuthenticationFailed",

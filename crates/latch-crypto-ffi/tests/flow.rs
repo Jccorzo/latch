@@ -80,8 +80,8 @@ fn pair_receive_and_approve() {
     // The device identifier is the one the auth key gives, and the phone's
     // description and the relay request both carry it.
     assert_eq!(response.device_id, latch_proto::ids::device_id_for_key(&auth_public));
-    assert_eq!(response.code.len(), 6);
-    assert!(response.code.chars().all(|c| c.is_ascii_digit()));
+    // There is no code yet, and nothing in the answer that looks like one.
+    assert_eq!(response.pending_code.len(), 64);
 
     // The request for the relay: not signed, the body the protocol defines.
     let request = &response.request;
@@ -100,7 +100,36 @@ fn pair_receive_and_approve() {
     // The workstation accepts, and learns exactly the phone's public keys.
     // Accepting checks the identifier and both keys, and uses the offer up.
     let accepted = offer.accept(&complete.handshake).unwrap();
-    assert_eq!(accepted.code, response.code);
+    // The workstation's value arrives in the relay's answer to the events
+    // request. Anything but that value gives an error and no code.
+    let answer = |reveal: Option<Vec<u8>>| {
+        let body = serde_json::to_vec(&latch_proto::phone::DeviceEventsResponse {
+            events: Vec::new(),
+            resolved: Vec::new(),
+            paired: false,
+            pairing_reveal: reveal,
+            session_broken: None,
+        })
+        .unwrap();
+        parse_events_response(body).unwrap().pairing_reveal
+    };
+    assert_eq!(answer(None), None);
+    let mut altered = accepted.reveal.to_vec();
+    altered[0] ^= 1;
+    for wrong in [altered, link.commitment.to_vec(), vec![0; 32], accepted.reveal[..31].to_vec(), Vec::new()] {
+        let handed_over = answer(Some(wrong)).unwrap();
+        assert_eq!(pairing_code(response.pending_code.clone(), handed_over), Err(LatchError::PairingRevealMismatch));
+    }
+    for not_pending in [Vec::new(), vec![0; 63], vec![0; 65]] {
+        assert_eq!(
+            pairing_code(not_pending, accepted.reveal.to_vec()),
+            Err(LatchError::InvalidArgument("pending_code"))
+        );
+    }
+    let code = pairing_code(response.pending_code.clone(), answer(Some(accepted.reveal.to_vec())).unwrap()).unwrap();
+    assert_eq!(code, accepted.code);
+    assert_eq!(code.len(), 6);
+    assert!(code.chars().all(|c| c.is_ascii_digit()));
     assert_eq!(accepted.device.device_id, response.device_id);
     assert_eq!(accepted.device.label, "Test phone");
     assert_eq!(accepted.device.platform, DevicePlatform::Ios);
@@ -535,6 +564,7 @@ fn the_events_response_is_read_and_ordered() {
             },
         ],
         resolved: vec!["evt_old".into()],
+        pairing_reveal: None,
         paired: true,
         session_broken: None,
     };
@@ -919,8 +949,13 @@ fn a_notice_counts_only_when_this_pairings_workstation_signed_it_for_this_sessio
     let good = sign_session_broken(&workstation.identity, Role::Workstation, wks, device, id, 1_800_000_000_000);
 
     // It arrives in the relay's answer, and is read from there.
-    let response =
-        DeviceEventsResponse { events: vec![], resolved: vec![], paired: true, session_broken: Some(good.clone()) };
+    let response = DeviceEventsResponse {
+        events: vec![],
+        resolved: vec![],
+        paired: true,
+        pairing_reveal: None,
+        session_broken: Some(good.clone()),
+    };
     let parsed = parse_events_response(serde_json::to_vec(&response).unwrap()).unwrap();
     let carried = parsed.session_broken.expect("the notice is passed on");
     assert_eq!(

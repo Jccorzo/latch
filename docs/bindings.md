@@ -242,7 +242,19 @@ let pairing = try respondToPairing(
 
 try store(keys: keys, state: pairing.state, deviceId: pairing.deviceId, relayUrl: pairing.relayUrl)  // first
 try await http.send(pairing.request)                                                                  // then
-show(code: pairing.code)
+// No code yet. Ask for events until the workstation's value is there.
+var reveal: Data? = nil
+while reveal == nil {
+    let answer = try parseEventsResponse(body: try await http.send(signedEventsRequest(after: 0)))
+    reveal = answer.pairingReveal
+    if reveal == nil { try await Task.sleep(nanoseconds: 300_000_000) }   // and give up after a while
+}
+do {
+    show(code: try pairingCode(pendingCode: pairing.pendingCode, pairingReveal: reveal!))
+} catch LatchError.PairingRevealMismatch {
+    try deleteEverythingOfThisPairing()
+    tellUser("Pairing was stopped: somebody may be interfering with it.")
+}
 ```
 
 ```kotlin
@@ -254,7 +266,18 @@ val pairing = respondToPairing(
     PushRegistration(service = PushService.FCM, token = fcmToken))
 store(keys, pairing.state, pairing.deviceId, pairing.relayUrl)   // first
 http.send(pairing.request)                                         // then
-show(pairing.code)
+// No code yet. Ask for events until the workstation's value is there.
+var reveal: ByteArray? = null
+while (reveal == null) {
+    reveal = parseEventsResponse(http.send(signedEventsRequest(after = 0u))).pairingReveal
+    if (reveal == null) delay(300)                                 // and give up after a while
+}
+try {
+    show(pairingCode(pairing.pendingCode, reveal))
+} catch (e: LatchException.PairingRevealMismatch) {
+    deleteEverythingOfThisPairing()
+    tellUser("Pairing was stopped: somebody may be interfering with it.")
+}
 ```
 
 - `parsePairingLink` is for showing the user what they are about to pair
@@ -275,8 +298,29 @@ show(pairing.code)
   up. To verify: the specification does not say what to do when no answer
   arrives. By its rules, the same request sent again gets 204 if the first
   copy was lost and 410 if it arrived.
+- **There is no code until `pairingCode` returns one.** `respondToPairing`
+  gives `pendingCode`, which is not a code and cannot be shown. The
+  workstation committed to a random value in its link; it reveals the value
+  only after it has read this phone's pairing message, and the relay hands
+  it over as `EventsResponse.pairingReveal`. `pairingCode` checks the value
+  against the link and only then works out the six digits
+  (`docs/protocol/01-pairing.md`, "The six-digit code"). An app has no other
+  way to get a code, so it cannot show one too early.
+  - Poll `events` with `after = 0` every few hundred milliseconds. The value
+    normally arrives within a second. If none has come after about 30
+    seconds, stop: tell the user that the workstation did not answer, and
+    delete the keys and the state of this attempt.
+  - `PairingRevealMismatch` means that the value is not the one the link
+    committed to. The relay, or somebody on the way, changed it. Stop the
+    pairing, show no code, delete the keys and the state of this attempt,
+    and tell the user. Do not ask for the value again and do not try a
+    second one. This is one of the two places where the app reports a
+    possible attack to its user.
+  - Keep `pendingCode` in memory only. It is of no use after the code was
+    shown or the attempt was abandoned.
 - The user compares the six digits with the ones on the workstation and
-  confirms there. The phone learns that it was accepted from the `Paired`
+  confirms there. This comparison is still what makes the pairing safe: the
+  value check does not replace it. The phone learns that it was accepted from the `Paired`
   message (flow 2). Until then `EventsResponse.paired` is false. Signed
   requests already work in that time.
 - The workstation checks the phone's identifier and both public keys when it
@@ -745,11 +789,12 @@ Names are as Swift and Kotlin spell them.
 | `versions` | binding, protocol and schema versions | none |
 | `createDeviceKeys` | the auth key and the agreement key | `Internal` |
 | `parsePairingLink` | what the link says, without its secret | `InvalidPairingLink` |
-| `respondToPairing` | device identifier, six-digit code, first state, handshake, the pairing request | `InvalidPairingLink`, `InvalidKey`, `PairingFailed` |
+| `respondToPairing` | device identifier, the pending code (not a code), first state, handshake, the pairing request | `InvalidPairingLink`, `InvalidKey`, `PairingFailed` |
+| `pairingCode` | the six-digit code, once the workstation's revealed value has been checked against the link | `PairingRevealMismatch`, `InvalidArgument` |
 | `eventsRequest` | the request that fetches waiting envelopes | `InvalidArgument` |
 | `pushTokenRequest` | the request that sets push tokens | `InvalidArgument` |
 | `signRequest` | the request with URL and signature headers | `InvalidKey`, `InvalidArgument` |
-| `parseEventsResponse` | waiting envelopes in order, resolved events, whether paired | `InvalidArgument` |
+| `parseEventsResponse` | waiting envelopes in order, resolved events, whether paired, the workstation's revealed value during pairing | `InvalidArgument` |
 | `parseErrorResponse` | the code of a refused request, the relay's log text, and what to do with a sealed envelope | none in normal use |
 | `decodeBase64url` | bytes | `InvalidArgument` |
 | `openEnvelope` | **new state**, and the message: the pairing confirmation, an event, a refused decision, or something this version cannot use | `InvalidState`, `MalformedEnvelope`, `WrongSession`, `UnknownSession`, `AuthenticationFailed`, `Replay`, `TooOld`, `TooFarAhead`, `TooLarge` |
@@ -779,6 +824,7 @@ the current one.
 | `InvalidState` | The session state is damaged, was written by another version (a state that starts with `LPS1`, or whose session has no identifier, is not read), or is not a phone's state | Pair again |
 | `InvalidArgument` | Another argument is malformed: event JSON, edited arguments, a relay URL, an identifier, a prepared decision, a response body | A bug in the app, or a relay that answers wrongly |
 | `PairingFailed` | The handshake could not be built. The device label and app version together must stay under about 3 KB | Shorten the label |
+| `PairingRevealMismatch` | The value handed over as the workstation's reveal is not the one the pairing link committed to. Somebody changed it on the way | Stop the pairing. Show no code, delete the keys and the state of this attempt, and tell the user that somebody may be interfering. Do not try another value |
 | `MalformedEnvelope` | The envelope is too short or of a version this library does not read | Drop the envelope |
 | `WrongSession` | The envelope travels the other way, or the event or prepared decision belongs to another session | Use the state of the right session |
 | `AuthenticationFailed` | The envelope or blob was changed, or was made with another key | Drop it |

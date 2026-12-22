@@ -6,7 +6,7 @@ mod common;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use common::{approval, event, Workstation};
+use common::{approval, event, Reveal, Workstation};
 use latch_crypto::decision::DecisionError;
 use latch_crypto::keys::SigningIdentity;
 use latch_crypto::session::EnvelopeHeader;
@@ -66,6 +66,42 @@ fn pairs_with_either_link_form() {
             matches!(&poll.items[..], [Item::Paired { workstation_id, .. }] if workstation_id == common::WORKSTATION)
         );
     }
+}
+
+#[test]
+fn a_value_the_link_did_not_commit_to_stops_the_pairing() {
+    // A relay that passes on a value of its own: another 32 bytes, the
+    // commitment itself, a value of another length.
+    for case in 0..4 {
+        let dir = tempfile::tempdir().unwrap();
+        let mut wks = Workstation::start();
+        let other = match case {
+            0 => vec![7; 32],
+            1 => wks.link.commitment.to_vec(),
+            2 => vec![7; 31],
+            _ => Vec::new(),
+        };
+        wks.relay.inner().reveal = Reveal::Replaced(other);
+        let refused = TestPhone::pair(&wks.link.to_app_url(), dir.path(), "CI phone");
+        // No code, and nothing of the attempt is kept: not the keys, not
+        // the session.
+        assert!(matches!(refused, Err(Error::RevealMismatch)), "{:?}", refused.err());
+        assert!(matches!(TestPhone::open(dir.path()), Err(Error::NoState(_))));
+        // The workstation read a sound handshake and shows a code. Nobody
+        // has a phone that shows the same one, so its user does not confirm.
+        wks.read_handshake();
+        assert_eq!(wks.peer.as_ref().unwrap().code.len(), 6);
+    }
+}
+
+#[test]
+fn there_is_no_code_until_the_workstation_has_revealed_its_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let wks = Workstation::start();
+    wks.relay.inner().reveal = Reveal::Withheld;
+    let refused = TestPhone::pair_within(&wks.link.to_app_url(), dir.path(), "CI phone", Duration::from_millis(300));
+    assert!(matches!(refused, Err(Error::NoReveal)), "{:?}", refused.err());
+    assert!(matches!(TestPhone::open(dir.path()), Err(Error::NoState(_))));
 }
 
 #[test]

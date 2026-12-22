@@ -91,7 +91,13 @@ let pairing = try respondToPairing(
 )
 check(pairing.request.url == "\(info.relayUrl)/v1/pair/\(info.slotId)/complete")
 let accepted = workstation.ask("accept \(hex(pairing.handshake))", "code").split(separator: " ").map(String.init)
-check(accepted[0] == pairing.code, "the two sides show different codes")
+// No code before the workstation's value has been checked against the link.
+do {
+    _ = try pairingCode(pendingCode: pairing.pendingCode, pairingReveal: Data(repeating: 7, count: 32))
+    check(false, "a value the link did not commit to gave a code")
+} catch LatchError.PairingRevealMismatch {}
+let code = try pairingCode(pendingCode: pairing.pendingCode, pairingReveal: unhex(accepted[3]))
+check(accepted[0] == code, "the two sides show different codes")
 check(accepted[1] == pairing.deviceId)
 var state = pairing.state
 check(accepted[2] == hex(try sessionInfo(state: state).decisionPublicKey), "the workstation got another decision key")

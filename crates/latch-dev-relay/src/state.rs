@@ -20,6 +20,8 @@ use crate::Limits;
 /// Largest pairing handshake message. The handshake is one Noise message
 /// carrying a small device description.
 const MAX_HANDSHAKE_BYTES: usize = 4096;
+/// Length of the value a workstation reveals during pairing.
+const PAIRING_REVEAL_BYTES: usize = 32;
 /// Largest identifier of any kind.
 /// How many resolved event identifiers are remembered per device.
 const MAX_RESOLVED_PER_DEVICE: usize = 256;
@@ -106,6 +108,9 @@ struct Device {
     next_seq: u64,
     resolved: VecDeque<Resolved>,
     push: Option<PushRegistration>,
+    /// The value the workstation revealed for this device's pairing
+    /// (`pair.reveal`). Handed out with every answer to the events request.
+    pairing_reveal: Option<Vec<u8>>,
     /// The newest "session broken" notice the workstation sent for this
     /// device. Handed out with every answer to the events request.
     broken_from_workstation: Option<SessionBrokenNotice>,
@@ -378,6 +383,7 @@ impl State {
             WorkstationFrame::Ping { t } => vec![RelayFrame::Pong { t }],
             WorkstationFrame::PairInit { request_id } => self.pair_init(now, workstation_id, request_id),
             WorkstationFrame::PairAccept { slot_id, device } => self.pair_accept(workstation_id, &slot_id, &device),
+            WorkstationFrame::PairReveal { slot_id, value } => self.pair_reveal(workstation_id, &slot_id, value),
             WorkstationFrame::PairReject { slot_id } => {
                 if self.slots.get(&slot_id).is_some_and(|s| s.workstation_id == workstation_id) {
                     self.remove_slot(&slot_id);
@@ -520,6 +526,7 @@ impl State {
                 next_seq: 1,
                 resolved: VecDeque::new(),
                 push: request.push,
+                pairing_reveal: None,
                 broken_from_workstation: None,
                 broken_for_workstation: None,
             },
@@ -532,6 +539,37 @@ impl State {
         slot.completed = Some(device);
         slot.expires_at_unix_ms = accept_by;
         Ok(())
+    }
+
+    /// Keeps the value the workstation revealed, for the phone that
+    /// answered the slot. The relay does not know the commitment and checks
+    /// nothing about the value but its length: the phone does that.
+    fn pair_reveal(&mut self, workstation_id: &str, slot_id: &str, value: Vec<u8>) -> Vec<RelayFrame> {
+        let Some(slot) = self.slots.get(slot_id).filter(|s| s.workstation_id == workstation_id) else {
+            return vec![error(ErrorCode::NotFound, "unknown or expired pairing slot", slot_id)];
+        };
+        let Some(answered) = &slot.completed else {
+            return vec![error(ErrorCode::BadRequest, "no phone has answered this slot", slot_id)];
+        };
+        if value.len() != PAIRING_REVEAL_BYTES {
+            return vec![error(ErrorCode::BadRequest, "the revealed value must be 32 bytes", slot_id)];
+        }
+        let Some(device) = self.devices.get_mut(&answered.device_id).filter(|d| d.workstation_id == workstation_id)
+        else {
+            return vec![error(ErrorCode::NotFound, "unknown or expired pairing slot", slot_id)];
+        };
+        match &device.pairing_reveal {
+            // Sent again, for example after a reconnect: nothing changes.
+            Some(known) if *known == value => {}
+            // A value is revealed once. A second, different one is refused
+            // and the first one stays.
+            Some(_) => return vec![error(ErrorCode::BadRequest, "another value was already revealed", slot_id)],
+            None => {
+                device.pairing_reveal = Some(value);
+                self.log.line(format!("slot {slot_id}: workstation {workstation_id} revealed its pairing value"));
+            }
+        }
+        Vec::new()
     }
 
     fn pair_accept(&mut self, workstation_id: &str, slot_id: &str, device: &RelayDevice) -> Vec<RelayFrame> {
@@ -790,6 +828,7 @@ impl State {
                 .collect(),
             resolved: device.resolved.iter().filter(|r| r.seq > after).map(|r| r.event_id.clone()).collect(),
             paired: device.link == Link::Paired,
+            pairing_reveal: device.pairing_reveal.clone(),
             session_broken: device.broken_from_workstation.clone(),
         })
     }
@@ -1111,6 +1150,54 @@ mod tests {
         assert!(state.handle_frame(T0, "wks_1", accept, "").is_empty());
         assert!(state.device_events(T0, DEV_A.as_str(), 0).unwrap().paired);
         assert_eq!(state.paired_devices("wks_1"), vec![device(DEV_A.as_str(), 7)]);
+    }
+
+    #[test]
+    fn a_revealed_value_reaches_the_device_that_answered_and_nobody_else() {
+        let mut state = new_state(settings());
+        let _rx = connect(&mut state, "wks_1", 1);
+        let _other = connect(&mut state, "wks_2", 2);
+        let slot = open_slot(&mut state, T0, "wks_1");
+        let reveal = |slot: &str, value: Vec<u8>| WorkstationFrame::PairReveal { slot_id: slot.to_owned(), value };
+        let value = vec![9u8; 32];
+
+        // Nothing to reveal to before a phone has answered, and nothing for
+        // a slot that does not exist.
+        let early = state.handle_frame(T0, "wks_1", reveal(&slot, value.clone()), "");
+        assert_eq!(error_code(&early[0]), ErrorCode::BadRequest);
+        let unknown = state.handle_frame(T0, "wks_1", reveal("slot_none", value.clone()), "");
+        assert_eq!(error_code(&unknown[0]), ErrorCode::NotFound);
+
+        state.pair_complete(T0, &slot, complete(DEV_A.as_str(), 7)).unwrap();
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 0).unwrap().pairing_reveal, None);
+
+        // Another workstation cannot reveal into this slot, and a value of
+        // another length is not a value.
+        let foreign = state.handle_frame(T0, "wks_2", reveal(&slot, vec![1; 32]), "");
+        assert_eq!(error_code(&foreign[0]), ErrorCode::NotFound);
+        for bad in [vec![], vec![9; 31], vec![9; 33]] {
+            let refused = state.handle_frame(T0, "wks_1", reveal(&slot, bad), "");
+            assert_eq!(error_code(&refused[0]), ErrorCode::BadRequest);
+        }
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 0).unwrap().pairing_reveal, None);
+
+        // The value, once. The device sees it while it waits, in every
+        // answer. Sending it again changes nothing; another value is
+        // refused and the first one stays.
+        assert!(state.handle_frame(T0, "wks_1", reveal(&slot, value.clone()), "").is_empty());
+        let pending = state.device_events(T0, DEV_A.as_str(), 0).unwrap();
+        assert!(!pending.paired);
+        assert_eq!(pending.pairing_reveal, Some(value.clone()));
+        assert!(state.handle_frame(T0, "wks_1", reveal(&slot, value.clone()), "").is_empty());
+        let second = state.handle_frame(T0, "wks_1", reveal(&slot, vec![8; 32]), "");
+        assert_eq!(error_code(&second[0]), ErrorCode::BadRequest);
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 5).unwrap().pairing_reveal, Some(value));
+
+        // After the pairing is accepted the slot is gone.
+        let accept = WorkstationFrame::PairAccept { slot_id: slot.clone(), device: device(DEV_A.as_str(), 7) };
+        assert!(state.handle_frame(T0, "wks_1", accept, "").is_empty());
+        let late = state.handle_frame(T0, "wks_1", reveal(&slot, vec![8; 32]), "");
+        assert_eq!(error_code(&late[0]), ErrorCode::NotFound);
     }
 
     #[test]

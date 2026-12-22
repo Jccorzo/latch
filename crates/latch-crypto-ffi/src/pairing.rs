@@ -164,9 +164,12 @@ pub struct PairingResponse {
     pub workstation_label: String,
     /// Base URL of the relay, for [`crate::sign_request`].
     pub relay_url: String,
-    /// Six digits. Show them; the user checks that the workstation shows the
-    /// same ones and confirms there.
-    pub code: String,
+    /// What becomes the six-digit code. There is no code yet: the
+    /// workstation first reveals the value its link committed to, which the
+    /// relay hands over as `EventsResponse.pairing_reveal`. Give both to
+    /// [`pairing_code`]. Keep these bytes in memory only, for this one
+    /// pairing attempt.
+    pub pending_code: Vec<u8>,
     /// The first session state. **Store it, with the keys, before sending
     /// `request`.**
     pub state: Vec<u8>,
@@ -188,8 +191,11 @@ pub struct PairingResponse {
 ///   `getEncoded()` returns).
 /// - `push`: the phone's push tokens, when it has them already.
 ///
-/// Nothing is sent. The pairing is complete once the workstation's user
-/// confirms the code; the phone learns that from a `Paired` message.
+/// Nothing is sent. After sending `request`, ask the relay for events
+/// until `EventsResponse.pairing_reveal` is there, and pass it to
+/// [`pairing_code`] to get the six digits to show. The pairing is complete
+/// once the workstation's user confirms the code; the phone learns that
+/// from a `Paired` message.
 ///
 /// Errors: `InvalidPairingLink`, `InvalidKey`, `PairingFailed`.
 #[uniffi::export]
@@ -245,8 +251,35 @@ pub fn respond_to_pairing(
             workstation_id: link.workstation_id,
             workstation_label: link.workstation_label,
             relay_url: link.relay,
-            code: response.code,
+            pending_code: response.pending_code.to_bytes().to_vec(),
             handshake: response.handshake,
         })
+    })
+}
+
+/// Checks the value the workstation revealed and gives the six-digit code.
+///
+/// - `pending_code`: `PairingResponse.pending_code` of this attempt.
+/// - `pairing_reveal`: `EventsResponse.pairing_reveal`.
+///
+/// The code is the only thing an app shows the user during pairing, and
+/// this is the only function that makes one: it cannot be shown before the
+/// value has been checked against the commitment in the pairing link. The
+/// user compares the code with the one on the workstation and confirms
+/// there.
+///
+/// Errors: `PairingRevealMismatch` when the value is not the one the link
+/// committed to. The pairing is then over: show no code, delete the state
+/// and the keys of this attempt, and tell the user that the pairing was
+/// stopped because somebody may be interfering with it. Do not try another
+/// value. `InvalidArgument` when `pending_code` is not what
+/// [`respond_to_pairing`] returned.
+#[uniffi::export]
+pub fn pairing_code(pending_code: Vec<u8>, pairing_reveal: Vec<u8>) -> Result<String, LatchError> {
+    guard(|| {
+        let bytes = Zeroizing::new(pending_code);
+        let pending = latch_crypto::pairing::PendingCode::from_bytes(&bytes)
+            .map_err(|_| LatchError::InvalidArgument("pending_code"))?;
+        Ok(pending.reveal(&pairing_reveal)?)
     })
 }

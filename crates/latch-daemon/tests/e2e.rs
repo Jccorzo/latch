@@ -1376,6 +1376,46 @@ async fn a_pairing_the_daemon_refuses_has_its_own_error_code() {
         other => panic!("{other:?}"),
     }
     assert!(world.status().await.devices.is_empty());
+    // The value the link committed to was not revealed for an answer the
+    // daemon refused: whoever sent those bytes learns nothing to search a
+    // code with. The relay's log shows the rejection and no reveal.
+    let deadline = Instant::now() + STEP;
+    while !world.relay.log_lines().iter().any(|line| line.contains("rejected")) {
+        assert!(Instant::now() < deadline, "the relay was not told to drop the slot: {:?}", world.relay.log_lines());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !world.relay.log_lines().iter().any(|line| line.contains("revealed")),
+        "the daemon revealed its value for a handshake it refused: {:?}",
+        world.relay.log_lines()
+    );
+    world.stop().await;
+}
+
+/// The daemon reveals the value its link committed to once it has read a
+/// sound handshake, and the phone has no code before that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daemon_reveals_its_value_only_after_the_phones_handshake() {
+    let world = World::start().await;
+    let conn = Conn::open(&world.socket()).await;
+    let app_url = match conn.call(Operation::PairStart { referrer: None }).await {
+        Outcome::PairStarted { app_url, .. } => app_url,
+        other => panic!("{other:?}"),
+    };
+    // A link is out, and nothing was revealed.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!world.relay.log_lines().iter().any(|line| line.contains("revealed")), "{:?}", world.relay.log_lines());
+
+    let link = latch_proto::pairing::PairingLink::parse(&app_url).unwrap();
+    let dir = world.phones.path().join("reveal");
+    let (_phone, phone_code) =
+        blocking(move || latch_testphone::TestPhone::pair(&app_url, &dir, "reveal").expect("the phone gets a code"))
+            .await;
+    assert!(world.relay.log_lines().iter().any(|line| line.contains("revealed")), "{:?}", world.relay.log_lines());
+    match conn.call(Operation::PairWait { slot_id: link.slot_id.clone() }).await {
+        Outcome::PairCode { code, .. } => assert_eq!(code, phone_code),
+        other => panic!("{other:?}"),
+    }
     world.stop().await;
 }
 

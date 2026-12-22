@@ -197,11 +197,14 @@ async fn pair_completed_waits_for_a_workstation_that_is_away() {
     workstation.disconnect().await;
 
     let mut phone = Phone::new(&net, &url);
-    let code = phone.answer(&offer.link().to_app_url()).await.expect("answer accepted while away");
+    let pending_code = phone.answer(&offer.link().to_app_url()).await.expect("answer accepted while away");
+    // Nothing is revealed while the workstation has not read the handshake.
+    assert_eq!(phone.events(0).await.unwrap().pairing_reveal, None);
     workstation.reconnect().await.unwrap();
     let (device, handshake) = workstation.wait_completed(&slot_id).await.expect("held pair.completed");
     assert_eq!(device, phone.relay_device());
-    assert_eq!(offer.accept(&handshake).expect("handshake verifies").code, code);
+    let accepted = offer.accept(&handshake).expect("handshake verifies");
+    assert_eq!(pending_code.reveal(&accepted.reveal).unwrap(), accepted.code);
     relay.shutdown().await;
 }
 
