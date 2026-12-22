@@ -110,6 +110,12 @@ pub(crate) fn http_request(
             return Err(LatchError::InvalidArgument("the device identifier is not valid"));
         }
         let key = auth_identity(auth_key)?;
+        // A device identifier comes from its key. One that does not is a
+        // mistake in the app (the keys of another pairing, most likely), and
+        // the relay would refuse the request anyway.
+        if !latch_proto::ids::device_id_matches_key(device_id, &key.public()) {
+            return Err(LatchError::InvalidArgument("the device identifier is not the one this auth key gives"));
+        }
         let timestamp = unix_ms();
         let input = request_signing_input(&method, &path_and_query, timestamp, device_id, &request.body);
         headers.push(HttpHeader { name: HEADER_DEVICE.into(), value: device_id.to_owned() });
@@ -127,8 +133,15 @@ pub(crate) fn http_request(
 /// five minutes off its own, so sign just before sending and sign again for
 /// every retry.
 ///
+/// `device_id` must be the identifier of this `auth_key`: the one
+/// [`crate::respond_to_pairing`] returned when these keys were used. A phone
+/// that is paired with two workstations has two sets of keys and two
+/// identifiers, and signs each request with the pair of the workstation it
+/// is for.
+///
 /// Errors: `InvalidKey` (the auth key is not 32 bytes), `InvalidArgument`
-/// (the relay URL, the device identifier or the request is malformed).
+/// (the relay URL, the device identifier or the request is malformed, or the
+/// device identifier is not the one the auth key gives).
 #[uniffi::export]
 pub fn sign_request(
     auth_key: Vec<u8>,

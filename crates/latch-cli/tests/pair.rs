@@ -35,8 +35,9 @@ fn answering(operation: &Operation) -> Option<Reply> {
             code: "386062".into(),
             device_label: "Test phone".into(),
             platform: latch_proto::pairing::DevicePlatform::Ios,
+            replaces: None,
         },
-        Operation::PairConfirm { accept: true, .. } => Outcome::PairDone { device: device() },
+        Operation::PairConfirm { accept: true, .. } => Outcome::PairDone { device: device(), replaced_device_id: None },
         _ => return None,
     }))
 }

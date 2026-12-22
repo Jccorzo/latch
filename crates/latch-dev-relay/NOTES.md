@@ -31,16 +31,16 @@ must pass it.
 - A slot can be answered for five minutes, and once. **[suite]** A wrong or expired slot is 404 `not_found`; a slot that was already answered is 410 `expired`. **[suite]** checks only that both are 4xx.
 - An answer that is refused (bad body, too large) does not use the slot up. **[suite]**
 - After a phone answers, the workstation has a further five minutes to send `pair.accept` or `pair.reject`. After that the slot and the pending device are forgotten.
-- `pair.complete` validates: `auth_key` is 32 bytes, `handshake` is 1 to 4096 bytes, `device_id` is a valid identifier.
+- `pair.complete` validates: `auth_key` is 32 bytes, `handshake` is 1 to 4096 bytes, `device_id` is a valid identifier, and `device_id` is the identifier that `auth_key` gives (`latch_proto::ids::device_id_matches_key`). Anything else is 400 `bad_request`; nothing is stored or forwarded and the slot stays open. **[suite]** checks the last rule with four false identifiers and then the honest answer.
 - `pair.completed` is held, like a decision, when the workstation is not connected.
 - A successful `pair.complete` answers 204 with no body. The phone learns the outcome by polling `events` (`paired`).
 - `pair.accept` and `pair.reject` have no answer frame on success.
-- `pair.accept` must name exactly the `device` (identifier and key) that answered the slot; otherwise `error` with `bad_request` and the device stays pending. **[suite]** checks that the device that answered is not paired. The workstation should itself compare `pair.completed.device` with the description inside the handshake, which the relay cannot alter.
+- `pair.accept` must name exactly the `device` (identifier and key) that answered the slot, and its identifier must be the one its key gives; otherwise `error` with `bad_request` and the device stays pending. **[suite]** checks that the device that answered is not paired by an accept that names another key.
 - `pair.accept` for an unknown, expired or foreign slot gets `error` with `not_found`; for a slot nobody answered, `bad_request`.
 - `pair.reject` for an unknown slot is ignored. For a known slot it removes the slot and forgets a device that was only pending on it; the phone's next request gets 401.
 - A device that is pending can call `events` (it gets `paired: false` and nothing else) and `push-token`.
-- A `device_id` that is already registered can answer another slot only with the same `auth_key`; a different key is 401. This is how one phone pairs with a second workstation, or pairs again with the same one.
-- One device may be paired with several workstations. It has one queue and one `seq` counter; `paired` is true when at least one workstation has accepted it. Open question for the specification: whether a phone uses one `device_id` for all its workstations.
+- A `device_id` that is already registered, pending or paired, with this workstation or another, cannot answer a slot: 400 `bad_request`. A phone makes a new `auth_key`, and so a new identifier, for every pairing. The stored device (its key, queue and push registration) is not touched by the refused request. **[suite]**
+- A device belongs to the one workstation whose slot it answered. It has one queue and one `seq` counter, and only that workstation can accept it, send to it or revoke it; `device.revoke` from another workstation is answered `device.revoked` and changes nothing. **[suite]**
 - At most 16 slots are open per workstation; more gets `error` with `rate_limited`.
 
 ## Events
@@ -88,7 +88,7 @@ must pass it.
 
 ## Revocation
 
-- `device.revoke` ends the relation between the device and this workstation: its queued events from this workstation and its place in their records go. A device with no workstation left is forgotten with its push registration, and its requests get 401. **[suite]** checks 4xx.
+- `device.revoke` forgets the device: its queue, its place in the records of events, its key and its push registration go, and its next request gets 401. **[suite]** It is acted on only when it comes from the device's own workstation.
 - `device.revoked` is always sent in answer, even for a device the relay did not know, because the state the workstation asked for holds either way. **[suite]** checks it for a known device.
 - A pending device can be revoked the same way.
 

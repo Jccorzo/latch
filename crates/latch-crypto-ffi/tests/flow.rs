@@ -76,7 +76,9 @@ fn pair_receive_and_approve() {
     assert_eq!(response.workstation_id, link.workstation_id);
     assert_eq!(response.workstation_label, "Test laptop");
     assert_eq!(response.relay_url, "https://relay.example/base/");
-    assert!(response.device_id.starts_with("dev_"));
+    // The device identifier is the one the auth key gives, and the phone's
+    // description and the relay request both carry it.
+    assert_eq!(response.device_id, latch_proto::ids::device_id_for_key(&auth_public));
     assert_eq!(response.code.len(), 6);
     assert!(response.code.chars().all(|c| c.is_ascii_digit()));
 
@@ -835,8 +837,6 @@ fn the_specifications_vectors_are_read_the_same_way() {
     for id in accepted {
         assert_eq!(events_request(id.clone(), 7).unwrap().path, format!("/v1/devices/{id}/events?after=7"));
         assert!(push_token_request(id.clone(), none()).is_ok(), "{id:?}");
-        let request = events_request(id.clone(), 0).unwrap();
-        assert!(sign_request(vec![1; 32], id.clone(), RELAY.into(), request).is_ok(), "{id:?}");
     }
     for id in refused {
         assert!(matches!(events_request(id.clone(), 0), Err(LatchError::InvalidArgument(_))), "{id:?}");
@@ -844,6 +844,27 @@ fn the_specifications_vectors_are_read_the_same_way() {
         let request = events_request("dev_1".into(), 0).unwrap();
         assert!(
             matches!(sign_request(vec![1; 32], id.clone(), RELAY.into(), request), Err(LatchError::InvalidArgument(_))),
+            "{id:?}"
+        );
+    }
+
+    // Device identifiers: the one a key gives, and nothing else, signs.
+    let key = |case: &serde_json::Value| hex::decode(case["auth_key_hex"].as_str().unwrap()).unwrap();
+    for case in vectors["device_ids"].as_array().unwrap() {
+        let id = case["device_id"].as_str().unwrap();
+        let public: [u8; 32] = key(case).try_into().unwrap();
+        assert_eq!(latch_proto::ids::device_id_for_key(&public), id);
+    }
+    let own = latch_proto::ids::device_id_for_key(&SigningIdentity::from_bytes(&[1; 32]).public());
+    let request = events_request(own.clone(), 0).unwrap();
+    assert!(sign_request(vec![1; 32], own, RELAY.into(), request.clone()).is_ok());
+    for case in vectors["device_id_mismatches"].as_array().unwrap() {
+        let id = case["device_id"].as_str().unwrap().to_owned();
+        assert!(
+            matches!(
+                sign_request(vec![1; 32], id.clone(), RELAY.into(), request.clone()),
+                Err(LatchError::InvalidArgument(_))
+            ),
             "{id:?}"
         );
     }

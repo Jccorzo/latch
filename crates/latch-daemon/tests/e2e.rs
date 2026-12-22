@@ -393,6 +393,98 @@ async fn a_revoked_device_gets_nothing_more() {
     world.stop().await;
 }
 
+/// Runs one pairing in which the phone says it replaces `earlier`, up to the
+/// six-digit code. Returns the connection, the slot, the phone and the device
+/// the daemon says will be replaced.
+async fn pair_again_until_code(
+    world: &World,
+    dir: &str,
+    earlier: &str,
+) -> (Conn, String, latch_testphone::TestPhone, Option<latch_proto::local::DeviceSummary>) {
+    let conn = Conn::open(&world.socket()).await;
+    let (slot_id, app_url) = match conn.call(Operation::PairStart { referrer: None }).await {
+        Outcome::PairStarted { slot_id, app_url, .. } => (slot_id, app_url),
+        other => panic!("{other:?}"),
+    };
+    let (dir, earlier) = (world.phones.path().join(dir), earlier.to_owned());
+    let (phone, phone_code) =
+        blocking(move || latch_testphone::TestPhone::pair_again(&app_url, &dir, "New phone", &earlier).unwrap()).await;
+    match conn.call(Operation::PairWait { slot_id: slot_id.clone() }).await {
+        Outcome::PairCode { code, replaces, .. } => {
+            assert_eq!(code, phone_code);
+            (conn, slot_id, phone, replaces)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_that_pairs_again_replaces_its_earlier_device_only_when_confirmed() {
+    let world = World::start().await;
+    let old = world.pair("Old phone").await;
+    let other = world.pair("Other phone").await;
+    let old_file = world.home.path().join("devices").join(format!("{}.json", old.device_id));
+    let paired = |devices: Vec<latch_proto::local::DeviceSummary>| {
+        let mut ids: Vec<String> = devices.into_iter().map(|d| d.device_id).collect();
+        ids.sort();
+        ids
+    };
+    let mut both = vec![old.device_id.clone(), other.device_id.clone()];
+    both.sort();
+
+    // The new pairing has new keys, and so a new identifier, derived from
+    // its request key.
+    let (conn, slot_id, declined, replaces) = pair_again_until_code(&world, "declined-again", &old.device_id).await;
+    assert_ne!(declined.device_id(), old.device_id);
+    let replaces = replaces.expect("the daemon names the device that would be replaced");
+    assert_eq!((replaces.device_id.as_str(), replaces.label.as_str()), (old.device_id.as_str(), "Old phone"));
+    // The user does not confirm: nothing is removed.
+    assert_eq!(conn.call(Operation::PairConfirm { slot_id, accept: false }).await, Outcome::Ok);
+    assert_eq!(paired(world.status().await.devices), both);
+    assert!(old_file.exists());
+    assert!(old.poll().await.is_ok(), "the earlier device still reaches the relay");
+
+    // A phone that names a device this workstation does not have replaces
+    // nothing, and that is not an error.
+    let unknown = latch_proto::ids::device_id_for_key(&[7; 32]);
+    let (conn, slot_id, _stranger, replaces) = pair_again_until_code(&world, "names-a-stranger", &unknown).await;
+    assert_eq!(replaces, None);
+    match conn.call(Operation::PairConfirm { slot_id, accept: true }).await {
+        Outcome::PairDone { replaced_device_id: None, .. } => {}
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(world.status().await.devices.len(), 3);
+    assert!(old_file.exists());
+
+    // Confirmed: the earlier device goes, here and on the relay, and the
+    // other devices stay.
+    let (conn, slot_id, new, replaces) = pair_again_until_code(&world, "confirmed-again", &old.device_id).await;
+    assert_eq!(replaces.map(|d| d.device_id), Some(old.device_id.clone()));
+    let new_id = new.device_id().to_owned();
+    match conn.call(Operation::PairConfirm { slot_id, accept: true }).await {
+        Outcome::PairDone { device, replaced_device_id } => {
+            assert_eq!(device.device_id, new_id);
+            assert_eq!(replaced_device_id.as_deref(), Some(old.device_id.as_str()));
+        }
+        other => panic!("{other:?}"),
+    }
+    let left = paired(world.status().await.devices);
+    assert_eq!(left.len(), 3);
+    assert!(left.contains(&new_id) && left.contains(&other.device_id) && !left.contains(&old.device_id));
+    assert!(!old_file.exists(), "the earlier device's keys and session are deleted");
+    world.wait_for_log(&["pair.replaced", &old.device_id]).await;
+    world.wait_for_log(&["relay.device_revoked", &old.device_id, "\"asked_by_us\":true"]).await;
+    assert!(old.poll().await.is_err(), "the relay no longer serves the earlier device");
+
+    // The next event goes to the devices that are left.
+    let new = common::Phone::new(new);
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = new.next_event().await;
+    new.approve(&event).await;
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    world.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_relay_connection_does_not_lose_the_event_or_the_decision() {
     // The daemon reaches the relay through a forwarder that can cut the
@@ -963,8 +1055,9 @@ async fn a_pairing_the_daemon_refuses_has_its_own_error_code() {
     blocking(move || {
         use std::io::Read;
         let body = serde_json::to_vec(&latch_proto::phone::PairCompleteRequest {
+            // An identifier the relay accepts: the one this key gives.
             device: latch_proto::relay::RelayDevice {
-                device_id: latch_proto::ids::new_id(latch_proto::ids::DEVICE_PREFIX),
+                device_id: latch_proto::ids::device_id_for_key(&[9; 32]),
                 auth_key: vec![9; 32],
             },
             handshake: vec![7; 200],

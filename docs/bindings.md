@@ -284,6 +284,21 @@ show(pairing.code)
   QR code, and the phone with new keys.
 - `pairing.handshake` is the handshake message on its own, for an app that
   builds the request itself. `pairing.request` already holds it.
+- **New keys for every pairing.** Call `createDeviceKeys` each time, also
+  when pairing again with a workstation the phone was paired with before.
+  `pairing.deviceId` is derived from the auth key (`dev_` and 40 hexadecimal
+  characters); the app cannot choose it, and the relay refuses an identifier
+  it already has. A phone paired with two workstations stores two sets of
+  keys, two states and two device identifiers, and reads two queues.
+  `signRequest` refuses (`InvalidArgument`) a device identifier that is not
+  the one its auth key gives, which is what happens when the keys of one
+  pairing are used with the identifier of another.
+- **Pairing again.** When the app still knows the device identifier of its
+  earlier pairing with the same workstation, pass it as
+  `DeviceInfo.replacesDeviceId`. The workstation shows its user which device
+  will be replaced, and removes it once the new pairing is confirmed. Keep
+  the earlier keys and state until the new pairing's `Paired` message has
+  arrived, then delete them.
 
 ### 2. Fetch and open
 

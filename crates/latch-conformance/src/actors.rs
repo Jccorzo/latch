@@ -14,7 +14,7 @@ use latch_crypto::session::Session;
 use latch_proto::decision::{Decision, DecisionKind, SignedDecision, UserPresence};
 use latch_proto::encoding::b64_encode;
 use latch_proto::event::{Action, AgentInfo, Capabilities, Event, EventType, Integrity, RiskLevel, WorkstationRef};
-use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX, EVENT_PREFIX, WORKSTATION_PREFIX};
+use latch_proto::ids::{device_id_for_key, new_id, unix_ms, EVENT_PREFIX, WORKSTATION_PREFIX};
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
     request_signing_input, DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushRegistration,
@@ -464,7 +464,8 @@ pub enum Tamper {
 
 /// A phone: its three keys and, once paired, a session.
 pub struct Phone {
-    /// The `dev_` identifier.
+    /// The `dev_` identifier: the one `auth` gives. A case that needs a
+    /// phone to lie about it changes this field.
     pub device_id: String,
     /// Name shown on the workstation.
     pub label: String,
@@ -481,12 +482,14 @@ pub struct Phone {
 }
 
 impl Phone {
-    /// A phone with new keys and a new device identifier.
+    /// A phone with new keys, and the device identifier its request key
+    /// gives.
     pub fn new(net: &Net, relay: &Url) -> Phone {
+        let auth = SigningIdentity::generate();
         Phone {
-            device_id: new_id(DEVICE_PREFIX),
+            device_id: device_id_for_key(&auth.public()),
             label: "conformance phone".to_owned(),
-            auth: SigningIdentity::generate(),
+            auth,
             decision_key: SoftwareDecisionKey::generate(),
             agreement: AgreementKeypair::generate(),
             session: None,
@@ -498,14 +501,7 @@ impl Phone {
     /// What the phone tells the workstation about itself, inside the
     /// handshake.
     pub fn description(&self) -> DeviceDescription {
-        DeviceDescription {
-            device_id: self.device_id.clone(),
-            label: self.label.clone(),
-            platform: DevicePlatform::Test,
-            decision_key: self.decision_key.public_sec1(),
-            auth_key: self.auth.public().to_vec(),
-            app_version: None,
-        }
+        DeviceDescription::new(&self.label, DevicePlatform::Test, self.decision_key.public_sec1(), &self.auth.public())
     }
 
     /// What the phone tells the relay about itself.

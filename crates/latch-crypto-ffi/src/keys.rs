@@ -26,8 +26,10 @@ const P256_SPKI_PREFIX: [u8; 26] = [
 /// The two secret keys this library makes for a phone.
 ///
 /// **Store both in the Keychain or Keystore-wrapped storage, for this device
-/// only, and keep them out of backups.** Use one set of keys for one
-/// pairing.
+/// only, and keep them out of backups.** Make a new set for every pairing,
+/// also when pairing again with the same workstation, and never use one set
+/// for two pairings: the device identifier is derived from the auth key, and
+/// the relay refuses an identifier it already has.
 #[derive(uniffi::Record)]
 pub struct DeviceKeys {
     /// Ed25519 secret key, 32 bytes. Signs this phone's requests to the

@@ -1,6 +1,6 @@
 //! Pairing: from a scanned link to a session.
 
-use latch_proto::ids::{new_id, DEVICE_PREFIX};
+use latch_proto::ids::is_valid_id;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
     PairCompleteRequest, PushEnvironment as ProtoPushEnvironment, PushRegistration as ProtoPushRegistration,
@@ -90,6 +90,12 @@ pub struct DeviceInfo {
     /// The app's version, for the workstation's device list.
     #[uniffi(default = None)]
     pub app_version: Option<String>,
+    /// When this phone pairs again with a workstation it was paired with
+    /// before: the `device_id` it had in that earlier pairing, if the app
+    /// still knows it. The workstation removes the earlier device once its
+    /// user has confirmed the new pairing. Leave it out for a first pairing.
+    #[uniffi(default = None)]
+    pub replaces_device_id: Option<String>,
 }
 
 /// Which service delivers pushes to this phone.
@@ -204,16 +210,19 @@ pub fn respond_to_pairing(
         let decision_key = crate::keys::decision_public_key(&decision_public_key)?;
         let mut link = parse_link(&text)?;
 
+        if device.replaces_device_id.as_deref().is_some_and(|id| !is_valid_id(id)) {
+            return Err(LatchError::InvalidArgument("replaces_device_id"));
+        }
+        let platform = match device.platform {
+            Platform::Ios => DevicePlatform::Ios,
+            Platform::Android => DevicePlatform::Android,
+        };
+        // The device identifier is the one the request key gives. Nothing
+        // here lets the app choose it.
         let description = DeviceDescription {
-            device_id: new_id(DEVICE_PREFIX),
-            label: device.label,
-            platform: match device.platform {
-                Platform::Ios => DevicePlatform::Ios,
-                Platform::Android => DevicePlatform::Android,
-            },
-            decision_key: decision_key.clone(),
-            auth_key: auth.public().to_vec(),
             app_version: device.app_version,
+            replaces_device_id: device.replaces_device_id,
+            ..DeviceDescription::new(&device.label, platform, decision_key.clone(), &auth.public())
         };
         let response = latch_crypto::pairing::respond(&link, &description, &agreement);
         link.pairing_secret.zeroize();

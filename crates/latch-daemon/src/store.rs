@@ -585,37 +585,31 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use latch_crypto::keys::AgreementKeypair;
-    use latch_crypto::pairing::{respond, PairingOffer};
     use latch_proto::decision::GrantScope;
-    use latch_proto::pairing::DeviceDescription;
 
     use super::*;
 
-    /// A real pair of sessions, made by the pairing handshake.
+    /// A device record with real keys and a pair of sessions, under a
+    /// chosen name. The store keeps what the daemon gives it; that a device
+    /// identifier is the one its key gives is checked when the pairing
+    /// handshake is opened, before anything reaches the store.
     fn paired(device_id: &str) -> (DeviceRecord, Session, Session) {
-        let offer = PairingOffer::new("https://relay.example", "slot_1", "wks_1", "laptop", [9; 32], None);
-        let device = DeviceDescription {
-            device_id: device_id.to_owned(),
-            label: "Test phone".into(),
-            platform: DevicePlatform::Test,
-            decision_key: latch_crypto::decision::SoftwareDecisionKey::generate().public_sec1(),
-            auth_key: latch_crypto::keys::SigningIdentity::generate().public().to_vec(),
-            app_version: None,
-        };
-        let phone = respond(offer.link(), &device, &AgreementKeypair::generate().private).unwrap();
-        let accepted = offer.accept(&phone.handshake).unwrap();
+        use latch_crypto::session::Role;
+        let chains = (latch_crypto::keys::random_bytes::<32>(), latch_crypto::keys::random_bytes::<32>());
+        let workstation = Session::from_chain_keys(Role::Workstation, "wks_1", device_id, chains.0, chains.1);
+        let phone = Session::from_chain_keys(Role::Phone, "wks_1", device_id, chains.0, chains.1);
         let record = DeviceRecord::new(
-            device.device_id,
-            device.label,
-            device.platform,
-            device.decision_key,
-            device.auth_key,
-            accepted.device_agreement_key.to_vec(),
+            device_id.to_owned(),
+            "Test phone".into(),
+            DevicePlatform::Test,
+            latch_crypto::decision::SoftwareDecisionKey::generate().public_sec1(),
+            latch_crypto::keys::SigningIdentity::generate().public().to_vec(),
+            AgreementKeypair::generate().public.to_vec(),
             None,
             1_000,
-            &accepted.session,
+            &workstation,
         );
-        (record, accepted.session, phone.session)
+        (record, workstation, phone)
     }
 
     #[test]

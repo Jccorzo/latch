@@ -125,23 +125,44 @@ fn invalid_argument() {
         PushRegistration { service: PushService::NoPush, token: None, live_activity_token: None, environment: None };
     assert!(is_invalid_argument(push_token_request("dev?x".into(), push)));
 
-    let request = events_request("dev_1".into(), 0).unwrap();
+    // The identifier of the auth key that is 32 bytes of 1.
+    let own = latch_proto::ids::device_id_for_key(&latch_crypto::keys::SigningIdentity::from_bytes(&[1; 32]).public());
+    let own = own.as_str();
+    let request = events_request(own.into(), 0).unwrap();
     let sign = |device: &str, relay: &str, request: &RelayRequest| {
         sign_request(vec![1; 32], device.into(), relay.into(), request.clone())
     };
-    assert!(sign("dev_1", RELAY, &request).is_ok());
+    assert!(sign(own, RELAY, &request).is_ok());
     assert!(is_invalid_argument(sign("dev 1", RELAY, &request)));
-    assert!(is_invalid_argument(sign("dev_1", "relay.example", &request)));
-    assert!(is_invalid_argument(sign("dev_1", "https://relay.example/#x", &request)));
+    // A device identifier that is not the one this auth key gives: a chosen
+    // name, the identifier of another key, another spelling of the right one.
+    let of_another_key =
+        latch_proto::ids::device_id_for_key(&latch_crypto::keys::SigningIdentity::from_bytes(&[2; 32]).public());
+    for claimed in ["dev_1", of_another_key.as_str(), &own.to_uppercase(), &own[..own.len() - 1]] {
+        assert!(is_invalid_argument(sign(claimed, RELAY, &request)), "{claimed}");
+    }
+    assert!(is_invalid_argument(sign(own, "relay.example", &request)));
+    assert!(is_invalid_argument(sign(own, "https://relay.example/#x", &request)));
     // Plain http is for a relay on the phone itself.
-    assert!(is_invalid_argument(sign("dev_1", "http://relay.example", &request)));
-    assert!(sign("dev_1", "http://localhost:8787", &request).is_ok());
+    assert!(is_invalid_argument(sign(own, "http://relay.example", &request)));
+    assert!(sign(own, "http://localhost:8787", &request).is_ok());
     let mut odd = request.clone();
     odd.path = "v1/no-leading-slash".into();
-    assert!(is_invalid_argument(sign("dev_1", RELAY, &odd)));
+    assert!(is_invalid_argument(sign(own, RELAY, &odd)));
     let mut odd = request.clone();
     odd.method = String::new();
-    assert!(is_invalid_argument(sign("dev_1", RELAY, &odd)));
+    assert!(is_invalid_argument(sign(own, RELAY, &odd)));
+
+    // The earlier device named when pairing again.
+    let again = |replaces: &str| {
+        let device = DeviceInfo { replaces_device_id: Some(replaces.into()), ..device_info() };
+        let link = offer(RELAY).link().to_app_url();
+        respond_to_pairing(link, create_device_keys().unwrap(), Keystore::new().public_sec1(), device, None)
+    };
+    assert!(again(&of_another_key).is_ok());
+    for bad in ["", "dev/1", "dev 1", ".."] {
+        assert!(is_invalid_argument(again(bad)), "{bad:?}");
+    }
 
     // Decisions.
     let event = workstation.event(ProtoRiskLevel::Low);
@@ -180,15 +201,24 @@ fn invalid_argument() {
 fn pairing_failed() {
     // The device description has to fit in one handshake message.
     let link = offer(RELAY).link().to_app_url();
-    let device = DeviceInfo { label: "x".repeat(5000), platform: Platform::Android, app_version: None };
+    let device = DeviceInfo {
+        label: "x".repeat(5000),
+        platform: Platform::Android,
+        app_version: None,
+        replaces_device_id: None,
+    };
     let keys = create_device_keys().unwrap();
     assert_eq!(
         respond_to_pairing(link.clone(), keys, Keystore::new().public_sec1(), device, None).err(),
         Some(LatchError::PairingFailed)
     );
     // The guide promises room for about 3 KB of label and app version.
-    let device =
-        DeviceInfo { label: "x".repeat(2_900), platform: Platform::Android, app_version: Some("y".repeat(100)) };
+    let device = DeviceInfo {
+        label: "x".repeat(2_900),
+        platform: Platform::Android,
+        app_version: Some("y".repeat(100)),
+        replaces_device_id: None,
+    };
     let keys = create_device_keys().unwrap();
     assert!(respond_to_pairing(link, keys, Keystore::new().public_sec1(), device, None).is_ok());
 }

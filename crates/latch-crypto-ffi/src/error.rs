@@ -112,6 +112,9 @@ impl From<CryptoError> for LatchError {
             // `DeviceKey` is the workstation's refusal of a phone's key at
             // pairing. A phone refuses the same keys before it sends them.
             CryptoError::Key | CryptoError::DeviceKey(_) => LatchError::InvalidKey,
+            // The bindings derive the identifier from the key, so this is
+            // reached only through an argument that names another device.
+            CryptoError::DeviceId => LatchError::InvalidArgument("device_id"),
             CryptoError::Signature => LatchError::InvalidSignature,
             CryptoError::State => LatchError::InvalidState,
         }
@@ -153,6 +156,7 @@ mod tests {
             (Key, LatchError::InvalidKey),
             (DeviceKey("decision_key"), LatchError::InvalidKey),
             (DeviceKey("auth_key"), LatchError::InvalidKey),
+            (DeviceId, LatchError::InvalidArgument("device_id")),
             (Signature, LatchError::InvalidSignature),
             (State, LatchError::InvalidState),
         ];

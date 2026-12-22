@@ -22,7 +22,7 @@ use latch_crypto::session::Session;
 use latch_crypto::CryptoError;
 use latch_proto::decision::{Decision, DecisionKind, PatternGrant, SignedDecision, UserPresence};
 use latch_proto::event::{BlobRef, Event, EventType};
-use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX};
+use latch_proto::ids::unix_ms;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
     DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushRegistration, PushService,
@@ -120,6 +120,23 @@ impl TestPhone {
     /// `state_dir` must be missing, empty, or hold a phone whose pairing was
     /// never accepted.
     pub fn pair(link_text: &str, state_dir: &Path, label: &str) -> Result<(Self, String)> {
+        Self::pair_with(link_text, state_dir, label, None)
+    }
+
+    /// As [`TestPhone::pair`], for a phone that was paired with this
+    /// workstation before under `replaces_device_id`. The new pairing has new
+    /// keys and a new device identifier; the workstation removes the earlier
+    /// device once its user has confirmed this one.
+    pub fn pair_again(
+        link_text: &str,
+        state_dir: &Path,
+        label: &str,
+        replaces_device_id: &str,
+    ) -> Result<(Self, String)> {
+        Self::pair_with(link_text, state_dir, label, Some(replaces_device_id))
+    }
+
+    fn pair_with(link_text: &str, state_dir: &Path, label: &str, replaces: Option<&str>) -> Result<(Self, String)> {
         let link = PairingLink::parse(link_text.trim())?;
         let path = format!("/v1/pair/{}/complete", path_segment(&link.slot_id)?);
         let store = Store::create(state_dir)?;
@@ -127,13 +144,12 @@ impl TestPhone {
         let agreement = AgreementKeypair::generate();
         let auth_key = SigningIdentity::generate();
         let decision_key = SoftwareDecisionKey::generate();
+        // New keys for every pairing. The device identifier is the one the
+        // request key gives.
         let device = DeviceDescription {
-            device_id: new_id(DEVICE_PREFIX),
-            label: label.to_owned(),
-            platform: DevicePlatform::Test,
-            decision_key: decision_key.public_sec1(),
-            auth_key: auth_key.public().to_vec(),
             app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            replaces_device_id: replaces.map(str::to_owned),
+            ..DeviceDescription::new(label, DevicePlatform::Test, decision_key.public_sec1(), &auth_key.public())
         };
         let response = latch_crypto::pairing::respond(&link, &device, &agreement.private)?;
         let state = State::new(

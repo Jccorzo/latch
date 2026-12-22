@@ -7,13 +7,20 @@
 //! 2. The phone answers through the relay (`pair.completed`). The offer is
 //!    used exactly once and then dropped. What the phone says about itself is
 //!    taken from the decrypted handshake only; the relay's copy is compared
-//!    with it, and any difference refuses the pairing ([`vet`]).
+//!    with it, and any difference refuses the pairing ([`vet`]). Opening the
+//!    handshake has already checked that the device identifier is the one
+//!    the device's request key gives.
 //! 3. `pair.wait` returns the six-digit code for the user to compare.
 //! 4. `pair.confirm` stores the device, tells the relay (`pair.accept`) and
 //!    sends `Paired` as the first envelope of the new session. Only when the
 //!    relay has taken that envelope is the device used. If anything fails on
 //!    the way, the device is removed again and the relay is told to revoke
 //!    it.
+//! 5. A phone that pairs again has new keys and a new identifier, and names
+//!    the identifier it had before (`replaces_device_id`). When that names a
+//!    device paired here, `pair.wait` says so, and once the new pairing is
+//!    confirmed and complete the earlier device is revoked. A pairing that
+//!    is declined or fails removes nothing.
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -212,21 +219,29 @@ impl Engine {
             None => return not_found(),
         };
         loop {
-            match self.state().slots.get(slot_id).map(|slot| &slot.stage) {
-                None => return not_found(),
-                Some(Stage::Answered(accepted)) => {
-                    return Outcome::PairCode {
-                        slot_id: slot_id.to_owned(),
-                        code: accepted.code.clone(),
-                        device_label: untrusted_label(&accepted.device.label),
-                        platform: accepted.device.platform.clone(),
-                    };
+            {
+                // One lock for the whole look: the slot and the device list.
+                let state = self.state();
+                match state.slots.get(slot_id).map(|slot| &slot.stage) {
+                    None => return not_found(),
+                    Some(Stage::Answered(accepted)) => {
+                        // Only a device that is paired here can be replaced.
+                        let replaces = accepted.device.replaces_device_id.as_ref();
+                        let replaces = replaces.and_then(|id| state.devices.get(id)).map(|d| d.record.summary());
+                        return Outcome::PairCode {
+                            slot_id: slot_id.to_owned(),
+                            code: accepted.code.clone(),
+                            device_label: untrusted_label(&accepted.device.label),
+                            platform: accepted.device.platform.clone(),
+                            replaces,
+                        };
+                    }
+                    Some(Stage::Failed(code, why)) => return error(*code, *why),
+                    Some(Stage::Confirming) => {
+                        return error(LocalErrorCode::BadRequest, "this pairing is already being confirmed");
+                    }
+                    Some(Stage::Waiting) => {}
                 }
-                Some(Stage::Failed(code, why)) => return error(*code, *why),
-                Some(Stage::Confirming) => {
-                    return error(LocalErrorCode::BadRequest, "this pairing is already being confirmed");
-                }
-                Some(Stage::Waiting) => {}
             }
             let now = unix_ms();
             if now >= expires_at {
@@ -266,6 +281,7 @@ impl Engine {
 
         let AcceptedPairing { device: described, device_agreement_key, session, .. } = accepted;
         let device_id = described.device_id.clone();
+        let replaces = described.replaces_device_id.clone();
         let record = DeviceRecord::new(
             described.device_id,
             untrusted_label(&described.label),
@@ -344,7 +360,23 @@ impl Engine {
             state.slots.remove(slot_id);
         }
         self.log.info("pair.done", &[("slot_id", json!(slot_id)), ("device_id", json!(device_id))]);
-        Outcome::PairDone { device: summary }
+        // The user confirmed the new device and the relay has it. Only now
+        // is the device it replaces removed, and only if it is one of ours.
+        let mut replaced_device_id = None;
+        if let Some(earlier) = replaces.filter(|earlier| *earlier != device_id) {
+            if self.state().devices.contains_key(&earlier) {
+                match self.revoke(&earlier).await {
+                    Outcome::Error { message, .. } => {
+                        self.log.warn("pair.replace_failed", &[("device_id", json!(earlier)), ("why", json!(message))]);
+                    }
+                    _ => self.log.info("pair.replaced", &[("device_id", json!(earlier)), ("by", json!(device_id))]),
+                }
+                // Named even when its key file could not be deleted: the
+                // device is no longer used.
+                replaced_device_id = Some(earlier);
+            }
+        }
+        Outcome::PairDone { device: summary, replaced_device_id }
     }
 
     /// Drops a pairing attempt whose caller went away before it confirmed
@@ -392,15 +424,14 @@ mod tests {
 
     use super::*;
 
-    fn description(device_id: &str) -> DeviceDescription {
-        DeviceDescription {
-            device_id: device_id.to_owned(),
-            label: "Test phone".into(),
-            platform: DevicePlatform::Test,
-            decision_key: SoftwareDecisionKey::generate().public_sec1(),
-            auth_key: SigningIdentity::generate().public().to_vec(),
-            app_version: None,
-        }
+    /// A device with new keys, and the identifier its request key gives.
+    fn description() -> DeviceDescription {
+        DeviceDescription::new(
+            "Test phone",
+            DevicePlatform::Test,
+            SoftwareDecisionKey::generate().public_sec1(),
+            &SigningIdentity::generate().public(),
+        )
     }
 
     /// Runs the real handshake for a device that describes itself as given.
@@ -410,24 +441,41 @@ mod tests {
         offer.accept(&phone.handshake).unwrap()
     }
 
+    /// What opening the handshake says about a description sent as it is,
+    /// without the phone side's own check.
+    fn opened(device: &DeviceDescription) -> Result<AcceptedPairing, latch_crypto::CryptoError> {
+        let offer = PairingOffer::new("https://relay.example", "slot_1", "wks_1", "laptop", [9; 32], None);
+        let payload = serde_json::to_vec(device).unwrap();
+        let private = AgreementKeypair::generate().private;
+        let phone = latch_crypto::pairing::respond_with_raw_payload(
+            offer.link(),
+            &payload,
+            &device.device_id,
+            &private,
+            &AgreementKeypair::generate().private,
+        )
+        .unwrap();
+        offer.accept(&phone.handshake)
+    }
+
     fn relay_copy(device: &DeviceDescription) -> RelayDevice {
         RelayDevice { device_id: device.device_id.clone(), auth_key: device.auth_key.clone() }
     }
 
     #[test]
     fn an_honest_answer_passes() {
-        let device = description("dev_1");
+        let device = description();
         assert_eq!(vet(&relay_copy(&device), &answer(&device), false, 0), Ok(()));
         assert_eq!(vet(&relay_copy(&device), &answer(&device), false, MAX_DEVICES - 1), Ok(()));
     }
 
     #[test]
     fn the_relay_and_the_handshake_must_agree() {
-        let device = description("dev_1");
+        let device = description();
         let accepted = answer(&device);
         // A relay that names another device, or swaps in its own key.
         let mut other_id = relay_copy(&device);
-        other_id.device_id = "dev_2".into();
+        other_id.device_id = description().device_id;
         let mut other_key = relay_copy(&device);
         other_key.auth_key = SigningIdentity::generate().public().to_vec();
         for lying in [other_id, other_key] {
@@ -437,7 +485,7 @@ mod tests {
 
     #[test]
     fn a_device_cannot_be_paired_twice_or_past_the_limit() {
-        let device = description("dev_1");
+        let device = description();
         let accepted = answer(&device);
         assert_eq!(
             vet(&relay_copy(&device), &accepted, true, 1),
@@ -451,29 +499,28 @@ mod tests {
 
     #[test]
     fn identifiers_and_keys_that_cannot_be_used_are_refused() {
-        let handshake = |device: &DeviceDescription| {
-            let offer = PairingOffer::new("https://relay.example", "slot_1", "wks_1", "laptop", [9; 32], None);
-            let phone = respond(offer.link(), device, &AgreementKeypair::generate().private).unwrap();
-            offer.accept(&phone.handshake).map(|_| ())
-        };
-        // Opening the handshake refuses these.
+        // Opening the handshake refuses these: an identifier that is not
+        // plain, and one that is plain and not the one the key gives.
         for bad_id in ["../dev", "dev 1", &"d".repeat(65)] {
-            assert!(handshake(&description(bad_id)).is_err(), "{bad_id:?}");
+            let mut device = description();
+            device.device_id = bad_id.to_owned();
+            assert_eq!(opened(&device).unwrap_err(), latch_crypto::CryptoError::PairingPayload, "{bad_id:?}");
+        }
+        for chosen in ["dev_1", ".dev", description().device_id.as_str()] {
+            let mut device = description();
+            device.device_id = chosen.to_owned();
+            assert_eq!(opened(&device).unwrap_err(), latch_crypto::CryptoError::DeviceId, "{chosen:?}");
         }
         // 65 bytes that are not a point on the curve.
-        let mut device = description("dev_1");
+        let mut device = description();
         device.decision_key = vec![4; 65];
-        assert!(handshake(&device).is_err());
-        let mut device = description("dev_1");
+        assert!(opened(&device).is_err());
+        let mut device = description();
         device.auth_key = vec![0; 32];
-        assert!(handshake(&device).is_err());
-        // An identifier the protocol allows and that cannot be a file name
-        // here.
-        let device = description(".dev");
-        assert_eq!(
-            vet(&relay_copy(&device), &answer(&device), false, 0),
-            Err("the phone's device identifier cannot be used")
-        );
+        assert!(opened(&device).is_err());
+        // The identifier a key gives can always be a file name here.
+        assert!(valid_device_id(&description().device_id));
+        assert!(!valid_device_id(".dev"));
     }
 
     #[test]

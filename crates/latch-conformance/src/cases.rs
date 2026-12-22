@@ -108,6 +108,16 @@ pub(crate) const CASES: &[Case] = &[
         "pair.accept for a different key does not pair the device that answered",
         accept_names_the_device
     ),
+    case!(
+        "pair.device_id_from_key",
+        "A device that claims an identifier its key does not give is refused",
+        device_id_from_key
+    ),
+    case!(
+        "pair.device_id_single_use",
+        "A device identifier is registered once and belongs to one workstation",
+        device_id_single_use
+    ),
     case!("events.delivery_and_order", "Events reach the device unchanged and in order", delivery_and_order),
     case!("events.after_paging", "after={seq} returns only later events", after_paging),
     case!("events.resolve", "event.resolved clears the event and lists it", resolve),
@@ -521,6 +531,110 @@ async fn accept_names_the_device(context: Context) -> CaseResult {
     workstation.frames_until_pong().await?;
     ensure!(!is_paired(&phone).await?, "the phone is paired although the workstation accepted a different key");
     Ok("the device that answered is not paired by an accept that names another key".to_owned())
+}
+
+async fn device_id_from_key(context: Context) -> CaseResult {
+    let mut workstation = Workstation::connect(&context.net, &context.relay).await?;
+    let (slot_id, _) = workstation.open_slot().await?;
+    let link = workstation.offer(&slot_id).link().to_app_url();
+    let mut phone = Phone::new(&context.net, &context.relay);
+    let (_, honest, _) = phone.prepare_answer(&link)?;
+    let other = Phone::new(&context.net, &context.relay);
+    let own = phone.device_id.clone();
+
+    // The same key under an identifier it does not give: one that was
+    // generated, the identifier of another key, and the right one in another
+    // spelling.
+    let claims = [
+        ("a generated identifier", new_id(DEVICE_PREFIX)),
+        ("the identifier of another key", other.device_id.clone()),
+        ("the right identifier in capital letters", own.to_uppercase().replace("DEV_", DEVICE_PREFIX)),
+        ("the right identifier cut short", own[..own.len() - 8].to_owned()),
+    ];
+    for (what, claimed) in &claims {
+        let mut request = honest.clone();
+        request.device.device_id = claimed.clone();
+        let response = phone.complete(&slot_id, &request).await?;
+        ensure!(
+            response.status == 400,
+            "a device was registered under {what}, which its key does not give: {}",
+            response.describe()
+        );
+        // Nothing is registered under the claimed name.
+        let mut liar = Phone::new(&context.net, &context.relay);
+        liar.auth = SigningIdentity::from_bytes(&phone.auth.to_bytes());
+        liar.device_id = claimed.clone();
+        let response = liar.signed("GET", &liar.events_path(0), Vec::new()).await?;
+        ensure!(auth_refused(&response), "{what} can make signed requests after the refusal: {}", response.describe());
+    }
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        !seen.iter().any(|f| matches!(f, RelayFrame::PairCompleted { .. })),
+        "a refused answer was passed to the workstation"
+    );
+
+    // The refusals did not use the slot up: the honest answer is taken.
+    let response = phone.complete(&slot_id, &honest).await?;
+    ensure!(response.ok(), "the honest answer was refused after the false ones: {}", response.describe());
+    let (device, _) = workstation.wait_completed(&slot_id).await?;
+    ensure!(device == phone.relay_device(), "pair.completed carries a different device than the phone sent");
+    ensure!(
+        latch_proto::ids::device_id_matches_key(&device.device_id, &device.auth_key),
+        "pair.completed names a device whose identifier is not its key's"
+    );
+    Ok(format!("{} false identifiers refused with 400; the honest answer was taken", claims.len()))
+}
+
+async fn device_id_single_use(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    workstation.deliver(&phone.device_id, &event).await?;
+
+    // The same phone, with the same keys, answers a slot of another
+    // workstation, and then a second slot of its own.
+    let mut other = Workstation::connect(&context.net, &context.relay).await?;
+    let (other_slot, _) = other.open_slot().await?;
+    let (_, request, _) = phone.prepare_answer(&other.offer(&other_slot).link().to_app_url())?;
+    let response = phone.complete(&other_slot, &request).await?;
+    ensure!(
+        response.status == 400,
+        "a device identifier that is paired was registered again, with another workstation: {}",
+        response.describe()
+    );
+    let (own_slot, _) = workstation.open_slot().await?;
+    let (_, request, _) = phone.prepare_answer(&workstation.offer(&own_slot).link().to_app_url())?;
+    let response = phone.complete(&own_slot, &request).await?;
+    ensure!(
+        response.status == 400,
+        "a device identifier that is paired was registered again, with its own workstation: {}",
+        response.describe()
+    );
+    for (name, seen) in [("other", other.frames_until_pong().await?), ("own", workstation.frames_until_pong().await?)] {
+        ensure!(
+            !seen.iter().any(|f| matches!(f, RelayFrame::PairCompleted { .. })),
+            "the {name} workstation was sent pair.completed for a device identifier that is taken"
+        );
+    }
+
+    // The other workstation cannot reach the device, and the device's queue
+    // still holds what its own workstation sent, and only that.
+    let foreign = Delivery { device_id: phone.device_id.clone(), ciphertext: opaque(64) };
+    let foreign_event = new_id(EVENT_PREFIX);
+    let expires = other.relay_now() + 60_000;
+    let outcome = other.send_deliveries(&foreign_event, DeliveryKind::Alert, expires, vec![foreign]).await?;
+    ensure!(
+        matches!(outcome, SendOutcome::Refused { .. }),
+        "a second workstation could send to a device that is not its own: {outcome:?}"
+    );
+    other.send(&WorkstationFrame::DeviceRevoke { device_id: phone.device_id.clone() }).await?;
+    other.frames_until_pong().await?;
+    let queue = phone.events(0).await?;
+    ensure!(queue.paired, "a second workstation could revoke a device that is not its own");
+    ensure!(
+        queue.events.len() == 1 && queue.events[0].event_id == event.event_id,
+        "the device's queue does not hold exactly the one event of its own workstation"
+    );
+    Ok("a paired identifier cannot be registered again; a second workstation cannot use or revoke it".to_owned())
 }
 
 // ----- events -----

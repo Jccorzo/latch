@@ -918,7 +918,7 @@ impl Engine {
         Outcome::Ok
     }
 
-    async fn revoke(&self, device_id: &str) -> Outcome {
+    pub(crate) async fn revoke(&self, device_id: &str) -> Outcome {
         let now = unix_ms();
         let (device, ended, saved) = {
             let mut state = self.state();

@@ -55,6 +55,11 @@ enum Command {
         /// Seconds to wait. A pairing slot lasts five minutes.
         #[arg(long, default_value_t = 300)]
         timeout: u64,
+        /// The device identifier this phone had in an earlier pairing with
+        /// the same workstation. The workstation removes that device when
+        /// the new pairing is confirmed.
+        #[arg(long, value_name = "DEVICE_ID")]
+        replaces: Option<String>,
     },
     /// Print the events that wait for a decision.
     Events {
@@ -163,7 +168,9 @@ fn main() -> ExitCode {
 
 fn run(command: Command) -> CliResult {
     match command {
-        Command::Pair { link, state, label, timeout } => pair(&link, &state, &label, Duration::from_secs(timeout)),
+        Command::Pair { link, state, label, timeout, replaces } => {
+            pair(&link, &state, &label, Duration::from_secs(timeout), replaces.as_deref())
+        }
         Command::Events { state, wait, json } => events(&state, wait, json),
         Command::Diff { event_id, state } => diff(&event_id, &state),
         Command::Approve { target, pattern, ttl, scope, args } => {
@@ -217,9 +224,12 @@ fn read_policy(words: &[String]) -> Result<Policy, String> {
     }
 }
 
-fn pair(link: &str, state: &StateArg, label: &str, timeout: Duration) -> CliResult {
+fn pair(link: &str, state: &StateArg, label: &str, timeout: Duration, replaces: Option<&str>) -> CliResult {
     let deadline = Instant::now() + timeout;
-    let (mut phone, code) = TestPhone::pair(link, &state.state, label)?;
+    let (mut phone, code) = match replaces {
+        Some(earlier) => TestPhone::pair_again(link, &state.state, label, earlier)?,
+        None => TestPhone::pair(link, &state.state, label)?,
+    };
     println!("code: {code}");
     println!("Check that {} shows the same code.", clean(phone.workstation_label()));
     let mut relay_says_paired = false;

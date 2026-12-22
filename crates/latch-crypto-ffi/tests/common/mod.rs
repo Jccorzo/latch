@@ -86,7 +86,12 @@ pub fn offer(relay: &str) -> PairingOffer {
 }
 
 pub fn device_info() -> DeviceInfo {
-    DeviceInfo { label: "Test phone".into(), platform: Platform::Ios, app_version: Some("1.2.3".into()) }
+    DeviceInfo {
+        label: "Test phone".into(),
+        platform: Platform::Ios,
+        app_version: Some("1.2.3".into()),
+        replaces_device_id: None,
+    }
 }
 
 /// Pairs a phone, through the binding, with a workstation, through
