@@ -1,0 +1,18 @@
+{
+  "id": "srv-8",
+  "method": "applyPatchApproval",
+  "params": {
+    "conversationId": "019b6f2e-7a41-7c20-9d53-2f6f1c0a4e11",
+    "callId": "call_Pa3",
+    "fileChanges": {
+      "/home/dev/src/orders-api/docs/retry.md": { "type": "add", "content": "# Retry\n\nBackoff doubles on each attempt.\n" },
+      "/home/dev/src/orders-api/src/retry.rs": {
+        "type": "update",
+        "unified_diff": "@@ -1,3 +1,3 @@\n fn backoff(attempt: u32) -> Duration {\n-    Duration::from_millis(100)\n+    Duration::from_millis(100 * 2u64.pow(attempt))\n }\n",
+        "move_path": null
+      }
+    },
+    "reason": null,
+    "grantRoot": null
+  }
+}

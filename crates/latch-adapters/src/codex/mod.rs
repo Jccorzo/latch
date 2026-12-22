@@ -1,15 +1,26 @@
 //! The adapter for OpenAI Codex.
 //!
-//! Codex runs configured commands at fixed points of a session, in the same
-//! way Claude Code does. [`run_hook`] is the body of `latch hook codex`;
-//! [`install`] and [`uninstall`] edit Codex's `hooks.json`; [`detect`] finds
-//! Codex. Hooks run inside Codex itself, so they work the same in the
-//! terminal UI, in `codex exec` and under any front end.
+//! Codex has two interfaces an outside tool can use to answer approval
+//! requests, and this module has a part for each:
+//!
+//! - **Hooks** (the default). Codex runs configured commands at fixed points
+//!   of a session, in the same way Claude Code does. [`run_hook`] is the
+//!   body of `latch hook codex`; [`install`] and [`uninstall`] edit Codex's
+//!   `hooks.json`; [`detect`] finds Codex. Hooks run inside Codex itself, so
+//!   they work the same in the terminal UI, in `codex exec` and under any
+//!   front end.
+//! - **The app-server protocol** ([`appserver`]). Front ends talk to
+//!   `codex app-server` in JSON-RPC. [`appserver::run_codex_server`] is the
+//!   body of `latch codex-server`: it sits between a front end and the
+//!   app-server and answers approval requests. It is for a Codex where the
+//!   hooks cannot be used. Do not use both for the same Codex: an action
+//!   Latch left to the user would be asked about twice.
 //!
 //! What was read in Codex's source, and what is still an assumption, is
 //! written down in `docs/codex.md` in this crate. Nothing here has been run
 //! against a real Codex.
 
+pub mod appserver;
 mod daemon;
 mod detect;
 mod hook;

@@ -31,7 +31,8 @@ about stability is not known. That is item 1 under [To verify](#to-verify).
 | approvals | `core/src/tools/approvals.rs`, `core/src/hook_runtime.rs`, `core/src/tools/hook_names.rs` |
 | features | `features/src/lib.rs` |
 | protocol | `app-server-protocol/src/rpc.rs`, `app-server-protocol/schema/json/*.json`, `app-server-protocol/schema/typescript/**/*.ts` (generated) |
-| server | `app-server/src/outgoing_message.rs`, `app-server/README.md` |
+| server | `app-server/src/outgoing_message.rs`, `app-server/src/bespoke_event_handling.rs`, `app-server/tests/suite/v2/turn_start.rs`, `app-server/README.md` |
+| tui | `tui/src/chatwidget.rs` |
 | transport | `app-server-transport/src/transport/*.rs` |
 | daemon | `app-server-daemon/README.md` |
 | cli | `cli/src/main.rs` |
@@ -91,7 +92,7 @@ about stability is not known. That is item 1 under [To verify](#to-verify).
 | Fact | Source |
 |:--|:--|
 | Messages are JSON-RPC shaped but without the `"jsonrpc": "2.0"` field: a request has `id`, `method`, optional `params`; a notification has `method`; a response has `id` and `result`; an error has `id` and `error` (`code`, `message`, optional `data`). `id` is a string or an integer. | protocol, `rpc.rs` |
-| On standard input and output each message is one line of JSON. The server reads lines with no size limit of its own. | transport, `stdio.rs` |
+| On standard input and output each message is one line of JSON. The server reads lines with no size limit of its own. When its input ends, it closes the connection and starts shutting down. | transport, `stdio.rs` |
 | `codex app-server --listen` accepts `stdio://` (the default), `unix://` or `unix://PATH`, `ws://IP:PORT`, and `off`. The default Unix socket is `<CODEX_HOME>/app-server-control/app-server-control.sock`. | transport, `mod.rs` |
 | A client starts with an `initialize` request (`clientInfo`, `capabilities`) and an `initialized` notification. `capabilities.experimentalApi` opts in to experimental methods and fields. The response has `userAgent`, `codexHome`, `platformFamily`, `platformOs`. There is no protocol version number in the handshake. | protocol, `InitializeParams.ts`, `InitializeCapabilities.ts`, `InitializeResponse.ts` |
 | Requests the server sends to a client: `item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`, `mcpServer/elicitation/request`, `item/tool/call`, `account/chatgptAuthTokens/refresh`, `attestation/generate`, and the older `execCommandApproval` and `applyPatchApproval`. | protocol, `ServerRequest.ts` |
@@ -100,9 +101,13 @@ about stability is not known. That is item 1 under [To verify](#to-verify).
 | The older requests answer with `{"decision": "approved" \| "approved_for_session" \| {"denied": {"rejection": "..."}} \| "abort" \| ...}`. `applyPatchApproval` carries the changes in `fileChanges`. | protocol, `ReviewDecision.ts`, `ApplyPatchApprovalParams.ts`, `ExecCommandApprovalParams.ts` |
 | The v2 approval answers have no field for a reason. Only the older `denied.rejection` carries text to the model. | protocol, the response schemas |
 | A `humanCommand` approval is sent only to clients that initialized with `experimentalApi` and `requiredHumanApproval`; "only `accept`, `decline`, and `cancel` are valid", and it "requires a fresh human decision". | server, `README.md` ("Managed human command checkpoints") |
-| A request for a thread is sent, with the same `id`, to every connection subscribed to that thread. The first answer is used. The server then sends `serverRequest/resolved` (`threadId`, `requestId`) to the subscribers. | server, `outgoing_message.rs` (`send_request_to_connections`, `resolve_server_request`) |
+| A request for a thread is sent, with the same `id`, to every connection subscribed to that thread. The first answer is used. The server then sends `serverRequest/resolved` (`threadId`, `requestId`) to every subscriber, the one that answered included. | server, `outgoing_message.rs` (`send_request_to_connections`, `resolve_server_request`), `bespoke_event_handling.rs` (the `on_..._approval_response` functions); the server's own tests in `tests/suite/v2/turn_start.rs` wait for it after answering |
+| An answer to a request that is no longer waiting is logged ("could not find callback") and otherwise ignored. | server, `outgoing_message.rs` (`notify_client_response`) |
+| The terminal UI removes its prompt for a request that was resolved elsewhere. | tui, `chatwidget.rs` (`dismiss_app_server_request`) |
+| Ids of server requests are integers counted up from a counter in the server. | server, `outgoing_message.rs` (`next_server_request_id`) |
+| At this commit the server sends only the current approval requests. `execCommandApproval` and `applyPatchApproval` are still in the schema, but nothing outside the server's tests sends them. | server, `bespoke_event_handling.rs` (`ExecApprovalRequest`, `ApplyPatchApprovalRequest`) |
 | A second client can join a running thread with `thread/resume` and is then sent the requests that are still waiting. | server, `README.md` ("Rejoining a running thread"); protocol, `ThreadResumeParams.ts`; server, `replay_requests_to_connection` |
-| `turn/completed` carries `threadId` and `turn` with `status` (`completed`, `interrupted`, `failed`, `inProgress`), `error` and `durationMs`. It does not carry the last message. | protocol, `TurnCompletedNotification.ts`, `Turn.ts` |
+| `turn/completed` carries `threadId` and `turn` with `status` (`completed`, `interrupted`, `failed`, `inProgress`), `error` (an object with a `message` string, or null) and `durationMs`. It does not carry the last message. | protocol, `TurnCompletedNotification.json` |
 | The terminal UI is an app-server client too. It uses a server inside its own process, or a shared background app-server ("daemon") over the control socket, or the endpoint given with `--remote ws://...`, `wss://...` or `unix://PATH`. | daemon; cli (`InteractiveRemoteOptions`) |
 | `codex app-server proxy --sock PATH` bridges standard input and output to an app-server Unix socket. | cli |
 | `codex app-server generate-json-schema` and `generate-ts` write the schema files this adapter's types are based on. | cli |
@@ -202,9 +207,6 @@ Installing:
 
 ### 2. The app-server proxy: `latch codex-server`
 
-**Status: designed here, not built yet.** The fixtures under `appserver/` do
-not exist yet either.
-
 For a Codex where the hooks cannot be used (an older version, hooks turned
 off, or managed settings that allow managed hooks only), Latch can sit
 between a front end and `codex app-server`:
@@ -215,33 +217,63 @@ front end  <-- lines of JSON -->  latch codex-server  <-- lines of JSON -->  cod
 
 The front end is configured to start `latch codex-server -- codex app-server`
 instead of `codex app-server`. Latch starts Codex itself; it is a wrapper,
-not something that attaches to a running session.
+not something that attaches to a running session. The library function is
+`codex::appserver::run_codex_server`; `run_proxy` is the same without the
+child process.
+
+What it does:
 
 - Every line is passed on as the bytes that were read, in order, in both
-  directions. Unknown methods and fields are never parsed further than
-  `id` and `method`.
+  directions. Lines are looked at, never rewritten. From most lines only
+  `id` and `method` are read; unknown methods and fields, and lines that are
+  not JSON at all, pass like any other.
 - An approval request from the server (`item/commandExecution/requestApproval`,
   `item/fileChange/requestApproval`, `execCommandApproval`,
   `applyPatchApproval`) is passed on to the front end **and** sent to
   `latchd` as a `gate`. The first answer wins:
   - the front end answers first: its answer is passed on, and Latch's later
     answer is dropped;
-  - `latchd` answers `allow` or `deny` first: the proxy answers the server,
-    sends the front end a `serverRequest/resolved` notification (the one the
-    server itself sends when another client answered), and drops the front
-    end's later answer to that request;
+  - `latchd` answers `allow` or `deny` first: the proxy writes the answer to
+    the server, and drops the front end's answer to that request if one
+    still comes;
   - `latchd` answers `ask`, fails, or is too slow: nothing happens, and the
     front end's prompt stays the only way to answer.
-- `turn/completed` is passed on and also reported as `run_complete`.
-- A line longer than the limit (64 MiB by default) cannot be passed on
-  safely. The proxy stops, which closes both sides.
-- When either side closes, the proxy closes the other and ends. `latchd` is
-  never needed for traffic to flow.
+- **The answer to the server is the only line the proxy writes itself.** It
+  writes nothing of its own to the front end. The front end learns that its
+  prompt is no longer needed from the `serverRequest/resolved` notification
+  Codex sends after any answer, which passes through like every other line.
+- `turn/completed` is passed on and also reported as `run_complete`
+  (`completed`, `failed`, or `cancelled` for an interrupted turn). The
+  notification has no last message, so the report has none either, except
+  the error message of a failed turn.
+- Traffic never waits for `latchd`. Each question runs on its own thread, at
+  most 32 at once; an approval beyond that is left to the front end.
+- A line longer than 4 MiB is passed on in pieces without being looked at,
+  so memory stays bounded. An approval request that long is therefore left
+  to the front end.
+- When the app-server closes, the proxy ends. When the front end closes, the
+  app-server's input is closed, what it still writes is passed on for up to
+  5 seconds, and it is given 10 more seconds to exit before it is stopped.
+  The wrapper returns the app-server's exit code.
+- The app-server's error output is passed through untouched.
+
+Answers the proxy writes:
+
+| Request | `allow` | `deny` |
+|:--|:--|:--|
+| the two current requests | `{"decision": "accept"}` | `{"decision": "decline"}`: the turn goes on, and no text reaches the model |
+| the two older requests | `{"decision": "approved"}` | `{"decision": {"denied": {"rejection": "<reason>"}}}` |
+
+An approval with changed arguments is answered as a denial, as in the hook.
 
 Capabilities sent with each `gate` from the proxy: `can_block` yes;
 `can_steer` only for the two older requests, whose answer can carry text;
-`can_edit_args` no; `can_cancel` yes (`cancel`, or `abort` for the older
-requests, interrupts the turn). Events carry `adapter: "A2"`.
+`can_edit_args` no; `can_cancel` no. The protocol can interrupt the turn
+(`cancel`, or `abort` in the older answers), but a `gate` answer has no
+verdict that asks for it, so the proxy never sends those. Events carry
+`adapter: "A2"`, and `tool` is `Bash` or `apply_patch`, the names the hooks
+use, so one policy rule covers both parts. The thread id is the session id.
+`launched_by` is the name the front end gives in `initialize`.
 
 Not gated by the proxy, on purpose:
 
@@ -253,6 +285,20 @@ Not gated by the proxy, on purpose:
   allow or deny.
 - `acceptForSession` and the policy-changing answers are never sent by
   Latch.
+
+Known limits:
+
+- When the front end answers first, the proxy cannot take its question back
+  from `latchd`: the local protocol has no way to withdraw a `gate`. The
+  phone keeps showing the approval until it is answered or times out, and
+  that late answer is used for nothing.
+- A current file change request says nothing about the change, so the phone
+  is asked "apply a file change" with the reason only.
+- A current denial carries no text to the model. To steer, use the hooks.
+- With the older requests, nothing tells the front end that Latch answered.
+  Its prompt stays open until the turn moves on, and an answer given there
+  is dropped. Whether Codex versions that sent those requests also sent
+  `serverRequest/resolved` was not checked.
 
 **Do not use both parts for the same Codex.** The hook is asked first; an
 action it left to the user would then reach the proxy and be sent to the
@@ -325,19 +371,21 @@ Each of these needs a real Codex, or the published documentation.
 13. **To verify (proxy):** front ends that start `codex app-server` over
     standard input and output can be pointed at another command, and keep
     working behind the proxy.
-14. **To verify (proxy):** a front end dismisses its approval prompt when it
-    receives `serverRequest/resolved` for a request it was shown, and the
-    server ignores a second answer to a request that was already answered.
-    The proxy drops the front end's late answer itself, so the second point
-    only matters if that fails.
+14. **To verify (proxy):** front ends other than the terminal UI dismiss
+    their approval prompt when they receive `serverRequest/resolved` for a
+    request they did not answer themselves. The source shows the server
+    sends it and the terminal UI acts on it; other front ends were not
+    looked at.
 15. **To verify (proxy):** `cancel` interrupts the turn, and `decline` lets
     it go on, as the schema's descriptions say.
 16. **To verify (proxy):** `item/fileChange/requestApproval` does not carry
     the changes. The proxy sends the gate with the reason only. Whether the
     changes can be taken from the `item/started` notification of the same
     item was not looked at.
-17. **To verify (proxy):** the largest line a real app-server sends. File
-    reads are sent as one line, so the default limit is high.
+17. **To verify (proxy):** which Codex versions send `execCommandApproval`
+    and `applyPatchApproval`, and whether they send `serverRequest/resolved`
+    afterwards. The proxy's handling of those two is built from the schema
+    alone.
 18. **To verify:** the `latch` binary keeps unwinding panics. With
     `panic = "abort"` a bug would end the hook with a signal, which Codex
     reports as a failed hook; the action would still go to Codex's prompt.
@@ -373,7 +421,7 @@ combination of optional fields is a guess.
 | `file_change_approval.json` | `item/fileChange/requestApproval` | From the schema (`FileChangeRequestApprovalParams.ts`) |
 | `exec_command_approval_v1.json` | `execCommandApproval` | From the schema (`ExecCommandApprovalParams.ts`) |
 | `apply_patch_approval_v1.json` | `applyPatchApproval` | From the schema (`ApplyPatchApprovalParams.ts`, `FileChange.ts`) |
-| `turn_completed.json` | `turn/completed` | From the schema (`TurnCompletedNotification.ts`, `Turn.ts`); `items` left empty |
+| `turn_completed.json` | `turn/completed` | From the schema (`TurnCompletedNotification.json`); `items` left empty |
 | `initialize.json`, `initialize_response.json` | the handshake | From the schema (`InitializeParams.ts`, `InitializeResponse.ts`) |
-| `permissions_approval.json` | `item/permissions/requestApproval`, which the proxy passes on untouched | Assumed: the `permissions` object was not checked field by field |
+| `permissions_approval.json` | `item/permissions/requestApproval`, which the proxy passes on untouched | From the schema (`PermissionsRequestApprovalParams.json`) |
 | `future_message.json` | a request with a method and fields that do not exist | Invented, to test that unknown traffic passes through |
