@@ -16,13 +16,29 @@ Everything that runs on your workstation, and the protocol:
 
 | Path | What |
 |:--|:--|
+| `crates/latch-cli` | The `latch` command: set-up, pairing, status, and the entry point harness hooks call |
+| `crates/latch-daemon` | `latchd`, the workstation daemon: policy, events, pairing, the relay connection |
+| `crates/latch-adapters` | Adapters for agent harnesses: Claude Code hooks, Codex hooks and app-server proxy |
+| `crates/latch-policy` | Risk scoring of commands and file changes, and the `.latch.toml` rules |
+| `crates/latch-scrub` | Removes secrets from commands and diffs before anything leaves the workstation |
+| `crates/latch-git` | Snapshots, diffs and revert for a working tree |
+| `crates/latch-afk` | Detects whether someone is at the workstation |
+| `crates/latch-client` | Client for the daemon's local socket |
 | `crates/latch-proto` | Wire protocol: events, decisions, relay frames, pairing link, local socket protocol |
 | `crates/latch-crypto` | Pairing handshake, session ratchet, envelopes, decision verification |
-| `docs/protocol/` | The written protocol specification and test vectors |
+| `crates/latch-crypto-ffi` | Swift and Kotlin bindings of the protocol for phone apps (`docs/bindings.md`) |
+| `crates/latch-dev-relay` | A reference relay that keeps everything in memory, for development and tests |
+| `crates/latch-conformance` | A test suite any relay must pass |
+| `crates/latch-testphone` | A command-line stand-in for the phone app, for development and tests |
+| `crates/latch-vectors` | Generates the schemas, test vectors and examples in `docs/protocol/` |
+| `crates/latch-compat`, `compat/` | The compatibility lab: which tools Latch has been tested with, and how |
+| `docs/protocol/` | The written protocol specification, JSON Schemas and test vectors |
 
-More crates land here as they are built: the `latch` command and `latchd`
-daemon, the adapters for each agent harness, a reference relay for development,
-and the compatibility lab.
+What works today, on Linux, with the reference relay and the test phone: pair a
+device, gate a Claude Code tool call, and approve, deny or redirect it from the
+phone. It has not been run against a live Claude Code or Codex session yet, and
+no entry in the compatibility lab is marked as tested. macOS support is
+untested on real hardware; Windows is not supported yet.
 
 The hosted relay and the phone apps are separate and not open source. They see
 only ciphertext: the relay holds no key that can read an event or forge a
