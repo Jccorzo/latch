@@ -1,0 +1,13 @@
+{
+  "session_id": "019b6f2e-7a41-7c20-9d53-2f6f1c0a4e11",
+  "turn_id": "019b6f2e-9c05-7b12-8a40-5d1e7f3b2c90",
+  "transcript_path": null,
+  "cwd": "/home/dev/src/orders-api",
+  "hook_event_name": "PermissionRequest",
+  "model": "gpt-5.1-codex",
+  "permission_mode": "default",
+  "tool_name": "apply_patch",
+  "tool_input": {
+    "command": "*** Begin Patch\n*** Update File: src/retry.rs\n@@ fn backoff(attempt: u32) -> Duration {\n-    Duration::from_millis(100)\n+    Duration::from_millis(100 * 2u64.pow(attempt))\n+    // capped by the caller\n*** Add File: docs/retry.md\n+# Retry\n*** End Patch\n"
+  }
+}

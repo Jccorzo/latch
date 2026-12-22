@@ -1,0 +1,9 @@
+{
+  "session_id": "019b6f2e-7a41-7c20-9d53-2f6f1c0a4e11",
+  "transcript_path": null,
+  "cwd": "/home/dev/src/orders-api",
+  "hook_event_name": "SessionStart",
+  "model": "gpt-5.1-codex",
+  "permission_mode": "default",
+  "source": "startup"
+}
