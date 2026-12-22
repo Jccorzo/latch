@@ -55,7 +55,9 @@ reasons! {
     FileUpload "file_upload" Critical "Sends local files to another machine.";
     PackagePublish "package_publish" Critical "Publishes a package. This usually cannot be undone.";
     SystemDamage "system_damage" Critical "Can make the machine unusable.";
-    PolicyTampering "policy_tampering" Critical "Changes Latch, its policy, or the hooks of an agent.";
+    LatchTampering "latch_tampering" Critical "Touches Latch's own files, answers or stops Latch, or changes the hooks that call it. Always denied.";
+    LatchHomeExposed "latch_home_exposed" Critical "Takes a whole directory that has Latch's own files in it.";
+    PolicyTampering "policy_tampering" Critical "Changes a repository's Latch policy, or other files and settings that can add hooks to an agent.";
 
     RecursiveDelete "recursive_delete" High "Removes a directory tree.";
     PrivilegeEscalation "privilege_escalation" High "Runs with other or more rights.";
@@ -80,8 +82,10 @@ reasons! {
     LargeDeletion "large_deletion" High "Deletes more than 100 lines.";
     PermissionChange "permission_change" High "Changes who owns or can use files.";
     HighRiskRule "high_risk_rule" High "Matches a high-risk rule in the configuration.";
-    SecondApprover "second_approver_required" High "Matches a path that needs a second approver.";
+    EscalatedPath "escalated_path" High "Matches a path in `escalate_paths`.";
+    WiderPermissions "wider_permissions" High "Asks for more rights than the session has, such as no sandbox.";
 
+    AnswersForUser "answers_for_user" Medium "An allow would answer a question that is meant for you, such as whether to accept a plan.";
     AskRule "ask_rule" Medium "Matches an ask rule in the configuration.";
     OutsideRepositoryRead "outside_repository_read" Medium "Reads outside the repository.";
     TemporaryDirectoryWrite "temporary_directory_write" Medium "Writes to a temporary directory.";
@@ -105,6 +109,8 @@ reasons! {
 impl Reason {
     /// Finds a reason by its name.
     pub fn from_name(name: &str) -> Option<Reason> {
+        // The former name, which files may still have.
+        let name = if name == "second_approver_required" { "escalated_path" } else { name };
         Self::ALL.iter().copied().find(|r| r.as_str() == name)
     }
 
@@ -112,7 +118,17 @@ impl Reason {
     /// up, that Latch itself is the target, or that the user asked for it.
     pub fn is_fixed(self) -> bool {
         use Reason::*;
-        matches!(self, UnparsedCommand | UnresolvedCommand | PolicyTampering | HighRiskRule | SecondApprover | AskRule)
+        matches!(
+            self,
+            UnparsedCommand
+                | UnresolvedCommand
+                | LatchTampering
+                | LatchHomeExposed
+                | PolicyTampering
+                | HighRiskRule
+                | EscalatedPath
+                | AskRule
+        )
     }
 }
 
@@ -256,10 +272,14 @@ pub(crate) const COMMAND_RULES: &[CommandRule] = &[
     CommandRule("cp|mv|touch|mkdir|tee|install|ln|patch|apply_patch|dd|unzip|gunzip|bunzip2|unxz|gzip|bzip2|xz|zstd|zip|tar|7z|split|csplit|mktemp|chmod|rename|sponge|mkfifo|sed|ed|ex|dos2unix|setfattr|xattr", "", "", Reason::FileChange),
     CommandRule("vi|vim|nvim|nano|emacs|code|cursor|subl", "", "", Reason::FileChange),
     // Latch
-    CommandRule("latch", "approve|deny|resolve|away|pair|devices|shim|hook|uninstall|config|policy|stop|daemon|revoke|init|install", "", Reason::PolicyTampering),
-    CommandRule("latchd", "", "", Reason::PolicyTampering),
-    CommandRule("kill|pkill|killall|taskkill|skill", "latchd|latch|latchd.exe", "", Reason::PolicyTampering),
-    CommandRule("systemctl|launchctl|service", "* *latch*", "", Reason::PolicyTampering),
+    CommandRule("latch", "approve|deny|resolve|away|pair|devices|shim|hook|uninstall|config|policy|stop|shutdown|daemon|revoke|init|install|login|upgrade", "", Reason::LatchTampering),
+    CommandRule("latchd", "", "", Reason::LatchTampering),
+    CommandRule("systemctl|launchctl|service", "* *latch*", "", Reason::LatchTampering),
+    CommandRule("brew", "services * *latch*", "", Reason::LatchTampering),
+    CommandRule("brew|cargo|npm|pnpm|yarn|apt|apt-get|dnf|yum|pacman|snap", "uninstall|remove|rm|purge|un latch|latchd|latch-cli|latch-daemon", "", Reason::LatchTampering),
+    // Starting an agent without its hooks or its questions
+    CommandRule("claude", "", "--bare --settings --setting-sources --dangerously-skip-permissions", Reason::PolicyTampering),
+    CommandRule("codex", "", "--yolo --dangerously-bypass-approvals-and-sandbox", Reason::PolicyTampering),
 ];
 
 /// Commands that only read, or only change the shell that runs them. The third
@@ -313,6 +333,7 @@ pub(crate) const LOW_RISK: &[(&str, &str, &str)] = &[
     ("defaults", "read|domains|find", ""),
     ("make|just", "help", ""),
     ("latch", "status|doctor|version|help", ""),
+    ("latch", "devices list", ""),
 ];
 
 /// Options that take a value in the next word and come before the subcommand.
@@ -336,6 +357,9 @@ pub(crate) const GLOBAL_VALUE_OPTIONS: &[(&str, &str)] = &[
 /// Commands whose operands are text, not paths.
 pub(crate) const TEXT_COMMANDS: &str = "echo|printf|expr|seq|sleep|exit|return|let|export|local|declare|typeset|readonly|unset|read|which|type|man|help|kill|pkill|killall|pgrep|uname|test:|trap|basename|dirname|tput|set|shopt|date|:";
 
+/// Commands that show or test the names of files, not their content.
+pub(crate) const NAME_COMMANDS: &str = "ls|test|[|stat|realpath|readlink";
+
 /// Commands whose first operand is a pattern or a program.
 pub(crate) const PATTERN_FIRST: &str = "grep|egrep|fgrep|zgrep|rg|ag|ack|sed|awk|gawk|mawk|nawk|jq|yq|fd|fdfind|tr";
 
@@ -346,7 +370,7 @@ pub(crate) const WRITE_COMMANDS: &str = "touch|mkdir|tee|install|ln|truncate|chm
 pub(crate) const REMOVE_COMMANDS: &str = "rm|rmdir|unlink|mv|trash|shred|srm";
 
 /// Programs that run other code when these variables are set.
-pub(crate) const DANGEROUS_VARIABLES: &str = "PATH|LD_*|DYLD_*|BASH_ENV|ENV|IFS|PS4|SHELLOPTS|BASHOPTS|PROMPT_COMMAND|ZDOTDIR|SHELL|HOME|NODE_OPTIONS|NODE_PATH|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONINSPECT|PERL5OPT|PERL5LIB|PERL5DB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|GIT_*|EDITOR|VISUAL|PAGER|MANPAGER|LESSOPEN|LESSCLOSE|BROWSER|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTFLAGS|RUSTDOC|CARGO|CARGO_HOME|CARGO_ALIAS_*|CARGO_BUILD_RUST*|CARGO_TARGET_*_RUNNER|CARGO_TARGET_*_LINKER|CC|CXX|LD|AR|MAKEFLAGS|GOFLAGS|npm_config_*|NPM_CONFIG_*|PIP_*|KUBECONFIG|LATCH_*|AWS_ENDPOINT_URL*|*_PROXY|*_proxy|SSL_CERT_*|REQUESTS_CA_BUNDLE|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED";
+pub(crate) const DANGEROUS_VARIABLES: &str = "PATH|CDPATH|LD_*|DYLD_*|BASH_ENV|ENV|IFS|PS4|SHELLOPTS|BASHOPTS|PROMPT_COMMAND|ZDOTDIR|SHELL|HOME|NODE_OPTIONS|NODE_PATH|PYTHONSTARTUP|PYTHONPATH|PYTHONHOME|PYTHONINSPECT|PERL5OPT|PERL5LIB|PERL5DB|RUBYOPT|RUBYLIB|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|JDK_JAVA_OPTIONS|GIT_*|EDITOR|VISUAL|PAGER|MANPAGER|LESSOPEN|LESSCLOSE|BROWSER|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|RUSTFLAGS|RUSTDOC|CARGO|CARGO_HOME|CARGO_ALIAS_*|CARGO_BUILD_RUST*|CARGO_TARGET_*_RUNNER|CARGO_TARGET_*_LINKER|CC|CXX|LD|AR|MAKEFLAGS|GOFLAGS|npm_config_*|NPM_CONFIG_*|PIP_*|KUBECONFIG|LATCH_*|AWS_ENDPOINT_URL*|*_PROXY|*_proxy|SSL_CERT_*|REQUESTS_CA_BUNDLE|NODE_EXTRA_CA_CERTS|NODE_TLS_REJECT_UNAUTHORIZED";
 
 /// Variables that do not stop an allow rule from matching.
 pub(crate) const HARMLESS_VARIABLES: &str = "CI|NODE_ENV|RUST_LOG|RUST_BACKTRACE|FORCE_COLOR|NO_COLOR|CLICOLOR|CLICOLOR_FORCE|TERM|LANG|LC_*|TZ|DEBUG|LOG_LEVEL|VERBOSE|COLUMNS|LINES|CARGO_TERM_COLOR|GIT_TERMINAL_PROMPT|GIT_AUTHOR_*|GIT_COMMITTER_*|PYTHONUNBUFFERED|PYTHONDONTWRITEBYTECODE";
@@ -488,14 +512,10 @@ pub(crate) const SECRET_PATHS: &[&str] = &[
 /// Paths that are sensitive when an action changes them.
 pub(crate) const SENSITIVE_WRITES: &[(&str, Reason)] = &[
     (".latch.toml", Reason::PolicyTampering),
-    (".latch", Reason::PolicyTampering),
-    ("**/.claude/settings*.json", Reason::PolicyTampering),
     ("**/.claude/hooks/**", Reason::PolicyTampering),
     ("**/.claude/plugins/**", Reason::PolicyTampering),
     ("**/.codex/**", Reason::PolicyTampering),
-    ("**/.gemini/settings.json", Reason::PolicyTampering),
     ("**/.cursor/hooks*/**", Reason::PolicyTampering),
-    ("**/.cursor/hooks.json", Reason::PolicyTampering),
     ("**/.opencode/plugin*/**", Reason::PolicyTampering),
     ("**/.config/opencode/**", Reason::PolicyTampering),
     ("**/.github/workflows/**", Reason::CiWorkflow),
@@ -558,6 +578,22 @@ pub(crate) const SENSITIVE_WRITES: &[(&str, Reason)] = &[
     ("flake.lock", Reason::LockfileChange),
 ];
 
+/// Endings of files that show how a `.env` file looks, without the values.
+pub(crate) const ENV_TEMPLATES: &[&str] = &[".example", ".sample", ".template", ".tmpl", ".dist"];
+
+/// Files that say which hooks a harness runs. Changing one can cut Latch out,
+/// so it is denied. Other files in these directories only ask.
+pub(crate) const HOOK_FILES: &[&str] = &[
+    "**/.claude/settings*.json",
+    "**/.codex/hooks.json",
+    "**/.codex/config.toml",
+    "**/.gemini/settings.json",
+    "**/.cursor/hooks.json",
+];
+
+/// Directories that hold those files. Removing one removes the hooks.
+pub(crate) const HOOK_DIRECTORIES: &[&str] = &[".claude", ".codex", ".gemini", ".cursor"];
+
 /// What a harness tool does, by its name in lower case without punctuation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolKind {
@@ -565,8 +601,11 @@ pub(crate) enum ToolKind {
     Read,
     Edit,
     Network,
-    /// Only changes the agent's own state, such as its task list.
+    /// Only changes the agent's own state, such as its task list, or starts
+    /// a sub-agent, whose own calls are judged one by one.
     Internal,
+    /// Puts a question to the user. An allow would answer it for them.
+    Question,
     Unknown,
 }
 
@@ -575,7 +614,12 @@ const TOOLS: &[(&str, ToolKind)] = &[
     ("read|readfile|readfiles|readmanyfiles|view|viewfile|viewimage|open|cat|grep|grepsearch|search|searchfiles|searchfilecontent|codebasesearch|filesearch|glob|find|findfiles|ls|list|listdir|listdirectory|listfiles|notebookread|lsp*|diagnostics|bashoutput", ToolKind::Read),
     ("edit|editfile|write|writefile|writetofile|createfile|create|multiedit|multiedits|notebookedit|applypatch|applydiff|patch|strreplace|strreplaceeditor|strreplacebasededittool|replace|replaceinfile|insert|insertedit|deletefile|delete|deletefiles|movefile|rename|renamefile|searchreplace", ToolKind::Edit),
     ("webfetch|fetch|fetchurl|websearch|googlewebsearch|browser|browseraction|urlfetch", ToolKind::Network),
-    ("todowrite|todoread|updateplan|exitplanmode|enterplanmode|askuserquestion|think|task|agent|taskcreate|taskupdate|taskget|tasklist|taskoutput|toolsearch", ToolKind::Internal),
+    // `ExitPlanMode` and `AskUserQuestion` are in Claude Code's documentation,
+    // `request_permissions` in Codex's source. To verify: the other names, which
+    // stand for the same tools in other harnesses.
+    ("exitplanmode|exitplan|planexit|submitplan|presentplan|createplan|planmoderespond|askuserquestion|askuser|askquestion|askfollowupquestion|question|requestuserinput|switchmode|setmode|changemode|switchagent|setpermissionmode|requestpermissions|requestpermission", ToolKind::Question),
+    // `EnterPlanMode` only takes rights away.
+    ("todowrite|todoread|updateplan|enterplanmode|think|task|agent|taskcreate|taskupdate|taskget|tasklist|taskoutput|toolsearch", ToolKind::Internal),
 ];
 
 pub(crate) fn tool_kind(name: &str) -> ToolKind {
@@ -659,6 +703,9 @@ mod tests {
         for list in [TEXT_COMMANDS, PATTERN_FIRST, WRITE_COMMANDS, REMOVE_COMMANDS, SHELLS, RUNNERS] {
             assert!(!list.contains(' ') && !list.contains("||"), "{list}");
         }
+        for pattern in HOOK_FILES {
+            assert!(crate::pattern::PathPattern::parse(pattern).is_ok());
+        }
         for (pattern, _) in SENSITIVE_WRITES {
             assert!(crate::pattern::PathPattern::parse(pattern).is_ok());
         }
@@ -674,5 +721,6 @@ mod tests {
         assert_eq!(tool_kind("apply_patch"), ToolKind::Edit);
         assert_eq!(tool_kind("lsp_definition"), ToolKind::Read);
         assert_eq!(tool_kind("mcp__files__read"), ToolKind::Unknown);
+        assert_eq!(tool_kind("exit_plan_mode"), ToolKind::Question);
     }
 }

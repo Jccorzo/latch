@@ -65,7 +65,10 @@ impl Word {
         let at = self.assign?;
         let name = self.text[..at].trim_end_matches('+');
         let name = name.split('[').next().unwrap_or(name).to_owned();
-        let value = self.with_text(&self.text[at + 1..]);
+        let value = &self.text[at + 1..];
+        // `NAME+=x` keeps the old value.
+        let appends = self.text[..at].ends_with('+');
+        let value = if appends { self.with_text(format!("${{{name}}}{value}")) } else { self.with_text(value) };
         Some(Assignment { name, value })
     }
 }
@@ -106,6 +109,9 @@ pub struct SimpleCommand {
     /// enclosing group. The range names the commands that write to it, and is
     /// empty when the source is a file.
     pub upstream: Option<Range<usize>>,
+    /// Index of the latest `cd` that must have succeeded for this command to
+    /// run, as in `cd dir && command`.
+    pub after_cd: Option<usize>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -126,6 +132,9 @@ pub struct Script {
     pub functions: Vec<(String, Range<usize>)>,
     /// True when commands may run in another order than they are written.
     pub has_loops: bool,
+    /// Values that variables take in a way that is not an assignment: the
+    /// words of `for x in ...` and of array lists.
+    pub list_words: Vec<Word>,
 }
 
 impl Script {
@@ -140,12 +149,14 @@ impl Script {
                 }
             }
             command.upstream = command.upstream.map(|r| r.start + commands..r.end + commands);
+            command.after_cd = command.after_cd.map(|index| index + commands);
             self.commands.push(command);
         }
         self.heredocs.extend(other.heredocs);
         self.functions
             .extend(other.functions.into_iter().map(|(name, r)| (name, r.start + commands..r.end + commands)));
         self.has_loops |= other.has_loops;
+        self.list_words.extend(other.list_words);
     }
 }
 
@@ -294,6 +305,10 @@ impl Parser {
     fn list<'w>(&mut self, stop: &[&'w str], paren: bool) -> Result<&'w str, ParseError> {
         let in_case = stop.contains(&";;");
         let mut needs_command = false;
+        // The `cd` that every command of this `&&` chain depends on, and
+        // whether the chain had a `||`, after which nothing is sure.
+        let mut entered: Option<usize> = None;
+        let mut unsure = false;
         loop {
             self.skip_lines()?;
             let ended = match self.peek() {
@@ -312,9 +327,26 @@ impl Parser {
             if let Some(word) = ended {
                 return if needs_command { Err(ParseError("a command is missing")) } else { Ok(word) };
             }
+            let begin = self.out.commands.len();
+            let is_plain = self.peek() != Some('(') && self.peek_keyword(KEYWORDS).is_none();
             self.pipeline()?;
+            for command in &mut self.out.commands[begin..] {
+                command.after_cd = command.after_cd.or(entered);
+            }
+            let is_cd = is_plain
+                && self.out.commands.len() == begin + 1
+                && self.out.commands[begin].assignments.is_empty()
+                && self.out.commands[begin].words.first().is_some_and(|w| w.text == "cd" && !w.dynamic);
             needs_command = false;
             self.skip_blanks();
+            if self.peek() == Some('&') && self.peek_at(1) == Some('&') {
+                if is_cd && !unsure {
+                    entered = Some(begin);
+                }
+            } else {
+                entered = None;
+                unsure = self.peek() == Some('|');
+            }
             match self.peek() {
                 None | Some('\n') => {}
                 Some(')') if paren => {}
@@ -420,7 +452,10 @@ impl Parser {
                             self.skip_blanks();
                             match self.peek() {
                                 None | Some(';' | '\n') => break,
-                                _ => self.word()?,
+                                _ => {
+                                    let word = self.word()?;
+                                    self.out.list_words.push(word);
+                                }
                             };
                         }
                     }
@@ -625,7 +660,8 @@ impl Parser {
                         self.at += 1;
                         break;
                     }
-                    self.word()?;
+                    let item = self.word()?;
+                    self.out.list_words.push(item);
                 }
             }
             match word.as_assignment() {
@@ -1095,7 +1131,7 @@ mod tests {
         let script = parse("A=1 B+=x cmd C=2 3>file <in &>all").unwrap();
         let command = &script.commands[0];
         let names: Vec<_> = command.assignments.iter().map(|a| (a.name.as_str(), a.value.text.as_str())).collect();
-        assert_eq!(names, [("A", "1"), ("B", "x")]);
+        assert_eq!(names, [("A", "1"), ("B", "${B}x")]);
         assert_eq!(command.words.len(), 2);
         let kinds: Vec<_> = command.redirects.iter().map(|r| (&r.kind, r.target.text.as_str())).collect();
         assert_eq!(kinds, [(&RedirectKind::Write, "file"), (&RedirectKind::Read, "in"), (&RedirectKind::Write, "all")]);

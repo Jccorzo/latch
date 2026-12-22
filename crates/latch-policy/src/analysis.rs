@@ -29,7 +29,11 @@ pub(crate) struct Layer {
 #[derive(Debug, Clone)]
 pub(crate) enum Input {
     Inherited,
-    Pipe { from_network: bool },
+    Pipe {
+        from_network: bool,
+        /// The text, when the other side is an `echo` with known arguments.
+        printed: Option<String>,
+    },
     Text(Word),
     File,
 }
@@ -56,27 +60,44 @@ pub(crate) struct Invocation {
     /// Commands that might be hidden in the arguments. Only their high
     /// findings count.
     pub possible: Vec<Invocation>,
+    /// The argument of the `cd` that must have succeeded for this command to
+    /// run, when nothing after it can have changed the directory again.
+    pub entered: Option<Word>,
+}
+
+/// Everything that a line could run.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Line {
+    pub invocations: Vec<Invocation>,
+    /// Commands may run in another order than they are written.
+    pub has_loops: bool,
+    /// See [`Script::list_words`].
+    pub list_words: Vec<Word>,
 }
 
 /// Finds every command that `line` could run.
-pub(crate) fn analyse_line(line: &str) -> (Vec<Invocation>, bool) {
-    let mut expander = Expander::default();
+pub(crate) fn analyse_line(line: &str) -> Line {
+    let mut expander = Expander { distrust_cd: changes_cd(line), ..Default::default() };
     match shell::parse(line) {
         Ok(script) => {
-            let has_loops = script.has_loops;
             expander.script(&script, &Command::default());
-            (expander.out, has_loops)
+            Line { invocations: expander.out, has_loops: script.has_loops, list_words: expander.list_words }
         }
-        Err(_) => (vec![unparsed(line)], false),
+        Err(_) => Line { invocations: vec![unparsed(line)], ..Default::default() },
     }
 }
 
+/// `CDPATH`, an alias or a function can give `cd dir` another meaning.
+fn changes_cd(text: &str) -> bool {
+    text.contains("CDPATH") || text.contains("alias")
+}
+
 /// The same for a command given as an argument vector.
-pub(crate) fn analyse_argv(argv: &[String]) -> Vec<Invocation> {
-    let mut expander = Expander::default();
+pub(crate) fn analyse_argv(argv: &[String]) -> Line {
+    let mut expander = Expander { distrust_cd: argv.iter().any(|word| changes_cd(word)), ..Default::default() };
     let words = argv.iter().map(Word::literal).collect();
     expander.command(Command { words, ..Default::default() });
-    expander.out
+    Line { invocations: expander.out, has_loops: false, list_words: expander.list_words }
 }
 
 /// The stand-in for a line that could not be parsed. Its layers are every
@@ -104,6 +125,7 @@ struct Command {
     allow: bool,
     findings: Vec<Reason>,
     possible: Vec<Invocation>,
+    entered: Option<Word>,
     depth: usize,
 }
 
@@ -118,6 +140,7 @@ impl Default for Command {
             allow: true,
             findings: Vec::new(),
             possible: Vec::new(),
+            entered: None,
             depth: 0,
         }
     }
@@ -138,6 +161,7 @@ impl Command {
             findings: self.findings,
             handled,
             possible: self.possible,
+            entered: self.entered,
         }
     }
 
@@ -191,6 +215,11 @@ fn is_name(text: &str) -> bool {
 /// quoting does not matter.
 pub(crate) fn assignment_argument(word: &Word) -> Option<Assignment> {
     let (name, value) = word.text.split_once('=')?;
+    if let Some(name) = name.strip_suffix('+').filter(|name| is_name(name)) {
+        // `export NAME+=x` keeps the old value.
+        let value = word.with_text(format!("${{{name}}}{value}"));
+        return Some(Assignment { name: name.to_owned(), value });
+    }
     is_name(name).then(|| {
         let mut value = Word::literal(value);
         value.dynamic = word.dynamic;
@@ -277,16 +306,44 @@ pub(crate) fn operands<'w>(name: &str, args: &'w [Word]) -> Vec<&'w Word> {
 struct Expander {
     out: Vec<Invocation>,
     examined: usize,
+    list_words: Vec<Word>,
+    /// `cd` may be something else than the command of the shell.
+    distrust_cd: bool,
+}
+
+/// Longest distance from a `cd` to a command that is sure to run after it.
+const MAX_AFTER_CD: usize = 32;
+
+/// Whether a command cannot change the directory of the shell. Only commands
+/// from the tables count, because another name could be a shell function.
+fn stays_in_directory(command: &SimpleCommand) -> bool {
+    const CHANGES: &str = "cd|pushd|popd|dirs|chdir|eval|source|.|builtin|command|exec|trap|alias|noglob|nocorrect|-";
+    command.words.first().is_none_or(|word| {
+        !word.dynamic && !word.glob && !one_of(CHANGES, &word.text) && is_known(&base_name(&word.text))
+    })
+}
+
+/// The argument of the `cd` that must have run just before `command`.
+fn entered_directory(script: &Script, index: usize) -> Option<Word> {
+    let at = script.commands[index].after_cd.filter(|at| index - at <= MAX_AFTER_CD)?;
+    let stays = script.commands[at + 1..index].iter().all(stays_in_directory);
+    let target = script.commands[at].words[1..].iter().find(|word| word.text != "--" && !is_flag(&word.text));
+    (stays && !script.has_loops).then(|| target.cloned().unwrap_or_else(|| Word::literal("~")))
 }
 
 impl Expander {
     fn script(&mut self, script: &Script, outer: &Command) {
+        self.distrust_cd |= !script.functions.is_empty();
+        self.list_words.extend(script.list_words.iter().cloned());
         for (index, command) in script.commands.iter().enumerate() {
             let mut inner = outer.inner();
             inner.input = input_of(command, script, &outer.input);
             inner.words = command.words.clone();
             inner.assignments = command.assignments.clone();
             inner.redirects = command.redirects.clone();
+            if !self.distrust_cd {
+                inner.entered = entered_directory(script, index);
+            }
             // A function that calls itself, as in a fork bomb.
             let name = command.words.first().map(|w| w.text.as_str());
             if script.functions.iter().any(|(f, body)| Some(f.as_str()) == name && body.contains(&index)) {
@@ -457,7 +514,7 @@ impl Expander {
                 if let Some(text) = option_value(&args, 'S', "--split-string") {
                     let rest: Vec<Word> =
                         args.iter().skip_while(|w| !w.text.contains(&text.text)).skip(1).cloned().collect();
-                    let mut joined = Word::literal(format!("{} {}", text.text, join(&rest)));
+                    let mut joined = Word::literal(format!("env {} {}", text.text, join(&rest)));
                     joined.dynamic = text.dynamic || rest.iter().any(|w| w.dynamic);
                     command.allow = false;
                     self.text(&joined, &mut command);
@@ -485,6 +542,8 @@ impl Expander {
                     return self.finish(command, true);
                 }
                 command.words = inner;
+                // The wrapper may start the command in another directory.
+                command.entered = None;
                 continue;
             }
             // `pnpm prisma ...` runs a program of the project.
@@ -553,7 +612,13 @@ impl Expander {
                     command.input = Input::Inherited;
                     self.text(&text, &mut command);
                 }
-                Input::Pipe { from_network } => command.findings.push(pipe_reason(from_network)),
+                Input::Pipe { from_network, printed } => {
+                    command.findings.push(pipe_reason(from_network));
+                    if let Some(text) = printed.filter(|_| is_posix) {
+                        command.input = Input::Inherited;
+                        self.text(&Word::literal(text), &mut command);
+                    }
+                }
                 Input::File | Input::Inherited => command.findings.push(Reason::RunsScript),
             },
         }
@@ -584,7 +649,7 @@ impl Expander {
         match (script, &command.input) {
             (Some(script), _) if script.dynamic => command.findings.push(Reason::UnresolvedCommand),
             (Some(_), _) => command.findings.push(Reason::RunsScript),
-            (None, Input::Pipe { from_network }) => command.findings.push(pipe_reason(*from_network)),
+            (None, Input::Pipe { from_network, .. }) => command.findings.push(pipe_reason(*from_network)),
             (None, Input::Text(_)) => command.findings.push(Reason::InlineCode),
             (None, _) => command.findings.push(Reason::RunsScript),
         }
@@ -618,6 +683,12 @@ impl Expander {
             return self.finish(command, true);
         }
         if !replaced {
+            let known = match &command.input {
+                Input::Pipe { printed: Some(text), .. } => text.as_str(),
+                Input::Text(text) if !text.dynamic => text.text.as_str(),
+                _ => "",
+            };
+            inner.extend(known.split_whitespace().take(64).map(Word::literal));
             inner.push(Word::unknown("$ARGUMENTS_FROM_INPUT"));
         }
         // `parallel` hands the joined words to a shell.
@@ -736,13 +807,26 @@ fn input_of(command: &SimpleCommand, script: &Script, outer: &Input) -> Input {
         _ => None,
     });
     from_redirect.unwrap_or_else(|| match &command.upstream {
-        Some(range) => Input::Pipe {
-            from_network: script.commands[range.clone()]
-                .iter()
-                .any(|c| c.words.iter().any(|w| mentions_fetcher(&w.text))),
-        },
+        Some(range) => {
+            let sources = &script.commands[range.clone()];
+            Input::Pipe {
+                from_network: sources.iter().any(|c| c.words.iter().any(|w| mentions_fetcher(&w.text))),
+                printed: printed_text(sources),
+            }
+        }
         None => outer.clone(),
     })
+}
+
+/// What `echo ...` or `printf ...` prints, when the shell expands nothing.
+fn printed_text(sources: &[SimpleCommand]) -> Option<String> {
+    let [command] = sources else { return None };
+    let (name, args) = command.words.split_first()?;
+    let is_known = matches!(name.text.as_str(), "echo" | "printf") && args.iter().all(|w| !w.dynamic);
+    let start =
+        args.iter().take_while(|w| matches!(w.text.as_str(), "-e" | "-n" | "-E" | "-en" | "-ne" | "--")).count();
+    // A line break written as `\n` separates commands here.
+    is_known.then(|| join(&args[start..]).replace("\\n", "\n"))
 }
 
 fn join(words: &[Word]) -> String {
@@ -829,7 +913,7 @@ mod tests {
     /// The commands left after removing wrappers, without the wrappers.
     fn inner(line: &str) -> Vec<String> {
         analyse_line(line)
-            .0
+            .invocations
             .iter()
             .filter(|i| !i.handled)
             .map(|i| format!("{} {}", i.name, join(&i.args)).trim().to_owned())
@@ -875,7 +959,11 @@ mod tests {
     #[test]
     fn only_transparent_wrappers_keep_allow_rules() {
         let allowed = |line: &str| {
-            analyse_line(line).0.iter().flat_map(|i| &i.layers).any(|l| l.allow && l.words.join(" ") == "git status")
+            analyse_line(line)
+                .invocations
+                .iter()
+                .flat_map(|i| &i.layers)
+                .any(|l| l.allow && l.words.join(" ") == "git status")
         };
         for line in
             ["git status", "/usr/bin/git status", "time git status", "timeout 5 git status", "bash -c 'git status'"]

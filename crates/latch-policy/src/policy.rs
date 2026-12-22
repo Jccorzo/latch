@@ -58,10 +58,15 @@ pub struct Assessment {
     pub reasons: Vec<Reason>,
 }
 
+/// What the agent reads when an action would touch Latch itself.
+const BUILT_IN_DENY: &str = "blocked by a built-in rule: this touches Latch itself (its files, its commands, or \
+    the hooks that call it). No setting allows it. A person can do it in a terminal outside the agent.";
+
 /// The policy for one repository.
 #[derive(Debug, Clone, Default)]
 pub struct Policy {
     config: Config,
+    latch_home: Option<String>,
 }
 
 /// A part of an action with the configuration applied.
@@ -71,11 +76,21 @@ struct Judged<'a> {
     reasons: Vec<Reason>,
     /// A rule says to ask, whatever the level.
     must_ask: bool,
+    /// Ask, whatever the level, unless an allow rule names the tool.
+    asks_by_default: bool,
 }
 
 impl Policy {
     pub fn new(config: Config) -> Self {
-        Policy { config }
+        Policy { config, latch_home: None }
+    }
+
+    /// Tells the policy which directory Latch really uses, as an absolute
+    /// path, so that it is protected when it is not `~/.latch`. `~/.latch` and
+    /// any directory called `.latch` are protected with or without this.
+    pub fn with_latch_home(mut self, latch_home: impl Into<String>) -> Self {
+        self.latch_home = Some(latch_home.into());
+        self
     }
 
     pub fn config(&self) -> &Config {
@@ -87,9 +102,14 @@ impl Policy {
         self.evaluate_with_grants(action, context, &GrantStore::new())
     }
 
-    /// Decides in this order: deny rules, temporary grants, allow rules, and
-    /// then the level at which the configuration starts to ask.
+    /// Decides in this order: the built-in rule that protects Latch, deny
+    /// rules, temporary grants, allow rules, and then the level at which the
+    /// configuration starts to ask.
     ///
+    /// - No configuration and no grant can lift the built-in rule. It covers
+    ///   every action with the reason [`Reason::LatchTampering`].
+    /// - A tool that puts a question to the user always asks, unless an allow
+    ///   rule names it: to allow it would answer the question.
     /// - A grant covers commands of low and medium risk only.
     /// - An allow rule for commands covers up to high risk, never critical.
     /// - An allow rule for a tool covers low and medium risk only.
@@ -99,6 +119,9 @@ impl Policy {
     /// An action with several commands is allowed only when each command is.
     pub fn evaluate_with_grants(&self, action: &ActionInput, context: &Context, grants: &GrantStore) -> PolicyDecision {
         let analysis = self.analyse(action, context);
+        if analysis.parts.iter().any(|part| part.reasons.contains(&Reason::LatchTampering)) {
+            return PolicyDecision::Deny { reason: BUILT_IN_DENY.to_owned() };
+        }
         if let Some(rule) = self.denied_by(action, &analysis) {
             return PolicyDecision::Deny { reason: format!("blocked by the deny rule `{rule}`") };
         }
@@ -109,7 +132,7 @@ impl Policy {
         let threshold = if context.bypass_mode { general.bypass_ask_threshold } else { general.ask_threshold };
 
         let mut used: Option<String> = None;
-        let mut allowed = true;
+        let mut allowed = !self.config.ask_about_everything;
         for part in &judged {
             let grant = grants
                 .active(context)
@@ -125,7 +148,7 @@ impl Policy {
             }
             if let Some(rule) = self.allowed_by(action, part) {
                 used.get_or_insert(format!("allow rule `{rule}`"));
-            } else if part.level >= threshold {
+            } else if part.asks_by_default || part.level >= threshold {
                 allowed = false;
                 break;
             }
@@ -154,7 +177,8 @@ impl Policy {
             }
             (own, base) => own.clone().or_else(|| base.clone()),
         };
-        let places = Places::new(cwd.as_deref(), context.repository_root.as_deref(), context.home.as_deref());
+        let places = Places::new(cwd.as_deref(), context.repository_root.as_deref(), context.home.as_deref())
+            .with_latch_home(self.latch_home.as_deref());
         let mut analysis = risk::analyse(action, &places);
         if context.deleted_lines.is_some_and(|lines| lines > MANY_LINES) {
             analysis.parts.push(Part { reasons: vec![Reason::LargeDeletion], ..Default::default() });
@@ -179,7 +203,7 @@ impl Policy {
         force(Reason::HighRiskRule, restriction(&rules.high_risk, action, part).is_some());
         force(Reason::AskRule, restriction(&rules.ask, action, part).is_some());
         let escalates = part.paths.iter().any(|path| self.config.escalate_paths.iter().any(|p| p.matches(path)));
-        force(Reason::SecondApprover, escalates);
+        force(Reason::EscalatedPath, escalates);
 
         let mut order: Vec<(RiskLevel, Reason)> = reasons.iter().map(|r| (self.config.level_of(*r), *r)).collect();
         order.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -189,6 +213,7 @@ impl Policy {
             level: order.first().map_or(RiskLevel::Low, |(level, _)| *level),
             reasons: order.into_iter().map(|(_, reason)| reason).collect(),
             must_ask,
+            asks_by_default: part.reasons.contains(&Reason::AnswersForUser),
         }
     }
 

@@ -5,13 +5,12 @@ use std::sync::LazyLock;
 use latch_proto::local::ActionInput;
 use serde_json::Value;
 
-use crate::analysis::{
-    self, assignment_argument, base_name, interpreter, is_known, operands, option_value, Input, Invocation, Layer,
-};
-use crate::paths::{self, Access, Base, PathUse, Places, Resolved};
+use crate::analysis::{self, base_name, interpreter, is_known, operands, option_value, Input, Invocation, Layer, Line};
+use crate::paths::{self, Access, Base, PathUse, Places, Reach, Resolved};
 use crate::pattern::{glob_match, is_flag, operands_match, PathPattern};
 use crate::rules::{self, one_of, CommandRule, Reason, ToolKind};
 use crate::shell::{RedirectKind, Word};
+use crate::tamper;
 
 /// Deleting more lines than this is high risk.
 const MANY_LINES: usize = 100;
@@ -27,7 +26,7 @@ pub(crate) struct Part {
 }
 
 impl Part {
-    fn add(&mut self, reason: Reason) {
+    pub fn add(&mut self, reason: Reason) {
         if !self.reasons.contains(&reason) {
             self.reasons.push(reason);
         }
@@ -66,7 +65,9 @@ pub(crate) fn analyse(action: &ActionInput, places: &Places) -> Analysis {
             match argument {
                 CommandArgument::Line(line) if Some(line.as_str()) == command => {}
                 CommandArgument::Line(line) => parts.extend(score_line(line, places)),
-                CommandArgument::Vector(argv) => parts.extend(score_all(&analysis::analyse_argv(argv), false, places)),
+                CommandArgument::Vector(argv) => {
+                    parts.extend(score_parsed(&analysis::analyse_argv(argv), &argv.join(" "), places));
+                }
             }
         }
     }
@@ -76,6 +77,13 @@ pub(crate) fn analyse(action: &ActionInput, places: &Places) -> Analysis {
     }
     if kind != ToolKind::Shell {
         parts.push(score_tool(kind, action, places));
+    }
+    if asks_for_wider_permissions(&action.tool, action.args.as_ref()) {
+        parts.push(Part { reasons: vec![Reason::WiderPermissions], ..Default::default() });
+    }
+    if places.reach(&places.resolve(&places.cwd, ".")) == Some(Reach::Inside) {
+        // Every relative path is one of Latch's files.
+        parts.push(Part { reasons: vec![Reason::LatchTampering], ..Default::default() });
     }
     Analysis { parts, is_command }
 }
@@ -109,15 +117,32 @@ fn command_arguments(args: &Value) -> Vec<CommandArgument> {
 }
 
 fn score_line(line: &str, places: &Places) -> Vec<Part> {
-    let (invocations, has_loops) = analysis::analyse_line(line);
-    score_all(&invocations, has_loops, places)
+    score_parsed(&analysis::analyse_line(line), line, places)
+}
+
+fn score_parsed(line: &Line, text: &str, places: &Places) -> Vec<Part> {
+    let mut parts = score_all(&line.invocations, line.has_loops, places);
+    let directories = Directories { places, bases: vec![places.cwd.clone()] };
+    let mut reasons = tamper::score_together(&line.invocations, &line.list_words, &directories);
+    // The parser gave up on some of it, so the text itself has to do.
+    let is_unparsed = parts.iter().any(|part| part.reasons.contains(&Reason::UnparsedCommand));
+    if is_unparsed && tamper::mentions(text, places).is_tampering() {
+        reasons.push(Reason::LatchTampering);
+    }
+    if !reasons.is_empty() {
+        parts.push(Part { reasons, ..Default::default() });
+    }
+    parts
 }
 
 /// Directories the commands of a line may run in. `cd` adds to the set and
 /// never removes from it, because the command may fail or run in a subshell.
-struct Directories<'p> {
-    places: &'p Places,
-    bases: Vec<Base>,
+/// Only a command that is sure to run after a `cd`, as in `cd dir && command`,
+/// is scored with the new directory alone.
+#[derive(Clone)]
+pub(crate) struct Directories<'p> {
+    pub places: &'p Places,
+    pub bases: Vec<Base>,
 }
 
 impl Directories<'_> {
@@ -127,10 +152,19 @@ impl Directories<'_> {
         {
             return;
         }
-        let target = invocation.args.iter().find(|w| !is_flag(&w.text));
+        let target = invocation.args.iter().find(|w| w.text != "--" && !is_flag(&w.text));
+        for base in self.targets(target, invocation.name == "popd") {
+            if !self.bases.contains(&base) {
+                self.bases.push(base);
+            }
+        }
+    }
+
+    /// Where a change to `target` leads, from every directory in the set.
+    fn targets(&self, target: Option<&Word>, is_unknown: bool) -> Vec<Base> {
         let known = target.is_none_or(|w| (!w.dynamic || is_known_variable(&w.text)) && !w.glob && w.text != "-");
         let mut next = Vec::new();
-        if !known || invocation.name == "popd" || self.bases.len() >= 8 {
+        if !known || is_unknown || self.bases.len() >= 8 || self.bases.contains(&Base::Unknown) {
             next.push(Base::Unknown);
         } else {
             let text = target.map_or("~", |w| w.text.as_str());
@@ -142,14 +176,10 @@ impl Directories<'_> {
                 });
             }
         }
-        for base in next {
-            if !self.bases.contains(&base) {
-                self.bases.push(base);
-            }
-        }
+        next
     }
 
-    fn resolve(&self, text: &str) -> Vec<Resolved> {
+    pub fn resolve(&self, text: &str) -> Vec<Resolved> {
         self.bases.iter().map(|base| self.places.resolve(base, text)).collect()
     }
 
@@ -169,7 +199,11 @@ fn score_all(invocations: &[Invocation], has_loops: bool, places: &Places) -> Ve
     let mut downloads: Vec<String> = Vec::new();
     let mut parts = Vec::new();
     for invocation in invocations {
-        let mut part = score(invocation, &directories);
+        let mut part = match &invocation.entered {
+            // An absolute target does not depend on where the line started.
+            Some(target) => score(invocation, &Directories { places, bases: directories.targets(Some(target), false) }),
+            None => score(invocation, &directories),
+        };
         if runs_download(invocation, &downloads) {
             part.add(Reason::NetworkPipeToShell);
         }
@@ -181,11 +215,12 @@ fn score_all(invocations: &[Invocation], has_loops: bool, places: &Places) -> Ve
 }
 
 fn score(invocation: &Invocation, directories: &Directories) -> Part {
+    let messages = message_arguments(invocation);
     let mut part = Part {
         reasons: Vec::new(),
         layers: invocation.layers.clone(),
         allow: directories.all_inside(),
-        paths: collect_paths(invocation, directories),
+        paths: collect_paths(invocation, directories, &messages),
     };
     invocation.findings.iter().for_each(|r| part.add(*r));
     score_variables(invocation, &mut part);
@@ -199,7 +234,10 @@ fn score(invocation: &Invocation, directories: &Directories) -> Part {
     if !one_of(rules::TEXT_COMMANDS, &invocation.name) || invocation.name == "test" {
         score_arguments(invocation, &mut part);
     }
-    score_paths(&mut part);
+    // Listing or testing a name does not show what the file holds.
+    let only_names = one_of(rules::NAME_COMMANDS, &invocation.name);
+    score_paths(&mut part, only_names);
+    tamper::score(invocation, directories, &messages, &mut part);
     for possible in &invocation.possible {
         let hidden = score(possible, directories);
         for reason in hidden.reasons {
@@ -234,11 +272,7 @@ const PRODUCTION_HINTS: &[&str] = &["prod", "production", "prd", "deploy"];
 const MIGRATION: &[&str] = &["migrate", "migration", "migrations", "migrator"];
 
 fn score_variables(invocation: &Invocation, part: &mut Part) {
-    let mut assignments = invocation.assignments.clone();
-    if one_of("export|declare|typeset|local|readonly", &invocation.name) {
-        assignments.extend(invocation.args.iter().filter_map(assignment_argument));
-    }
-    for assignment in &assignments {
+    for assignment in &tamper::assignments(invocation) {
         let harmless = one_of(rules::HARMLESS_VARIABLES, &assignment.name);
         if !harmless {
             part.allow = false;
@@ -275,7 +309,7 @@ fn is_harmless_device(path: &str) -> bool {
 
 /// Whether an option of the command tables is present. Options with a single
 /// letter are also found in clusters.
-fn has_table_option(args: &[String], option: &str) -> bool {
+pub(crate) fn has_table_option(args: &[String], option: &str) -> bool {
     if option.len() > 2 && !option.starts_with("--") {
         return args.iter().any(|a| glob_match(option, a.split('=').next().unwrap_or(a)));
     }
@@ -805,7 +839,9 @@ fn score_sql(invocation: &Invocation, part: &mut Part) {
 fn downloaded_files(invocation: &Invocation) -> Vec<String> {
     let mut found = Vec::new();
     // `curl ... | tee file` saves it as well.
-    if one_of(analysis::FETCHERS, &invocation.name) || matches!(invocation.input, Input::Pipe { from_network: true }) {
+    if one_of(analysis::FETCHERS, &invocation.name)
+        || matches!(invocation.input, Input::Pipe { from_network: true, .. })
+    {
         found.extend(
             invocation.redirects.iter().filter(|r| r.kind == RedirectKind::Write).map(|r| base_name(&r.target.text)),
         );
@@ -825,8 +861,30 @@ fn runs_download(invocation: &Invocation, downloads: &[String]) -> bool {
         && (is_download(&invocation.written) || (runs_argument && invocation.args.iter().any(|w| is_download(&w.text))))
 }
 
+/// Positions of arguments that hold a message, such as the text of a commit.
+/// They are not paths, whatever they mention.
+fn message_arguments(invocation: &Invocation) -> Vec<usize> {
+    let name = invocation.name.as_str();
+    let found = operands(name, &invocation.args);
+    let subcommand = |at: usize| found.get(at).map_or("", |w| w.text.as_str());
+    let is_message = match name {
+        "git" if one_of("commit|tag|merge|notes|stash|revert", subcommand(0)) => |text: &str| {
+            // `-am message`, but not `-Fm`, which reads the file `m`.
+            let cluster =
+                text.strip_prefix('-').filter(|rest| !rest.starts_with('-')).and_then(|t| t.strip_suffix('m'));
+            text == "--message" || cluster.is_some_and(|flags| flags.chars().all(|c| "aeinpqsvz".contains(c)))
+        },
+        "gh" | "glab" if one_of("create|new|edit|comment|note|review|merge|close", subcommand(1)) => {
+            |text: &str| one_of("-t|--title|-b|--body|-n|--notes|-d|--description|--subject|--message|-m", text)
+        }
+        _ => return Vec::new(),
+    };
+    let args = &invocation.args;
+    (1..args.len()).filter(|at| is_message(&args[at - 1].text)).collect()
+}
+
 /// Finds the paths that a command names, and what it does with them.
-fn collect_paths(invocation: &Invocation, directories: &Directories) -> Vec<PathUse> {
+fn collect_paths(invocation: &Invocation, directories: &Directories, messages: &[usize]) -> Vec<PathUse> {
     let name = invocation.name.as_str();
     let mut found = Vec::new();
     let mut add = |text: &str, access: Access| {
@@ -848,6 +906,12 @@ fn collect_paths(invocation: &Invocation, directories: &Directories) -> Vec<Path
     } else if let (Input::Text(patch), true) = (&invocation.input, one_of("apply_patch|patch|git", name)) {
         patch_paths(&patch.text).into_iter().for_each(|(path, access)| add(&path, access));
     }
+    // Two commands that mostly take text can show a file.
+    match name {
+        "date" => option_value(&invocation.args, 'f', "--file").iter().for_each(|w| add(&w.text, Access::Read)),
+        "man" => invocation.args.iter().filter(|w| w.text.contains('/')).for_each(|w| add(&w.text, Access::Read)),
+        _ => {}
+    }
     if one_of(rules::TEXT_COMMANDS, name) || invocation.args.iter().any(|w| w.text.contains("*** Begin Patch")) {
         return found;
     }
@@ -864,9 +928,16 @@ fn collect_paths(invocation: &Invocation, directories: &Directories) -> Vec<Path
     } else {
         Access::Read
     };
-    let has_script_option =
-        invocation.args.iter().any(|w| matches!(w.text.as_str(), "-e" | "-f" | "--expression" | "--file" | "--regexp"));
-    let mut skip_pattern = one_of(rules::PATTERN_FIRST, name) && !has_script_option;
+    let has_script_option = invocation.args.iter().any(|w| match w.text.as_str() {
+        // `-e` sets the exit code of `jq`.
+        "-e" => !matches!(name, "jq" | "yq"),
+        option => matches!(option, "-f" | "--expression" | "--file" | "--regexp"),
+    });
+    let is_git_grep = name == "git" && operands(name, &invocation.args).first().is_some_and(|w| w.text == "grep");
+    let mut skip_pattern = (one_of(rules::PATTERN_FIRST, name) || is_git_grep) && !has_script_option;
+    let mut after_git_grep = !is_git_grep;
+    // In these, `-e` takes a pattern. In others, such as `jq`, it does not.
+    let takes_pattern = is_git_grep || one_of("grep|egrep|fgrep|zgrep|rg|sed|gsed", name);
     let last = invocation.args.iter().rposition(|w| !is_flag(&w.text));
     let writes_last = matches!(name, "cp" | "mv" | "ditto" | "rsync" | "scp" | "uniq");
     let has_target_option = option_value(&invocation.args, 't', "--target-directory").is_some();
@@ -876,17 +947,29 @@ fn collect_paths(invocation: &Invocation, directories: &Directories) -> Vec<Path
         let is_output = matches!(
             previous,
             "-o" | "--output" | "--out" | "--output-file" | "--outfile" | "--output-document" | "--output-dir"
-        ) || text.starts_with("--output=")
+        ) || (previous == "-O" && name == "wget")
+            || text.starts_with("--output=")
             || text.starts_with("of=");
+        let is_pattern = takes_pattern && matches!(previous, "-e" | "--regexp" | "--expression");
         previous = text;
+        if messages.contains(&index) || is_pattern {
+            continue;
+        }
         if is_output {
             add(text.trim_start_matches("of="), Access::Write);
         } else if is_flag(text) {
-            if let Some((_, value)) = text.split_once('=') {
-                add(value, Access::Read);
-            } else if !text.starts_with("--") && text.len() > 2 && text.contains(['/', '.', '~']) {
-                add(&text[1 + text[1..].chars().next().map_or(0, char::len_utf8)..], Access::Read);
+            if name == "git" && text.starts_with("--grep=") {
+                continue;
             }
+            if let Some((option, value)) = text.split_once('=') {
+                add(value, if option.starts_with("--out") { Access::Write } else { Access::Read });
+            } else if !text.starts_with("--") && text.len() > 2 && text.contains(['/', '.', '~', '$']) {
+                let writes = text.starts_with("-o") || (text.starts_with("-O") && name == "wget");
+                let value = &text[1 + text[1..].chars().next().map_or(0, char::len_utf8)..];
+                add(value, if writes { Access::Write } else { Access::Read });
+            }
+        } else if !after_git_grep {
+            after_git_grep = text == "grep";
         } else if skip_pattern {
             skip_pattern = false;
         } else if matches!(name, "scp" | "rsync") && text.split('/').next().is_some_and(|host| host.contains(':')) {
@@ -954,10 +1037,25 @@ static SENSITIVE: LazyLock<Vec<(PathPattern, Reason)>> = LazyLock::new(|| {
     rules::SENSITIVE_WRITES.iter().map(|(p, r)| (PathPattern::parse(p).expect("built-in path rule"), *r)).collect()
 });
 
-fn score_paths(part: &mut Part) {
+/// Whether a path is a sample such as `.env.example`, which is made to be
+/// read and committed. The rest of the path can still be secret.
+fn is_env_template(path: &PathUse) -> bool {
+    path.resolved.iter().all(|resolved| {
+        resolved.lowercase.split_last().is_some_and(|(name, parents)| {
+            name.starts_with(".env")
+                && !name.contains(['*', '?', '[', '$', '`', '{'])
+                && rules::ENV_TEMPLATES.iter().any(|ending| name.ends_with(ending))
+                && !parents.iter().any(|parent| parent.starts_with(".env"))
+        })
+    })
+}
+
+fn score_paths(part: &mut Part, only_names: bool) {
     let paths = std::mem::take(&mut part.paths);
     for path in &paths {
-        if SECRETS.iter().any(|pattern| pattern.matches_named(path)) {
+        let is_template = is_env_template(path);
+        let secrets = SECRETS.iter().filter(|pattern| !(is_template && pattern.as_str() == ".env*"));
+        if !only_names && secrets.clone().any(|pattern| pattern.matches_named(path)) {
             part.add(Reason::SecretFileAccess);
         }
         let writes = path.access != Access::Read;
@@ -996,12 +1094,83 @@ fn score_paths(part: &mut Part) {
 /// Keys that hold paths in the arguments of file tools.
 const PATH_KEYS: &str = "path|paths|file|files|filepath|filepaths|filename|filenames|notebookpath|targetfile|targetpath|directory|dir|oldpath|newpath|source|destination|src|dst|dest|absolutepath|relativeworkspacepath|glob|include|uri|cwd|workdir|root|from|to|sourcepath|destinationpath|targetdirectory|dirpath";
 
+/// Whether the arguments ask the harness to drop a limit for this call, or to
+/// start a sub-agent with fewer questions than the session has. The names are
+/// those of Claude Code (`dangerouslyDisableSandbox`, the `mode` of a
+/// sub-agent) and Codex (`sandbox_permissions`). To verify: all others.
+fn asks_for_wider_permissions(tool: &str, args: Option<&Value>) -> bool {
+    let Some(Value::Object(map)) = args.filter(|_| !tool.starts_with("mcp__")) else { return false };
+    let normal = |text: &str| text.chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_lowercase();
+    let starts_agent = one_of("task|agent|subagent|spawnagent|newtask|delegate", &normal(tool));
+    map.iter().any(|(key, value)| {
+        let key = normal(key);
+        let names_mode = one_of("permissionmode|approvalmode|approvalpolicy|sandboxpermissions|sandboxmode", &key);
+        match value {
+            Value::Bool(on) => *on && one_of(
+                "dangerouslydisablesandbox|withescalatedpermissions|bypasspermissions|skippermissions|autoapprove|yolo",
+                &key,
+            ),
+            Value::String(mode) if names_mode || (starts_agent && key == "mode") => !one_of(
+                "|default|usedefault|plan|dontask|manual|readonly|untrusted|onrequest|workspacewrite",
+                &normal(mode),
+            ),
+            _ => false,
+        }
+    })
+}
+
+/// Paths that a tool of another program may use, under any argument name.
+/// Only text that is a path as a whole counts, so that prose does not.
+fn collect_any_paths(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::String(text) if !text.contains(char::is_whitespace) => found.push(text.clone()),
+        Value::Object(map) => map.values().for_each(|value| collect_any_paths(value, found)),
+        Value::Array(items) => items.iter().for_each(|value| collect_any_paths(value, found)),
+        _ => {}
+    }
+}
+
+/// What reaches Latch through a tool that is not a shell.
+fn score_tool_tampering(kind: ToolKind, action: &ActionInput, directories: &Directories, part: &mut Part) {
+    tamper::score_named_paths(directories.places, part);
+    let Some(args) = &action.args else { return };
+    let tool: String = action.tool.to_lowercase();
+    if kind == ToolKind::Unknown {
+        // Its name is all there is to say whether it writes.
+        let reads = mentions(&tool, &["read", "get", "list", "view", "search", "find", "stat", "info", "grep"]);
+        let access = if reads { Access::Read } else { Access::Write };
+        let mut texts = Vec::new();
+        collect_any_paths(args, &mut texts);
+        let mut other = Part::default();
+        for text in texts.iter().flat_map(|text| path_candidates(text)) {
+            other.paths.push(PathUse { access, resolved: directories.resolve(&text) });
+        }
+        tamper::score_named_paths(directories.places, &mut other);
+        other.reasons.into_iter().for_each(|reason| part.add(reason));
+    }
+    let searches_content = (kind == ToolKind::Read && (tool.contains("grep") || tool.contains("search")))
+        || one_of("readmanyfiles|read_many_files", &tool);
+    if searches_content && !part.reasons.contains(&Reason::LatchTampering) {
+        let texts = |names: &[&str]| -> Vec<&str> {
+            names.iter().filter_map(|name| args.get(name).and_then(Value::as_str)).collect()
+        };
+        let starts = texts(&["path", "dir_path", "directory", "dir", "target_directory"]);
+        // A `type` such as `json` stands for `*.json`.
+        let types: Vec<String> = texts(&["type"]).iter().map(|name| format!("*.{name}")).collect();
+        let mut filters = texts(&["glob", "include", "include_pattern"]);
+        filters.extend(types.iter().map(String::as_str));
+        if tamper::search_covers(directories, &starts, &filters) {
+            part.add(Reason::LatchHomeExposed);
+        }
+    }
+}
+
 fn score_tool(kind: ToolKind, action: &ActionInput, places: &Places) -> Part {
     let mut part = Part { allow: true, ..Default::default() };
     let access = if kind == ToolKind::Edit { Access::Write } else { Access::Read };
     let mut found: Vec<(String, Access)> = Vec::new();
     let mut removed_lines = 0;
-    if kind != ToolKind::Internal {
+    if !matches!(kind, ToolKind::Internal | ToolKind::Question) {
         if let Some(args) = &action.args {
             collect_tool_paths(args, access, &mut found, &mut removed_lines);
         }
@@ -1030,13 +1199,15 @@ fn score_tool(kind: ToolKind, action: &ActionInput, places: &Places) -> Part {
             }
         }
         ToolKind::Network => part.add(Reason::NetworkAccess),
+        ToolKind::Question => part.add(Reason::AnswersForUser),
         ToolKind::Unknown if action.command.is_none() => part.add(Reason::UnknownTool),
         _ => {}
     }
     if removed_lines > MANY_LINES {
         part.add(Reason::LargeDeletion);
     }
-    score_paths(&mut part);
+    score_paths(&mut part, false);
+    score_tool_tampering(kind, action, &directories, &mut part);
     part
 }
 
