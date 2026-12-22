@@ -1,0 +1,207 @@
+commit 4b825dc642cb6eb9a060e54bf8d69288fbee4904
+tree 9f3c1e7ab2d4580c6e1f0a9b8c7d6e5f40312213
+parent e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+index 83db48f..bf2a1c9 100644
+Merge: 1a2b3c4 5d6e7f8
+    See 7fd1a60b01f91b314f59955a4e4d4e80d8edf11d for the earlier attempt.
+git checkout 7fd1a60b01f91b314f59955a4e4d4e80d8edf11d -- src/main.rs
+git rebase --onto main 4b825dc642cb6eb9a060e54bf8d69288fbee4904 topic
+uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+id: 123e4567-e89b-12d3-a456-426614174000
+"requestId": "9b2f1c3e-7a4d-4f5e-8b6a-0c1d2e3f4a5b",
+WHERE account_id = 'c56a4180-65aa-42ec-a945-5fd21dec0538'
+"integrity": "sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17LhbZVGedAJv8XZ1tvj5FvSg==",
+integrity sha512-Dhxzh+cR3s1QLKH5VCv2FzPLzAlkVlL6bQ9KpQrpzJ3JvLrRt3JqkZQ1bK7sZ4o0yB9qv2Yk5s1o3t8c0e7w2A==
+resolution: {integrity: sha512-xEk2v7m4PqL0aZs9YdR3nWc8TgHj1fKuB5oViXeQ6lMtNyCz7pSrD4wUhJ2bG0kFaE9sRqT3mVnOx8LcIyPjWg==}
+integrity: sha1-7dgDYornHATIWuegYyvUgCd1XiE=
+"resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz#679591c564c3bffaae8454cf0b3df370c3d6911c",
+checksum = "8b1a9953c4611296a827abf8c47804d7e6c49c6b2d4e0a1f3c5b7d9e0f1a2b3c"
+checksum: 10c0/8b1a9953c4611296a827abf8c47804d7e6c49c6b2d4e0a1f3c5b7d9e0f1a2b3c
+github.com/pkg/errors v0.9.1 h1:FEBLx1zS214owpjy7qsBeixbURkuhQAwrK5UwLGTwt4=
+github.com/pkg/errors v0.9.1/go.mod h1:bwawxfHBFNV+L2hUp1rHADufV3IMtnDRdf1r5NINEl0=
+requests==2.31.0 --hash=sha256:58cd2187c01e70e6e26505bca751777aa9f2ee0b7f4300988b709f44e013003f
+{file = "attrs-23.1.0.tar.gz", hash = "sha256:6279836d581513a26f1bf235f9acd333bc9115683f14f7e8fae46c98fc50e015"},
+hash = "sha256-7Qm2vXkLr9pT4sWzB1nYcJ6hFgD8eA0uKiO5tRxVbMw=";
+sha256 = "0jqvwmp0a3x5h2n9ck7gd4sr8b6fzy1lpi0jqvwmp0a3x5h2n9ck";
+FROM node:20-alpine@sha256:7a91aa397f2e2dfbfcdad2e2d72599f374e0b0172be1d86eeb73f1d33f36a4b2
+image: ghcr.io/org/app@sha256:7a91aa397f2e2dfbfcdad2e2d72599f374e0b0172be1d86eeb73f1d33f36a4b2
+SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8 host (ED25519)
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl deploy
+ETag: "33a64df551425fcc55e4d42a148795d9f25f89d4"
+<script src="https://cdn.example.com/x.js" integrity="sha384-oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQlGYl1kPzQho1wx4JwY8wC"></script>
+background: url(data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==);
+<img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+const ICON = "iVBORw0KGgoAAAANSUhEUgAAAAUAAAAFCAYAAACNbyblAAAAHElEQVQI12P4//8/w38GIAXDIBKE0DHxgljNBAAO9TXL0Y4OHwAAAABJRU5ErkJggg==";
+const PIXEL =
+  "iVBORw0KGgoAAAANSUhEUgAAAAUAAAAFCAYAAACNbyblAAAAHElEQVQI12P4" +
+  "8w38GIAXDIBKE0DHxgljNBAAO9TXL0Y4OHwAAAABJRU5ErkJggk7Qm2vXkLr";
+src: url("data:font/woff2;base64,d09GMgABAAAAAAPUAA4AAAAAB4wAAAN9AAEAAAAAAAAAAAAA") format("woff2");
+color: #ff8800;
+--accent: #1a73e8;
+border: 1px solid #DEADBEEF;
+background-color: rgba(26, 115, 232, 0.5);
+const COLORS = ["#ffffff", "#000000", "#a1b2c3"];
+password=changeme
+PASSWORD=changeme
+DB_PASSWORD=xxxx
+API_KEY=xxxxxxxxxxxxxxxxxxxxxxxx
+API_KEY=<your-token>
+API_KEY=your-api-key-here
+api_key: YOUR_API_KEY
+SECRET_KEY=${SECRET_KEY}
+SECRET_KEY="${SECRET_KEY:?must be set}"
+export GITHUB_TOKEN=$GITHUB_TOKEN
+export GITHUB_TOKEN="$(gh auth token)"
+token: ${{ secrets.GITHUB_TOKEN }}
+NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+apiKey: process.env.API_KEY,
+apiKey: process.env.API_KEY!,
+const secret = process.env.JWT_SECRET;
+const token = import.meta.env.VITE_TOKEN;
+password = os.environ["DB_PASSWORD"]
+password = os.getenv("DB_PASSWORD")
+let key = std::env::var("API_KEY")?;
+token := os.Getenv("API_TOKEN")
+//registry.npmjs.org/:_authToken=${NPM_TOKEN}
+Authorization: Bearer ${TOKEN}
+Authorization: Bearer <token>
+-H "Authorization: Bearer $TOKEN" \
+headers: { Authorization: `Bearer ${token}` },
+req.Header.Set("Authorization", "Bearer "+token)
+DATABASE_URL=postgres://${DB_USER}:${DB_PASS}@${DB_HOST}/app
+DATABASE_URL=postgres://user:password@localhost:5432/app
+DATABASE_URL=postgres://localhost:5432/app
+REDIS_URL=redis://localhost:6379/0
+git clone ssh://git@github.com/org/repo.git
+git clone git@github.com:org/repo.git
+curl http://localhost:8080/v1/users/me@example
+https://www.npmjs.com/package/@scope/name
+password: string;
+password?: string;
+password: String,
+password: &str,
+pub token: Option<String>,
+pub secret: SecretString,
+token: str
+token: str = None
+password: Optional[str] = None
+access_token: string | null;
+private String password;
+String token = request.getHeader("X-Auth-Token");
+std::string password = config.get("password");
+self.token = token
+self.password = password
+this.apiKey = options.apiKey;
+return Client(token=token, secret=secret)
+connect(password=password, api_key=self.api_key)
+let password = prompt_password("Password: ")?;
+const token = await getToken(user);
+const { token, secret } = await login(username, password);
+if (token === null) return;
+if token == "identifier" {
+if (token.type === "string") {
+match token { Token::String => parse_string(token), _ => unexpected(token) }
+Token::Secret(value) => value,
+password VARCHAR(255) NOT NULL,
+ALTER TABLE users ADD COLUMN password_hash TEXT;
+SELECT id, password FROM users WHERE token = ?
+"password": { "type": "string", "minLength": 8 },
+"password": "Password",
+"password": "Enter your password",
+"password": "Password is required",
+"invalidToken": "The token is invalid or has expired",
+required: ["username", "password", "token"]
+<input type="password" name="password" placeholder="Password" />
+<label for="password">Password</label>
+<password></password>
+password: 'required|min:8',
+max_tokens: 4096
+"max_tokens": 128000,
+token_count = 1234567
+total_tokens: 18234
+tokenizer = "cl100k_base"
+token_type: bearer
+token_url: https://idp.example.com/oauth/token
+TOKEN_FILE=/run/secrets/token
+password_file: /run/secrets/db_password
+secret: /run/secrets/db_password
+secretName: my-app-tls
+secretKeyRef:
+  name: db-credentials
+  key: password
+secret: my-app-secret
+secrets: inherit
+imagePullSecrets:
+  - name: registry-credentials
+AWS_ACCESS_KEY_ID:
+AWS_SECRET_ACCESS_KEY:
+AWS_REGION=eu-west-1
+aws_access_key_id = ${KEY_ID}
+PASSWORD=
+TOKEN=""
+secret = ""
+password: null
+password: true
+password = None
+PWD=/home/app/project
+OLDPWD=/home/app
+primary_key=True
+public_key: ed25519
+key: value
+"key": "ctrl+shift+p",
+keyboard_layout: us
+sort_key = "created_at"
+foreignKey: "user_id",
+cache-key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+fn get_user_account_by_identifier_from_cache_v2(id: &AccountIdentifier) -> Result<Account> {
+class AbstractSingletonProxyFactoryBeanConfigurationV2Test extends TestCase {}
+name: "TestParseConfigReturnsErrorWhenRequiredFileIsMissing",
+_ZN4core3fmt9Formatter9write_str17h0123456789abcdefE
+let handler = "com.example.service.accounts.UserAccountControllerV2Impl";
+import { useAuthenticatedUserSessionProvider } from "@/hooks/useAuthenticatedUserSessionProvider";
+"path": "src/components/Button2/ButtonGroupItemRenderer.test.tsx",
+"product": "price_1MoBy5LkdIwHu7ixZhnattbh",
+"ulid": "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+address: 0x52908400098527886E0F7030069857D2E4169EE7
+pod/web-7d4b9c6f5-x2k8q   1/1     Running   0   3d
+assets/index-BxT3kQ9a.js   142.30 kB
+[2024-05-01T12:30:45.123Z] INFO request finished status=200 duration=12ms
+version = "1.2.3-beta.4+build.20240501"
+rust-version = "1.85"
+serde = { version = "1.0.203", features = ["derive"] }
+docker run -u 1000:1000 -p 8080:80 -v /data:/data nginx:1.27
+mkdir -p src/lib tests/data
+psql -h localhost -U app -d app -c "select count(*) from tokens"
+cargo test --workspace --all-targets -- --nocapture
+tool login --password-stdin < password.txt
+mysql -u root -p app < dump.sql
+gh secret set API_TOKEN --body "$API_TOKEN"
+usage: tool [--token TOKEN] [--password PASSWORD]
+  --token <TOKEN>        API token to use
+  --password string      the password to log in with
+The password must have at least 12 characters, one digit and one symbol.
+Secrets are never logged. Tokens expire after 30 days.
+Don't put a password in the URL: use the header instead.
+We use basic authentication here and bearer tokens elsewhere.
+Rotate the API key: see docs/runbooks/rotate.md
+Note: the secret is stored in the vault, not in this file.
+if (pem.includes("PRIVATE KEY")) {
+risk-based-authentication-for-high-value-payments-in-europe
+task-force-members-and-other-long-dashed-words-in-a-title
+x = a ? b : c;
+for (let i = 0; i < n; i++) { sum += values[i] * weights[i]; }
+SECRET_KEY_BASE_DUMMY=1
+"transcript_path": "/home/app/sessions/2026/12/13/rollout-01a271f2-8572-7aa1-a8cc-3e5e9ed3d641.jsonl",
+"source": "https://github.com/org/repo/commit/5ee4e9512e9a99f97c4a3fad397034028b3457c2",
+see https://github.com/org/repo/blob/5ee4e9512e9a99f97c4a3fad397034028b3457c2/src/lib.rs#L10
+"manifest": "/home/app/.cargo/registry/src/github.com-1ecc6299db9ec823/quote-1.0.21/Cargo.toml",
+pub struct_token: Token![struct],
+let unsafe_token: Token![unsafe] = input.parse()?;
+paren_token: parenthesized!(content in input),
+pub const IFLA_INET6_TOKEN: _bindgen_ty_5 = _bindgen_ty_5::IFLA_INET6_TOKEN;
+pub const ERROR_INVALID_PASSWORD: WIN32_ERROR = 86u32;
+ExtendedMasterSecret => 0x0017,
+let keypairs: Vec<SigningKey> = (0..size)
+proxy_url="socks5h://<username>:<password>@proxy-host"
+credentials = '{0}:{1}'.format(user, passwd).encode()
+access_token=request.resource_owner_key):
