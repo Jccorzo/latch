@@ -865,6 +865,31 @@ fn the_end_of_a_turn_is_reported() {
     assert_eq!(daemon.operations().len(), 4);
 }
 
+#[test]
+fn an_answer_to_another_request_under_a_reused_id_is_not_the_end_of_a_turn() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Ask, DecidedBy::Present, None));
+    let mut rig = start(env_in(&scratch.path));
+    handshake(&mut rig, &scratch.path);
+
+    // A prompt the agent never answers.
+    let mut prompt = fixture("acp", "session_prompt.json");
+    prompt["id"] = json!(9);
+    rig.client_says(&line(&prompt));
+    rig.server_hears();
+    // The editor uses the id again, for a request that is not a prompt.
+    // The agent refuses it. That is no failed turn.
+    let other = line(&json!({"jsonrpc": "2.0", "id": 9, "method": "session/set_mode", "params": {"modeId": "x"}}));
+    rig.client_says(&other);
+    assert_eq!(text(&rig.server_hears()), text(&other));
+    let refused = line(&json!({"jsonrpc": "2.0", "id": 9, "error": {"code": -32601, "message": "Method not found"}}));
+    rig.server_says(&refused);
+    assert_eq!(text(&rig.client_hears()), text(&refused));
+    rig.nothing_more_for_client();
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(daemon.operations().is_empty(), "{:?}", daemon.operations());
+}
+
 // ---------------------------------------------------------------------------
 // Protocol version 2 (a preview at the time of writing)
 // ---------------------------------------------------------------------------

@@ -141,6 +141,15 @@ fn outcome(verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>) -> Gat
     GateOutcome { verdict, decided_by, reason: reason.map(str::to_owned), edited_args: None, event_id: None }
 }
 
+/// A fixture with changes, as one line.
+fn changed(name: &str, change: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut value: Value = serde_json::from_slice(&fixture_line(name)).unwrap();
+    change(&mut value);
+    let mut line = serde_json::to_vec(&value).unwrap();
+    line.push(b'\n');
+    line
+}
+
 /// Waits until the daemon has seen `count` operations other than `hello`.
 fn operations(daemon: &FakeDaemon, count: usize) -> Vec<Operation> {
     let started = Instant::now();
@@ -287,6 +296,38 @@ fn allow_answers_codex_and_tells_the_front_end_it_is_resolved() {
     );
     assert_eq!(diff, &None);
     assert!(max_wait_ms.is_some_and(|ms| ms > 5_000 && ms < 10_000), "{max_wait_ms:?}");
+}
+
+#[test]
+fn an_id_latch_answered_is_free_again_for_any_later_request_from_codex() {
+    let scratch = Scratch::new();
+    let _daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Phone, None));
+    let mut rig = Rig::start(env_in(&scratch.path));
+
+    // Latch answers request 41. The front end never does.
+    rig.server_says(&fixture_line("command_approval.json"));
+    rig.client_hears();
+    assert_eq!(parsed(&rig.server_hears()), json!({"id": 41, "result": {"decision": "accept"}}));
+
+    // Codex uses the id again, for a request Latch does not answer. The
+    // front end's reply to that one belongs to Codex.
+    let reused = changed("permissions_approval.json", |request| request["id"] = json!(41));
+    rig.server_says(&reused);
+    assert_eq!(rig.client_hears(), reused);
+    let reply = b"{\"id\":41,\"result\":{\"permissions\":{},\"scope\":\"turn\"}}\n";
+    rig.client_says(reply);
+    assert_eq!(text(&rig.server_hears()), text(reply));
+
+    // The same with a request of a kind nobody here has heard of.
+    rig.server_says(&changed("command_approval.json", |request| request["id"] = json!("r-7")));
+    rig.client_hears();
+    assert_eq!(parsed(&rig.server_hears()), json!({"id": "r-7", "result": {"decision": "accept"}}));
+    let unknown = b"{\"id\":\"r-7\",\"method\":\"future/askSomething\",\"params\":{}}\n";
+    rig.server_says(unknown);
+    assert_eq!(text(&rig.client_hears()), text(unknown));
+    let reply = b"{\"id\":\"r-7\",\"error\":{\"code\":-32601,\"message\":\"not supported\"}}\n";
+    rig.client_says(reply);
+    assert_eq!(text(&rig.server_hears()), text(reply));
 }
 
 #[test]
@@ -472,15 +513,6 @@ fn a_failed_or_interrupted_turn_is_reported_as_such() {
     rig.client_hears();
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(daemon.operations().len(), 2);
-}
-
-/// A fixture with changes, as one line.
-fn changed(name: &str, change: impl FnOnce(&mut Value)) -> Vec<u8> {
-    let mut value: Value = serde_json::from_slice(&fixture_line(name)).unwrap();
-    change(&mut value);
-    let mut line = serde_json::to_vec(&value).unwrap();
-    line.push(b'\n');
-    line
 }
 
 #[test]

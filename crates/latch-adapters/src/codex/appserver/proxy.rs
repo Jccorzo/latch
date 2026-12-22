@@ -481,10 +481,14 @@ struct PendingGate {
 fn inspect_server_line(shared: &Shared, line: &[u8], odd_lines: &mut u32) -> FollowUp {
     let params = || serde_json::from_slice::<Incoming>(line).ok().map(|message| message.params);
     match Head::parse(line) {
-        Some(Head::Request { id, method }) if ApprovalRequest::is_approval_method(&method) => {
+        Some(Head::Request { id, method }) => {
             // A new request under an id Latch answered before: the front
-            // end's answer to this one must not be dropped.
+            // end's answer to this one must not be dropped, whatever the
+            // request is.
             lock(&shared.state).latch_answered.retain(|answered| *answered != id);
+            if !ApprovalRequest::is_approval_method(&method) {
+                return FollowUp::Nothing;
+            }
             match params().and_then(|params| ApprovalRequest::parse(&method, &params)) {
                 Some(request) => register_gate(shared, id, request, &method)
                     .map_or(FollowUp::Nothing, |gate| FollowUp::Gate(Box::new(gate))),

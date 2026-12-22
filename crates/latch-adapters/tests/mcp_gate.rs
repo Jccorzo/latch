@@ -665,6 +665,37 @@ fn hints_follow_the_servers_list_page_by_page() {
 }
 
 #[test]
+fn an_answer_to_another_request_under_a_reused_id_is_not_read_as_a_list_of_tools() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Policy, None));
+    let mut rig = start(env_in(&scratch.path));
+    handshake(&mut rig);
+
+    // A second `tools/list` that the server never answers.
+    let list = line(&json!({"jsonrpc": "2.0", "id": 77, "method": "tools/list", "params": {}}));
+    rig.client_says(&list);
+    assert_eq!(text(&rig.server_hears()), text(&list));
+    // The client uses the id again, for something else. The answer has no
+    // `tools`, and must not be taken for "the server has no tools".
+    let other = line(&json!({"jsonrpc": "2.0", "id": 77, "method": "resources/list"}));
+    rig.client_says(&other);
+    assert_eq!(text(&rig.server_hears()), text(&other));
+    let answer = line(&json!({"jsonrpc": "2.0", "id": 77, "result": {"resources": []}}));
+    rig.server_says(&answer);
+    assert_eq!(text(&rig.client_hears()), text(&answer));
+
+    rig.client_says(&mcp("tools_call_delete.json"));
+    rig.server_hears();
+    let seen = operations(&daemon, 1);
+    assert_eq!(
+        context_of(&seen[0]),
+        json!({"server": "ExampleServer", "tool": "delete_file", "listed": true, "annotations": {
+            "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false
+        }})
+    );
+}
+
+#[test]
 fn the_newest_revision_names_both_sides_in_meta_and_marks_results_complete() {
     let scratch = Scratch::new();
     let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Phone, None));

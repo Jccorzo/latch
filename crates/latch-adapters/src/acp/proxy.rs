@@ -444,6 +444,10 @@ fn inspect_client_line(shared: &Shared, line: &[u8], odd_lines: &mut u32) -> Ste
             Step::Pass
         }
         Some(Head::Request { id, method }) => {
+            // A new request under an id that was kept track of before: what
+            // was remembered belongs to the old request, and the answer to
+            // this one must not be read as an answer to that.
+            lock(&shared.state).tracked.remove(&id);
             match method.as_str() {
                 INITIALIZE => {
                     let client = read::<InitializeParams>(line).and_then(|params| params.client_info.or(params.info));
