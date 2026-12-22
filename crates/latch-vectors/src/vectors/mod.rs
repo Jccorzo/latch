@@ -6,5 +6,6 @@ pub mod blob;
 pub mod decision;
 pub mod digest;
 pub mod envelope;
+pub mod identifiers;
 pub mod pairing;
 pub mod signing;

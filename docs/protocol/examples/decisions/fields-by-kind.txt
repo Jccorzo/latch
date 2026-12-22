@@ -1,0 +1,13 @@
+decision         steer_text  pattern_grant  edited_args
+APPROVE          refused     refused        refused
+APPROVE_PATTERN  refused     required       refused
+DENY             refused     refused        refused
+STEER            required    refused        refused
+EDIT_ARGS        refused     refused        required
+REQUEST_CHANGES  required    refused        refused
+REVERT           refused     refused        refused
+PAUSE            refused     refused        refused
+KILL             refused     refused        refused
+CONTINUE         refused     refused        refused
+
+longest pattern grant: 28800 seconds

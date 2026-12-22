@@ -1,0 +1,37 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "description": "Why the relay refused something. Used in the `error` frame and in the\nbody of a refused phone request ([`crate::phone::ErrorBody`]).",
+      "enum": [
+        "bad_request",
+        "unauthorized",
+        "unsupported_version",
+        "not_found",
+        "expired",
+        "quota_exceeded",
+        "rate_limited",
+        "too_large",
+        "internal"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The JSON body of every refused phone request: `{\"code\": ..., \"message\": ...}`.",
+  "properties": {
+    "code": {
+      "$ref": "#/$defs/ErrorCode",
+      "description": "The same codes as the `error` frame on the workstation's WebSocket."
+    },
+    "message": {
+      "description": "Text for a developer's log. Not for parsing and not for showing to a\nuser.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "code",
+    "message"
+  ],
+  "title": "ErrorBody",
+  "type": "object"
+}

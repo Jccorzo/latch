@@ -26,15 +26,14 @@
 //!
 //! A workstation signs the challenge nonce, the relay host and its own
 //! identifier ([`latch_proto::relay::hello_signing_input`]). This relay takes
-//! the host from the `Host` header of the WebSocket request, lower-cased: the
-//! name the client itself says it connected to, with the port when the client
-//! sent one (`127.0.0.1:8787`, `relay.example`). A client therefore signs
-//! exactly what it sends as `Host`, lower-cased: the host of the URL it
-//! dialled, and the port unless it is the default for the scheme. Libraries
-//! differ when a default port is spelled out in the URL (tungstenite 0.29
-//! sends it as written), so leave default ports out. When
-//! [`Config::public_url`] is set, its host and port are used instead, for
-//! deployments behind a proxy that rewrites `Host`.
+//! the host from the `Host` header of the WebSocket request and applies the
+//! rule of the specification ([`latch_proto::relay::signing_host`]): lower
+//! case, and the port only when it is not 80, the default of the plain HTTP
+//! this relay serves (`127.0.0.1:8787`, `relay.example`). A client signs
+//! `signing_host` of the URL it dials, so a default port that is spelled out
+//! in the URL does not matter. When [`Config::public_url`] is set, the same
+//! rule is applied to it instead, for deployments behind a proxy that
+//! rewrites `Host` or ends TLS.
 //!
 //! # Tests
 //!
@@ -74,7 +73,7 @@ use latch_proto::ids::unix_ms;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
-pub use crate::http::ErrorBody;
+pub use latch_proto::phone::ErrorBody;
 
 /// Size and count limits. The defaults suit development; tests lower them to
 /// reach a limit quickly.
@@ -201,8 +200,9 @@ impl Shared {
     }
 }
 
-/// Splits `https://host[:port]` into the lower-cased host (with port) and the
-/// URL without a trailing slash.
+/// Splits `https://host[:port]` into the relay host a hello must sign
+/// (`latch_proto::relay::signing_host`: lower case, and the port only when it
+/// is not the default of the scheme) and the URL without a trailing slash.
 fn parse_public_url(url: &str) -> io::Result<(String, String)> {
     let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "public_url must be http(s)://host[:port]");
     let trimmed = url.trim_end_matches('/');
@@ -211,8 +211,8 @@ fn parse_public_url(url: &str) -> io::Result<(String, String)> {
         return Err(invalid());
     }
     let scheme = &trimmed[..trimmed.len() - rest.len()];
-    let host = rest.to_ascii_lowercase();
-    Ok((host.clone(), format!("{scheme}{host}")))
+    let host = latch_proto::relay::signing_host(trimmed).map_err(|_| invalid())?;
+    Ok((host, format!("{scheme}{}", rest.to_ascii_lowercase())))
 }
 
 /// Entry point: starts relays.
@@ -393,6 +393,20 @@ mod tests {
             parse_public_url("http://127.0.0.1:9000").unwrap(),
             ("127.0.0.1:9000".to_owned(), "http://127.0.0.1:9000".to_owned())
         );
+        // A default port that is written out is not part of the signed host.
+        assert_eq!(
+            parse_public_url("https://relay.example:443").unwrap(),
+            ("relay.example".to_owned(), "https://relay.example:443".to_owned())
+        );
+        assert_eq!(
+            parse_public_url("http://Relay.Example:80/").unwrap(),
+            ("relay.example".to_owned(), "http://relay.example:80".to_owned())
+        );
+        assert_eq!(
+            parse_public_url("https://relay.example:80").unwrap(),
+            ("relay.example:80".to_owned(), "https://relay.example:80".to_owned())
+        );
+        assert!(parse_public_url("https://relay.example:port").is_err());
         assert!(parse_public_url("relay.example").is_err());
         assert!(parse_public_url("https://relay.example/base").is_err());
         assert!(parse_public_url("https://user@relay.example").is_err());

@@ -259,6 +259,21 @@ impl Session {
         }
     }
 
+    /// Builds a session from chosen chain keys, at sequence number 0 in both
+    /// directions. For test vectors only: a real session comes from a
+    /// pairing handshake ([`crate::pairing`]) or from stored state
+    /// ([`Session::from_bytes`]).
+    #[doc(hidden)]
+    pub fn from_chain_keys(
+        role: Role,
+        workstation_id: &str,
+        device_id: &str,
+        workstation_to_phone: [u8; 32],
+        phone_to_workstation: [u8; 32],
+    ) -> Self {
+        Session::new(role, workstation_id.to_owned(), device_id.to_owned(), workstation_to_phone, phone_to_workstation)
+    }
+
     pub fn role(&self) -> Role {
         self.role
     }

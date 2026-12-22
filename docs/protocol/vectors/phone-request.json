@@ -2,7 +2,8 @@
   "description": "Signed HTTPS requests from a phone to the relay (docs/protocol/05-phone-api.md).",
   "notes": [
     "The signature is Ed25519 (RFC 8032) over the concatenation of signing_input_parts.",
-    "The timestamp header is shown as decimal digits and the signature header as base64url without padding.",
+    "The timestamp header is plain decimal digits: no sign, no leading zero, no white space. The signature header is base64url without padding.",
+    "timestamps and timestamp_rejections are about the text of the Latch-Timestamp header only. A relay refuses a request whose header is in timestamp_rejections before it looks at the signature.",
     "These vectors check the signature only. A relay also rejects a timestamp more than 300000 ms from its own clock.",
     "All keys are fake test values."
   ],
@@ -286,6 +287,94 @@
       "auth_public_hex": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
       "signature_hex": "3bfe612a6a847eb3be10e4ef8aab8bb1d05decac519e9db547b04cffa3f4df77a9331be17cdde3ba78f331d15db8fef558f63454ace3fa25ea67d733254d5904",
       "expected_error": "signature"
+    }
+  ],
+  "timestamps": [
+    {
+      "description": "The time of the example requests.",
+      "text": "1800000031000",
+      "unix_ms": "1800000031000"
+    },
+    {
+      "description": "Zero is the single digit 0.",
+      "text": "0",
+      "unix_ms": "0"
+    },
+    {
+      "description": "One digit.",
+      "text": "7",
+      "unix_ms": "7"
+    },
+    {
+      "description": "The largest value: 2^64 - 1.",
+      "text": "18446744073709551615",
+      "unix_ms": "18446744073709551615"
+    }
+  ],
+  "timestamp_rejections": [
+    {
+      "description": "Empty.",
+      "text": ""
+    },
+    {
+      "description": "A plus sign.",
+      "text": "+1800000031000"
+    },
+    {
+      "description": "A minus sign.",
+      "text": "-1"
+    },
+    {
+      "description": "A leading zero.",
+      "text": "01800000031000"
+    },
+    {
+      "description": "Two zeros.",
+      "text": "00"
+    },
+    {
+      "description": "A fraction.",
+      "text": "1800000031000.0"
+    },
+    {
+      "description": "An exponent.",
+      "text": "1.8e12"
+    },
+    {
+      "description": "A space before the digits.",
+      "text": " 1800000031000"
+    },
+    {
+      "description": "A space after the digits.",
+      "text": "1800000031000 "
+    },
+    {
+      "description": "Digit separators.",
+      "text": "1_800_000_031_000"
+    },
+    {
+      "description": "Hexadecimal.",
+      "text": "0x1a3185cc918"
+    },
+    {
+      "description": "Seconds with a unit.",
+      "text": "1800000031s"
+    },
+    {
+      "description": "One more than the largest value: 2^64.",
+      "text": "18446744073709551616"
+    },
+    {
+      "description": "Twenty-one digits.",
+      "text": "118446744073709551615"
+    },
+    {
+      "description": "Digits that are not ASCII (Arabic-Indic one and eight).",
+      "text": "١٨"
+    },
+    {
+      "description": "A date.",
+      "text": "2027-01-15T08:00:31Z"
     }
   ]
 }

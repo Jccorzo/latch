@@ -106,11 +106,71 @@ offset  length  field                   bytes
 
 `relay_host` is the name of the relay the workstation believes it is talking
 to. The relay uses its own name when it verifies. Because the name is signed,
-a login captured by one relay cannot be replayed to another. The code takes
-`relay_host` as an opaque string and does not say how it is derived from the
-relay's URL. Until that is agreed, use the host of the URL, in lowercase, with
-`:port` appended only when the URL has a port that is not the default for its
-scheme ([open-items.md](open-items.md#n-10-the-exact-form-of-relay_host)).
+a login captured by one relay cannot be replayed to another.
+
+### The relay host
+
+`relay_host` is derived from the URL the workstation dials:
+
+1. Take the host of the URL and write it in lower case. An IPv6 address keeps
+   its square brackets and is not otherwise rewritten.
+2. If the URL names a port, and that port is not the default of the URL's
+   scheme, append `:` and the port in decimal without leading zeros. The
+   default is 443 for `https` and `wss`, and 80 for `http` and `ws`.
+3. Nothing else is part of it: not the scheme, not the path, not a query.
+
+The relay's base URL and the WebSocket URL made from it give the same text,
+so it does not matter which one a workstation starts from.
+
+<!-- include: examples/relay/signing-hosts.txt -->
+```text
+URL                                 relay_host
+https://relay.example               relay.example
+wss://relay.example/v1/ws           relay.example
+https://Relay.EXAMPLE               relay.example
+https://relay.example:443           relay.example
+wss://relay.example:443/v1/ws       relay.example
+https://relay.example:8443          relay.example:8443
+https://relay.example:80            relay.example:80
+http://relay.example:80             relay.example
+http://relay.example:443            relay.example:443
+http://127.0.0.1:8787               127.0.0.1:8787
+ws://127.0.0.1:8787/v1/ws           127.0.0.1:8787
+http://127.0.0.1:08787              127.0.0.1:8787
+http://LocalHost:8787               localhost:8787
+ws://[::1]:8787/v1/ws               [::1]:8787
+http://[::1]:80                     [::1]
+https://[2001:DB8:0::1]             [2001:db8:0::1]
+https://xn--bcher-kva.example       xn--bcher-kva.example
+https://relay.example/base?x=1#top  relay.example
+```
+
+The URL has to be one this rule can read: scheme `https`, `wss`, `http` or
+`ws` in lower case, a host as described in
+[01-pairing.md](01-pairing.md#the-relay-url), an optional port from 1 to
+65535, and no user name or password. A workstation MUST NOT dial a URL that
+has no `relay_host`.
+
+**The relay** verifies with its own name, which it gets in one of two ways:
+
+- from its configured public URL, by the same rule. A relay behind a proxy
+  or a load balancer MUST be configured this way, because the `Host` header
+  it sees may not be what the workstation dialled;
+- or from the `Host` header of the WebSocket request: lower-cased, with the
+  port removed when it is the default of the scheme the relay is serving. A
+  relay that serves plain HTTP on port 8787 and receives `Host:
+  127.0.0.1:8787` uses `127.0.0.1:8787`; one that receives `Host:
+  Relay.Example:80` uses `relay.example`.
+
+The relay MUST NOT take the name from the `hello` frame or from anything else
+the workstation can choose freely after seeing the challenge; the `Host`
+header is acceptable only because a workstation that lies in it gains nothing
+but a login to the relay it is already talking to.
+
+Reference code: `latch_proto::relay::signing_host(url)`. A relay builds a URL
+from its scheme and the `Host` header and calls the same function.
+`vectors/relay-hello.json` lists URLs with the `relay_host` each one gives
+(`signing_hosts`) and URLs that have none (`signing_host_rejections`).
 
 The signing input does not include `protocol_version`, `identity_key` or
 `client`.
@@ -132,7 +192,8 @@ to which workstation. How a new workstation is first registered, and how an
 identity key is replaced, is not defined by the code
 ([open-items.md](open-items.md#n-16-accounts-first-login-and-key-rotation)).
 
-`vectors/relay-hello.json` holds one login and seven that MUST be refused.
+`vectors/relay-hello.json` holds one login and seven that MUST be refused,
+and the list of relay URLs with the `relay_host` of each.
 
 ### `hello_ack` (relay to workstation)
 
@@ -391,9 +452,10 @@ A diff too large for an event is encrypted separately and stored on the relay
 ```
 
 The workstation uploads the encrypted blob to `upload_url` before
-`expires_at_unix_ms`, then refers to it by `blob_id` inside an event. The code
-does not define the upload request (method, headers, how it is authorised) or
-how a phone downloads the blob
+`expires_at_unix_ms`, then refers to it by `blob_id` inside an event. A phone
+downloads it with `GET /v1/blobs/{blob_id}`
+([05-phone-api.md](05-phone-api.md#get-v1blobsblob_id)). The upload request
+itself (method, headers, how it is authorised) is not defined yet
 ([open-items.md](open-items.md#n-6-blobs-associated-data-upload-and-download)).
 
 ## Device frames
@@ -498,10 +560,14 @@ relay policy
 
 The code defines these names and nothing more: no frame is bound to a
 particular code, and no code says whether the connection stays open. The
-meanings above follow the names. An error code is an enumeration value, so a
-workstation built from the reference types cannot read an `error` frame with a
-code it does not know
-([open-items.md](open-items.md#r-7-unknown-enumeration-values)).
+meanings above follow the names. The same codes are used in the body of a
+refused phone request, where each has a fixed HTTP status
+([05-phone-api.md](05-phone-api.md#errors)).
+
+An error code is an enumeration value, so a workstation built from the
+reference types cannot read an `error` frame with a code it does not know. A
+relay MUST NOT send a code that is not in this table; a new code needs a new
+protocol version ([README.md](README.md#versioning)).
 
 ## Keep-alive
 

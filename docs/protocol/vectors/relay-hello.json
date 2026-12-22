@@ -3,6 +3,7 @@
   "notes": [
     "The signature is Ed25519 (RFC 8032) over the concatenation of signing_input_parts.",
     "Ed25519 signatures are deterministic, so signature_hex can be compared byte for byte.",
+    "signing_hosts gives the relay_host for a relay URL: the host in lower case, then a colon and the port only when the URL names a port that is not the default of its scheme (443 for https and wss, 80 for http and ws).",
     "All keys are fake test values."
   ],
   "vectors": [
@@ -133,6 +134,164 @@
       "identity_public_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f",
       "signature_hex": "7394c67cded65fa334793b69fa12ee84b77ac7d5a5ff15e999c18a8ab36cfc20d4b9b368317c175ee21e47da985118540a0127a2ecf3314117efb8720ac4290c",
       "expected_error": "key"
+    }
+  ],
+  "signing_hosts": [
+    {
+      "description": "The relay of every example. No port, so the host alone.",
+      "url": "https://relay.example",
+      "relay_host": "relay.example"
+    },
+    {
+      "description": "The WebSocket URL the workstation dials for that relay. The path is ignored.",
+      "url": "wss://relay.example/v1/ws",
+      "relay_host": "relay.example"
+    },
+    {
+      "description": "Upper-case letters in the host are lowered.",
+      "url": "https://Relay.EXAMPLE",
+      "relay_host": "relay.example"
+    },
+    {
+      "description": "Port 443 is the default for https, so it is left out.",
+      "url": "https://relay.example:443",
+      "relay_host": "relay.example"
+    },
+    {
+      "description": "Port 443 is the default for wss as well.",
+      "url": "wss://relay.example:443/v1/ws",
+      "relay_host": "relay.example"
+    },
+    {
+      "description": "A port that is not the default is kept.",
+      "url": "https://relay.example:8443",
+      "relay_host": "relay.example:8443"
+    },
+    {
+      "description": "Port 80 is not the default for https, so it is kept.",
+      "url": "https://relay.example:80",
+      "relay_host": "relay.example:80"
+    },
+    {
+      "description": "Port 80 is the default for http, so it is left out.",
+      "url": "http://relay.example:80",
+      "relay_host": "relay.example"
+    },
+    {
+      "description": "Port 443 is not the default for http, so it is kept.",
+      "url": "http://relay.example:443",
+      "relay_host": "relay.example:443"
+    },
+    {
+      "description": "A development relay on this machine.",
+      "url": "http://127.0.0.1:8787",
+      "relay_host": "127.0.0.1:8787"
+    },
+    {
+      "description": "The same relay as the workstation dials it.",
+      "url": "ws://127.0.0.1:8787/v1/ws",
+      "relay_host": "127.0.0.1:8787"
+    },
+    {
+      "description": "A port written with a leading zero is signed without it.",
+      "url": "http://127.0.0.1:08787",
+      "relay_host": "127.0.0.1:8787"
+    },
+    {
+      "description": "localhost is a host name like any other.",
+      "url": "http://LocalHost:8787",
+      "relay_host": "localhost:8787"
+    },
+    {
+      "description": "An IPv6 address keeps its square brackets.",
+      "url": "ws://[::1]:8787/v1/ws",
+      "relay_host": "[::1]:8787"
+    },
+    {
+      "description": "An IPv6 address with the default port.",
+      "url": "http://[::1]:80",
+      "relay_host": "[::1]"
+    },
+    {
+      "description": "Letters in an IPv6 address are lowered. The address is not otherwise rewritten.",
+      "url": "https://[2001:DB8:0::1]",
+      "relay_host": "[2001:db8:0::1]"
+    },
+    {
+      "description": "An international name is used in the xn-- form it is written in.",
+      "url": "https://xn--bcher-kva.example",
+      "relay_host": "xn--bcher-kva.example"
+    },
+    {
+      "description": "A path, a query and a fragment are ignored.",
+      "url": "https://relay.example/base?x=1#top",
+      "relay_host": "relay.example"
+    }
+  ],
+  "signing_host_rejections": [
+    {
+      "description": "No scheme.",
+      "text": "relay.example"
+    },
+    {
+      "description": "A scheme that is not https, wss, http or ws.",
+      "text": "ftp://relay.example"
+    },
+    {
+      "description": "The scheme is in upper case.",
+      "text": "HTTPS://relay.example"
+    },
+    {
+      "description": "No host.",
+      "text": "https://"
+    },
+    {
+      "description": "No host before the port.",
+      "text": "https://:8443"
+    },
+    {
+      "description": "A user name before the host.",
+      "text": "https://user@relay.example"
+    },
+    {
+      "description": "Port 0.",
+      "text": "https://relay.example:0"
+    },
+    {
+      "description": "A port over 65535.",
+      "text": "https://relay.example:65536"
+    },
+    {
+      "description": "A port that is not a number.",
+      "text": "https://relay.example:https"
+    },
+    {
+      "description": "A colon with no port after it.",
+      "text": "https://relay.example:"
+    },
+    {
+      "description": "A host that is not ASCII.",
+      "text": "https://bücher.example"
+    },
+    {
+      "description": "A host with an empty label.",
+      "text": "https://relay..example"
+    },
+    {
+      "description": "An IPv6 address without square brackets.",
+      "text": "https://::1"
+    },
+    {
+      "description": "An IPv6 address with a zone.",
+      "text": "https://[fe80::1%25eth0]"
+    },
+    {
+      "description": "An IPv4 address in a short spelling.",
+      "text": "http://127.1:8787"
+    },
+    {
+      "description": "A space in the URL.",
+      "text": "https://relay.example/a b"
     }
   ]
 }

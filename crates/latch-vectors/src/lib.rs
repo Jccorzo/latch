@@ -51,6 +51,8 @@ pub struct Vectors {
     pub phone_request: vectors::signing::PhoneRequestFile,
     /// `vectors/blob.json`.
     pub blob: vectors::blob::BlobFile,
+    /// `vectors/identifiers.json`.
+    pub identifiers: vectors::identifiers::IdentifiersFile,
 }
 
 impl Vectors {
@@ -64,6 +66,7 @@ impl Vectors {
             digest: vectors::digest::generate(),
             relay_hello: vectors::signing::generate_relay_hello(),
             blob: vectors::blob::generate(),
+            identifiers: vectors::identifiers::generate(),
             phone_request,
             pairing,
         }
@@ -78,6 +81,7 @@ impl Vectors {
         vectors::signing::verify_relay_hello(&self.relay_hello).map_err(|e| format!("relay-hello.json: {e}"))?;
         vectors::signing::verify_phone_request(&self.phone_request).map_err(|e| format!("phone-request.json: {e}"))?;
         vectors::blob::verify(&self.blob).map_err(|e| format!("blob.json: {e}"))?;
+        vectors::identifiers::verify(&self.identifiers).map_err(|e| format!("identifiers.json: {e}"))?;
         Ok(())
     }
 
@@ -96,6 +100,7 @@ impl Vectors {
             relay_hello: read(dir, "relay-hello.json")?,
             phone_request: read(dir, "phone-request.json")?,
             blob: read(dir, "blob.json")?,
+            identifiers: read(dir, "identifiers.json")?,
         })
     }
 
@@ -108,6 +113,7 @@ impl Vectors {
             ("vectors/relay-hello.json".into(), json::pretty(&self.relay_hello)),
             ("vectors/phone-request.json".into(), json::pretty(&self.phone_request)),
             ("vectors/blob.json".into(), json::pretty(&self.blob)),
+            ("vectors/identifiers.json".into(), json::pretty(&self.identifiers)),
         ]
     }
 }

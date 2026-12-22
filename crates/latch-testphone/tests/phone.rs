@@ -18,7 +18,7 @@ use latch_testphone::{DecideOptions, Error, Item, OpenError, TestPhone};
 
 fn paired(dir: &Path) -> (Workstation, TestPhone) {
     let mut wks = Workstation::start();
-    let link = wks.offer.link().to_app_url();
+    let link = wks.link.to_app_url();
     let (mut phone, code) = TestPhone::pair(&link, dir, "CI phone").unwrap();
     wks.read_handshake();
     assert_eq!(wks.peer.as_ref().unwrap().code, code);
@@ -45,7 +45,7 @@ fn pairs_with_either_link_form() {
     for web in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let mut wks = Workstation::start();
-        let link = wks.offer.link();
+        let link = &wks.link;
         let text = if web { link.to_web_url("https://latch.example") } else { link.to_app_url() };
         let (mut phone, code) = TestPhone::pair(&text, dir.path(), "CI phone").unwrap();
         assert_eq!(code.len(), 6);
@@ -70,7 +70,7 @@ fn pairs_with_either_link_form() {
 fn a_used_slot_or_a_used_directory_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let (wks, phone) = paired(dir.path());
-    let link = wks.offer.link().to_app_url();
+    let link = wks.link.to_app_url();
     drop(phone);
     assert!(matches!(TestPhone::pair(&link, dir.path(), "x"), Err(Error::AlreadyPaired(_))));
 

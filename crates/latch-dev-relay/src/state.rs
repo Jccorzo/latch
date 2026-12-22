@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
-use latch_proto::ids::{new_id, BLOB_PREFIX, SLOT_PREFIX};
+use latch_proto::ids::{is_valid_id, new_id, BLOB_PREFIX, SLOT_PREFIX};
 use latch_proto::phone::{DeviceEventsResponse, PairCompleteRequest, PushRegistration, QueuedEvent};
 use latch_proto::relay::{Delivery, ErrorCode, Quota, RelayDevice, RelayFrame, WorkstationFrame};
 use sha2::{Digest, Sha256};
@@ -20,7 +20,6 @@ use crate::Limits;
 /// carrying a small device description.
 const MAX_HANDSHAKE_BYTES: usize = 4096;
 /// Largest identifier of any kind.
-const MAX_ID_CHARS: usize = 64;
 /// How many resolved event identifiers are remembered per device.
 const MAX_RESOLVED_PER_DEVICE: usize = 256;
 /// Most events returned by one `events` request.
@@ -49,14 +48,6 @@ pub(crate) struct Settings {
     pub slot_ttl_ms: u64,
     pub blob_ttl_ms: u64,
     pub limits: Limits,
-}
-
-/// True for identifiers the relay accepts: 1 to 64 characters from
-/// `A-Z a-z 0-9 _ - .`. They appear in URL paths and log lines.
-pub(crate) fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_ID_CHARS
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
 struct Connection {
@@ -262,7 +253,7 @@ impl State {
         tx: mpsc::Sender<RelayFrame>,
     ) -> Result<(u64, Vec<RelayFrame>), Refusal> {
         self.prune(now);
-        if !valid_id(workstation_id) {
+        if !is_valid_id(workstation_id) {
             return Err(Refusal::new(ErrorCode::BadRequest, "workstation_id is not a valid identifier"));
         }
         match self.workstations.get(workstation_id) {
@@ -451,7 +442,7 @@ impl State {
         }
         let workstation_id = slot.workstation_id.clone();
         let device = request.device;
-        if !valid_id(&device.device_id) {
+        if !is_valid_id(&device.device_id) {
             return Err(Refusal::new(ErrorCode::BadRequest, "device_id is not a valid identifier"));
         }
         if device.auth_key.len() != 32 {
@@ -543,7 +534,7 @@ impl State {
         deliveries: Vec<Delivery>,
     ) -> Result<Vec<(String, usize, String)>, Refusal> {
         let limits = &self.settings.limits;
-        if !valid_id(event_id) {
+        if !is_valid_id(event_id) {
             return Err(Refusal::new(ErrorCode::BadRequest, "event_id is not a valid identifier"));
         }
         if let Some(known) = self.events.get(event_id) {
@@ -891,12 +882,12 @@ mod tests {
 
     #[test]
     fn identifiers_are_restricted() {
-        assert!(valid_id("wks_01ABC"));
-        assert!(valid_id("a.b-c_d"));
-        assert!(!valid_id(""));
-        assert!(!valid_id("a/b"));
-        assert!(!valid_id("a b"));
-        assert!(!valid_id(&"x".repeat(65)));
+        assert!(is_valid_id("wks_01ABC"));
+        assert!(is_valid_id("a.b-c_d"));
+        assert!(!is_valid_id(""));
+        assert!(!is_valid_id("a/b"));
+        assert!(!is_valid_id("a b"));
+        assert!(!is_valid_id(&"x".repeat(65)));
     }
 
     #[test]

@@ -4,16 +4,16 @@
 //! type. An example therefore cannot show a field the type does not have.
 
 use latch_crypto::session::Role;
-use latch_proto::decision::SignedDecision;
-use latch_proto::event::{Capabilities, LoopInfo, LoopKind, RiskLevel, RunSummary};
+use latch_proto::decision::{DecisionKind, SignedDecision, MAX_GRANT_TTL_SECONDS};
+use latch_proto::event::{Capabilities, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary};
 use latch_proto::local::{
     ActionInput, AwayMode, DaemonStatus, DecidedBy, DeviceSummary, GateOutcome, LocalErrorCode, Notice, Operation,
     Outcome, PendingSummary, Request, Response, Verdict, LOCAL_PROTOCOL_VERSION,
 };
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
-    DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushEnvironment, PushRegistration,
-    PushService, QueuedEvent, WorkstationMessage,
+    http_status, DecisionRequest, DeviceEventsResponse, ErrorBody, PairCompleteRequest, PhoneMessage, PushEnvironment,
+    PushRegistration, PushService, QueuedEvent, WorkstationMessage,
 };
 use latch_proto::relay::{
     Delivery, DeliveryKind, ErrorCode, LiveActivityState, LiveActivityStatus, Quota, RelayDevice, RelayFrame, Urgency,
@@ -83,6 +83,88 @@ fn envelope_sizes(pairing: &PairingFile) -> String {
             envelope.payload.len(),
             base64_len(envelope_len(blocks))
         ));
+    }
+    out
+}
+
+/// The wire name of an enumeration value: its JSON text without the quotes.
+fn wire_name<T: Serialize>(value: &T) -> String {
+    serde_json::to_string(value).expect("enumeration serialises").trim_matches('"').to_owned()
+}
+
+/// Which optional field each decision kind carries, from the functions
+/// `decision::check` uses.
+fn decision_fields() -> String {
+    let cell = |taken: bool| if taken { "required" } else { "refused" };
+    let mut out = String::from("decision         steer_text  pattern_grant  edited_args\n");
+    for kind in DecisionKind::ALL {
+        out.push_str(&format!(
+            "{:<15}  {:<10}  {:<13}  {}\n",
+            kind.as_wire(),
+            cell(kind.takes_steer_text()),
+            cell(kind.takes_pattern_grant()),
+            cell(kind.takes_edited_args())
+        ));
+    }
+    out.push_str(&format!("\nlongest pattern grant: {MAX_GRANT_TTL_SECONDS} seconds\n"));
+    out
+}
+
+/// The decisions each event type accepts, for the capability sets that
+/// change the answer.
+fn accepted_decisions() -> String {
+    let event_of = |event_type: EventType| match event_type {
+        EventType::ApprovalRequest => fixtures::approval_event(RiskLevel::Medium),
+        EventType::DiffReview => fixtures::diff_event_inline(),
+        EventType::LoopDetected => fixtures::loop_event(),
+        EventType::RunComplete => fixtures::run_complete_event(),
+        EventType::EventResolved => fixtures::event_resolved_event(),
+    };
+    let none = Capabilities::default();
+    let rows: [(EventType, &str, Capabilities); 11] = [
+        (EventType::ApprovalRequest, "none", none),
+        (
+            EventType::ApprovalRequest,
+            "all but can_block",
+            Capabilities { can_block: false, ..fixtures::all_capabilities() },
+        ),
+        (EventType::ApprovalRequest, "can_block", Capabilities { can_block: true, ..none }),
+        (EventType::ApprovalRequest, "can_block, can_steer", Capabilities { can_block: true, can_steer: true, ..none }),
+        (EventType::ApprovalRequest, "all", fixtures::all_capabilities()),
+        (EventType::DiffReview, "none", none),
+        (EventType::LoopDetected, "none", none),
+        (EventType::LoopDetected, "can_steer", Capabilities { can_steer: true, ..none }),
+        (EventType::LoopDetected, "all", fixtures::all_capabilities()),
+        (EventType::RunComplete, "all", fixtures::all_capabilities()),
+        (EventType::EventResolved, "all", fixtures::all_capabilities()),
+    ];
+    let mut out = String::from("event type        capabilities          accepted decisions\n");
+    for (event_type, label, capabilities) in rows {
+        let mut event = event_of(event_type);
+        assert_eq!(event.event_type, event_type);
+        event.capabilities = capabilities;
+        let kinds: Vec<&str> = event.accepted_decisions().iter().map(|kind| kind.as_wire()).collect();
+        let kinds = if kinds.is_empty() { "(none)".to_owned() } else { kinds.join(", ") };
+        out.push_str(&format!("{:<16}  {label:<20}  {kinds}\n", wire_name(&event_type)));
+    }
+    out
+}
+
+/// The HTTP status of each error code, from `phone::http_status`.
+fn error_statuses() -> String {
+    let mut out = String::from("code                 status\n");
+    for code in ErrorCode::ALL {
+        out.push_str(&format!("{:<19}  {}\n", wire_name(&code), http_status(code)));
+    }
+    out
+}
+
+/// Relay URLs and the `relay_host` each gives, from the vector file.
+fn signing_hosts(hello: &RelayHelloFile) -> String {
+    let width = hello.signing_hosts.iter().map(|h| h.url.len()).max().unwrap_or(0).max(3);
+    let mut out = format!("{:<width$}  relay_host\n", "URL");
+    for host in &hello.signing_hosts {
+        out.push_str(&format!("{:<width$}  {}\n", host.url, host.relay_host));
     }
     out
 }
@@ -167,6 +249,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     // Relay frames sent by the workstation.
     let hello = &src.relay_hello.vectors[0];
     out.table("relay/hello-signing-input.txt", &hello.signing_input_parts);
+    out.text("relay/signing-hosts.txt", signing_hosts(src.relay_hello));
     out.json("relay/challenge.json", &hello.challenge);
     out.json("relay/hello.json", &hello.hello);
     out.json("relay/pair.init.json", &WorkstationFrame::PairInit { request_id: "req_1".into() });
@@ -338,6 +421,8 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     out.table("decisions/steer-signing-input.txt", &steer.signing_input_parts);
     let pattern = src.decision.vectors.iter().find(|v| v.name == "approve_pattern").expect("decision vector exists");
     out.table("decisions/approve-pattern-signing-input.txt", &pattern.signing_input_parts);
+    out.text("decisions/fields-by-kind.txt", decision_fields());
+    out.text("events/accepted-decisions.txt", accepted_decisions());
 
     // Phone API.
     out.json(
@@ -389,6 +474,11 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     }
     out.text("phone/request-headers.txt", headers);
     out.text("phone/envelope-sizes.txt", envelope_sizes(src.pairing));
+    out.json(
+        "phone/error.json",
+        &ErrorBody { code: ErrorCode::NotFound, message: "no pending event with this id for this device".into() },
+    );
+    out.text("phone/error-statuses.txt", error_statuses());
     out.json(
         "phone/workstation-message-paired.json",
         &serde_json::from_str::<WorkstationMessage>(&envelopes[0].payload).expect("vector payload parses"),

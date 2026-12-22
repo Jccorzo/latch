@@ -54,9 +54,14 @@ in [05-phone-api.md](05-phone-api.md).
 
 The workstation generates a new pairing key and a new pairing secret for every
 attempt with the operating system's random source. Both are **single-use**:
-the workstation MUST discard them once an attempt is accepted, rejected or
-expired. The reference type `PairingOffer` does not enforce this by itself
-(see [open-items.md](open-items.md#g-4-a-pairing-offer-can-accept-more-than-one-handshake)).
+they process at most one handshake message, and the workstation MUST discard
+them once an attempt is accepted, refused or expired.
+
+The reference type enforces this: `PairingOffer::accept` takes the offer by
+value, so the same key and secret cannot read a second handshake, whether the
+first one succeeded or failed. The relay's slot is single-use as well
+([05-phone-api.md](05-phone-api.md)). After a failed handshake the user starts
+pairing again, with a new slot, a new offer and a new QR code.
 
 An X25519 public key is the 32-byte result of X25519(private, 9) as in
 RFC 7748. An Ed25519 public key is the 32 bytes of RFC 8032. The P-256 public
@@ -84,9 +89,9 @@ https://latch.example/pair#v=0&r=https%3A%2F%2Frelay.example&s=slot_000000000000
 | Name | Required | Value |
 |:--|:--|:--|
 | `v` | yes | Link version. MUST be `0` |
-| `r` | yes | Base URL of the relay, for example `https://relay.example`. MUST start with `https://` or `http://`. `http://` exists for a relay on a development machine |
-| `s` | yes | The slot identifier from `pair.slot` |
-| `w` | yes | The workstation identifier |
+| `r` | yes | Base URL of the relay, for example `https://relay.example`. See [The relay URL](#the-relay-url) |
+| `s` | yes | The slot identifier from `pair.slot`. An identifier as in [00-conventions.md](00-conventions.md#identifiers) |
+| `w` | yes | The workstation identifier. An identifier as in [00-conventions.md](00-conventions.md#identifiers) |
 | `n` | no | The workstation's label, shown to the user. Empty when missing |
 | `k` | yes | Public half of the pairing key: 32 bytes, base64url without padding |
 | `p` | yes | The pairing secret: 32 bytes, base64url without padding |
@@ -112,11 +117,17 @@ For the web form, the site's base URL has any trailing `/` removed, then
 ### Reading a link
 
 1. If the text starts with `latch://pair?`, the parameters are everything
-   after that prefix.
+   after that prefix. They MUST NOT contain `#`: the app form has no
+   fragment.
 2. Otherwise the text MUST contain `#`. Call the part before the first `#` the
-   address and the part after it the parameters. The address MUST start with
-   `https://`. Take the address up to its first `?`, remove trailing `/`
-   characters, and the result MUST end with `/pair`. The host is not checked.
+   address and the part after it the parameters. The address MUST be an
+   `https://` URL with a host, read by the rules of
+   [The relay URL](#the-relay-url) except that a query is allowed: no user
+   name or password, a host that is a DNS name or an IP address, a valid port
+   if there is one. Take the path of the address (what follows the host and
+   port, up to the first `?`), remove trailing `/` characters, and the result
+   MUST end with `/pair`. So `https://pair#...` and `https:///pair#...` are
+   not pairing links.
 3. Anything else is not a pairing link.
 4. Split the parameters as `application/x-www-form-urlencoded`: pairs
    separated by `&`, name and value separated by the first `=`, `+` read as a
@@ -126,10 +137,61 @@ For the web form, the site's base URL has any trailing `/` removed, then
 6. `v` MUST be present and equal to `0`.
 7. `r`, `s`, `w`, `k`, `p` and `i` MUST be present. `k`, `p` and `i` MUST
    decode, as strict base64url without padding, to exactly 32 bytes.
+8. `r` MUST be a relay URL as defined below.
+9. `s` and `w` MUST each be an identifier: 1 to 64 characters from
+   `A-Z a-z 0-9 _ - .`, and not `.` or `..`
+   ([00-conventions.md](00-conventions.md#identifiers)). An empty value is
+   refused.
 
-The reference parser checks nothing else. In particular it accepts an empty
-`s` or `w`, and any host in the web form
-([open-items.md](open-items.md#g-5-the-link-parser-accepts-some-odd-input)).
+A link that fails any step MUST be refused as a whole. A phone MUST NOT
+contact the relay named in a link it refused.
+
+Reference code: `PairingLink::parse` applies every step.
+`PairingLink::validate` applies steps 8 and 9 to a link that was built in
+code; a workstation calls it before it shows a link, so that it never shows a
+QR code every phone will refuse. `latch_proto::pairing::validate_relay_url`
+is step 8 alone.
+
+The label `n` and the name `ref` are shown to the user and are otherwise
+free text. They have no length limit yet
+([open-items.md](open-items.md#g-5-length-limits-in-the-pairing-link)).
+
+### The relay URL
+
+The value of `r` is the base URL of the relay. The phone sends its pairing
+request and every later request there, so the rules are strict.
+
+- The scheme is `https`, written in lower case.
+- The scheme may be `http` only when the host is the machine itself:
+  the name `localhost` (in any letter case), an IPv4 address in `127.0.0.0/8`,
+  or the IPv6 address `[::1]`. This exists for a relay on a development
+  machine. An address on a local network, such as `192.168.1.20`, is not the
+  machine itself, and `http` is refused for it.
+- A host is required. It is one of:
+  - a DNS name in ASCII: labels of 1 to 63 letters, digits and hyphens, not
+    starting or ending with a hyphen, joined by dots, at most 253 characters,
+    with no empty label and no trailing dot. An international name is written
+    in its `xn--` form;
+  - an IPv4 address written as four decimal numbers. A name whose last label
+    is a number is read as an IPv4 address and refused unless it has exactly
+    that form, so `127.1` and `0x7f.0.0.1` are refused;
+  - an IPv6 address in square brackets, with no zone.
+- A port is optional: `:` and 1 to 5 digits, from 1 to 65535.
+- There is no user name or password: `@` MUST NOT appear before the path.
+- There is no query and no fragment: the value MUST NOT contain `?` or `#`.
+- A path is allowed. Requests are sent to the URL with any trailing `/`
+  removed and the request path appended.
+- Every character is printable ASCII (`0x21` to `0x7e`) and is not one of
+  `"`, `<`, `>`, `\`, `^`, `{`, `|`, `}` or a backtick. A space, a control
+  character or a character outside ASCII anywhere in the value is refused.
+
+The relay URL is kept as written: a reader does not lower-case or otherwise
+rewrite it. The name that is signed for the relay is derived from it by the
+rule in [02-relay.md](02-relay.md#the-relay-host).
+
+A consequence for development: a phone cannot pair with a relay that is
+reached by plain `http` on another machine. Put TLS in front of such a relay,
+or run the relay and the phone on one machine.
 
 `vectors/pairing.json` lists links that MUST parse (`link_acceptances`) and
 links that MUST be refused (`link_rejections`).
@@ -275,20 +337,53 @@ The payload is one JSON object, as UTF-8 text.
 
 | Field | Required | Value |
 |:--|:--|:--|
-| `device_id` | yes | The identifier the phone chose for itself. MUST NOT be empty |
+| `device_id` | yes | The identifier the phone chose for itself. An identifier as in [00-conventions.md](00-conventions.md#identifiers) |
 | `label` | yes | A name for the phone, shown on the workstation |
 | `platform` | yes | `ios`, `android` or `test` (the command-line test phone) |
-| `decision_key` | yes | P-256 public key that signs decisions: uncompressed SEC1 point, exactly 65 bytes, base64url |
+| `decision_key` | yes | P-256 public key that signs decisions: uncompressed SEC1 point, exactly 65 bytes that start with `04`, base64url |
 | `auth_key` | yes | Ed25519 public key that signs the phone's requests to the relay: exactly 32 bytes, base64url |
 | `app_version` | no | Version of the app |
 
 The reference implementation writes the object compactly, with the fields in
 this order. The order and spacing do not matter to the reader.
 
-The workstation refuses the pairing (`pairing_payload`) when the payload is
-not this JSON, when `decision_key` is not 65 bytes, when `auth_key` is not 32
-bytes, or when `device_id` is empty. It does not check that the keys are valid
-points ([open-items.md](open-items.md#g-3-keys-in-the-device-description-are-not-validated)).
+### What the workstation checks in the payload
+
+The handshake proves that the sender saw the QR code. It says nothing about
+whether the keys in the payload are usable, so the workstation checks them
+before it accepts anything. In this order:
+
+1. The payload is this JSON, or the pairing is refused as `pairing_payload`.
+2. `device_id` is an identifier
+   ([00-conventions.md](00-conventions.md#identifiers)), or the pairing is
+   refused as `pairing_payload`.
+3. `decision_key` is a P-256 public key in the one accepted form, or the
+   pairing is refused as `device_key: decision_key`:
+   - exactly 65 bytes;
+   - the first byte is `04` (uncompressed). The compressed form (`02` or
+     `03`, 33 bytes) and the hybrid form (`06` or `07`) are refused;
+   - the two 32-byte coordinates are each less than the field prime and
+     satisfy the curve equation. The point at infinity has no such encoding
+     and cannot appear. P-256 has cofactor 1, so every point on the curve is
+     a valid public key and no subgroup check is needed.
+4. `auth_key` is a usable Ed25519 public key, or the pairing is refused as
+   `device_key: auth_key`:
+   - exactly 32 bytes;
+   - they decode to a point on the curve;
+   - the point is not one of the eight points of small order. These include
+     the identity (`01` followed by 31 zero bytes) and the all-zero key. A
+     signature "made" by such a key verifies for almost any message, so a
+     device that registered one could not be told apart from an attacker.
+
+Reference code: `latch_crypto::decision::validate_decision_key` and
+`latch_crypto::keys::validate_auth_key`; `PairingOffer::accept` calls both.
+A relay SHOULD make the same check on `auth_key` before it stores a device,
+and MUST refuse a signature made by a small-order key in any case
+([05-phone-api.md](05-phone-api.md)).
+
+`vectors/pairing.json`, `handshake_rejections`, has a handshake for each of
+these cases. Each is a sound handshake, made with the right pairing secret:
+only the payload is wrong.
 
 ## Key derivation
 
@@ -406,9 +501,14 @@ MUST refuse:
 | The phone's link had another slot, workstation identifier or identity key | `handshake` |
 | Any byte of the message was changed, or the message is cut short or empty | `handshake` |
 | The message is longer than 4096 bytes | `handshake` |
-| The payload is not a device description, or a key in it has the wrong length, or the device identifier is empty | `pairing_payload` |
+| The payload is not a device description, or the device identifier is not a valid identifier | `pairing_payload` |
+| `decision_key` is not 65 bytes, does not start with `04`, or is not a point on the curve | `device_key: decision_key` |
+| `auth_key` is not 32 bytes, is not a point on the curve, or is a point of small order | `device_key: auth_key` |
 
-A failed handshake changes nothing on the workstation. The phone cannot tell
+A failed handshake creates no session and no device on the workstation, and
+it uses up the offer: the workstation discards the pairing key and the pairing
+secret and tells the relay to drop the slot (`pair.reject`,
+[02-relay.md](02-relay.md)). The user starts again. The phone cannot tell
 from its own side that the workstation will refuse: it always produces a
 message. It learns the outcome from the relay
 ([05-phone-api.md](05-phone-api.md)).

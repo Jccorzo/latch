@@ -101,9 +101,9 @@ What the tests of `latch-vectors` establish:
 - the committed files equal what the code generates today;
 - every vector holds against `latch-proto` and `latch-crypto`, and every
   negative vector fails for the stated reason;
-- the pairing handshake, key derivation, envelope and blob formats, built a
-  second time from primitives by following this text, give the same bytes as
-  the library.
+- the pairing handshake, key derivation, envelope and blob formats and the
+  layout of identifiers, built a second time from primitives by following
+  this text, give the same bytes as the library.
 
 What they do not establish: that the design is secure. See the status line at
 the top.
@@ -119,13 +119,14 @@ with no pattern or length, and no schema forbids extra properties.
 
 | File | Covers |
 |:--|:--|
-| `vectors/pairing.json` | Link text in both forms, the handshake message, the code, the first envelopes of the session; refused handshakes and refused links |
+| `vectors/pairing.json` | Link text in both forms, the handshake message, the code, the first envelopes of the session; refused handshakes, among them device descriptions with unusable public keys; accepted and refused links |
 | `vectors/envelope.json` | Sealing in both directions with every intermediate value; out-of-order delivery; the skip limit; refused envelopes |
 | `vectors/decision.json` | Signing inputs, signatures that verify, and a decision refused by each check |
 | `vectors/action-digest.json` | Canonical JSON and action digests |
-| `vectors/relay-hello.json` | The workstation login signature |
-| `vectors/phone-request.json` | The phone request signature |
+| `vectors/relay-hello.json` | The workstation login signature; relay URLs and the host that is signed for each |
+| `vectors/phone-request.json` | The phone request signature; accepted and refused texts of the timestamp header |
 | `vectors/blob.json` | Blob encryption |
+| `vectors/identifiers.json` | Identifiers built from stated inputs; texts that are and are not identifiers |
 
 In every file, binary values are lowercase hex in fields whose name ends in
 `_hex`. A value split into named parts (`*_parts`) is the concatenation of the
@@ -135,7 +136,8 @@ vector must fail, using the names in the table below.
 | Name in a vector file | Meaning |
 |:--|:--|
 | `handshake` | The pairing handshake message was not accepted |
-| `pairing_payload` | The handshake was sound but the device description inside it was not |
+| `pairing_payload` | The handshake was sound but the device description inside it could not be read, or its device identifier is not a valid identifier |
+| `device_key: decision_key`, `device_key: auth_key` | The handshake was sound but that public key in the device description is not a usable key ([01-pairing.md](01-pairing.md#what-the-workstation-checks-in-the-payload)) |
 | `envelope: <detail>` | The envelope or its plaintext framing is malformed |
 | `wrong_session` | The envelope's direction or epoch does not fit the receiving session |
 | `authentication` | The AEAD tag did not verify |
@@ -145,7 +147,13 @@ vector must fail, using the names in the table below.
 | `key` | A key has the wrong length or is not a valid key |
 | `signature` | An Ed25519 signature did not verify |
 | `pairing_link: <detail>`, `encoding` | The pairing link was refused |
-| `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete` | The decision check that failed ([04-decisions.md](04-decisions.md)) |
+| `relay_url: <detail>` | A relay URL has no host that can be signed ([02-relay.md](02-relay.md#the-relay-host)) |
+| `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant` | The decision check that failed ([04-decisions.md](04-decisions.md)) |
+
+Lists of texts that must be accepted or refused (`link_acceptances`,
+`signing_hosts`, `timestamps`, `accepted` and their counterparts) need no
+error name: an implementation passes when it accepts every text in the first
+list, with the stated result, and refuses every text in the second.
 
 ## Versioning
 
@@ -159,10 +167,37 @@ Several version numbers exist. All are listed in
   works with one of the new: a new optional field with a default, for example.
   Receivers ignore object fields they do not know.
 - A change is **incompatible** when it alters a byte layout, a signing input, a
-  key derivation, the meaning of an existing field, or adds a value to an
-  enumeration that old receivers must understand. See
-  [open-items.md](open-items.md) on enumerations: today an unknown enumeration
-  value makes the whole message unreadable.
+  key derivation or the meaning of an existing field, when it makes a
+  receiver refuse something it took before or take something it refused
+  before, or when it adds a value to an enumeration.
+- **Every new enumeration value is incompatible.** This is the rule as it
+  stands in version 0, and it has no exceptions:
+  - a new value of any enumeration (`event_type`, `decision`, `risk_level`,
+    `kind`, `urgency`, `platform`, `service`, `user_presence`, `scope`, a
+    Live Activity `status`, and every other field whose values are listed in
+    these files);
+  - a new frame `type` on the WebSocket, a new message `type` inside an
+    envelope, a new `op` or `result` in the local protocol;
+  - a new error `code`, in an `error` frame or in the body of a refused phone
+    request.
+
+  The reason is how receivers read: a message that holds a value the
+  receiver does not know fails to parse as a whole
+  ([00-conventions.md](00-conventions.md#json)). An old workstation that
+  receives an `error` frame with a new code cannot read the frame at all; an
+  old phone that receives an event with a new `event_type` cannot show it.
+  So a sender MUST NOT send a value that is not in the specification of the
+  `PROTOCOL_VERSION` in use, and adding one requires a new
+  `PROTOCOL_VERSION`. A relay MUST NOT send a workstation a frame type or an
+  error code that the version the workstation stated in `hello` does not
+  have. There is no version exchange between phone and workstation yet, so
+  for the messages inside envelopes the rule can only be kept by releasing
+  both sides together.
+
+  A proposal for the next version, in which receivers keep unknown values
+  instead of refusing them, is in
+  [open-items.md](open-items.md#r-7-unknown-enumeration-values). It is not
+  part of version 0.
 - While the version is `0`, nothing is promised between two commits. The rule
   for contributors is in `CONTRIBUTING.md`: a change to `latch-proto`,
   `latch-crypto` or this directory updates the text, regenerates the vectors,

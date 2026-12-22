@@ -54,6 +54,21 @@ pub fn verify_signature(public: &[u8], message: &[u8], signature: &[u8]) -> Resu
     key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(signature)).map_err(|_| CryptoError::Signature)
 }
 
+/// Checks that `public` is a usable Ed25519 public key: 32 bytes that decode
+/// to a point on the curve, and not one of the eight weak (small-order)
+/// points, which include the identity.
+///
+/// A signature made by a weak key verifies for almost any message, so such a
+/// key must never be registered. [`verify_signature`] refuses the same keys.
+pub fn validate_auth_key(public: &[u8]) -> Result<(), CryptoError> {
+    let public: &[u8; 32] = public.try_into().map_err(|_| CryptoError::Key)?;
+    let key = VerifyingKey::from_bytes(public).map_err(|_| CryptoError::Key)?;
+    if key.is_weak() {
+        return Err(CryptoError::Key);
+    }
+    Ok(())
+}
+
 /// An X25519 key pair.
 #[derive(Clone)]
 pub struct AgreementKeypair {
@@ -79,7 +94,7 @@ impl Drop for AgreementKeypair {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -109,5 +124,34 @@ mod tests {
             .unwrap();
         let pair = AgreementKeypair::from_private(private);
         assert_eq!(hex::encode(pair.public), "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
+    }
+
+    /// The eight points of small order on the curve, as encoded. A signature
+    /// "made" by any of them verifies for almost every message.
+    pub(crate) const WEAK_KEYS: [&str; 8] = [
+        "0100000000000000000000000000000000000000000000000000000000000000",
+        "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+        "0000000000000000000000000000000000000000000000000000000000000000",
+        "0000000000000000000000000000000000000000000000000000000000000080",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+        "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+    ];
+
+    #[test]
+    fn auth_key_validation() {
+        assert_eq!(validate_auth_key(&SigningIdentity::generate().public()), Ok(()));
+        assert_eq!(validate_auth_key(&SigningIdentity::from_bytes(&[7; 32]).public()), Ok(()));
+        assert_eq!(validate_auth_key(&[0u8; 31]), Err(CryptoError::Key));
+        assert_eq!(validate_auth_key(&[0u8; 33]), Err(CryptoError::Key));
+        assert_eq!(validate_auth_key(&[]), Err(CryptoError::Key));
+        for weak in WEAK_KEYS {
+            assert_eq!(validate_auth_key(&hex::decode(weak).unwrap()), Err(CryptoError::Key), "{weak}");
+        }
+        // Bytes that are not the encoding of any point: y = 2 has no x.
+        let mut no_point = [0u8; 32];
+        no_point[0] = 2;
+        assert_eq!(validate_auth_key(&no_point), Err(CryptoError::Key));
     }
 }

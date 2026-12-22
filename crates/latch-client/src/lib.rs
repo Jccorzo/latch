@@ -4,11 +4,16 @@
 //! the harness that called them, so this client uses only the standard
 //! library and puts a deadline on every call.
 
+#[cfg(unix)]
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
-use latch_proto::local::{Operation, Outcome, Request, Response, LOCAL_PROTOCOL_VERSION};
+use latch_proto::local::{Operation, Outcome, LOCAL_PROTOCOL_VERSION};
+#[cfg(unix)]
+use latch_proto::local::{Request, Response};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -46,12 +51,21 @@ pub fn default_socket_path() -> PathBuf {
 type Stream = std::os::unix::net::UnixStream;
 
 /// One connection to the daemon.
+///
+/// Only Unix has a local transport so far. On other systems
+/// [`Client::connect`] answers [`ClientError::Unsupported`], so no `Client`
+/// exists there.
 pub struct Client {
     #[cfg(unix)]
     reader: BufReader<Stream>,
     #[cfg(unix)]
     writer: Stream,
+    #[cfg(unix)]
     next_id: u64,
+    /// Keeps the type from being built outside this crate where it has no
+    /// other field.
+    #[cfg(not(unix))]
+    _no_transport: (),
 }
 
 impl Client {
@@ -64,6 +78,7 @@ impl Client {
         Ok(Client { reader: BufReader::new(stream), writer, next_id: 1 })
     }
 
+    /// Connects to the daemon's socket. Not supported on this system yet.
     #[cfg(not(unix))]
     pub fn connect(_path: &Path) -> Result<Self, ClientError> {
         Err(ClientError::Unsupported)
@@ -108,9 +123,9 @@ impl Client {
         }
     }
 
+    /// Sends one operation. Not supported on this system yet.
     #[cfg(not(unix))]
     pub fn call(&mut self, _operation: Operation, _wait: Duration) -> Result<Outcome, ClientError> {
-        let _ = (&mut self.next_id, BufReader::new(std::io::empty()).lines(), std::io::sink().flush());
         Err(ClientError::Unsupported)
     }
 }

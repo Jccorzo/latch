@@ -58,13 +58,14 @@
       "description": "A temporary rule created by `APPROVE_PATTERN`.",
       "properties": {
         "pattern": {
-          "description": "Command pattern, in the syntax of `.latch.toml` allow rules.",
+          "description": "Command pattern, in the syntax of `.latch.toml` allow rules. Not\nblank.",
           "type": "string"
         },
         "scope": {
           "$ref": "#/$defs/GrantScope"
         },
         "ttl_seconds": {
+          "description": "How long the rule lasts: 1 to [`MAX_GRANT_TTL_SECONDS`].",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -128,7 +129,7 @@
       "type": "string"
     },
     "edited_args": {
-      "description": "Replacement tool arguments for `EDIT_ARGS`."
+      "description": "Replacement tool arguments. Required for `EDIT_ARGS`, and refused on\nevery other kind."
     },
     "event_id": {
       "type": "string"
@@ -145,7 +146,8 @@
         {
           "type": "null"
         }
-      ]
+      ],
+      "description": "Required for `APPROVE_PATTERN`, and refused on every other kind."
     },
     "pre_image_tree_sha256": {
       "default": null,
@@ -159,6 +161,7 @@
       "$ref": "#/$defs/DecisionSignature"
     },
     "steer_text": {
+      "description": "Text for the agent. Required for `STEER` and `REQUEST_CHANGES`, and\nrefused on every other kind.",
       "type": [
         "string",
         "null"
