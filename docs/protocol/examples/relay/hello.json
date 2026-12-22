@@ -1,0 +1,8 @@
+{
+  "type": "hello",
+  "protocol_version": 0,
+  "workstation_id": "wks_00000000000000000000000001",
+  "identity_key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+  "signature": "c5TGfN7WX6M0eTtp-hLuhLd6x9Wl_xXpmcGKirNs_CDUubNoMXwXXuIeR9qYURhUCgEnouzzMUEX77hyCsQpDA",
+  "client": "latchd/0.0.1"
+}

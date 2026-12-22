@@ -1,0 +1,1 @@
+{"id":"3","op":"notify","agent":{"adapter":"A1","harness":"example-harness","version":"1.2.3","session_id":"ses_example","repo_name":"billing-service","worktree":"feat/webhook-retry","bypass_mode":false},"notice":{"kind":"run_complete","summary":{"outcome":"completed","duration_ms":184000}}}

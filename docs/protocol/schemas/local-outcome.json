@@ -1,0 +1,428 @@
+{
+  "$defs": {
+    "AwayMode": {
+      "oneOf": [
+        {
+          "const": "on",
+          "description": "Always send to the phone.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Never send to the phone.",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "Decide from keyboard and mouse idle time.",
+          "type": "string"
+        }
+      ]
+    },
+    "DaemonStatus": {
+      "properties": {
+        "away": {
+          "description": "Whether the daemon currently considers the user away.",
+          "type": "boolean"
+        },
+        "away_mode": {
+          "$ref": "#/$defs/AwayMode"
+        },
+        "daemon_version": {
+          "type": "string"
+        },
+        "devices": {
+          "items": {
+            "$ref": "#/$defs/DeviceSummary"
+          },
+          "type": "array"
+        },
+        "pending": {
+          "items": {
+            "$ref": "#/$defs/PendingSummary"
+          },
+          "type": "array"
+        },
+        "relay": {
+          "type": "string"
+        },
+        "relay_connected": {
+          "type": "boolean"
+        },
+        "workstation_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "daemon_version",
+        "workstation_id",
+        "relay",
+        "relay_connected",
+        "away_mode",
+        "away",
+        "devices",
+        "pending"
+      ],
+      "type": "object"
+    },
+    "DecidedBy": {
+      "description": "Who or what produced a verdict.",
+      "oneOf": [
+        {
+          "enum": [
+            "policy",
+            "phone"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "local",
+          "description": "`latch approve` or `latch deny` on the workstation.",
+          "type": "string"
+        },
+        {
+          "const": "present",
+          "description": "The user is at the keyboard, so nothing was sent.",
+          "type": "string"
+        },
+        {
+          "const": "timeout",
+          "description": "Nobody answered in time.",
+          "type": "string"
+        },
+        {
+          "const": "offline",
+          "description": "The relay could not be reached, or no device is paired.",
+          "type": "string"
+        },
+        {
+          "const": "quota",
+          "description": "The account's push quota is used up.",
+          "type": "string"
+        }
+      ]
+    },
+    "DevicePlatform": {
+      "oneOf": [
+        {
+          "enum": [
+            "ios",
+            "android"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "test",
+          "description": "The command-line test phone.",
+          "type": "string"
+        }
+      ]
+    },
+    "DeviceSummary": {
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "paired_at_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "platform": {
+          "$ref": "#/$defs/DevicePlatform"
+        }
+      },
+      "required": [
+        "device_id",
+        "label",
+        "platform",
+        "paired_at_unix_ms"
+      ],
+      "type": "object"
+    },
+    "GateOutcome": {
+      "properties": {
+        "decided_by": {
+          "$ref": "#/$defs/DecidedBy"
+        },
+        "edited_args": {
+          "description": "Replacement arguments, when the phone edited them."
+        },
+        "event_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reason": {
+          "description": "Denial reason or steering text, for the agent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verdict": {
+          "$ref": "#/$defs/Verdict"
+        }
+      },
+      "required": [
+        "verdict",
+        "decided_by"
+      ],
+      "type": "object"
+    },
+    "LocalErrorCode": {
+      "enum": [
+        "bad_request",
+        "unsupported_version",
+        "not_found",
+        "relay_unavailable",
+        "expired",
+        "internal"
+      ],
+      "type": "string"
+    },
+    "PendingSummary": {
+      "properties": {
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "event_id": {
+          "type": "string"
+        },
+        "expires_at_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "harness": {
+          "type": "string"
+        },
+        "risk_level": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "event_id",
+        "harness",
+        "tool",
+        "risk_level",
+        "expires_at_unix_ms"
+      ],
+      "type": "object"
+    },
+    "RiskLevel": {
+      "enum": [
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "CRITICAL"
+      ],
+      "type": "string"
+    },
+    "Verdict": {
+      "oneOf": [
+        {
+          "const": "allow",
+          "description": "Let the action run.",
+          "type": "string"
+        },
+        {
+          "const": "deny",
+          "description": "Do not run it. `reason` is shown to the agent.",
+          "type": "string"
+        },
+        {
+          "const": "ask",
+          "description": "Latch has no decision. The harness should use its own prompt.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "properties": {
+        "result": {
+          "const": "ok",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "daemon_version": {
+          "type": "string"
+        },
+        "local_protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result": {
+          "const": "hello",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result",
+        "daemon_version",
+        "local_protocol_version"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/GateOutcome"
+        },
+        "result": {
+          "const": "gate",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "result": {
+          "const": "status",
+          "type": "string"
+        },
+        "status": {
+          "$ref": "#/$defs/DaemonStatus"
+        }
+      },
+      "required": [
+        "result",
+        "status"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "app_url": {
+          "type": "string"
+        },
+        "expires_at_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "result": {
+          "const": "pair.started",
+          "type": "string"
+        },
+        "slot_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "result",
+        "slot_id",
+        "app_url",
+        "expires_at_unix_ms"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A phone answered. Show `code` and ask the user to compare.",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "device_label": {
+          "type": "string"
+        },
+        "result": {
+          "const": "pair.code",
+          "type": "string"
+        },
+        "slot_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "result",
+        "slot_id",
+        "code",
+        "device_label"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "device": {
+          "$ref": "#/$defs/DeviceSummary"
+        },
+        "result": {
+          "const": "pair.done",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result",
+        "device"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "devices": {
+          "items": {
+            "$ref": "#/$defs/DeviceSummary"
+          },
+          "type": "array"
+        },
+        "result": {
+          "const": "devices",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result",
+        "devices"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/LocalErrorCode"
+        },
+        "message": {
+          "type": "string"
+        },
+        "result": {
+          "const": "error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "result",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "Outcome"
+}

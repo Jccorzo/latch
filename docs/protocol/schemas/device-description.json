@@ -1,0 +1,56 @@
+{
+  "$defs": {
+    "DevicePlatform": {
+      "oneOf": [
+        {
+          "enum": [
+            "ios",
+            "android"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "test",
+          "description": "The command-line test phone.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "What the phone tells the workstation about itself. It travels encrypted\ninside the pairing handshake message, so the relay cannot read or alter it.",
+  "properties": {
+    "app_version": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "auth_key": {
+      "description": "Ed25519 public key that signs the phone's requests to the relay, 32\nbytes, base64url.",
+      "type": "string"
+    },
+    "decision_key": {
+      "description": "P-256 public key that signs decisions: SEC1 uncompressed point, 65\nbytes, base64url.",
+      "type": "string"
+    },
+    "device_id": {
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    },
+    "platform": {
+      "$ref": "#/$defs/DevicePlatform"
+    }
+  },
+  "required": [
+    "device_id",
+    "label",
+    "platform",
+    "decision_key",
+    "auth_key"
+  ],
+  "title": "DeviceDescription",
+  "type": "object"
+}

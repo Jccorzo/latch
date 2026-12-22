@@ -1,0 +1,104 @@
+{
+  "$defs": {
+    "PushEnvironment": {
+      "enum": [
+        "sandbox",
+        "production"
+      ],
+      "type": "string"
+    },
+    "PushRegistration": {
+      "properties": {
+        "environment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PushEnvironment"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "live_activity_token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "$ref": "#/$defs/PushService"
+        },
+        "token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "service"
+      ],
+      "type": "object"
+    },
+    "PushService": {
+      "oneOf": [
+        {
+          "enum": [
+            "apns",
+            "fcm"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No push service. The device polls. Used by the test phone.",
+          "type": "string"
+        }
+      ]
+    },
+    "RelayDevice": {
+      "description": "A paired device as the relay knows it.",
+      "properties": {
+        "auth_key": {
+          "description": "Ed25519 public key that signs the device's requests, base64url.",
+          "type": "string"
+        },
+        "device_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "device_id",
+        "auth_key"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Body of `POST /v1/pair/{slot_id}/complete`. Not signed: the slot\nidentifier is the capability, and the handshake authenticates the phone to\nthe workstation.",
+  "properties": {
+    "device": {
+      "$ref": "#/$defs/RelayDevice"
+    },
+    "handshake": {
+      "description": "The Noise handshake message, base64url.",
+      "type": "string"
+    },
+    "push": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PushRegistration"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "device",
+    "handshake"
+  ],
+  "title": "PairCompleteRequest",
+  "type": "object"
+}

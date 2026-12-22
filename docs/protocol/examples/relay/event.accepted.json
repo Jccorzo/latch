@@ -1,0 +1,9 @@
+{
+  "type": "event.accepted",
+  "event_id": "evt_00000000000000000000000004",
+  "quota": {
+    "pushes_used": 41,
+    "pushes_limit": 200,
+    "period_ends_unix_ms": 1801440000000
+  }
+}

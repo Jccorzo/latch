@@ -1,0 +1,295 @@
+//! The specification, implemented a second time from primitives.
+//!
+//! `docs/protocol/01-pairing.md` describes the pairing handshake step by
+//! step. This file follows that text, using only X25519, ChaCha20-Poly1305,
+//! SHA-256, HMAC and HKDF, and does not call `snow` or the pairing code in
+//! `latch-crypto`. It then compares its results with the committed vectors.
+//! If the written description and the code ever disagree, these tests fail.
+
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
+use latch_crypto::session::Role;
+use latch_vectors::parts::{join, unhex, unhex_n};
+use latch_vectors::vectors::envelope;
+use latch_vectors::{docs_dir, Vectors};
+use sha2::{Digest, Sha256};
+
+fn hmac(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key).expect("HMAC accepts any key length");
+    mac.update(data);
+    mac.finalize().into_bytes().into()
+}
+
+/// The Noise `SymmetricState` for ChaChaPoly and SHA-256.
+struct Symmetric {
+    h: [u8; 32],
+    ck: [u8; 32],
+    k: Option<[u8; 32]>,
+    n: u64,
+}
+
+impl Symmetric {
+    fn new(protocol_name: &str) -> Self {
+        // The name is longer than 32 bytes, so h is its hash.
+        assert!(protocol_name.len() > 32);
+        let h: [u8; 32] = Sha256::digest(protocol_name.as_bytes()).into();
+        Symmetric { h, ck: h, k: None, n: 0 }
+    }
+
+    fn mix_hash(&mut self, data: &[u8]) {
+        let mut hasher = Sha256::new();
+        hasher.update(self.h);
+        hasher.update(data);
+        self.h = hasher.finalize().into();
+    }
+
+    /// Noise HKDF: up to three outputs from the chaining key and input.
+    fn hkdf(&self, input: &[u8]) -> ([u8; 32], [u8; 32], [u8; 32]) {
+        let temp = hmac(&self.ck, input);
+        let out1 = hmac(&temp, &[0x01]);
+        let out2 = hmac(&temp, &[out1.as_slice(), &[0x02]].concat());
+        let out3 = hmac(&temp, &[out2.as_slice(), &[0x03]].concat());
+        (out1, out2, out3)
+    }
+
+    fn mix_key(&mut self, input: &[u8]) {
+        let (ck, k, _) = self.hkdf(input);
+        self.ck = ck;
+        self.k = Some(k);
+        self.n = 0;
+    }
+
+    fn mix_key_and_hash(&mut self, input: &[u8]) {
+        let (ck, temp_h, k) = self.hkdf(input);
+        self.ck = ck;
+        self.mix_hash(&temp_h);
+        self.k = Some(k);
+        self.n = 0;
+    }
+
+    fn nonce(&self) -> Nonce {
+        // Four zero bytes, then the counter as eight little-endian bytes.
+        let mut nonce = [0u8; 12];
+        nonce[4..].copy_from_slice(&self.n.to_le_bytes());
+        Nonce::from(nonce)
+    }
+
+    fn encrypt_and_hash(&mut self, plaintext: &[u8]) -> Vec<u8> {
+        let key = self.k.expect("a key is set before anything is encrypted in this pattern");
+        let out = ChaCha20Poly1305::new((&key).into())
+            .encrypt(&self.nonce(), Payload { msg: plaintext, aad: &self.h })
+            .expect("encryption cannot fail");
+        self.n += 1;
+        self.mix_hash(&out);
+        out
+    }
+
+    fn decrypt_and_hash(&mut self, ciphertext: &[u8]) -> Option<Vec<u8>> {
+        let key = self.k.expect("a key is set before anything is decrypted in this pattern");
+        let out = ChaCha20Poly1305::new((&key).into())
+            .decrypt(&self.nonce(), Payload { msg: ciphertext, aad: &self.h })
+            .ok()?;
+        self.n += 1;
+        self.mix_hash(ciphertext);
+        Some(out)
+    }
+
+    /// The two raw keys of the Noise `Split()` step.
+    fn split(&self) -> ([u8; 32], [u8; 32]) {
+        let (k1, k2, _) = self.hkdf(&[]);
+        (k1, k2)
+    }
+}
+
+struct Keys {
+    phone_to_workstation: [u8; 32],
+    workstation_to_phone: [u8; 32],
+    code: String,
+}
+
+/// Key derivation after the handshake, as section "Key derivation" states it.
+fn derive(state: &Symmetric) -> Keys {
+    let (k1, k2) = state.split();
+    let ikm = [k1, k2].concat();
+    let hkdf = Hkdf::<Sha256>::new(Some(&state.h), &ikm);
+    let mut chains = [0u8; 64];
+    hkdf.expand(b"latch/v0/session", &mut chains).unwrap();
+    let mut code = [0u8; 4];
+    hkdf.expand(b"latch/v0/sas", &mut code).unwrap();
+    Keys {
+        phone_to_workstation: chains[..32].try_into().unwrap(),
+        workstation_to_phone: chains[32..].try_into().unwrap(),
+        code: format!("{:06}", u32::from_be_bytes(code) % 1_000_000),
+    }
+}
+
+fn dh(private: [u8; 32], public: [u8; 32]) -> [u8; 32] {
+    x25519_dalek::x25519(private, public)
+}
+
+const PROTOCOL_NAME: &str = "Noise_Xpsk1_25519_ChaChaPoly_SHA256";
+
+#[test]
+fn phone_side_of_the_handshake_matches_the_vector() {
+    let file = Vectors::load(&docs_dir()).unwrap().pairing;
+    let v = &file.vectors[0];
+    let prologue = join(&v.expected.prologue_parts).unwrap();
+    let pairing_public: [u8; 32] = unhex_n(&v.expected.pairing_public_hex).unwrap();
+    let psk: [u8; 32] = unhex_n(&v.inputs.pairing_secret_hex).unwrap();
+    let s_private: [u8; 32] = unhex_n(&v.inputs.device_agreement_private_hex).unwrap();
+    let e_private: [u8; 32] = unhex_n(&v.inputs.device_ephemeral_private_hex).unwrap();
+    let s_public: [u8; 32] = unhex_n(&v.expected.device_agreement_public_hex).unwrap();
+    let e_public: [u8; 32] = unhex_n(&v.expected.device_ephemeral_public_hex).unwrap();
+
+    let mut state = Symmetric::new(PROTOCOL_NAME);
+    state.mix_hash(&prologue);
+    state.mix_hash(&pairing_public); // pre-message: the responder's static key
+    let mut message = Vec::new();
+    // e
+    message.extend_from_slice(&e_public);
+    state.mix_hash(&e_public);
+    state.mix_key(&e_public); // because the pattern has a psk modifier
+                              // es
+    state.mix_key(&dh(e_private, pairing_public));
+    // s
+    message.extend(state.encrypt_and_hash(&s_public));
+    // ss
+    state.mix_key(&dh(s_private, pairing_public));
+    // psk
+    state.mix_key_and_hash(&psk);
+    // payload
+    message.extend(state.encrypt_and_hash(v.expected.handshake_payload.as_bytes()));
+
+    assert_eq!(hex::encode(&message), v.expected.handshake_hex, "handshake message");
+    let keys = derive(&state);
+    assert_eq!(keys.code, v.expected.code, "six-digit code");
+
+    // The derived chain keys must be the ones the library's sessions use:
+    // sessions built from them open and reproduce the vector's envelopes.
+    let mut workstation = envelope::session(
+        Role::Workstation,
+        &v.inputs.workstation_id,
+        &v.inputs.device.device_id,
+        &keys.workstation_to_phone,
+        &keys.phone_to_workstation,
+    );
+    let mut phone = envelope::session(
+        Role::Phone,
+        &v.inputs.workstation_id,
+        &v.inputs.device.device_id,
+        &keys.workstation_to_phone,
+        &keys.phone_to_workstation,
+    );
+    assert!(!v.expected.envelopes.is_empty());
+    for published in &v.expected.envelopes {
+        let (sender, receiver) = if published.sender == "workstation" {
+            (&mut workstation, &mut phone)
+        } else {
+            (&mut phone, &mut workstation)
+        };
+        let sealed =
+            sender.seal_with_nonce(published.payload.as_bytes(), unhex_n(&published.nonce_hex).unwrap()).unwrap();
+        assert_eq!(
+            hex::encode(&sealed),
+            published.envelope_hex,
+            "envelope {} from {}",
+            published.seq,
+            published.sender
+        );
+        assert_eq!(receiver.open(&unhex(&published.envelope_hex).unwrap()).unwrap(), published.payload.as_bytes());
+    }
+}
+
+#[test]
+fn workstation_side_of_the_handshake_matches_the_vector() {
+    let file = Vectors::load(&docs_dir()).unwrap().pairing;
+    let v = &file.vectors[0];
+    let prologue = join(&v.expected.prologue_parts).unwrap();
+    let pairing_private: [u8; 32] = unhex_n(&v.inputs.pairing_private_hex).unwrap();
+    let pairing_public: [u8; 32] = unhex_n(&v.expected.pairing_public_hex).unwrap();
+    let psk: [u8; 32] = unhex_n(&v.inputs.pairing_secret_hex).unwrap();
+    let message = unhex(&v.expected.handshake_hex).unwrap();
+
+    let mut state = Symmetric::new(PROTOCOL_NAME);
+    state.mix_hash(&prologue);
+    state.mix_hash(&pairing_public);
+    // e
+    let e_public: [u8; 32] = message[..32].try_into().unwrap();
+    state.mix_hash(&e_public);
+    state.mix_key(&e_public);
+    // es
+    state.mix_key(&dh(pairing_private, e_public));
+    // s
+    let s_public: [u8; 32] = state.decrypt_and_hash(&message[32..80]).expect("static key decrypts").try_into().unwrap();
+    assert_eq!(hex::encode(s_public), v.expected.device_agreement_public_hex);
+    // ss
+    state.mix_key(&dh(pairing_private, s_public));
+    // psk
+    state.mix_key_and_hash(&psk);
+    // payload
+    let payload = state.decrypt_and_hash(&message[80..]).expect("payload decrypts");
+    assert_eq!(String::from_utf8(payload).unwrap(), v.expected.handshake_payload);
+    assert_eq!(derive(&state).code, v.expected.code);
+
+    // A wrong pre-shared key must fail at the payload, not before: the
+    // static key is encrypted before the psk is mixed in.
+    let mut state = Symmetric::new(PROTOCOL_NAME);
+    state.mix_hash(&prologue);
+    state.mix_hash(&pairing_public);
+    state.mix_hash(&e_public);
+    state.mix_key(&e_public);
+    state.mix_key(&dh(pairing_private, e_public));
+    let s_public: [u8; 32] = state.decrypt_and_hash(&message[32..80]).unwrap().try_into().unwrap();
+    state.mix_key(&dh(pairing_private, s_public));
+    state.mix_key_and_hash(&[0u8; 32]);
+    assert!(state.decrypt_and_hash(&message[80..]).is_none());
+}
+
+#[test]
+fn the_referrer_does_not_change_the_handshake() {
+    let file = Vectors::load(&docs_dir()).unwrap().pairing;
+    let (plain, referred) = (&file.vectors[0], &file.vectors[1]);
+    assert!(plain.inputs.referrer.is_none() && referred.inputs.referrer.is_some());
+    assert_ne!(plain.expected.app_url, referred.expected.app_url);
+    assert_eq!(plain.expected.handshake_hex, referred.expected.handshake_hex);
+    assert_eq!(plain.expected.code, referred.expected.code);
+}
+
+#[test]
+fn identifiers_have_the_documented_layout() {
+    // 02-relay.md, "Identifiers": a prefix, then 26 Crockford base32
+    // characters holding 48 bits of Unix milliseconds and 80 random bits.
+    const ALPHABET: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let before = latch_proto::ids::unix_ms();
+    let id = latch_proto::ids::new_id(latch_proto::ids::EVENT_PREFIX);
+    let after = latch_proto::ids::unix_ms();
+    let tail = id.strip_prefix("evt_").expect("prefix");
+    assert_eq!(tail.len(), 26);
+    let mut value: u128 = 0;
+    for (index, byte) in tail.bytes().enumerate() {
+        let digit = ALPHABET.iter().position(|a| *a == byte).expect("Crockford base32 character");
+        if index == 0 {
+            // 26 characters hold 130 bits; the top two are always zero.
+            assert!(digit < 8, "the first character is at most 7");
+        }
+        value = (value << 5) | digit as u128;
+    }
+    let timestamp = (value >> 80) as u64;
+    assert!((before..=after).contains(&timestamp), "{timestamp} is not between {before} and {after}");
+}
+
+#[test]
+fn ed25519_public_keys_follow_rfc_8032() {
+    // The vectors' Ed25519 keys come from `latch-crypto`. Derive the same
+    // public keys with the primitive directly.
+    let file = Vectors::load(&docs_dir()).unwrap();
+    let hello = &file.relay_hello.vectors[0];
+    let secret: [u8; 32] = unhex_n(&hello.identity_secret_hex).unwrap();
+    let key = ed25519_dalek::SigningKey::from_bytes(&secret);
+    assert_eq!(hex::encode(key.verifying_key().to_bytes()), hello.identity_public_hex);
+    use ed25519_dalek::Signer;
+    let signature = key.sign(&unhex(&hello.signing_input_hex).unwrap());
+    assert_eq!(hex::encode(signature.to_bytes()), hello.signature_hex);
+}

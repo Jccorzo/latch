@@ -1,0 +1,12 @@
+offset  length  field                   bytes
+     0      21  tag                     6c 61 74 63 68 2f 76 30 2f 72 65 6c 61 79 2d 68
+                                        65 6c 6c 6f 00
+    21       4  nonce: length           00 00 00 20
+    25      32  nonce                   40 41 42 43 44 45 46 47 48 49 4a 4b 4c 4d 4e 4f
+                                        50 51 52 53 54 55 56 57 58 59 5a 5b 5c 5d 5e 5f
+    57       4  relay_host: length      00 00 00 0d
+    61      13  relay_host              72 65 6c 61 79 2e 65 78 61 6d 70 6c 65
+    74       4  workstation_id: length  00 00 00 1e
+    78      30  workstation_id          77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                        30 30 30 30 30 30 30 30 30 30 30 30 30 31
+   108          (end)

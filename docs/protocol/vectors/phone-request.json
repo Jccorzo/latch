@@ -1,0 +1,291 @@
+{
+  "description": "Signed HTTPS requests from a phone to the relay (docs/protocol/05-phone-api.md).",
+  "notes": [
+    "The signature is Ed25519 (RFC 8032) over the concatenation of signing_input_parts.",
+    "The timestamp header is shown as decimal digits and the signature header as base64url without padding.",
+    "These vectors check the signature only. A relay also rejects a timestamp more than 300000 ms from its own clock.",
+    "All keys are fake test values."
+  ],
+  "auth_secret_hex": "0606060606060606060606060606060606060606060606060606060606060606",
+  "auth_public_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+  "vectors": [
+    {
+      "name": "get_events",
+      "description": "A request with no body.",
+      "method": "GET",
+      "path_and_query": "/v1/devices/dev_00000000000000000000000002/events?after=3",
+      "timestamp_unix_ms": 1800000031000,
+      "device_id": "dev_00000000000000000000000002",
+      "body": "",
+      "body_sha256_hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f6465766963652d7265717565737400"
+        },
+        {
+          "field": "method (upper case): length",
+          "hex": "00000003"
+        },
+        {
+          "field": "method (upper case)",
+          "hex": "474554"
+        },
+        {
+          "field": "path_and_query: length",
+          "hex": "00000039"
+        },
+        {
+          "field": "path_and_query",
+          "hex": "2f76312f646576696365732f6465765f30303030303030303030303030303030303030303030303030322f6576656e74733f61667465723d33"
+        },
+        {
+          "field": "timestamp_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f3030303030303030303030303030303030303030303030303032"
+        },
+        {
+          "field": "sha256(body)",
+          "hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76302f6465766963652d726571756573740000000003474554000000392f76312f646576696365732f6465765f30303030303030303030303030303030303030303030303030322f6576656e74733f61667465723d33000001a3185cc9180000001e6465765f3030303030303030303030303030303030303030303030303032e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature_hex": "528e6f3a682f3d7e2e373b7e41299cf132f19bc8039618f00c5aea0b041554560171a60afb595c6dfc24f447b2ef723bc36d6f84f72a48b910415f7e13df3f0a",
+      "headers": [
+        {
+          "name": "latch-device",
+          "value": "dev_00000000000000000000000002"
+        },
+        {
+          "name": "latch-timestamp",
+          "value": "1800000031000"
+        },
+        {
+          "name": "latch-signature",
+          "value": "Uo5vOmgvPX4uNzt-QSmc8TLxm8gDlhjwDFrqCwQVVFYBcaYK-1lcbfwk9Eey73I7w21vhPcqSLkQQV9-E98_Cg"
+        }
+      ]
+    },
+    {
+      "name": "get_events_lowercase_method",
+      "description": "The method is upper-cased before signing, so this has the same signing input and signature as get_events.",
+      "method": "get",
+      "path_and_query": "/v1/devices/dev_00000000000000000000000002/events?after=3",
+      "timestamp_unix_ms": 1800000031000,
+      "device_id": "dev_00000000000000000000000002",
+      "body": "",
+      "body_sha256_hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f6465766963652d7265717565737400"
+        },
+        {
+          "field": "method (upper case): length",
+          "hex": "00000003"
+        },
+        {
+          "field": "method (upper case)",
+          "hex": "474554"
+        },
+        {
+          "field": "path_and_query: length",
+          "hex": "00000039"
+        },
+        {
+          "field": "path_and_query",
+          "hex": "2f76312f646576696365732f6465765f30303030303030303030303030303030303030303030303030322f6576656e74733f61667465723d33"
+        },
+        {
+          "field": "timestamp_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f3030303030303030303030303030303030303030303030303032"
+        },
+        {
+          "field": "sha256(body)",
+          "hex": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76302f6465766963652d726571756573740000000003474554000000392f76312f646576696365732f6465765f30303030303030303030303030303030303030303030303030322f6576656e74733f61667465723d33000001a3185cc9180000001e6465765f3030303030303030303030303030303030303030303030303032e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "signature_hex": "528e6f3a682f3d7e2e373b7e41299cf132f19bc8039618f00c5aea0b041554560171a60afb595c6dfc24f447b2ef723bc36d6f84f72a48b910415f7e13df3f0a",
+      "headers": [
+        {
+          "name": "latch-device",
+          "value": "dev_00000000000000000000000002"
+        },
+        {
+          "name": "latch-timestamp",
+          "value": "1800000031000"
+        },
+        {
+          "name": "latch-signature",
+          "value": "Uo5vOmgvPX4uNzt-QSmc8TLxm8gDlhjwDFrqCwQVVFYBcaYK-1lcbfwk9Eey73I7w21vhPcqSLkQQV9-E98_Cg"
+        }
+      ]
+    },
+    {
+      "name": "post_decision",
+      "description": "A request with a JSON body. The hash covers the body bytes exactly as sent.",
+      "method": "POST",
+      "path_and_query": "/v1/events/evt_00000000000000000000000004/decision",
+      "timestamp_unix_ms": 1800000032000,
+      "device_id": "dev_00000000000000000000000002",
+      "body": "{\"ciphertext\":\"AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanmMP22k1fiJgMKRDJ46apUEgo4eiilrmbdzfniJbsXHrsQKOwXvqOh7sNqgmujibOuyi_ef5DhMlk4c3zuWp_9pEPxDfKR16_eBg2F6NKS9foZNViE14XFoobHQ9svqjVvVqfY43hrt63fh8N3aVE5oWfu6TDE18u3OcsQtMtP7fuL_qwVGXmkfRIAuUQj2L0bl140WCtrq353OPwS6KNP7uuLWU0jaNj02xfOcxg_cAS-ki_vCYMhkkjYv50jlOfr-bFPNMRR-E-sdckVaAQeVrqwbjsTClYmaUERYNW1D52cVnn4R1--FppUuObeddLHdJ-EnLnwLvV-BkW_VIoyXpX9p8ED1SpRMKvSMspVtAQbf_E7Zl_Jmolff5fk9T8-oqQL9UXM8bQHYP1IIykInoMN6oBJkOzQVI0XkZ609wV1aOiy8WvLyhrZeLwupOzasC49vavx2DnxLRcBAXBKSgb2wsVJvUibPxlrMfBKn18hO32hHzbn-y9LFGsdNsE8wNzvadgiY48X_zxlrNUOv5kBnXYV-VSChTHqjeJ7T10u7tpLYVKo9i361QqfpRQRHdvakjjSB8SG-Zio5j2ZSi5LUB7O3WASMQ3_V45dCoauG0xbOg3IZhTfnWwbjwbpVg7XUbyS-7jzXLTubGuDC2-9ElYhbcs0mV44E2W-1NC_t7v0KBBVQj4N4ILhuQrqbhqiw8uze5YEGc6nQERUvb5wldDntLbFVuQ45NcbNL363E9ZA4kgAgcEEfo8CpO6efkP5S1EHILRF1KrocCDy1ayQGj_Qct7MfevBF03Qo6UeVmBMEYXLYWstEMMZBcpwDbS19bhz6wIwMm7VZL344qXkFT80dlW6VjGQPrOxE66k-zW4EkmKeMgh7Y112lv-L9mCpXwaOz7mfTqjTMssM-w-3haWfWwUtFhkZ1aG-p2-sTHlh0W6G9rGQdauftlzj_AxMeQ68MJTQz9ZCEkiYfn3BkfR1yPGf8jZ2FT18nAZtySKXBRjzxw5wB7YvexvDw5QJXGe_qoBeLPxYq9zgdOtGMBbzUqEUdE0piRHWPMbThJ-A_Fi-SAUUksA1hPwufmUOJom_dcuEOZQfD0mbmSg2dv12FO-cATm_4vgTq87Gui7C8DZLpIjeHvTzM1NoIjZILtu1qn6rUlUTg4CwlMSJ6r2qfIJayze0yGLH66xECqGHBWPXm2szLgnDChxJ13Yimn6WkTqte09GuArlRksrPzQgyhQGgC1YbJrtMcsBWEtb90Aj0TVk_KlkmrSrYwNqXKVCuJ_DBDUVdL_p8cos7fVTgDH0B09JlsEAm6cxn_3BxMH1ey501HnvF12cKFH9aMFFrABX3tGnoW8eN7FgQ-BlBh4aZb1fppBo\"}",
+      "body_sha256_hex": "b51c0139f766c81bdd0acddee37e2a6c6fed35afbfa5da0b92517815a79211da",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f6465766963652d7265717565737400"
+        },
+        {
+          "field": "method (upper case): length",
+          "hex": "00000004"
+        },
+        {
+          "field": "method (upper case)",
+          "hex": "504f5354"
+        },
+        {
+          "field": "path_and_query: length",
+          "hex": "00000032"
+        },
+        {
+          "field": "path_and_query",
+          "hex": "2f76312f6576656e74732f6576745f30303030303030303030303030303030303030303030303030342f6465636973696f6e"
+        },
+        {
+          "field": "timestamp_unix_ms",
+          "hex": "000001a3185ccd00"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f3030303030303030303030303030303030303030303030303032"
+        },
+        {
+          "field": "sha256(body)",
+          "hex": "b51c0139f766c81bdd0acddee37e2a6c6fed35afbfa5da0b92517815a79211da"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76302f6465766963652d726571756573740000000004504f5354000000322f76312f6576656e74732f6576745f30303030303030303030303030303030303030303030303030342f6465636973696f6e000001a3185ccd000000001e6465765f3030303030303030303030303030303030303030303030303032b51c0139f766c81bdd0acddee37e2a6c6fed35afbfa5da0b92517815a79211da",
+      "signature_hex": "3bfe612a6a847eb3be10e4ef8aab8bb1d05decac519e9db547b04cffa3f4df77a9331be17cdde3ba78f331d15db8fef558f63454ace3fa25ea67d733254d5904",
+      "headers": [
+        {
+          "name": "latch-device",
+          "value": "dev_00000000000000000000000002"
+        },
+        {
+          "name": "latch-timestamp",
+          "value": "1800000032000"
+        },
+        {
+          "name": "latch-signature",
+          "value": "O_5hKmqEfrO-EOTviquLsdBd7KxRnp21R7BM_6P033epMxvhfN3junjzMdFduP71WPY0VKzj-iXqZ9czJU1ZBA"
+        }
+      ]
+    }
+  ],
+  "rejections": [
+    {
+      "name": "other_method",
+      "description": "The method was changed from POST to PUT.",
+      "method": "PUT",
+      "path_and_query": "/v1/events/evt_00000000000000000000000004/decision",
+      "timestamp_unix_ms": 1800000032000,
+      "device_id": "dev_00000000000000000000000002",
+      "body": "{\"ciphertext\":\"AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanmMP22k1fiJgMKRDJ46apUEgo4eiilrmbdzfniJbsXHrsQKOwXvqOh7sNqgmujibOuyi_ef5DhMlk4c3zuWp_9pEPxDfKR16_eBg2F6NKS9foZNViE14XFoobHQ9svqjVvVqfY43hrt63fh8N3aVE5oWfu6TDE18u3OcsQtMtP7fuL_qwVGXmkfRIAuUQj2L0bl140WCtrq353OPwS6KNP7uuLWU0jaNj02xfOcxg_cAS-ki_vCYMhkkjYv50jlOfr-bFPNMRR-E-sdckVaAQeVrqwbjsTClYmaUERYNW1D52cVnn4R1--FppUuObeddLHdJ-EnLnwLvV-BkW_VIoyXpX9p8ED1SpRMKvSMspVtAQbf_E7Zl_Jmolff5fk9T8-oqQL9UXM8bQHYP1IIykInoMN6oBJkOzQVI0XkZ609wV1aOiy8WvLyhrZeLwupOzasC49vavx2DnxLRcBAXBKSgb2wsVJvUibPxlrMfBKn18hO32hHzbn-y9LFGsdNsE8wNzvadgiY48X_zxlrNUOv5kBnXYV-VSChTHqjeJ7T10u7tpLYVKo9i361QqfpRQRHdvakjjSB8SG-Zio5j2ZSi5LUB7O3WASMQ3_V45dCoauG0xbOg3IZhTfnWwbjwbpVg7XUbyS-7jzXLTubGuDC2-9ElYhbcs0mV44E2W-1NC_t7v0KBBVQj4N4ILhuQrqbhqiw8uze5YEGc6nQERUvb5wldDntLbFVuQ45NcbNL363E9ZA4kgAgcEEfo8CpO6efkP5S1EHILRF1KrocCDy1ayQGj_Qct7MfevBF03Qo6UeVmBMEYXLYWstEMMZBcpwDbS19bhz6wIwMm7VZL344qXkFT80dlW6VjGQPrOxE66k-zW4EkmKeMgh7Y112lv-L9mCpXwaOz7mfTqjTMssM-w-3haWfWwUtFhkZ1aG-p2-sTHlh0W6G9rGQdauftlzj_AxMeQ68MJTQz9ZCEkiYfn3BkfR1yPGf8jZ2FT18nAZtySKXBRjzxw5wB7YvexvDw5QJXGe_qoBeLPxYq9zgdOtGMBbzUqEUdE0piRHWPMbThJ-A_Fi-SAUUksA1hPwufmUOJom_dcuEOZQfD0mbmSg2dv12FO-cATm_4vgTq87Gui7C8DZLpIjeHvTzM1NoIjZILtu1qn6rUlUTg4CwlMSJ6r2qfIJayze0yGLH66xECqGHBWPXm2szLgnDChxJ13Yimn6WkTqte09GuArlRksrPzQgyhQGgC1YbJrtMcsBWEtb90Aj0TVk_KlkmrSrYwNqXKVCuJ_DBDUVdL_p8cos7fVTgDH0B09JlsEAm6cxn_3BxMH1ey501HnvF12cKFH9aMFFrABX3tGnoW8eN7FgQ-BlBh4aZb1fppBo\"}",
+      "auth_public_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "signature_hex": "3bfe612a6a847eb3be10e4ef8aab8bb1d05decac519e9db547b04cffa3f4df77a9331be17cdde3ba78f331d15db8fef558f63454ace3fa25ea67d733254d5904",
+      "expected_error": "signature"
+    },
+    {
+      "name": "other_path",
+      "description": "The path names another event.",
+      "method": "POST",
+      "path_and_query": "/v1/events/evt_00000000000000000000000009/decision",
+      "timestamp_unix_ms": 1800000032000,
+      "device_id": "dev_00000000000000000000000002",
+      "body": "{\"ciphertext\":\"AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanmMP22k1fiJgMKRDJ46apUEgo4eiilrmbdzfniJbsXHrsQKOwXvqOh7sNqgmujibOuyi_ef5DhMlk4c3zuWp_9pEPxDfKR16_eBg2F6NKS9foZNViE14XFoobHQ9svqjVvVqfY43hrt63fh8N3aVE5oWfu6TDE18u3OcsQtMtP7fuL_qwVGXmkfRIAuUQj2L0bl140WCtrq353OPwS6KNP7uuLWU0jaNj02xfOcxg_cAS-ki_vCYMhkkjYv50jlOfr-bFPNMRR-E-sdckVaAQeVrqwbjsTClYmaUERYNW1D52cVnn4R1--FppUuObeddLHdJ-EnLnwLvV-BkW_VIoyXpX9p8ED1SpRMKvSMspVtAQbf_E7Zl_Jmolff5fk9T8-oqQL9UXM8bQHYP1IIykInoMN6oBJkOzQVI0XkZ609wV1aOiy8WvLyhrZeLwupOzasC49vavx2DnxLRcBAXBKSgb2wsVJvUibPxlrMfBKn18hO32hHzbn-y9LFGsdNsE8wNzvadgiY48X_zxlrNUOv5kBnXYV-VSChTHqjeJ7T10u7tpLYVKo9i361QqfpRQRHdvakjjSB8SG-Zio5j2ZSi5LUB7O3WASMQ3_V45dCoauG0xbOg3IZhTfnWwbjwbpVg7XUbyS-7jzXLTubGuDC2-9ElYhbcs0mV44E2W-1NC_t7v0KBBVQj4N4ILhuQrqbhqiw8uze5YEGc6nQERUvb5wldDntLbFVuQ45NcbNL363E9ZA4kgAgcEEfo8CpO6efkP5S1EHILRF1KrocCDy1ayQGj_Qct7MfevBF03Qo6UeVmBMEYXLYWstEMMZBcpwDbS19bhz6wIwMm7VZL344qXkFT80dlW6VjGQPrOxE66k-zW4EkmKeMgh7Y112lv-L9mCpXwaOz7mfTqjTMssM-w-3haWfWwUtFhkZ1aG-p2-sTHlh0W6G9rGQdauftlzj_AxMeQ68MJTQz9ZCEkiYfn3BkfR1yPGf8jZ2FT18nAZtySKXBRjzxw5wB7YvexvDw5QJXGe_qoBeLPxYq9zgdOtGMBbzUqEUdE0piRHWPMbThJ-A_Fi-SAUUksA1hPwufmUOJom_dcuEOZQfD0mbmSg2dv12FO-cATm_4vgTq87Gui7C8DZLpIjeHvTzM1NoIjZILtu1qn6rUlUTg4CwlMSJ6r2qfIJayze0yGLH66xECqGHBWPXm2szLgnDChxJ13Yimn6WkTqte09GuArlRksrPzQgyhQGgC1YbJrtMcsBWEtb90Aj0TVk_KlkmrSrYwNqXKVCuJ_DBDUVdL_p8cos7fVTgDH0B09JlsEAm6cxn_3BxMH1ey501HnvF12cKFH9aMFFrABX3tGnoW8eN7FgQ-BlBh4aZb1fppBo\"}",
+      "auth_public_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "signature_hex": "3bfe612a6a847eb3be10e4ef8aab8bb1d05decac519e9db547b04cffa3f4df77a9331be17cdde3ba78f331d15db8fef558f63454ace3fa25ea67d733254d5904",
+      "expected_error": "signature"
+    },
+    {
+      "name": "added_query",
+      "description": "A query string was added. The query is part of the signed path.",
+      "method": "POST",
+      "path_and_query": "/v1/events/evt_00000000000000000000000004/decision?x=1",
+      "timestamp_unix_ms": 1800000032000,
+      "device_id": "dev_00000000000000000000000002",
+      "body": "{\"ciphertext\":\"AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanmMP22k1fiJgMKRDJ46apUEgo4eiilrmbdzfniJbsXHrsQKOwXvqOh7sNqgmujibOuyi_ef5DhMlk4c3zuWp_9pEPxDfKR16_eBg2F6NKS9foZNViE14XFoobHQ9svqjVvVqfY43hrt63fh8N3aVE5oWfu6TDE18u3OcsQtMtP7fuL_qwVGXmkfRIAuUQj2L0bl140WCtrq353OPwS6KNP7uuLWU0jaNj02xfOcxg_cAS-ki_vCYMhkkjYv50jlOfr-bFPNMRR-E-sdckVaAQeVrqwbjsTClYmaUERYNW1D52cVnn4R1--FppUuObeddLHdJ-EnLnwLvV-BkW_VIoyXpX9p8ED1SpRMKvSMspVtAQbf_E7Zl_Jmolff5fk9T8-oqQL9UXM8bQHYP1IIykInoMN6oBJkOzQVI0XkZ609wV1aOiy8WvLyhrZeLwupOzasC49vavx2DnxLRcBAXBKSgb2wsVJvUibPxlrMfBKn18hO32hHzbn-y9LFGsdNsE8wNzvadgiY48X_zxlrNUOv5kBnXYV-VSChTHqjeJ7T10u7tpLYVKo9i361QqfpRQRHdvakjjSB8SG-Zio5j2ZSi5LUB7O3WASMQ3_V45dCoauG0xbOg3IZhTfnWwbjwbpVg7XUbyS-7jzXLTubGuDC2-9ElYhbcs0mV44E2W-1NC_t7v0KBBVQj4N4ILhuQrqbhqiw8uze5YEGc6nQERUvb5wldDntLbFVuQ45NcbNL363E9ZA4kgAgcEEfo8CpO6efkP5S1EHILRF1KrocCDy1ayQGj_Qct7MfevBF03Qo6UeVmBMEYXLYWstEMMZBcpwDbS19bhz6wIwMm7VZL344qXkFT80dlW6VjGQPrOxE66k-zW4EkmKeMgh7Y112lv-L9mCpXwaOz7mfTqjTMssM-w-3haWfWwUtFhkZ1aG-p2-sTHlh0W6G9rGQdauftlzj_AxMeQ68MJTQz9ZCEkiYfn3BkfR1yPGf8jZ2FT18nAZtySKXBRjzxw5wB7YvexvDw5QJXGe_qoBeLPxYq9zgdOtGMBbzUqEUdE0piRHWPMbThJ-A_Fi-SAUUksA1hPwufmUOJom_dcuEOZQfD0mbmSg2dv12FO-cATm_4vgTq87Gui7C8DZLpIjeHvTzM1NoIjZILtu1qn6rUlUTg4CwlMSJ6r2qfIJayze0yGLH66xECqGHBWPXm2szLgnDChxJ13Yimn6WkTqte09GuArlRksrPzQgyhQGgC1YbJrtMcsBWEtb90Aj0TVk_KlkmrSrYwNqXKVCuJ_DBDUVdL_p8cos7fVTgDH0B09JlsEAm6cxn_3BxMH1ey501HnvF12cKFH9aMFFrABX3tGnoW8eN7FgQ-BlBh4aZb1fppBo\"}",
+      "auth_public_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "signature_hex": "3bfe612a6a847eb3be10e4ef8aab8bb1d05decac519e9db547b04cffa3f4df77a9331be17cdde3ba78f331d15db8fef558f63454ace3fa25ea67d733254d5904",
+      "expected_error": "signature"
+    },
+    {
+      "name": "other_timestamp",
+      "description": "The timestamp is one millisecond later.",
+      "method": "POST",
+      "path_and_query": "/v1/events/evt_00000000000000000000000004/decision",
+      "timestamp_unix_ms": 1800000032001,
+      "device_id": "dev_00000000000000000000000002",
+      "body": "{\"ciphertext\":\"AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanmMP22k1fiJgMKRDJ46apUEgo4eiilrmbdzfniJbsXHrsQKOwXvqOh7sNqgmujibOuyi_ef5DhMlk4c3zuWp_9pEPxDfKR16_eBg2F6NKS9foZNViE14XFoobHQ9svqjVvVqfY43hrt63fh8N3aVE5oWfu6TDE18u3OcsQtMtP7fuL_qwVGXmkfRIAuUQj2L0bl140WCtrq353OPwS6KNP7uuLWU0jaNj02xfOcxg_cAS-ki_vCYMhkkjYv50jlOfr-bFPNMRR-E-sdckVaAQeVrqwbjsTClYmaUERYNW1D52cVnn4R1--FppUuObeddLHdJ-EnLnwLvV-BkW_VIoyXpX9p8ED1SpRMKvSMspVtAQbf_E7Zl_Jmolff5fk9T8-oqQL9UXM8bQHYP1IIykInoMN6oBJkOzQVI0XkZ609wV1aOiy8WvLyhrZeLwupOzasC49vavx2DnxLRcBAXBKSgb2wsVJvUibPxlrMfBKn18hO32hHzbn-y9LFGsdNsE8wNzvadgiY48X_zxlrNUOv5kBnXYV-VSChTHqjeJ7T10u7tpLYVKo9i361QqfpRQRHdvakjjSB8SG-Zio5j2ZSi5LUB7O3WASMQ3_V45dCoauG0xbOg3IZhTfnWwbjwbpVg7XUbyS-7jzXLTubGuDC2-9ElYhbcs0mV44E2W-1NC_t7v0KBBVQj4N4ILhuQrqbhqiw8uze5YEGc6nQERUvb5wldDntLbFVuQ45NcbNL363E9ZA4kgAgcEEfo8CpO6efkP5S1EHILRF1KrocCDy1ayQGj_Qct7MfevBF03Qo6UeVmBMEYXLYWstEMMZBcpwDbS19bhz6wIwMm7VZL344qXkFT80dlW6VjGQPrOxE66k-zW4EkmKeMgh7Y112lv-L9mCpXwaOz7mfTqjTMssM-w-3haWfWwUtFhkZ1aG-p2-sTHlh0W6G9rGQdauftlzj_AxMeQ68MJTQz9ZCEkiYfn3BkfR1yPGf8jZ2FT18nAZtySKXBRjzxw5wB7YvexvDw5QJXGe_qoBeLPxYq9zgdOtGMBbzUqEUdE0piRHWPMbThJ-A_Fi-SAUUksA1hPwufmUOJom_dcuEOZQfD0mbmSg2dv12FO-cATm_4vgTq87Gui7C8DZLpIjeHvTzM1NoIjZILtu1qn6rUlUTg4CwlMSJ6r2qfIJayze0yGLH66xECqGHBWPXm2szLgnDChxJ13Yimn6WkTqte09GuArlRksrPzQgyhQGgC1YbJrtMcsBWEtb90Aj0TVk_KlkmrSrYwNqXKVCuJ_DBDUVdL_p8cos7fVTgDH0B09JlsEAm6cxn_3BxMH1ey501HnvF12cKFH9aMFFrABX3tGnoW8eN7FgQ-BlBh4aZb1fppBo\"}",
+      "auth_public_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "signature_hex": "3bfe612a6a847eb3be10e4ef8aab8bb1d05decac519e9db547b04cffa3f4df77a9331be17cdde3ba78f331d15db8fef558f63454ace3fa25ea67d733254d5904",
+      "expected_error": "signature"
+    },
+    {
+      "name": "other_device",
+      "description": "The request names another device.",
+      "method": "POST",
+      "path_and_query": "/v1/events/evt_00000000000000000000000004/decision",
+      "timestamp_unix_ms": 1800000032000,
+      "device_id": "dev_00000000000000000000000009",
+      "body": "{\"ciphertext\":\"AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanmMP22k1fiJgMKRDJ46apUEgo4eiilrmbdzfniJbsXHrsQKOwXvqOh7sNqgmujibOuyi_ef5DhMlk4c3zuWp_9pEPxDfKR16_eBg2F6NKS9foZNViE14XFoobHQ9svqjVvVqfY43hrt63fh8N3aVE5oWfu6TDE18u3OcsQtMtP7fuL_qwVGXmkfRIAuUQj2L0bl140WCtrq353OPwS6KNP7uuLWU0jaNj02xfOcxg_cAS-ki_vCYMhkkjYv50jlOfr-bFPNMRR-E-sdckVaAQeVrqwbjsTClYmaUERYNW1D52cVnn4R1--FppUuObeddLHdJ-EnLnwLvV-BkW_VIoyXpX9p8ED1SpRMKvSMspVtAQbf_E7Zl_Jmolff5fk9T8-oqQL9UXM8bQHYP1IIykInoMN6oBJkOzQVI0XkZ609wV1aOiy8WvLyhrZeLwupOzasC49vavx2DnxLRcBAXBKSgb2wsVJvUibPxlrMfBKn18hO32hHzbn-y9LFGsdNsE8wNzvadgiY48X_zxlrNUOv5kBnXYV-VSChTHqjeJ7T10u7tpLYVKo9i361QqfpRQRHdvakjjSB8SG-Zio5j2ZSi5LUB7O3WASMQ3_V45dCoauG0xbOg3IZhTfnWwbjwbpVg7XUbyS-7jzXLTubGuDC2-9ElYhbcs0mV44E2W-1NC_t7v0KBBVQj4N4ILhuQrqbhqiw8uze5YEGc6nQERUvb5wldDntLbFVuQ45NcbNL363E9ZA4kgAgcEEfo8CpO6efkP5S1EHILRF1KrocCDy1ayQGj_Qct7MfevBF03Qo6UeVmBMEYXLYWstEMMZBcpwDbS19bhz6wIwMm7VZL344qXkFT80dlW6VjGQPrOxE66k-zW4EkmKeMgh7Y112lv-L9mCpXwaOz7mfTqjTMssM-w-3haWfWwUtFhkZ1aG-p2-sTHlh0W6G9rGQdauftlzj_AxMeQ68MJTQz9ZCEkiYfn3BkfR1yPGf8jZ2FT18nAZtySKXBRjzxw5wB7YvexvDw5QJXGe_qoBeLPxYq9zgdOtGMBbzUqEUdE0piRHWPMbThJ-A_Fi-SAUUksA1hPwufmUOJom_dcuEOZQfD0mbmSg2dv12FO-cATm_4vgTq87Gui7C8DZLpIjeHvTzM1NoIjZILtu1qn6rUlUTg4CwlMSJ6r2qfIJayze0yGLH66xECqGHBWPXm2szLgnDChxJ13Yimn6WkTqte09GuArlRksrPzQgyhQGgC1YbJrtMcsBWEtb90Aj0TVk_KlkmrSrYwNqXKVCuJ_DBDUVdL_p8cos7fVTgDH0B09JlsEAm6cxn_3BxMH1ey501HnvF12cKFH9aMFFrABX3tGnoW8eN7FgQ-BlBh4aZb1fppBo\"}",
+      "auth_public_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "signature_hex": "3bfe612a6a847eb3be10e4ef8aab8bb1d05decac519e9db547b04cffa3f4df77a9331be17cdde3ba78f331d15db8fef558f63454ace3fa25ea67d733254d5904",
+      "expected_error": "signature"
+    },
+    {
+      "name": "altered_body",
+      "description": "A space was added to the end of the body.",
+      "method": "POST",
+      "path_and_query": "/v1/events/evt_00000000000000000000000004/decision",
+      "timestamp_unix_ms": 1800000032000,
+      "device_id": "dev_00000000000000000000000002",
+      "body": "{\"ciphertext\":\"AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanmMP22k1fiJgMKRDJ46apUEgo4eiilrmbdzfniJbsXHrsQKOwXvqOh7sNqgmujibOuyi_ef5DhMlk4c3zuWp_9pEPxDfKR16_eBg2F6NKS9foZNViE14XFoobHQ9svqjVvVqfY43hrt63fh8N3aVE5oWfu6TDE18u3OcsQtMtP7fuL_qwVGXmkfRIAuUQj2L0bl140WCtrq353OPwS6KNP7uuLWU0jaNj02xfOcxg_cAS-ki_vCYMhkkjYv50jlOfr-bFPNMRR-E-sdckVaAQeVrqwbjsTClYmaUERYNW1D52cVnn4R1--FppUuObeddLHdJ-EnLnwLvV-BkW_VIoyXpX9p8ED1SpRMKvSMspVtAQbf_E7Zl_Jmolff5fk9T8-oqQL9UXM8bQHYP1IIykInoMN6oBJkOzQVI0XkZ609wV1aOiy8WvLyhrZeLwupOzasC49vavx2DnxLRcBAXBKSgb2wsVJvUibPxlrMfBKn18hO32hHzbn-y9LFGsdNsE8wNzvadgiY48X_zxlrNUOv5kBnXYV-VSChTHqjeJ7T10u7tpLYVKo9i361QqfpRQRHdvakjjSB8SG-Zio5j2ZSi5LUB7O3WASMQ3_V45dCoauG0xbOg3IZhTfnWwbjwbpVg7XUbyS-7jzXLTubGuDC2-9ElYhbcs0mV44E2W-1NC_t7v0KBBVQj4N4ILhuQrqbhqiw8uze5YEGc6nQERUvb5wldDntLbFVuQ45NcbNL363E9ZA4kgAgcEEfo8CpO6efkP5S1EHILRF1KrocCDy1ayQGj_Qct7MfevBF03Qo6UeVmBMEYXLYWstEMMZBcpwDbS19bhz6wIwMm7VZL344qXkFT80dlW6VjGQPrOxE66k-zW4EkmKeMgh7Y112lv-L9mCpXwaOz7mfTqjTMssM-w-3haWfWwUtFhkZ1aG-p2-sTHlh0W6G9rGQdauftlzj_AxMeQ68MJTQz9ZCEkiYfn3BkfR1yPGf8jZ2FT18nAZtySKXBRjzxw5wB7YvexvDw5QJXGe_qoBeLPxYq9zgdOtGMBbzUqEUdE0piRHWPMbThJ-A_Fi-SAUUksA1hPwufmUOJom_dcuEOZQfD0mbmSg2dv12FO-cATm_4vgTq87Gui7C8DZLpIjeHvTzM1NoIjZILtu1qn6rUlUTg4CwlMSJ6r2qfIJayze0yGLH66xECqGHBWPXm2szLgnDChxJ13Yimn6WkTqte09GuArlRksrPzQgyhQGgC1YbJrtMcsBWEtb90Aj0TVk_KlkmrSrYwNqXKVCuJ_DBDUVdL_p8cos7fVTgDH0B09JlsEAm6cxn_3BxMH1ey501HnvF12cKFH9aMFFrABX3tGnoW8eN7FgQ-BlBh4aZb1fppBo\"} ",
+      "auth_public_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "signature_hex": "3bfe612a6a847eb3be10e4ef8aab8bb1d05decac519e9db547b04cffa3f4df77a9331be17cdde3ba78f331d15db8fef558f63454ace3fa25ea67d733254d5904",
+      "expected_error": "signature"
+    },
+    {
+      "name": "other_key",
+      "description": "The relay holds a different key for this device.",
+      "method": "POST",
+      "path_and_query": "/v1/events/evt_00000000000000000000000004/decision",
+      "timestamp_unix_ms": 1800000032000,
+      "device_id": "dev_00000000000000000000000002",
+      "body": "{\"ciphertext\":\"AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanmMP22k1fiJgMKRDJ46apUEgo4eiilrmbdzfniJbsXHrsQKOwXvqOh7sNqgmujibOuyi_ef5DhMlk4c3zuWp_9pEPxDfKR16_eBg2F6NKS9foZNViE14XFoobHQ9svqjVvVqfY43hrt63fh8N3aVE5oWfu6TDE18u3OcsQtMtP7fuL_qwVGXmkfRIAuUQj2L0bl140WCtrq353OPwS6KNP7uuLWU0jaNj02xfOcxg_cAS-ki_vCYMhkkjYv50jlOfr-bFPNMRR-E-sdckVaAQeVrqwbjsTClYmaUERYNW1D52cVnn4R1--FppUuObeddLHdJ-EnLnwLvV-BkW_VIoyXpX9p8ED1SpRMKvSMspVtAQbf_E7Zl_Jmolff5fk9T8-oqQL9UXM8bQHYP1IIykInoMN6oBJkOzQVI0XkZ609wV1aOiy8WvLyhrZeLwupOzasC49vavx2DnxLRcBAXBKSgb2wsVJvUibPxlrMfBKn18hO32hHzbn-y9LFGsdNsE8wNzvadgiY48X_zxlrNUOv5kBnXYV-VSChTHqjeJ7T10u7tpLYVKo9i361QqfpRQRHdvakjjSB8SG-Zio5j2ZSi5LUB7O3WASMQ3_V45dCoauG0xbOg3IZhTfnWwbjwbpVg7XUbyS-7jzXLTubGuDC2-9ElYhbcs0mV44E2W-1NC_t7v0KBBVQj4N4ILhuQrqbhqiw8uze5YEGc6nQERUvb5wldDntLbFVuQ45NcbNL363E9ZA4kgAgcEEfo8CpO6efkP5S1EHILRF1KrocCDy1ayQGj_Qct7MfevBF03Qo6UeVmBMEYXLYWstEMMZBcpwDbS19bhz6wIwMm7VZL344qXkFT80dlW6VjGQPrOxE66k-zW4EkmKeMgh7Y112lv-L9mCpXwaOz7mfTqjTMssM-w-3haWfWwUtFhkZ1aG-p2-sTHlh0W6G9rGQdauftlzj_AxMeQ68MJTQz9ZCEkiYfn3BkfR1yPGf8jZ2FT18nAZtySKXBRjzxw5wB7YvexvDw5QJXGe_qoBeLPxYq9zgdOtGMBbzUqEUdE0piRHWPMbThJ-A_Fi-SAUUksA1hPwufmUOJom_dcuEOZQfD0mbmSg2dv12FO-cATm_4vgTq87Gui7C8DZLpIjeHvTzM1NoIjZILtu1qn6rUlUTg4CwlMSJ6r2qfIJayze0yGLH66xECqGHBWPXm2szLgnDChxJ13Yimn6WkTqte09GuArlRksrPzQgyhQGgC1YbJrtMcsBWEtb90Aj0TVk_KlkmrSrYwNqXKVCuJ_DBDUVdL_p8cos7fVTgDH0B09JlsEAm6cxn_3BxMH1ey501HnvF12cKFH9aMFFrABX3tGnoW8eN7FgQ-BlBh4aZb1fppBo\"}",
+      "auth_public_hex": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+      "signature_hex": "3bfe612a6a847eb3be10e4ef8aab8bb1d05decac519e9db547b04cffa3f4df77a9331be17cdde3ba78f331d15db8fef558f63454ace3fa25ea67d733254d5904",
+      "expected_error": "signature"
+    }
+  ]
+}

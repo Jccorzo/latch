@@ -1,0 +1,414 @@
+# 1. Pairing
+
+Pairing turns a QR code on the workstation's screen into a session between
+that workstation and one phone. It takes one message from the phone to the
+workstation, carried by the relay, and one confirmation by the user.
+
+Reference code: `latch_proto::pairing`, `latch_crypto::pairing`.
+Vectors: `vectors/pairing.json`.
+
+## Sequence
+
+```text
+Workstation                         Relay                              Phone
+    |  pair.init {request_id}         |                                  |
+    |-------------------------------->|                                  |
+    |  pair.slot {slot_id, expires}   |                                  |
+    |<--------------------------------|                                  |
+    |                                                                    |
+    |  makes a pairing key and a pairing secret, shows the link as a QR code
+    |  ................................................................> |  scans
+    |                                 |                                  |
+    |                                 |  POST /v1/pair/{slot_id}/complete|
+    |                                 |  {device, handshake, push}       |
+    |                                 |<---------------------------------|
+    |  pair.completed                 |                                  |
+    |  {slot_id, device, handshake}   |                                  |
+    |<--------------------------------|                                  |
+    |                                                                    |
+    |  both sides show the same six digits; the user compares them and
+    |  answers on the workstation
+    |                                 |                                  |
+    |  pair.accept {slot_id, device}  |                                  |
+    |  or pair.reject {slot_id}       |                                  |
+    |-------------------------------->|                                  |
+    |                                 |                                  |
+    |  first envelope: {"type":"paired", ...}  (see 05-phone-api.md)     |
+    |-------------------------------->| - - - - - - - - - - - - - - - -> |
+```
+
+The relay frames are in [02-relay.md](02-relay.md) and the phone's request is
+in [05-phone-api.md](05-phone-api.md).
+
+## Keys used in pairing
+
+| Key | Algorithm | Made by | Lifetime | Role |
+|:--|:--|:--|:--|:--|
+| Workstation identity key | Ed25519 | Workstation | Long-term | Its public half is in the link and is bound into the handshake. It also signs the relay login |
+| Pairing key | X25519 | Workstation | One pairing attempt | The workstation's static key in the handshake. Its public half is in the link |
+| Pairing secret | 32 random bytes | Workstation | One pairing attempt | The Noise pre-shared key. In the link |
+| Phone agreement key | X25519 | Phone | Long-term | The phone's static key in the handshake. Sent encrypted |
+| Phone ephemeral key | X25519 | Phone | One handshake | The Noise ephemeral key |
+| Phone decision key | ECDSA P-256 | Phone | Long-term | Signs decisions. Public half sent in the handshake payload |
+| Phone request key | Ed25519 | Phone | Long-term | Signs HTTPS requests to the relay. Public half sent in the handshake payload and, in clear, to the relay |
+
+The workstation generates a new pairing key and a new pairing secret for every
+attempt with the operating system's random source. Both are **single-use**:
+the workstation MUST discard them once an attempt is accepted, rejected or
+expired. The reference type `PairingOffer` does not enforce this by itself
+(see [open-items.md](open-items.md#g-4-a-pairing-offer-can-accept-more-than-one-handshake)).
+
+An X25519 public key is the 32-byte result of X25519(private, 9) as in
+RFC 7748. An Ed25519 public key is the 32 bytes of RFC 8032. The P-256 public
+key is the 65-byte uncompressed SEC1 point: `04`, then X, then Y, 32 bytes
+each.
+
+## The pairing link
+
+The link holds everything the phone needs. It has two spellings with the same
+parameters:
+
+| Form | Text | For |
+|:--|:--|:--|
+| App | `latch://pair?<parameters>` | The installed app |
+| Web | `https://<site>/pair#<parameters>` | A page that opens or installs the app. The parameters are in the fragment so that a browser does not send them to the web server |
+
+<!-- include: examples/pairing/link.txt -->
+```text
+latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w
+https://latch.example/pair#v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w
+```
+
+### Parameters
+
+| Name | Required | Value |
+|:--|:--|:--|
+| `v` | yes | Link version. MUST be `0` |
+| `r` | yes | Base URL of the relay, for example `https://relay.example`. MUST start with `https://` or `http://`. `http://` exists for a relay on a development machine |
+| `s` | yes | The slot identifier from `pair.slot` |
+| `w` | yes | The workstation identifier |
+| `n` | no | The workstation's label, shown to the user. Empty when missing |
+| `k` | yes | Public half of the pairing key: 32 bytes, base64url without padding |
+| `p` | yes | The pairing secret: 32 bytes, base64url without padding |
+| `i` | yes | The workstation's Ed25519 identity public key: 32 bytes, base64url without padding |
+| `ref` | no | A short name for the application that started the pairing. Not part of the handshake |
+
+### Writing a link
+
+The parameters are written in the order of the table, `ref` last and only when
+present, as `name=value` pairs joined with `&`. Names and values use
+`application/x-www-form-urlencoded` encoding of their UTF-8 bytes:
+
+- letters, digits and `*` `-` `.` `_` are written as they are;
+- a space is written as `+`;
+- every other byte is written as `%` and two uppercase hex digits.
+
+So `Test laptop & café` becomes `Test+laptop+%26+caf%C3%A9`. The base64url
+alphabet needs no escaping.
+
+For the web form, the site's base URL has any trailing `/` removed, then
+`/pair#` and the parameters are appended.
+
+### Reading a link
+
+1. If the text starts with `latch://pair?`, the parameters are everything
+   after that prefix.
+2. Otherwise the text MUST contain `#`. Call the part before the first `#` the
+   address and the part after it the parameters. The address MUST start with
+   `https://`. Take the address up to its first `?`, remove trailing `/`
+   characters, and the result MUST end with `/pair`. The host is not checked.
+3. Anything else is not a pairing link.
+4. Split the parameters as `application/x-www-form-urlencoded`: pairs
+   separated by `&`, name and value separated by the first `=`, `+` read as a
+   space, `%xx` read as a byte with either case of hex digit.
+5. A name that is not in the table is ignored. When a name appears more than
+   once, the last value is used.
+6. `v` MUST be present and equal to `0`.
+7. `r`, `s`, `w`, `k`, `p` and `i` MUST be present. `k`, `p` and `i` MUST
+   decode, as strict base64url without padding, to exactly 32 bytes.
+
+The reference parser checks nothing else. In particular it accepts an empty
+`s` or `w`, and any host in the web form
+([open-items.md](open-items.md#g-5-the-link-parser-accepts-some-odd-input)).
+
+`vectors/pairing.json` lists links that MUST parse (`link_acceptances`) and
+links that MUST be refused (`link_rejections`).
+
+A phone MUST treat a scanned link as untrusted input: anyone can print a QR
+code. What protects the user is the comparison of the six-digit code and the
+fact that pairing only gives the *workstation* power over the phone's
+notifications, not the reverse.
+
+## The handshake
+
+The handshake is `Noise_Xpsk1_25519_ChaChaPoly_SHA256` from the Noise Protocol
+Framework. In Noise notation:
+
+```text
+Xpsk1:
+  <- s
+  ...
+  -> e, es, s, ss, psk
+```
+
+It is a one-way pattern with a single message.
+
+| Noise role | Party | Static key `s` |
+|:--|:--|:--|
+| Initiator | Phone | Its long-term agreement key |
+| Responder | Workstation | The single-use pairing key, known to the phone from link parameter `k` |
+
+- **Pre-shared key:** the 32-byte pairing secret (link parameter `p`), at
+  position 1, which means it is mixed in at the end of the first message.
+- **Prologue:** the label `latch/v0/pair`, a zero byte, then three
+  length-prefixed fields: the slot identifier, the workstation identifier and
+  the workstation's identity public key, all exactly as in the link.
+- **Payload:** the device description, as JSON.
+
+The prologue for the example link:
+
+<!-- include: examples/pairing/prologue.txt -->
+```text
+offset  length  field                   bytes
+     0      14  tag                     6c 61 74 63 68 2f 76 30 2f 70 61 69 72 00
+    14       4  slot_id: length         00 00 00 1f
+    18      31  slot_id                 73 6c 6f 74 5f 30 30 30 30 30 30 30 30 30 30 30
+                                        30 30 30 30 30 30 30 30 30 30 30 30 30 30 33
+    49       4  workstation_id: length  00 00 00 1e
+    53      30  workstation_id          77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                        30 30 30 30 30 30 30 30 30 30 30 30 30 31
+    83       4  identity_key: length    00 00 00 20
+    87      32  identity_key            8a 88 e3 dd 74 09 f1 95 fd 52 db 2d 3c ba 5d 72
+                                        ca 67 09 bf 1d 94 12 1b f3 74 88 01 b4 0f 6f 5c
+   119          (end)
+```
+
+The relay URL, the label, the referrer and the link version are **not** in the
+prologue. The pairing key is bound through the `es` and `ss` operations.
+
+### The handshake message
+
+<!-- include: examples/pairing/handshake.txt -->
+```text
+offset  length  field                                                     bytes
+     0      32  e: the phone's ephemeral public key, in clear             50 a6 14 09 b1 dd d0 32 5e 9b 16 b7 00 e7 19 e9
+                                                                          77 2c 07 00 0b 1b d7 78 6e 90 7c 65 3d 20 49 5d
+    32      48  s: the phone's agreement public key, encrypted, with tag  d0 f1 b2 ca 9d 2d 35 75 a5 bd 34 ea 3b ba 0c a4
+                                                                          51 f8 ee 3e c3 17 8f 27 20 ed 64 d2 7e 1c 2d ed
+                                                                          05 f1 41 55 c8 a8 24 b2 b0 86 b9 90 8e 61 98 41
+    80     285  payload: the device description, encrypted, with tag      5d 8a 78 ea 0e f2 f8 4a f0 39 f8 e5 6a 0f 6d 8c
+                                                                          30 47 1c 53 db 99 65 52 76 58 b7 e5 67 64 ee d4
+                                                                          ... 253 more bytes
+   365          (end)
+```
+
+The message is 96 bytes longer than the payload. A message longer than 4096
+bytes is refused by both sides.
+
+### Step by step
+
+This section restates what the Noise specification requires for this pattern,
+so that the bytes can be checked without a Noise library. The tests in
+`crates/latch-vectors/tests/independent.rs` follow these steps with plain
+primitives and obtain the vector's bytes.
+
+State: a hash `h` (32 bytes), a chaining key `ck` (32 bytes), an optional
+cipher key `k` (32 bytes) and a counter `n`.
+
+Operations:
+
+- `MixHash(data)`: `h = SHA-256(h || data)`.
+- `HKDF(ck, input)` gives up to three 32-byte outputs:
+  `t = HMAC-SHA-256(ck, input)`, `o1 = HMAC-SHA-256(t, 01)`,
+  `o2 = HMAC-SHA-256(t, o1 || 02)`, `o3 = HMAC-SHA-256(t, o2 || 03)`.
+- `MixKey(input)`: `(ck, k) = (o1, o2)` of `HKDF(ck, input)`; `n = 0`.
+- `MixKeyAndHash(input)`: with `(o1, o2, o3)` of `HKDF(ck, input)`: `ck = o1`,
+  `MixHash(o2)`, `k = o3`; `n = 0`.
+- `EncryptAndHash(plaintext)`: `c = ChaCha20-Poly1305(key k, nonce,
+  plaintext, associated data h)`, where the 12-byte nonce is four zero bytes
+  followed by `n` as eight little-endian bytes; then `n = n + 1`,
+  `MixHash(c)`. The result `c` is the ciphertext followed by its 16-byte tag.
+  `DecryptAndHash` is the reverse and also ends with `MixHash(c)`.
+- `DH(private, public)`: X25519.
+
+The phone, with the link's values:
+
+1. `h = SHA-256("Noise_Xpsk1_25519_ChaChaPoly_SHA256")` (the 35 ASCII bytes of
+   the name); `ck = h`.
+2. `MixHash(prologue)`.
+3. `MixHash(pairing public key)`. This is the responder's static key, known in
+   advance.
+4. Generate an ephemeral key pair `e` with the operating system's random
+   source. Write its public key: message bytes 0 to 31.
+   `MixHash(e.public)`, then `MixKey(e.public)`. The second call is there
+   because the pattern uses a pre-shared key.
+5. `MixKey(DH(e.private, pairing public key))`.
+6. Write `EncryptAndHash(s.public)`, where `s` is the phone's agreement key:
+   message bytes 32 to 79.
+7. `MixKey(DH(s.private, pairing public key))`.
+8. `MixKeyAndHash(pairing secret)`.
+9. Write `EncryptAndHash(payload)`: message bytes 80 to the end.
+
+The workstation does the same with the roles of the keys reversed: it reads
+`e.public` from bytes 0 to 31, uses `DH(pairing private key, e.public)` in step
+5, decrypts the phone's static key in step 6, uses
+`DH(pairing private key, s.public)` in step 7 and decrypts the payload in
+step 9. If any decryption fails, the handshake fails. A wrong pairing secret
+shows at step 9: the static key in step 6 still decrypts, because the secret
+is mixed in after it.
+
+### The payload: the device description
+
+The payload is one JSON object, as UTF-8 text.
+
+<!-- include: examples/pairing/device-description.json -->
+```json
+{
+  "device_id": "dev_00000000000000000000000002",
+  "label": "Test phone",
+  "platform": "test",
+  "decision_key": "BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM",
+  "auth_key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc",
+  "app_version": "0.0.1"
+}
+```
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `device_id` | yes | The identifier the phone chose for itself. MUST NOT be empty |
+| `label` | yes | A name for the phone, shown on the workstation |
+| `platform` | yes | `ios`, `android` or `test` (the command-line test phone) |
+| `decision_key` | yes | P-256 public key that signs decisions: uncompressed SEC1 point, exactly 65 bytes, base64url |
+| `auth_key` | yes | Ed25519 public key that signs the phone's requests to the relay: exactly 32 bytes, base64url |
+| `app_version` | no | Version of the app |
+
+The reference implementation writes the object compactly, with the fields in
+this order. The order and spacing do not matter to the reader.
+
+The workstation refuses the pairing (`pairing_payload`) when the payload is
+not this JSON, when `decision_key` is not 65 bytes, when `auth_key` is not 32
+bytes, or when `device_id` is empty. It does not check that the keys are valid
+points ([open-items.md](open-items.md#g-3-keys-in-the-device-description-are-not-validated)).
+
+## Key derivation
+
+After the message is written (phone) or read (workstation), both sides hold
+the same `h` and `ck`.
+
+1. The Noise split: `(k1, k2) = (o1, o2)` of `HKDF(ck, empty input)`.
+2. `PRK = HKDF-Extract(salt = h, input key material = k1 || k2)` (RFC 5869,
+   SHA-256; the salt is the 32-byte handshake hash, the input is 64 bytes).
+3. `chains = HKDF-Expand(PRK, info = "latch/v0/session", 64 bytes)`.
+   - bytes 0 to 31: the chain key for **phone to workstation**;
+   - bytes 32 to 63: the chain key for **workstation to phone**.
+4. `sas = HKDF-Expand(PRK, info = "latch/v0/sas", 4 bytes)`.
+
+The info strings are the ASCII bytes shown, with no terminator.
+
+Each side then starts a session ([03-envelope.md](03-envelope.md)) with the
+two chain keys, both sequence counters at 0, epoch 0, the workstation
+identifier from the link, and the device identifier from the device
+description. The workstation sends with the workstation-to-phone chain and
+receives with the other; the phone does the opposite.
+
+The reference implementation erases `k1`, `k2` and the 64 bytes of chain key
+material once the session is built. Noise would normally use `k1` and `k2`
+directly as transport keys; Latch does not.
+
+## The six-digit code
+
+```text
+code = (sas as a 32-bit big-endian unsigned integer) mod 1000000
+```
+
+written as exactly six decimal digits, with leading zeros. For the example
+above the code is the `code` field of `vectors/pairing.json`.
+
+Both sides show the code. The user compares them and confirms **on the
+workstation**. Only then does the workstation trust the device and send
+`pair.accept`. The phone treats the pairing as complete when it opens the
+workstation's first envelope, a `paired` message
+([05-phone-api.md](05-phone-api.md#messages-inside-envelopes)).
+
+The code is derived from the handshake's secret output. The relay sees the
+handshake message but holds neither the pairing secret nor a private key, so
+it cannot compute the code or the chain keys. Two different phones that
+answer the same link get different codes, because each uses its own keys.
+
+What the comparison is for: the pairing secret already ensures that only
+someone who saw the QR code can complete the handshake. The code lets the user
+check that the phone which completed it is the phone in their hand, and not
+another one that also saw the screen. See
+[open-items.md](open-items.md#r-1-the-six-digit-code-is-compared-not-entered)
+for the limits of this check.
+
+## What each side keeps
+
+The workstation learns, from `PairingOffer::accept`:
+
+| Item | Kept for |
+|:--|:--|
+| The device description (`device_id`, `label`, `platform`, `decision_key`, `auth_key`, `app_version`) | `decision_key` verifies every decision. `auth_key` and `device_id` go to the relay in `pair.accept` |
+| The session | Sealing events and opening decisions |
+| The phone's agreement public key | Nothing in version 0 uses it after pairing |
+| The code | Shown once, not kept |
+
+The phone learns, from `respond`:
+
+| Item | Kept for |
+|:--|:--|
+| The session | Opening events and sealing decisions |
+| From the link: relay URL, workstation identifier, label | Reaching the relay; filling `workstation_id` in decisions |
+| From the link: the workstation's identity key | Nothing in version 0 uses it after pairing |
+| The handshake message | Sent once, not kept |
+| The code | Shown once, not kept |
+
+Both sides store the session only where the platform protects secrets. The
+workstation discards the pairing key and secret. The phone discards its
+ephemeral private key.
+
+## The relay's part
+
+The relay:
+
+1. issues a slot on `pair.init` and answers `pair.slot` with the slot's
+   identifier and expiry time;
+2. accepts one `POST /v1/pair/{slot_id}/complete` for the slot. The request is
+   not signed: knowing the slot identifier is what allows it;
+3. forwards the body's `device` and `handshake` to the workstation in
+   `pair.completed`;
+4. on `pair.accept`, registers the device for the workstation's account; on
+   `pair.reject`, forgets it.
+
+The relay learns the device identifier, the device's request key and its push
+tokens from the request body. It does not learn the decision key, the label or
+the platform, which are inside the encrypted payload.
+
+The `device` object the relay forwards in `pair.completed` is **not
+authenticated**: the relay could change it. The authenticated copy of
+`device_id` and `auth_key` is the one inside the handshake payload. A
+workstation SHOULD refuse a pairing in which the two differ, and SHOULD send
+the authenticated values in `pair.accept`. The types do not enforce this
+([open-items.md](open-items.md#r-2-the-relays-copy-of-the-device-is-not-authenticated)).
+
+How long a slot lives, how many slots a workstation may hold and how requests
+to a slot are rate-limited are relay policy and are not fixed here
+([open-items.md](open-items.md#n-12-relay-policy-with-no-numbers)).
+
+## Failure cases
+
+`vectors/pairing.json`, `handshake_rejections`, lists messages the workstation
+MUST refuse:
+
+| Case | Error |
+|:--|:--|
+| The phone used another pairing secret or pairing key | `handshake` |
+| The phone's link had another slot, workstation identifier or identity key | `handshake` |
+| Any byte of the message was changed, or the message is cut short or empty | `handshake` |
+| The message is longer than 4096 bytes | `handshake` |
+| The payload is not a device description, or a key in it has the wrong length, or the device identifier is empty | `pairing_payload` |
+
+A failed handshake changes nothing on the workstation. The phone cannot tell
+from its own side that the workstation will refuse: it always produces a
+message. It learns the outcome from the relay
+([05-phone-api.md](05-phone-api.md)).

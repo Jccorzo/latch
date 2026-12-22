@@ -1,0 +1,346 @@
+# 4. Decisions
+
+A decision is the phone's answer to an event. It is signed on the phone with a
+key the relay never has, and the workstation accepts it only after a fixed
+list of checks.
+
+Reference code: `latch_proto::decision`, `latch_crypto::decision`.
+Schemas: `schemas/decision.json`, `schemas/signed-decision.json`.
+Vectors: `vectors/decision.json`.
+
+## The decision body
+
+A signed decision is one flat JSON object: the decision's fields and a
+`signature` object.
+
+<!-- include: examples/decisions/steer.json -->
+```json
+{
+  "event_id": "evt_00000000000000000000000004",
+  "workstation_id": "wks_00000000000000000000000001",
+  "device_id": "dev_00000000000000000000000002",
+  "decision": "STEER",
+  "steer_text": "Make the column nullable and add a backfill script.",
+  "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+  "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+  "decided_at_unix_ms": 1800000031000,
+  "nonce": "oKGio6SlpqeoqaqrrK2urw",
+  "user_presence": "device_unlocked",
+  "signature": {
+    "alg": "ES256",
+    "sig": "MEQCICzV6HiUBs9CRAGh5gO-CXkXFC4yJmVVW3ytHBF1zXK0AiA_X9jPmfoXM5_N196ZJia9UOqqKocQhE_uLDuCCdBK6w"
+  }
+}
+```
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `event_id` | yes | The event this answers |
+| `workstation_id` | yes | The workstation that issued the event |
+| `device_id` | yes | The device that decides |
+| `decision` | yes | One of the kinds below |
+| `steer_text` | for `STEER` and `REQUEST_CHANGES` | Text for the agent |
+| `pattern_grant` | for `APPROVE_PATTERN` | A temporary rule; see below |
+| `edited_args` | for `EDIT_ARGS` | Replacement tool arguments, any JSON value except `null` |
+| `action_sha256` | must equal the event's | Copied from the event's `integrity.action_sha256`: 64 hex characters, or `null` when the event has none |
+| `pre_image_tree_sha256` | must equal the event's | Copied from the event's `integrity.pre_image_tree_sha256` in the same way |
+| `decided_at_unix_ms` | yes | The phone's clock when the user decided |
+| `nonce` | yes | At least 16 random bytes, base64url |
+| `user_presence` | yes | How the phone knows its owner decided; see below |
+| `signature.alg` | yes | `ES256`. No other value is defined |
+| `signature.sig` | yes | The signature, ASN.1 DER, base64url |
+
+### Decision kinds
+
+| `decision` | Meaning | Lets the action run | Needs |
+|:--|:--|:--|:--|
+| `APPROVE` | Approve | yes | |
+| `APPROVE_PATTERN` | Approve, and allow matching actions without asking for a limited time | yes | `pattern_grant` |
+| `DENY` | Deny | no | |
+| `STEER` | Deny, and return text to the agent | no | `steer_text` |
+| `EDIT_ARGS` | Approve with changed tool arguments | yes | `edited_args` |
+| `REQUEST_CHANGES` | Ask for changes to a diff | no | `steer_text` |
+| `REVERT` | Undo a diff | no | |
+| `PAUSE` | Pause the agent | no | |
+| `KILL` | Stop the agent | no | |
+| `CONTINUE` | Let a flagged run go on | yes | |
+
+Which kinds an event accepts depends on its type and on what its adapter can
+do ([07-events.md](07-events.md#accepted-decisions)).
+
+### `user_presence`
+
+| Value | Meaning |
+|:--|:--|
+| `none` | Decided from a notification action, without unlocking |
+| `device_unlocked` | The device was unlocked |
+| `biometric` | Face, fingerprint or device passcode was checked for this decision |
+
+The value is what the phone app reports about itself. It is covered by the
+signature, so the relay cannot change it, but the workstation cannot verify it
+beyond that ([open-items.md](open-items.md#r-5-user_presence-is-self-reported)).
+
+### `pattern_grant`
+
+| Field | Value |
+|:--|:--|
+| `pattern` | A command pattern, in the syntax of the workstation's allow rules |
+| `ttl_seconds` | How long the rule lasts, 32-bit unsigned |
+| `scope` | `session` or `repository` |
+
+The pattern syntax and any limit on the lifetime are not defined in this
+specification ([open-items.md](open-items.md#n-14-pattern-grants)).
+
+<!-- include: examples/decisions/approve-pattern.json -->
+```json
+{
+  "event_id": "evt_00000000000000000000000004",
+  "workstation_id": "wks_00000000000000000000000001",
+  "device_id": "dev_00000000000000000000000002",
+  "decision": "APPROVE_PATTERN",
+  "pattern_grant": {
+    "pattern": "pnpm prisma migrate *",
+    "ttl_seconds": 900,
+    "scope": "session"
+  },
+  "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+  "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+  "decided_at_unix_ms": 1800000031000,
+  "nonce": "oKGio6SlpqeoqaqrrK2urw",
+  "user_presence": "device_unlocked",
+  "signature": {
+    "alg": "ES256",
+    "sig": "MEYCIQCOUilAtwDWeTjtKi4EIGN03Z-U_PxOPXebnNU0jYX_lAIhAOoz0vNU5EHDoDRRVu7iaGXq1OW--1oqTnCwwhTARMAG"
+  }
+}
+```
+
+## The signing input
+
+The phone signs, and the workstation verifies, exactly these bytes:
+
+```text
+"latch/v0/decision" || 00
+|| field(event_id)                       UTF-8
+|| field(workstation_id)                 UTF-8
+|| field(device_id)                      UTF-8
+|| field(decision)                       the kind's name in ASCII, for example "APPROVE_PATTERN"
+|| opt_field(steer_text)                 UTF-8
+|| opt_field(pattern_grant)              encoded as below
+|| opt_field(edited_args)                canonical JSON
+|| opt_field(action_sha256)              the 32 hash bytes, not their hex text
+|| opt_field(pre_image_tree_sha256)      the 32 hash bytes
+|| decided_at_unix_ms                    8 bytes, big-endian, no length prefix
+|| field(nonce)                          the nonce bytes, not their base64 text
+|| field(user_presence)                  the value's name in ASCII, for example "device_unlocked"
+```
+
+`field(x)` is a four-byte big-endian length followed by `x`. `opt_field(x)` is
+`field(x)` when the value is present and the four bytes `ff ff ff ff` when it
+is absent ([00-conventions.md](00-conventions.md#length-prefixed-fields)). A
+value that is `null` or missing in the JSON is absent. An empty `steer_text`
+is present, with length 0.
+
+A present `pattern_grant` is encoded as one value:
+
+```text
+field(pattern)            UTF-8
+|| ttl_seconds            4 bytes, big-endian
+|| scope                  1 byte: 00 session, 01 repository
+```
+
+`edited_args` uses the canonical JSON of
+[00-conventions.md](00-conventions.md#canonical-json).
+
+The `signature` object is not part of the input.
+
+The signing input of the `STEER` example above:
+
+<!-- include: examples/decisions/steer-signing-input.txt -->
+```text
+offset  length  field                                 bytes
+     0      18  tag                                   6c 61 74 63 68 2f 76 30 2f 64 65 63 69 73 69 6f
+                                                      6e 00
+    18       4  event_id: length                      00 00 00 1e
+    22      30  event_id                              65 76 74 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                                      30 30 30 30 30 30 30 30 30 30 30 30 30 34
+    52       4  workstation_id: length                00 00 00 1e
+    56      30  workstation_id                        77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                                      30 30 30 30 30 30 30 30 30 30 30 30 30 31
+    86       4  device_id: length                     00 00 00 1e
+    90      30  device_id                             64 65 76 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                                      30 30 30 30 30 30 30 30 30 30 30 30 30 32
+   120       4  decision: length                      00 00 00 05
+   124       5  decision                              53 54 45 45 52
+   129       4  steer_text: length                    00 00 00 33
+   133      51  steer_text                            4d 61 6b 65 20 74 68 65 20 63 6f 6c 75 6d 6e 20
+                                                      6e 75 6c 6c 61 62 6c 65 20 61 6e 64 20 61 64 64
+                                                      20 61 20 62 61 63 6b 66 69 6c 6c 20 73 63 72 69
+                                                      70 74 2e
+   184       4  pattern_grant: absent                 ff ff ff ff
+   188       4  edited_args (canonical JSON): absent  ff ff ff ff
+   192       4  action_sha256: length                 00 00 00 20
+   196      32  action_sha256                         82 ea 9c 97 8c ec 5c 9e a0 ff 99 a9 18 b6 af eb
+                                                      a0 b6 27 81 20 ce 40 a5 7e 9b e9 6e 2b 96 cf 50
+   228       4  pre_image_tree_sha256: length         00 00 00 20
+   232      32  pre_image_tree_sha256                 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
+                                                      2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
+   264       8  decided_at_unix_ms                    00 00 01 a3 18 5c c9 18
+   272       4  nonce: length                         00 00 00 10
+   276      16  nonce                                 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
+   292       4  user_presence: length                 00 00 00 0f
+   296      15  user_presence                         64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
+   311          (end)
+```
+
+And of the `APPROVE_PATTERN` example, where the grant is one field of 30
+bytes:
+
+<!-- include: examples/decisions/approve-pattern-signing-input.txt -->
+```text
+offset  length  field                                 bytes
+     0      18  tag                                   6c 61 74 63 68 2f 76 30 2f 64 65 63 69 73 69 6f
+                                                      6e 00
+    18       4  event_id: length                      00 00 00 1e
+    22      30  event_id                              65 76 74 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                                      30 30 30 30 30 30 30 30 30 30 30 30 30 34
+    52       4  workstation_id: length                00 00 00 1e
+    56      30  workstation_id                        77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                                      30 30 30 30 30 30 30 30 30 30 30 30 30 31
+    86       4  device_id: length                     00 00 00 1e
+    90      30  device_id                             64 65 76 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                                      30 30 30 30 30 30 30 30 30 30 30 30 30 32
+   120       4  decision: length                      00 00 00 0f
+   124      15  decision                              41 50 50 52 4f 56 45 5f 50 41 54 54 45 52 4e
+   139       4  steer_text: absent                    ff ff ff ff
+   143       4  pattern_grant: length                 00 00 00 1e
+   147      30  pattern_grant                         00 00 00 15 70 6e 70 6d 20 70 72 69 73 6d 61 20
+                                                      6d 69 67 72 61 74 65 20 2a 00 00 03 84 00
+   177       4  edited_args (canonical JSON): absent  ff ff ff ff
+   181       4  action_sha256: length                 00 00 00 20
+   185      32  action_sha256                         82 ea 9c 97 8c ec 5c 9e a0 ff 99 a9 18 b6 af eb
+                                                      a0 b6 27 81 20 ce 40 a5 7e 9b e9 6e 2b 96 cf 50
+   217       4  pre_image_tree_sha256: length         00 00 00 20
+   221      32  pre_image_tree_sha256                 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
+                                                      2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
+   253       8  decided_at_unix_ms                    00 00 01 a3 18 5c c9 18
+   261       4  nonce: length                         00 00 00 10
+   265      16  nonce                                 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
+   281       4  user_presence: length                 00 00 00 0f
+   285      15  user_presence                         64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
+   300          (end)
+```
+
+The input is never parsed back. It only has to be unambiguous: two different
+decisions never give the same bytes.
+
+## The signature
+
+- **Algorithm:** ES256, which is ECDSA over the curve P-256 (secp256r1) with
+  SHA-256. The signer hashes the signing input with SHA-256 and signs the
+  digest. A platform API that takes the message and hashes it itself is given
+  the signing input, not its hash.
+- **Encoding:** ASN.1 DER, `SEQUENCE { INTEGER r, INTEGER s }`, as the iOS and
+  Android keystores return it. This is 70 to 72 bytes in most cases and can be
+  shorter. The fixed 64-byte form `r || s` is **refused**. The DER must be
+  strict: a trailing byte or an integer with unnecessary leading zeros is
+  refused.
+- **Both values of S are accepted.** For any valid signature `(r, s)` the pair
+  `(r, n - s)` is valid too. The workstation does not require the lower one,
+  because platform keystores do not produce it. So the signature bytes are not
+  a unique name for a decision and MUST NOT be used to detect duplicates.
+- **Randomness:** a keystore signature differs every time. Verify it; do not
+  compare it with a vector. The software signer used for the vectors is
+  deterministic (RFC 6979), which is the only reason the vector signatures can
+  be compared at all.
+
+## The decision key
+
+The phone's decision key is an ECDSA P-256 key. On a real phone it lives in
+the Secure Enclave or the Android keystore and is not exportable. Its public
+half reaches the workstation once, encrypted, in the pairing handshake payload
+([01-pairing.md](01-pairing.md#the-payload-the-device-description)).
+
+**Encoding:** the uncompressed SEC1 point, 65 bytes: `04`, then the X
+coordinate, then the Y coordinate, each 32 bytes big-endian. In JSON it is
+base64url without padding (87 characters). Pairing accepts only this length.
+
+## How a decision travels
+
+The phone wraps the signed decision in a `PhoneMessage`
+(`{"type":"decision","decision":{...}}`), seals that in an envelope with its
+session for the workstation, and posts it to the relay
+([05-phone-api.md](05-phone-api.md)). The relay forwards the envelope in a
+`decision` frame ([02-relay.md](02-relay.md)).
+
+Two layers protect it. The envelope shows that the message came from the
+paired phone's session and hides it from the relay. The signature shows that
+the phone's hardware-held decision key approved these exact fields.
+
+## Checks before a decision is accepted
+
+The workstation opens the envelope with the session of the device named in the
+relay's frame. That device's identifier and stored decision key are the
+`device_id` and `decision_key` used below. `now` is the workstation's clock.
+
+`latch_crypto::decision::check` applies these checks in this order and reports
+the first that fails:
+
+| # | Check | Error |
+|--:|:--|:--|
+| 1 | `decision.event_id` equals the pending event's `event_id`, **and** `decision.workstation_id` equals the event's `workstation.id`, **and** `decision.device_id` equals the device whose session delivered it | `wrong_target` |
+| 2 | The signature verifies over the signing input with that device's decision key. A key that is not a valid SEC1 point, or a signature that is not strict DER, fails here | `bad_signature` |
+| 3 | `decision.action_sha256` equals the event's `integrity.action_sha256`. Both absent is equal; one absent is not | `action_changed` |
+| 4 | `decision.pre_image_tree_sha256` equals the event's `integrity.pre_image_tree_sha256`, in the same way | `files_changed` |
+| 5 | `now <= integrity.expires_at_unix_ms`. The event is still valid at exactly its expiry time | `expired` |
+| 6 | The decision's kind is one this event accepts: allowed for the event type and not removed by the adapter's capabilities ([07-events.md](07-events.md#accepted-decisions)) | `not_accepted` |
+| 7 | If the event's risk level is `HIGH` or `CRITICAL` **and** the kind lets the action run (`APPROVE`, `APPROVE_PATTERN`, `EDIT_ARGS`, `CONTINUE`), then `user_presence` is `biometric`. An event without an action counts as `LOW` | `presence_required` |
+| 8 | The nonce is at least 16 bytes, **and** the kind has what it needs: non-blank `steer_text` for `STEER` and `REQUEST_CHANGES` (text that is empty or only white space is blank), a `pattern_grant` for `APPROVE_PATTERN`, `edited_args` for `EDIT_ARGS` | `incomplete` |
+
+Denying needs no user presence, even for a critical action.
+
+### Two checks the caller must make
+
+`check` has no memory and cannot see the disk. The code that calls it MUST
+also make sure that:
+
+1. **The event has not already been decided.** An event is answered once.
+   After a decision is accepted, any further decision for the same event is
+   refused, whether it comes from the same device, from another device, or is
+   the same message again. (A repeated envelope is already refused by its
+   sequence number, but a second device may answer independently.)
+2. **The action and the files still match at the moment of release.** Just
+   before letting the action run, the workstation recomputes the digest of the
+   action that is actually pending and the hash of the files it applies to,
+   and compares them with the event's `integrity` values. If either differs,
+   the approval is void.
+
+### What the checks do not look at
+
+So that nobody assumes otherwise:
+
+- `decided_at_unix_ms` is signed but compared with nothing.
+- Fields that do not belong to the kind are ignored, not refused. An `APPROVE`
+  that also carries `steer_text` or `edited_args` passes. A workstation MUST
+  act only on the fields that belong to the kind.
+- The contents of a `pattern_grant` (its pattern, its lifetime) are not
+  examined here.
+- The nonce is checked for length only. Nothing records nonces.
+- `signature.alg` has one possible value; a body with any other value does
+  not parse.
+
+These are listed for review in
+[open-items.md](open-items.md#r-4-what-the-decision-check-leaves-open).
+
+## Vectors
+
+`vectors/decision.json` has, for the fixed fake key:
+
+- decisions of each shape with their signing input split into fields, a
+  signature that verifies, and the time at which the check passes, including
+  one at exactly the expiry time and one with the other value of S;
+- at least one decision refused by each of the eight checks, among them a
+  field altered after signing, a signature by another key, and a signature in
+  the 64-byte form.
+
+Each refused entry names the first check that fails.

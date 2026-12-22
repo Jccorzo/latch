@@ -1,0 +1,329 @@
+{
+  "$defs": {
+    "Delivery": {
+      "description": "One device's copy of an event. Each device has its own session, so the\nsame event is encrypted once per device.",
+      "properties": {
+        "ciphertext": {
+          "description": "An envelope, base64url.",
+          "type": "string"
+        },
+        "device_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "device_id",
+        "ciphertext"
+      ],
+      "type": "object"
+    },
+    "DeliveryKind": {
+      "description": "How the relay should deliver an event to a device.",
+      "oneOf": [
+        {
+          "const": "alert",
+          "description": "A visible notification.",
+          "type": "string"
+        },
+        {
+          "const": "background",
+          "description": "A silent push, for example to clear a resolved event.",
+          "type": "string"
+        },
+        {
+          "const": "live_activity",
+          "description": "A Live Activity update only.",
+          "type": "string"
+        }
+      ]
+    },
+    "LiveActivityState": {
+      "description": "Cleartext state for a Live Activity.\n\nThe operating system delivers Live Activity content without running app\ncode, so it cannot be end-to-end encrypted. This struct is therefore\nlimited to a status, counts and a time. It must never carry repository\nnames, paths, commands or any other text from the workstation.",
+      "properties": {
+        "oldest_expires_at_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pending_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "$ref": "#/$defs/LiveActivityStatus"
+        }
+      },
+      "required": [
+        "status",
+        "pending_count",
+        "running_count"
+      ],
+      "type": "object"
+    },
+    "LiveActivityStatus": {
+      "enum": [
+        "running",
+        "waiting_for_you",
+        "blocked",
+        "done"
+      ],
+      "type": "string"
+    },
+    "RelayDevice": {
+      "description": "A paired device as the relay knows it.",
+      "properties": {
+        "auth_key": {
+          "description": "Ed25519 public key that signs the device's requests, base64url.",
+          "type": "string"
+        },
+        "device_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "device_id",
+        "auth_key"
+      ],
+      "type": "object"
+    },
+    "Urgency": {
+      "enum": [
+        "low",
+        "normal",
+        "high",
+        "critical"
+      ],
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Frames the workstation sends.",
+  "oneOf": [
+    {
+      "description": "Answers `challenge`. The signature is Ed25519 over the bytes defined in\n`docs/protocol/02-relay.md`: a tag, the nonce, the relay host and the\nworkstation identifier.",
+      "properties": {
+        "client": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "identity_key": {
+          "type": "string"
+        },
+        "protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "signature": {
+          "type": "string"
+        },
+        "type": {
+          "const": "hello",
+          "type": "string"
+        },
+        "workstation_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "protocol_version",
+        "workstation_id",
+        "identity_key",
+        "signature"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Asks for a single-use pairing slot.",
+      "properties": {
+        "request_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "pair.init",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "request_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Registers the device after the user confirmed the short code.",
+      "properties": {
+        "device": {
+          "$ref": "#/$defs/RelayDevice"
+        },
+        "slot_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "pair.accept",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "slot_id",
+        "device"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "slot_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "pair.reject",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "slot_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "deliveries": {
+          "items": {
+            "$ref": "#/$defs/Delivery"
+          },
+          "type": "array"
+        },
+        "event_id": {
+          "type": "string"
+        },
+        "expires_at_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/DeliveryKind"
+        },
+        "live_activity": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LiveActivityState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "type": {
+          "const": "event.send",
+          "type": "string"
+        },
+        "urgency": {
+          "$ref": "#/$defs/Urgency"
+        }
+      },
+      "required": [
+        "type",
+        "event_id",
+        "kind",
+        "urgency",
+        "expires_at_unix_ms",
+        "deliveries"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The event was decided; clear it on every device.",
+      "properties": {
+        "event_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "event.resolved",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "event_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Asks for somewhere to upload an encrypted diff.",
+      "properties": {
+        "ciphertext_sha256": {
+          "type": "string"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "blob.request",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "size",
+        "ciphertext_sha256"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "device.revoke",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "device_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "t": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "ping",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "t"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "WorkstationFrame"
+}

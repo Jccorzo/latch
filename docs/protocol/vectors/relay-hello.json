@@ -1,0 +1,138 @@
+{
+  "description": "The workstation's login to the relay (docs/protocol/02-relay.md).",
+  "notes": [
+    "The signature is Ed25519 (RFC 8032) over the concatenation of signing_input_parts.",
+    "Ed25519 signatures are deterministic, so signature_hex can be compared byte for byte.",
+    "All keys are fake test values."
+  ],
+  "vectors": [
+    {
+      "name": "login",
+      "description": "A workstation answers a challenge.",
+      "challenge": {
+        "type": "challenge",
+        "nonce": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
+        "protocol_versions": [
+          0
+        ]
+      },
+      "nonce_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "relay_host": "relay.example",
+      "workstation_id": "wks_00000000000000000000000001",
+      "identity_secret_hex": "0101010101010101010101010101010101010101010101010101010101010101",
+      "identity_public_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f72656c61792d68656c6c6f00"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "nonce",
+          "hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+        },
+        {
+          "field": "relay_host: length",
+          "hex": "0000000d"
+        },
+        {
+          "field": "relay_host",
+          "hex": "72656c61792e6578616d706c65"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76302f72656c61792d68656c6c6f0000000020404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f0000000d72656c61792e6578616d706c650000001e776b735f3030303030303030303030303030303030303030303030303031",
+      "signature_hex": "7394c67cded65fa334793b69fa12ee84b77ac7d5a5ff15e999c18a8ab36cfc20d4b9b368317c175ee21e47da985118540a0127a2ecf3314117efb8720ac4290c",
+      "hello": {
+        "type": "hello",
+        "protocol_version": 0,
+        "workstation_id": "wks_00000000000000000000000001",
+        "identity_key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+        "signature": "c5TGfN7WX6M0eTtp-hLuhLd6x9Wl_xXpmcGKirNs_CDUubNoMXwXXuIeR9qYURhUCgEnouzzMUEX77hyCsQpDA",
+        "client": "latchd/0.0.1"
+      }
+    }
+  ],
+  "rejections": [
+    {
+      "name": "other_relay_host",
+      "description": "The signature was made for relay.example, and a relay with another host name checks it. This is what stops one relay from replaying a login to another.",
+      "nonce_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "relay_host": "other.example",
+      "workstation_id": "wks_00000000000000000000000001",
+      "identity_public_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature_hex": "7394c67cded65fa334793b69fa12ee84b77ac7d5a5ff15e999c18a8ab36cfc20d4b9b368317c175ee21e47da985118540a0127a2ecf3314117efb8720ac4290c",
+      "expected_error": "signature"
+    },
+    {
+      "name": "other_nonce",
+      "description": "The signature answers a different challenge.",
+      "nonce_hex": "414142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "relay_host": "relay.example",
+      "workstation_id": "wks_00000000000000000000000001",
+      "identity_public_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature_hex": "7394c67cded65fa334793b69fa12ee84b77ac7d5a5ff15e999c18a8ab36cfc20d4b9b368317c175ee21e47da985118540a0127a2ecf3314117efb8720ac4290c",
+      "expected_error": "signature"
+    },
+    {
+      "name": "other_workstation_id",
+      "description": "The frame names a different workstation.",
+      "nonce_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "relay_host": "relay.example",
+      "workstation_id": "wks_00000000000000000000000009",
+      "identity_public_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature_hex": "7394c67cded65fa334793b69fa12ee84b77ac7d5a5ff15e999c18a8ab36cfc20d4b9b368317c175ee21e47da985118540a0127a2ecf3314117efb8720ac4290c",
+      "expected_error": "signature"
+    },
+    {
+      "name": "other_identity_key",
+      "description": "The frame carries a different identity key.",
+      "nonce_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "relay_host": "relay.example",
+      "workstation_id": "wks_00000000000000000000000001",
+      "identity_public_hex": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+      "signature_hex": "7394c67cded65fa334793b69fa12ee84b77ac7d5a5ff15e999c18a8ab36cfc20d4b9b368317c175ee21e47da985118540a0127a2ecf3314117efb8720ac4290c",
+      "expected_error": "signature"
+    },
+    {
+      "name": "altered_signature",
+      "description": "One bit of the signature is changed.",
+      "nonce_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "relay_host": "relay.example",
+      "workstation_id": "wks_00000000000000000000000001",
+      "identity_public_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature_hex": "7394c67cded65fa334793a69fa12ee84b77ac7d5a5ff15e999c18a8ab36cfc20d4b9b368317c175ee21e47da985118540a0127a2ecf3314117efb8720ac4290c",
+      "expected_error": "signature"
+    },
+    {
+      "name": "short_signature",
+      "description": "The signature is 63 bytes.",
+      "nonce_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "relay_host": "relay.example",
+      "workstation_id": "wks_00000000000000000000000001",
+      "identity_public_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+      "signature_hex": "7394c67cded65fa334793b69fa12ee84b77ac7d5a5ff15e999c18a8ab36cfc20d4b9b368317c175ee21e47da985118540a0127a2ecf3314117efb8720ac429",
+      "expected_error": "signature"
+    },
+    {
+      "name": "short_identity_key",
+      "description": "The identity key is 31 bytes.",
+      "nonce_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
+      "relay_host": "relay.example",
+      "workstation_id": "wks_00000000000000000000000001",
+      "identity_public_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f",
+      "signature_hex": "7394c67cded65fa334793b69fa12ee84b77ac7d5a5ff15e999c18a8ab36cfc20d4b9b368317c175ee21e47da985118540a0127a2ecf3314117efb8720ac4290c",
+      "expected_error": "key"
+    }
+  ]
+}

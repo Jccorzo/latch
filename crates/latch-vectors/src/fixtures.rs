@@ -1,0 +1,353 @@
+//! Fixed inputs shared by the examples and the test vectors.
+//!
+//! Every key here is fake: a single byte repeated. Nothing in this file may be
+//! used outside tests and documentation.
+
+use latch_crypto::decision::SoftwareDecisionKey;
+use latch_crypto::keys::{AgreementKeypair, SigningIdentity};
+use latch_proto::decision::{Decision, DecisionKind, GrantScope, PatternGrant, UserPresence};
+use latch_proto::event::{
+    Action, AgentInfo, BlobRef, Capabilities, DiffSummary, Event, EventType, HunkEncoding, InlineHunks, Integrity,
+    LoopInfo, LoopKind, RiskLevel, RunSummary, WorkstationRef,
+};
+use latch_proto::pairing::{DeviceDescription, DevicePlatform};
+use latch_proto::SCHEMA_VERSION;
+
+/// Base URL of the relay in every example.
+pub const RELAY_URL: &str = "https://relay.example";
+/// Host part of [`RELAY_URL`], as signed in the relay login.
+pub const RELAY_HOST: &str = "relay.example";
+/// Site that serves the web form of the pairing link.
+pub const WEB_SITE: &str = "https://latch.example";
+/// A label with a space, an ampersand and a non-ASCII letter, so that the
+/// pairing link shows how each is encoded.
+pub const WORKSTATION_LABEL: &str = "Test laptop & café";
+/// Label of the fake phone.
+pub const DEVICE_LABEL: &str = "Test phone";
+
+/// 2027-01-15 08:00:00 UTC.
+pub const ISSUED_AT: u64 = 1_800_000_000_000;
+/// Thirty minutes after [`ISSUED_AT`].
+pub const EXPIRES_AT: u64 = ISSUED_AT + 30 * 60 * 1000;
+/// Thirty-one seconds after [`ISSUED_AT`].
+pub const DECIDED_AT: u64 = ISSUED_AT + 31_000;
+
+/// Ed25519 secret key of the workstation identity.
+pub const IDENTITY_SECRET: [u8; 32] = [0x01; 32];
+/// X25519 private key of the single-use pairing key.
+pub const PAIRING_PRIVATE: [u8; 32] = [0x02; 32];
+/// The pairing secret, used as the Noise pre-shared key.
+pub const PAIRING_SECRET: [u8; 32] = [0x03; 32];
+/// X25519 private key of the phone's long-term agreement key.
+pub const PHONE_AGREEMENT_PRIVATE: [u8; 32] = [0x04; 32];
+/// X25519 private key of the phone's handshake ephemeral.
+pub const PHONE_EPHEMERAL_PRIVATE: [u8; 32] = [0x05; 32];
+/// Ed25519 secret key the phone signs relay requests with.
+pub const PHONE_AUTH_SECRET: [u8; 32] = [0x06; 32];
+/// P-256 secret key the phone signs decisions with.
+pub const PHONE_DECISION_SECRET: [u8; 32] = [0x07; 32];
+/// A second P-256 secret key, for "wrong key" cases.
+pub const OTHER_DECISION_SECRET: [u8; 32] = [0x08; 32];
+/// A second Ed25519 secret key, for "wrong key" cases.
+pub const OTHER_SIGNING_SECRET: [u8; 32] = [0x09; 32];
+/// Chain key for the workstation-to-phone direction in the envelope vectors.
+pub const CHAIN_WORKSTATION_TO_PHONE: [u8; 32] = [0x11; 32];
+/// Chain key for the phone-to-workstation direction in the envelope vectors.
+pub const CHAIN_PHONE_TO_WORKSTATION: [u8; 32] = [0x22; 32];
+
+/// An identifier in the shape `latch_proto::ids` produces: a prefix and 26
+/// Crockford base32 characters. The characters here are all zero except the
+/// last ones, so the identifier is plainly not a real one.
+pub fn id(prefix: &str, n: u32) -> String {
+    format!("{prefix}{n:026}")
+}
+
+/// The workstation in every example.
+pub fn workstation_id() -> String {
+    id(latch_proto::ids::WORKSTATION_PREFIX, 1)
+}
+
+/// The phone in every example.
+pub fn device_id() -> String {
+    id(latch_proto::ids::DEVICE_PREFIX, 2)
+}
+
+/// A second phone, for "wrong device" cases.
+pub fn other_device_id() -> String {
+    id(latch_proto::ids::DEVICE_PREFIX, 9)
+}
+
+/// The pairing slot in every example.
+pub fn slot_id() -> String {
+    id(latch_proto::ids::SLOT_PREFIX, 3)
+}
+
+/// The main event in every example.
+pub fn event_id() -> String {
+    id(latch_proto::ids::EVENT_PREFIX, 4)
+}
+
+/// The blob in every example.
+pub fn blob_id() -> String {
+    id(latch_proto::ids::BLOB_PREFIX, 5)
+}
+
+/// The workstation's identity key.
+pub fn identity() -> SigningIdentity {
+    SigningIdentity::from_bytes(&IDENTITY_SECRET)
+}
+
+/// The phone's request-signing key.
+pub fn phone_auth() -> SigningIdentity {
+    SigningIdentity::from_bytes(&PHONE_AUTH_SECRET)
+}
+
+/// The phone's decision key.
+pub fn decision_key() -> SoftwareDecisionKey {
+    SoftwareDecisionKey::from_bytes(&PHONE_DECISION_SECRET).expect("fixed scalar is in range")
+}
+
+/// A decision key that is not paired.
+pub fn other_decision_key() -> SoftwareDecisionKey {
+    SoftwareDecisionKey::from_bytes(&OTHER_DECISION_SECRET).expect("fixed scalar is in range")
+}
+
+/// The phone's long-term agreement key pair.
+pub fn phone_agreement() -> AgreementKeypair {
+    AgreementKeypair::from_private(PHONE_AGREEMENT_PRIVATE)
+}
+
+/// What the phone says about itself during pairing.
+pub fn device_description() -> DeviceDescription {
+    DeviceDescription {
+        device_id: device_id(),
+        label: DEVICE_LABEL.into(),
+        platform: DevicePlatform::Test,
+        decision_key: decision_key().public_sec1(),
+        auth_key: phone_auth().public().to_vec(),
+        app_version: Some("0.0.1".into()),
+    }
+}
+
+/// The reference to the workstation that events carry.
+pub fn workstation_ref() -> WorkstationRef {
+    WorkstationRef { id: workstation_id(), label: WORKSTATION_LABEL.into() }
+}
+
+/// The agent in every example event.
+pub fn agent() -> AgentInfo {
+    AgentInfo {
+        adapter: "A1".into(),
+        harness: "example-harness".into(),
+        version: Some("1.2.3".into()),
+        session_id: "ses_example".into(),
+        repo_name: Some("billing-service".into()),
+        worktree: Some("feat/webhook-retry".into()),
+        launched_by: None,
+        bypass_mode: false,
+    }
+}
+
+/// The pending action in the example approval request.
+///
+/// The argument keys are written in sorted order on purpose: the pretty
+/// printed examples then do not depend on whether `serde_json` keeps
+/// insertion order.
+pub fn action(risk_level: RiskLevel) -> Action {
+    Action {
+        tool: "bash".into(),
+        command: Some("pnpm prisma migrate deploy".into()),
+        args: Some(serde_json::json!({"background": false, "timeout": 60})),
+        cwd: Some("/src/billing-service".into()),
+        risk_level,
+        risk_reasons: match risk_level {
+            RiskLevel::High | RiskLevel::Critical => vec!["database_migration".into()],
+            _ => Vec::new(),
+        },
+    }
+}
+
+/// Every capability switched on.
+pub fn all_capabilities() -> Capabilities {
+    Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true }
+}
+
+fn integrity(action: Option<&Action>, pre_image: Option<[u8; 32]>) -> Integrity {
+    Integrity {
+        action_sha256: action.map(Action::digest),
+        pre_image_tree_sha256: pre_image,
+        issued_at_unix_ms: ISSUED_AT,
+        expires_at_unix_ms: EXPIRES_AT,
+    }
+}
+
+/// An `APPROVAL_REQUEST` for [`action`] at the given risk level.
+pub fn approval_event(risk_level: RiskLevel) -> Event {
+    let action = action(risk_level);
+    Event {
+        schema_version: SCHEMA_VERSION.into(),
+        event_id: event_id(),
+        event_type: EventType::ApprovalRequest,
+        workstation: workstation_ref(),
+        agent: Some(agent()),
+        integrity: integrity(Some(&action), Some([0x2c; 32])),
+        action: Some(action),
+        diff_summary: None,
+        loop_info: None,
+        run_summary: None,
+        resolves_event_id: None,
+        capabilities: all_capabilities(),
+    }
+}
+
+/// The unified diff used in the diff examples.
+pub const SAMPLE_DIFF: &str =
+    "--- a/src/retry.rs\n+++ b/src/retry.rs\n@@ -1,3 +1,3 @@\n fn retries() -> u32 {\n-    3\n+    5\n }\n";
+
+/// A `DIFF_REVIEW` whose hunks travel inside the event.
+pub fn diff_event_inline() -> Event {
+    Event {
+        schema_version: SCHEMA_VERSION.into(),
+        event_id: id(latch_proto::ids::EVENT_PREFIX, 6),
+        event_type: EventType::DiffReview,
+        workstation: workstation_ref(),
+        agent: Some(agent()),
+        action: None,
+        diff_summary: Some(DiffSummary {
+            files_changed: 1,
+            insertions: 1,
+            deletions: 1,
+            inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: SAMPLE_DIFF.as_bytes().to_vec() }),
+            external_blob: None,
+        }),
+        loop_info: None,
+        run_summary: None,
+        resolves_event_id: None,
+        capabilities: all_capabilities(),
+        integrity: integrity(None, Some([0x2c; 32])),
+    }
+}
+
+/// A `DIFF_REVIEW` whose diff is stored as a blob. The key and hash are the
+/// ones of the blob vector.
+pub fn diff_event_blob(key: [u8; 32], ciphertext_sha256: [u8; 32], size: u64) -> Event {
+    let mut event = diff_event_inline();
+    event.event_id = id(latch_proto::ids::EVENT_PREFIX, 7);
+    event.diff_summary = Some(DiffSummary {
+        files_changed: 12,
+        insertions: 480,
+        deletions: 95,
+        inline_hunks: None,
+        external_blob: Some(BlobRef { blob_id: blob_id(), key: key.to_vec(), ciphertext_sha256, size }),
+    });
+    event
+}
+
+/// A `LOOP_DETECTED` event. It has no action, so its hashes are absent.
+pub fn loop_event() -> Event {
+    Event {
+        schema_version: SCHEMA_VERSION.into(),
+        event_id: id(latch_proto::ids::EVENT_PREFIX, 8),
+        event_type: EventType::LoopDetected,
+        workstation: workstation_ref(),
+        agent: Some(agent()),
+        action: None,
+        diff_summary: None,
+        loop_info: Some(LoopInfo {
+            kind: LoopKind::Repeat,
+            detail: "The same test command failed 6 times in a row.".into(),
+            repeat_count: Some(6),
+        }),
+        run_summary: None,
+        resolves_event_id: None,
+        capabilities: all_capabilities(),
+        integrity: integrity(None, None),
+    }
+}
+
+/// A `RUN_COMPLETE` event.
+pub fn run_complete_event() -> Event {
+    Event {
+        schema_version: SCHEMA_VERSION.into(),
+        event_id: id(latch_proto::ids::EVENT_PREFIX, 10),
+        event_type: EventType::RunComplete,
+        workstation: workstation_ref(),
+        agent: Some(agent()),
+        action: None,
+        diff_summary: None,
+        loop_info: None,
+        run_summary: Some(RunSummary {
+            outcome: "completed".into(),
+            message: Some("All tests pass.".into()),
+            duration_ms: Some(184_000),
+        }),
+        resolves_event_id: None,
+        capabilities: Capabilities::default(),
+        integrity: integrity(None, None),
+    }
+}
+
+/// An `EVENT_RESOLVED` event that clears the example approval request.
+pub fn event_resolved_event() -> Event {
+    Event {
+        schema_version: SCHEMA_VERSION.into(),
+        event_id: id(latch_proto::ids::EVENT_PREFIX, 11),
+        event_type: EventType::EventResolved,
+        workstation: workstation_ref(),
+        agent: None,
+        action: None,
+        diff_summary: None,
+        loop_info: None,
+        run_summary: None,
+        resolves_event_id: Some(event_id()),
+        capabilities: Capabilities::default(),
+        integrity: integrity(None, None),
+    }
+}
+
+/// A decision of the given kind that answers `event`, with no optional
+/// fields set.
+pub fn decision(event: &Event, kind: DecisionKind, presence: UserPresence) -> Decision {
+    Decision {
+        event_id: event.event_id.clone(),
+        workstation_id: event.workstation.id.clone(),
+        device_id: device_id(),
+        decision: kind,
+        steer_text: None,
+        pattern_grant: None,
+        edited_args: None,
+        action_sha256: event.integrity.action_sha256,
+        pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
+        decided_at_unix_ms: DECIDED_AT,
+        nonce: (0xa0..0xb0).collect(),
+        user_presence: presence,
+    }
+}
+
+/// The pattern grant used in the `APPROVE_PATTERN` example.
+pub fn pattern_grant() -> PatternGrant {
+    PatternGrant { pattern: "pnpm prisma migrate *".into(), ttl_seconds: 900, scope: GrantScope::Session }
+}
+
+/// `count` bytes that start at `first` and count up, wrapping at 256.
+pub fn counting<const N: usize>(first: u8) -> [u8; N] {
+    let mut out = [0u8; N];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = first.wrapping_add(i as u8);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identifiers_have_the_documented_shape() {
+        for value in [workstation_id(), device_id(), slot_id(), event_id(), blob_id()] {
+            let (_, tail) = value.split_once('_').expect("prefix");
+            assert_eq!(tail.len(), 26, "{value}");
+            assert!(tail.bytes().all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b)), "{value}");
+        }
+    }
+}

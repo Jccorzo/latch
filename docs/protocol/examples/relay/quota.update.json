@@ -1,0 +1,12 @@
+{
+  "type": "quota.update",
+  "tier": "example-tier",
+  "quota": {
+    "pushes_used": 200,
+    "pushes_limit": 200,
+    "period_ends_unix_ms": 1801440000000
+  },
+  "features": [
+    "example_feature"
+  ]
+}

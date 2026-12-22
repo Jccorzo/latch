@@ -1,0 +1,85 @@
+{
+  "$defs": {
+    "DeliveryKind": {
+      "description": "How the relay should deliver an event to a device.",
+      "oneOf": [
+        {
+          "const": "alert",
+          "description": "A visible notification.",
+          "type": "string"
+        },
+        {
+          "const": "background",
+          "description": "A silent push, for example to clear a resolved event.",
+          "type": "string"
+        },
+        {
+          "const": "live_activity",
+          "description": "A Live Activity update only.",
+          "type": "string"
+        }
+      ]
+    },
+    "QueuedEvent": {
+      "description": "One event waiting for a device.",
+      "properties": {
+        "ciphertext": {
+          "type": "string"
+        },
+        "event_id": {
+          "type": "string"
+        },
+        "expires_at_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "$ref": "#/$defs/DeliveryKind"
+        },
+        "seq": {
+          "description": "The relay's delivery counter for this device, starting at 1. It is not\nthe envelope's sequence number.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seq",
+        "event_id",
+        "kind",
+        "expires_at_unix_ms",
+        "ciphertext"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Response of `GET /v1/devices/{device_id}/events?after={seq}`.",
+  "properties": {
+    "events": {
+      "items": {
+        "$ref": "#/$defs/QueuedEvent"
+      },
+      "type": "array"
+    },
+    "paired": {
+      "description": "False until the workstation accepts the pairing.",
+      "type": "boolean"
+    },
+    "resolved": {
+      "description": "Event identifiers resolved since `after`; the phone clears them.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "events",
+    "resolved",
+    "paired"
+  ],
+  "title": "DeviceEventsResponse",
+  "type": "object"
+}

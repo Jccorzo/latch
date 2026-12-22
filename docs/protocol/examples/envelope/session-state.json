@@ -1,0 +1,18 @@
+{
+  "device_id": "dev_00000000000000000000000002",
+  "epoch": 0,
+  "recv": {
+    "key": "NKPuqdBEu4uX8DQF0T-oh8EKBAzYsYeBNb0rZaE8C5w",
+    "next_seq": 3
+  },
+  "role": "phone",
+  "send": {
+    "key": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
+    "next_seq": 0
+  },
+  "skipped": {
+    "1": "OuCzKzOWs7Xxw5GlVO5MBIB3Y3KP91npT-XQd05luvs"
+  },
+  "state_version": 1,
+  "workstation_id": "wks_00000000000000000000000001"
+}

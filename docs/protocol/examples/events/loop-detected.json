@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "event_id": "evt_00000000000000000000000008",
+  "event_type": "LOOP_DETECTED",
+  "workstation": {
+    "id": "wks_00000000000000000000000001",
+    "label": "Test laptop & café"
+  },
+  "agent": {
+    "adapter": "A1",
+    "harness": "example-harness",
+    "version": "1.2.3",
+    "session_id": "ses_example",
+    "repo_name": "billing-service",
+    "worktree": "feat/webhook-retry",
+    "bypass_mode": false
+  },
+  "loop_info": {
+    "kind": "repeat",
+    "detail": "The same test command failed 6 times in a row.",
+    "repeat_count": 6
+  },
+  "capabilities": {
+    "can_block": true,
+    "can_steer": true,
+    "can_edit_args": true,
+    "can_cancel": true
+  },
+  "integrity": {
+    "action_sha256": null,
+    "pre_image_tree_sha256": null,
+    "issued_at_unix_ms": 1800000000000,
+    "expires_at_unix_ms": 1800001800000
+  }
+}
