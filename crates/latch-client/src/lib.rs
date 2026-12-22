@@ -104,11 +104,14 @@ impl Client {
         let mut line = serde_json::to_string(&Request { id: id.clone(), operation })
             .map_err(|e| ClientError::Protocol(e.to_string()))?;
         line.push('\n');
-        self.writer.set_write_timeout(Some(remaining(deadline)?))?;
+        // Setting a timeout can fail once the daemon has closed its end (macOS
+        // answers "invalid argument"). The write or read that follows reports
+        // the closed socket properly, so the failure here is not an error.
+        let _ = self.writer.set_write_timeout(Some(remaining(deadline)?));
         self.writer.write_all(line.as_bytes()).map_err(timeout_or_io)?;
 
         loop {
-            self.reader.get_ref().set_read_timeout(Some(remaining(deadline)?))?;
+            let _ = self.reader.get_ref().set_read_timeout(Some(remaining(deadline)?));
             let mut reply = String::new();
             let read = self.reader.read_line(&mut reply).map_err(timeout_or_io)?;
             if read == 0 {
