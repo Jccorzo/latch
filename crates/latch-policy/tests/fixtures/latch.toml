@@ -1,0 +1,43 @@
+# An example of every section. The rules are chosen for the tests.
+
+[general]
+afk_threshold_sec = 60
+local_grace_sec = 20
+default_timeout_action = "fallback_local"
+approval_timeout_min = 15
+redact_secrets = true
+ask_threshold = "medium"
+bypass_ask_threshold = "high"
+
+[loop_detection]
+enabled = true
+max_identical_failures = 4
+stdin_deadlock_sec = 30
+max_files_per_turn = 20
+max_tokens_per_window = 200000
+
+[rules]
+# These run without a question.
+auto_allow_tools = ["read", "grep", "mcp__docs__*"]
+auto_allow_bash_prefixes = ["cargo build", "pnpm run gen:*"]
+# These always ask, whatever their risk is.
+ask_bash_patterns = ["cargo doc"]
+ask_paths = ["CHANGELOG.md"]
+# These always ask, and need biometric confirmation.
+high_risk_bash_patterns = ["docker compose down", "*seed*"]
+high_risk_paths = ["billing/**", "*.sql"]
+# These never run.
+deny_tools = ["mcp__shop__*"]
+deny_bash_patterns = ["git push --force", "rm -rf /*"]
+deny_paths = ["legal/**"]
+
+[risk]
+git_push = "critical"
+package_install = "low"
+
+[shim]
+mode = "guard"
+guard_tools = ["claude"]
+
+[team]
+escalate_paths = ["infra/**"]

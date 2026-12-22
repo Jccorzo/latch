@@ -1,0 +1,16 @@
+[package]
+name = "latch-policy"
+description = "Policy engine and risk scorer for Latch: decides which agent actions run, stop or ask"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+latch-proto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+toml = { version = "1.2", default-features = false, features = ["std", "parse", "serde"] }
