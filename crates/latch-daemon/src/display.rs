@@ -1,0 +1,479 @@
+//! What the phone is shown: the action with secrets taken out and long text
+//! cut, small enough for one envelope.
+//!
+//! Two different things are made from a request:
+//!
+//! - the **digest** of the action, over exactly what will run, secrets and
+//!   all. It binds a decision to that action and is computed elsewhere;
+//! - the **shown** action, built here. Secrets are replaced by markers, and
+//!   text too long for a phone screen and an envelope is cut.
+//!
+//! When the shown action differs from the real one, the phone cannot be
+//! allowed to send back edited arguments: they would be built from the
+//! markers and the cut text. [`Shown::altered`] says so, and the caller then
+//! removes `can_edit_args` from the event.
+//!
+//! When text cannot be scrubbed (the scrubber's size limit), nothing is
+//! sent at all: [`ShowError::CannotScrub`].
+
+use latch_crypto::session::MAX_PAYLOAD;
+use latch_proto::event::{DiffSummary, Event, HunkEncoding, InlineHunks};
+use latch_proto::local::ActionInput;
+use latch_proto::phone::WorkstationMessage;
+use latch_scrub::{scrub, Options, ScrubError};
+use serde_json::Value;
+
+/// Longest command shown, in characters.
+pub const MAX_COMMAND_CHARS: usize = 4000;
+/// Longest single string shown inside the arguments, in characters.
+pub const MAX_ARG_STRING_CHARS: usize = 2000;
+/// Largest arguments shown, as JSON bytes. Larger ones are replaced by a
+/// short description.
+pub const MAX_ARGS_BYTES: usize = 16 * 1024;
+/// Largest inline diff shown, in bytes. A larger one is left out.
+pub const MAX_HUNK_BYTES: usize = 12 * 1024;
+/// Longest notice text, tool name, directory or agent field shown.
+pub const MAX_TEXT_CHARS: usize = 2000;
+/// Longest short field (names, identifiers) shown, in characters.
+pub const MAX_NAME_CHARS: usize = 256;
+/// A value with a telling name is looked at together with its name only when
+/// it is at most this long and has one line.
+const MAX_NAMED_VALUE_BYTES: usize = 4096;
+
+/// Why nothing may be shown.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ShowError {
+    /// The scrubber could not check the text, so it must not leave the
+    /// workstation.
+    #[error("the text could not be checked for secrets: {0}")]
+    CannotScrub(String),
+}
+
+impl From<ScrubError> for ShowError {
+    fn from(error: ScrubError) -> Self {
+        ShowError::CannotScrub(error.to_string())
+    }
+}
+
+/// The parts of an action as the phone will see them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shown {
+    /// The tool name, cut when very long.
+    pub tool: String,
+    /// The command with secrets replaced.
+    pub command: Option<String>,
+    /// The arguments with secrets replaced.
+    pub args: Option<Value>,
+    /// The working directory, cut when very long.
+    pub cwd: Option<String>,
+    /// True when anything differs from the real action.
+    pub altered: bool,
+    /// How many secrets were replaced.
+    pub redactions: usize,
+}
+
+struct Counter<'a> {
+    /// `None` when the user turned redaction off.
+    options: Option<&'a Options>,
+    altered: bool,
+    redactions: usize,
+}
+
+/// Cuts text to `max` characters and says how much is missing.
+fn cut(text: &str, max: usize) -> Option<String> {
+    let (end, _) = text.char_indices().nth(max)?;
+    Some(format!("{}… [{} more bytes not shown]", &text[..end], text.len() - end))
+}
+
+impl Counter<'_> {
+    fn scrub(&mut self, text: &str) -> Result<String, ShowError> {
+        let Some(options) = self.options else { return Ok(text.to_owned()) };
+        let out = scrub(text, options)?;
+        if !out.findings.is_empty() {
+            self.altered = true;
+            self.redactions += out.findings.len();
+        }
+        Ok(out.text)
+    }
+
+    /// Scrubs a value that has a name, such as `{"password": "..."}`. The
+    /// scrubber knows telling names only when they stand next to the value,
+    /// so a short value is also looked at as `name=value`.
+    fn scrub_named(&mut self, name: Option<&str>, text: &str) -> Result<String, ShowError> {
+        let Some(options) = self.options else { return Ok(text.to_owned()) };
+        let simple = |n: &&str| {
+            !n.is_empty() && n.len() <= 64 && n.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        };
+        if let Some(name) = name.filter(simple) {
+            if !text.is_empty() && text.len() <= MAX_NAMED_VALUE_BYTES && !text.contains('\n') {
+                let prefix = format!("{name}=");
+                let out = scrub(&format!("{prefix}{text}"), options)?;
+                // A finding that starts where the value starts was found
+                // because of the name, or covers the start of the value
+                // anyway. The whole value goes: a pass phrase of several
+                // words would otherwise keep its tail.
+                if let Some(found) = out.findings.iter().find(|f| f.range.start == prefix.len()) {
+                    self.altered = true;
+                    self.redactions += 1;
+                    return Ok(format!("[REDACTED:{}]", found.kind));
+                }
+            }
+        }
+        self.scrub(text)
+    }
+
+    fn cut(&mut self, text: String, max: usize) -> String {
+        match cut(&text, max) {
+            Some(shorter) => {
+                self.altered = true;
+                shorter
+            }
+            None => text,
+        }
+    }
+
+    fn value(&mut self, name: Option<&str>, value: &Value) -> Result<Value, ShowError> {
+        Ok(match value {
+            Value::String(text) => {
+                let scrubbed = self.scrub_named(name, text)?;
+                Value::String(self.cut(scrubbed, MAX_ARG_STRING_CHARS))
+            }
+            Value::Array(items) => {
+                Value::Array(items.iter().map(|item| self.value(name, item)).collect::<Result<_, _>>()?)
+            }
+            Value::Object(map) => {
+                let mut out = serde_json::Map::new();
+                for (key, item) in map {
+                    out.insert(key.clone(), self.value(Some(key), item)?);
+                }
+                Value::Object(out)
+            }
+            other => other.clone(),
+        })
+    }
+}
+
+/// Stands in for arguments that are too large to show.
+fn args_note(args: &Value, bytes: usize) -> Value {
+    let mut note = serde_json::Map::new();
+    note.insert("latch_note".into(), Value::from("The arguments are too large to show."));
+    note.insert("bytes".into(), Value::from(bytes));
+    if let Value::Object(map) = args {
+        let keys: Vec<Value> =
+            map.keys().take(20).map(|key| Value::from(cut(key, 64).unwrap_or_else(|| key.clone()))).collect();
+        note.insert("keys".into(), Value::Array(keys));
+    }
+    Value::Object(note)
+}
+
+/// Builds what the phone sees of an action. `options` is `None` when the
+/// user turned redaction off; text is then only cut.
+pub fn show_action(action: &ActionInput, options: Option<&Options>) -> Result<Shown, ShowError> {
+    let mut counter = Counter { options, altered: false, redactions: 0 };
+    let tool = counter.cut(action.tool.clone(), MAX_NAME_CHARS);
+    let command = match &action.command {
+        Some(command) => {
+            let scrubbed = counter.scrub(command)?;
+            Some(counter.cut(scrubbed, MAX_COMMAND_CHARS))
+        }
+        None => None,
+    };
+    let args = match &action.args {
+        Some(args) => {
+            let shown = counter.value(None, args)?;
+            let bytes = serde_json::to_vec(&shown).map(|b| b.len()).unwrap_or(usize::MAX);
+            if bytes > MAX_ARGS_BYTES {
+                counter.altered = true;
+                Some(args_note(&shown, bytes))
+            } else {
+                Some(shown)
+            }
+        }
+        None => None,
+    };
+    let cwd = action.cwd.clone().map(|cwd| counter.cut(cwd, MAX_TEXT_CHARS));
+    Ok(Shown { tool, command, args, cwd, altered: counter.altered, redactions: counter.redactions })
+}
+
+/// Scrubs and cuts free text, such as a notice or a run summary.
+pub fn show_text(text: &str, options: Option<&Options>, max_chars: usize) -> Result<String, ShowError> {
+    let mut counter = Counter { options, altered: false, redactions: 0 };
+    let scrubbed = counter.scrub(text)?;
+    Ok(counter.cut(scrubbed, max_chars))
+}
+
+/// Cuts a short field, such as a repository name. Not scrubbed: these fields
+/// are names, and a marker in place of one would only confuse.
+pub fn show_name(text: &str) -> String {
+    cut(text, MAX_NAME_CHARS).unwrap_or_else(|| text.to_owned())
+}
+
+/// Builds what the phone sees of a diff summary an adapter sent.
+///
+/// The counts are kept. Inline hunks are scrubbed, and left out when they
+/// are not text, cannot be scrubbed, or are too large. A blob reference is
+/// always left out: only the daemon can store a blob on the relay, so a
+/// reference made by an adapter points at nothing.
+pub fn show_diff(diff: &DiffSummary, options: Option<&Options>) -> DiffSummary {
+    let hunks = diff.inline_hunks.as_ref().and_then(|hunks| {
+        let HunkEncoding::Plain = hunks.encoding;
+        let text = std::str::from_utf8(&hunks.data).ok()?;
+        let mut counter = Counter { options, altered: false, redactions: 0 };
+        let scrubbed = counter.scrub(text).ok()?;
+        (scrubbed.len() <= MAX_HUNK_BYTES)
+            .then(|| InlineHunks { encoding: HunkEncoding::Plain, data: scrubbed.into_bytes() })
+    });
+    DiffSummary {
+        files_changed: diff.files_changed,
+        insertions: diff.insertions,
+        deletions: diff.deletions,
+        inline_hunks: hunks,
+        external_blob: None,
+    }
+}
+
+/// The plaintext of the envelope that carries `event`.
+pub fn event_plaintext(event: &Event) -> Vec<u8> {
+    serde_json::to_vec(&WorkstationMessage::Event { event: Box::new(event.clone()) }).expect("an event serialises")
+}
+
+/// Makes an event fit in one envelope, leaving out what is least needed
+/// first: the inline diff, then the arguments, then most of the command.
+/// Returns the plaintext to seal, or `None` when the event cannot be made to
+/// fit in `max_bytes` (which is at most the envelope's own limit). Sets
+/// `capabilities.can_edit_args` to false when anything was left out.
+pub fn fit_event(event: &mut Event, max_bytes: usize) -> Option<Vec<u8>> {
+    let max_bytes = max_bytes.min(MAX_PAYLOAD);
+    let plaintext = event_plaintext(event);
+    if plaintext.len() <= max_bytes {
+        return Some(plaintext);
+    }
+    event.capabilities.can_edit_args = false;
+    if let Some(diff) = event.diff_summary.as_mut() {
+        diff.inline_hunks = None;
+    }
+    if let Some(action) = event.action.as_mut() {
+        if let Some(args) = action.args.take() {
+            let bytes = serde_json::to_vec(&args).map(|b| b.len()).unwrap_or(0);
+            action.args = Some(serde_json::json!({
+                "latch_note": "The arguments are too large to show.",
+                "bytes": bytes,
+            }));
+        }
+        if let Some(command) = action.command.take() {
+            action.command = Some(cut(&command, 500).unwrap_or(command));
+        }
+    }
+    let plaintext = event_plaintext(event);
+    (plaintext.len() <= max_bytes).then_some(plaintext)
+}
+
+#[cfg(test)]
+mod tests {
+    use latch_proto::event::{Action, BlobRef, Capabilities, EventType, Integrity, RiskLevel, WorkstationRef};
+    use latch_scrub::WorkstationRules;
+    use serde_json::json;
+
+    use super::*;
+
+    fn options() -> Options {
+        Options::from_workstation(&WorkstationRules::default()).unwrap()
+    }
+
+    /// A password that only its name gives away, built from parts so that no
+    /// secret-looking text is in the source.
+    fn password() -> String {
+        ["sword", "fish", "-", "tuesday"].concat()
+    }
+
+    fn action(command: Option<&str>, args: Option<Value>) -> ActionInput {
+        ActionInput { tool: "Bash".into(), command: command.map(str::to_owned), args, cwd: Some("/work/app".into()) }
+    }
+
+    #[test]
+    fn a_plain_action_is_shown_unchanged() {
+        let input = action(Some("cargo test --workspace"), Some(json!({"command": "cargo test --workspace", "n": 3})));
+        let shown = show_action(&input, Some(&options())).unwrap();
+        assert!(!shown.altered);
+        assert_eq!(shown.redactions, 0);
+        assert_eq!(shown.command, input.command);
+        assert_eq!(shown.args, input.args);
+        assert_eq!(shown.cwd, input.cwd);
+    }
+
+    #[test]
+    fn secrets_are_replaced_in_the_command_and_in_the_arguments() {
+        let secret = password();
+        let command = format!("DB_PASSWORD={secret} ./migrate");
+        let input = action(
+            Some(&command),
+            Some(json!({
+                "command": command,
+                "env": {"API_TOKEN": secret, "DEBUG": "1"},
+                "nested": [{"password": secret}],
+            })),
+        );
+        let shown = show_action(&input, Some(&options())).unwrap();
+        assert!(shown.altered);
+        assert!(shown.redactions >= 4, "{}", shown.redactions);
+        let text = serde_json::to_string(&(&shown.command, &shown.args)).unwrap();
+        assert!(!text.contains(&secret), "{text}");
+        assert!(text.contains("[REDACTED:"), "{text}");
+        // What is not a secret stays readable.
+        assert!(shown.command.as_deref().unwrap().ends_with(" ./migrate"));
+        assert_eq!(shown.args.as_ref().unwrap()["env"]["DEBUG"], "1");
+    }
+
+    #[test]
+    fn redaction_can_be_turned_off_but_long_text_is_still_cut() {
+        let secret = password();
+        let input = action(Some(&format!("DB_PASSWORD={secret} ./migrate")), None);
+        let shown = show_action(&input, None).unwrap();
+        assert!(!shown.altered);
+        assert!(shown.command.unwrap().contains(&secret));
+
+        let long = action(Some(&"é".repeat(MAX_COMMAND_CHARS + 50)), None);
+        let shown = show_action(&long, None).unwrap();
+        assert!(shown.altered);
+        let command = shown.command.unwrap();
+        assert!(command.starts_with(&"é".repeat(MAX_COMMAND_CHARS)));
+        assert!(command.ends_with("… [100 more bytes not shown]"), "{}", &command[command.len() - 40..]);
+    }
+
+    #[test]
+    fn large_arguments_are_cut_or_described() {
+        let megabyte = "line of a file\n".repeat(70_000);
+        let input = action(None, Some(json!({"file_path": "/work/app/src/big.rs", "content": megabyte})));
+        let shown = show_action(&input, Some(&options())).unwrap();
+        assert!(shown.altered);
+        let args = shown.args.unwrap();
+        assert_eq!(args["file_path"], "/work/app/src/big.rs");
+        let content = args["content"].as_str().unwrap();
+        assert!(content.chars().count() < MAX_ARG_STRING_CHARS + 60);
+        assert!(content.contains("more bytes not shown"));
+
+        // Many strings that are each short enough: described instead.
+        let many: Vec<String> = (0..400).map(|n| format!("item {n} {}", "x".repeat(60))).collect();
+        let shown = show_action(&action(None, Some(json!({"items": many, "other": 1}))), Some(&options())).unwrap();
+        assert!(shown.altered);
+        let note = shown.args.unwrap();
+        assert_eq!(note["latch_note"], "The arguments are too large to show.");
+        assert_eq!(note["keys"], json!(["items", "other"]));
+        assert!(note["bytes"].as_u64().unwrap() > MAX_ARGS_BYTES as u64);
+    }
+
+    #[test]
+    fn text_the_scrubber_refuses_is_never_shown() {
+        let huge = "a".repeat(latch_scrub::MAX_INPUT_BYTES + 1);
+        let refused = show_action(&action(Some(&huge), None), Some(&options()));
+        assert!(matches!(refused, Err(ShowError::CannotScrub(_))));
+        let refused = show_action(&action(None, Some(json!({"content": huge}))), Some(&options()));
+        assert!(matches!(refused, Err(ShowError::CannotScrub(_))));
+        assert!(show_text(&huge, Some(&options()), 100).is_err());
+    }
+
+    #[test]
+    fn a_diff_keeps_its_counts_and_loses_what_cannot_be_shown() {
+        let secret = password();
+        let hunk = format!("@@ -1,1 +1,1 @@\n-DB_PASSWORD=old\n+DB_PASSWORD={secret}\n");
+        let blob = BlobRef { blob_id: "blob_1".into(), key: vec![1; 32], ciphertext_sha256: [2; 32], size: 9 };
+        let diff = DiffSummary {
+            files_changed: 2,
+            insertions: 1,
+            deletions: 1,
+            inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: hunk.into_bytes() }),
+            external_blob: Some(blob),
+        };
+        let shown = show_diff(&diff, Some(&options()));
+        assert_eq!((shown.files_changed, shown.insertions, shown.deletions), (2, 1, 1));
+        assert_eq!(shown.external_blob, None);
+        let text = String::from_utf8(shown.inline_hunks.unwrap().data).unwrap();
+        assert!(text.starts_with("@@ -1,1 +1,1 @@\n-DB_PASSWORD="), "{text}");
+        assert!(!text.contains(&secret));
+
+        let binary = DiffSummary {
+            inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: vec![0xff, 0xfe, 0x00] }),
+            ..diff.clone()
+        };
+        assert_eq!(show_diff(&binary, Some(&options())).inline_hunks, None);
+        let large = DiffSummary {
+            inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: vec![b'+'; MAX_HUNK_BYTES + 1] }),
+            ..diff
+        };
+        assert_eq!(show_diff(&large, Some(&options())).inline_hunks, None);
+    }
+
+    fn event(command: String, args: Value) -> Event {
+        Event {
+            schema_version: latch_proto::SCHEMA_VERSION.into(),
+            event_id: "evt_1".into(),
+            event_type: EventType::ApprovalRequest,
+            workstation: WorkstationRef { id: "wks_1".into(), label: "laptop".into() },
+            agent: None,
+            action: Some(Action {
+                tool: "Bash".into(),
+                command: Some(command),
+                args: Some(args),
+                cwd: None,
+                risk_level: RiskLevel::Medium,
+                risk_reasons: vec![],
+            }),
+            diff_summary: None,
+            loop_info: None,
+            run_summary: None,
+            resolves_event_id: None,
+            capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false },
+            integrity: Integrity {
+                action_sha256: Some([7; 32]),
+                pre_image_tree_sha256: None,
+                issued_at_unix_ms: 1,
+                expires_at_unix_ms: 2,
+            },
+        }
+    }
+
+    #[test]
+    fn an_event_that_fits_is_left_alone() {
+        let mut small = event("ls".into(), json!({"command": "ls"}));
+        let before = small.clone();
+        let plaintext = fit_event(&mut small, MAX_PAYLOAD).unwrap();
+        assert_eq!(small, before);
+        assert_eq!(plaintext, event_plaintext(&before));
+    }
+
+    #[test]
+    fn an_event_that_is_too_large_is_reduced_until_it_fits() {
+        // Control characters take six bytes each in JSON, so text within the
+        // character limits can still be too large for an envelope.
+        let command = "\u{1}".repeat(MAX_COMMAND_CHARS);
+        let mut large =
+            event(command, json!({"a": "\u{1}".repeat(2000), "b": "\u{1}".repeat(2000), "c": "\u{1}".repeat(2000)}));
+        large.diff_summary = Some(DiffSummary {
+            files_changed: 1,
+            insertions: 1,
+            deletions: 0,
+            inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: vec![b'+'; MAX_HUNK_BYTES] }),
+            external_blob: None,
+        });
+        assert!(event_plaintext(&large).len() > MAX_PAYLOAD);
+        let plaintext = fit_event(&mut large, MAX_PAYLOAD).unwrap();
+        assert!(plaintext.len() <= MAX_PAYLOAD);
+        assert!(!large.capabilities.can_edit_args);
+        assert_eq!(large.diff_summary.as_ref().unwrap().inline_hunks, None);
+        assert_eq!(large.diff_summary.as_ref().unwrap().files_changed, 1);
+        let action = large.action.as_ref().unwrap();
+        assert_eq!(action.args.as_ref().unwrap()["latch_note"], "The arguments are too large to show.");
+        assert!(action.command.as_ref().unwrap().contains("more bytes not shown"));
+        // The digest still names the real action.
+        assert_eq!(large.integrity.action_sha256, Some([7; 32]));
+
+        // Something that no reduction can fix is not sent.
+        let mut hopeless = event("ls".into(), json!({}));
+        hopeless.workstation.label = "x".repeat(MAX_PAYLOAD);
+        assert_eq!(fit_event(&mut hopeless, MAX_PAYLOAD), None);
+        // A smaller limit, as used when the event goes to many devices.
+        let mut small = event("x".repeat(3000), json!({}));
+        assert!(event_plaintext(&small).len() > 2048);
+        assert!(fit_event(&mut small, 2048).unwrap().len() <= 2048);
+    }
+}

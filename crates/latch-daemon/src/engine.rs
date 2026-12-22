@@ -1,0 +1,1783 @@
+//! The daemon's working part: it answers local requests and handles what the
+//! relay sends.
+//!
+//! The rules of how an event lives and ends are in [`crate::core`]. This
+//! module does the input and output around them: loading policy, sealing,
+//! saving state, sending frames and waiting with deadlines.
+//!
+//! # Order of saving and sending
+//!
+//! - A session is saved to disk before an envelope sealed with it is handed
+//!   to the relay, and before anything is done with a message opened with
+//!   it. When saving fails, the envelope is not sent and the message is not
+//!   acted on.
+//! - Events are sealed one at a time (`send_lock`), so envelopes reach the
+//!   relay in the order of their sequence numbers.
+//! - What the relay has not acknowledged is kept in memory and sent again
+//!   after every login: `event.send` frames, `event.resolved` until the
+//!   event's expiry, `device.revoke` until the relay confirms it (this one
+//!   is also kept on disk).
+//!
+//! # A sealed envelope and its sequence number
+//!
+//! Sealing uses up a sequence number, and a phone gives up on a session
+//! after too many numbers that never arrive. So:
+//!
+//! - Nothing is sealed unless it can be sent now: the relay is connected and
+//!   knows the device, the quota is not known to be used up, the event has
+//!   time left, the payload fits, and no earlier frame is still without an
+//!   answer.
+//! - A frame the relay did not answer, or answered with "later", is sent
+//!   again as it is, the same bytes, until the relay answers or the event
+//!   expires. It is never sealed a second time. The hook does not wait for
+//!   this: it gets "no decision" when the relay takes too long.
+//! - When the relay refuses a frame for good, and the frame was sent only
+//!   once, and the session was not used for anything else since, the session
+//!   goes back to what it was before the seal. Any other use of the session
+//!   in between (a seal or an open) leaves the number used: going back then
+//!   could let an envelope be accepted twice.
+//!
+//! # Never hang the agent
+//!
+//! Every wait in this module has a time limit: policy loading, saving, the
+//! relay's acceptance of an event, the decision itself. When a limit is hit
+//! the request is answered with "no decision" ([`crate::core::no_decision`]).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use latch_crypto::session::Session;
+use latch_policy::{Config as PolicyConfig, Context, General, GrantStore, Policy, PolicyDecision};
+use latch_proto::decision::PatternGrant;
+use latch_proto::event::{
+    Action, AgentInfo, Capabilities, DiffSummary, Event, EventType, Integrity, RiskLevel, RunSummary, WorkstationRef,
+};
+use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX};
+use latch_proto::local::{
+    ActionInput, AwayMode, DaemonStatus, DecidedBy, GateOutcome, LocalErrorCode, Notice, Operation, Outcome, Verdict,
+    LOCAL_PROTOCOL_VERSION,
+};
+use latch_proto::phone::{PhoneMessage, WorkstationMessage};
+use latch_proto::relay::{Delivery, DeliveryKind, ErrorCode, Quota, RelayFrame, Urgency, WorkstationFrame};
+use latch_scrub::Options as ScrubOptions;
+use serde_json::json;
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
+
+use crate::config::Settings;
+use crate::core::{
+    action_digest, no_decision, timeout_outcome, Core, Ending, LocalRefusal, OnTimeout, Pending, Resolution,
+};
+use crate::display::{self, Shown};
+use crate::log::Logger;
+use crate::pairing::Slot;
+use crate::presence::{AwayState, Presence, Whereabouts};
+use crate::relay::{Link, LinkEvent, SendError, Welcome, MAX_FRAME_BYTES};
+use crate::store::{DaemonState, DeviceRecord, GrantRecord, Identity, Store, StoreError};
+
+/// Most devices one workstation pairs with. The relay takes at most this
+/// many deliveries in one `event.send`.
+pub(crate) const MAX_DEVICES: usize = 16;
+/// How long loading policy and scrubbing may take for one request.
+const PREPARE_LIMIT: Duration = Duration::from_secs(10);
+/// How long one write to the state directory may take.
+const SAVE_LIMIT: Duration = Duration::from_secs(5);
+/// How long a `Paired` message and a notice stay on the relay.
+const NOTICE_LIFETIME_MS: u64 = 30 * 60 * 1000;
+/// After the relay says the quota is used up, nothing is sent for this long
+/// unless the relay reports a new quota first.
+const QUOTA_PAUSE_MS: u64 = 60 * 1000;
+/// Most `event.resolved` frames kept for sending again.
+const MAX_RESOLVED_KEPT: usize = 1024;
+/// Longest time one frame gets before the connection is started over.
+const MAX_ACCEPT_PATIENCE: Duration = Duration::from_secs(300);
+/// First wait before a frame the relay answered "later" is sent again.
+const RETRY_MIN: Duration = Duration::from_secs(2);
+/// Longest such wait.
+const RETRY_MAX: Duration = Duration::from_secs(60);
+
+/// A paired device as the running daemon holds it.
+pub(crate) struct Device {
+    /// Keys and description. The session inside is the one that was loaded;
+    /// the live one is in `chain`.
+    pub(crate) record: DeviceRecord,
+    pub(crate) chain: tokio::sync::Mutex<Chain>,
+    /// Set when the device is revoked, so that a task that still holds it
+    /// does not write its file again.
+    pub(crate) revoked: AtomicBool,
+}
+
+/// A session and a counter that changes with every use of it.
+pub(crate) struct Chain {
+    session: Session,
+    version: u64,
+}
+
+impl Device {
+    pub(crate) fn new(record: DeviceRecord, session: Session) -> Arc<Device> {
+        Arc::new(Device {
+            record,
+            chain: tokio::sync::Mutex::new(Chain { session, version: 0 }),
+            revoked: AtomicBool::new(false),
+        })
+    }
+}
+
+/// What is needed to take back a seal that the relay refused.
+struct Rollback {
+    device: Arc<Device>,
+    /// The chain's version right after the seal.
+    version: u64,
+    /// The session as it was before the seal.
+    before: Session,
+}
+
+/// An `event.send` frame that may have to be sent again.
+///
+/// The sealed bytes are kept until the relay has said what it did with
+/// them. A frame that got no answer is sent again as it is, never sealed
+/// again: the first copy may have arrived.
+struct Outgoing {
+    frame: WorkstationFrame,
+    accepted: bool,
+    expires_at_unix_ms: u64,
+    sends: u32,
+    rollback: Vec<Rollback>,
+    /// The event ended here before the relay accepted the frame.
+    over: bool,
+    /// The relay did not answer this frame in time, or said "later". While
+    /// one such frame is waiting, nothing new is sealed.
+    unanswered: bool,
+    last_sent: Instant,
+    /// When to send the frame again on this connection.
+    retry_at: Option<Instant>,
+}
+
+impl Outgoing {
+    /// How long the relay gets to answer this frame before the connection
+    /// is started over. It grows with each try.
+    fn patience(&self, accept_wait: Duration) -> Duration {
+        let doubled = accept_wait.saturating_mul(1 << self.sends.saturating_sub(1).min(8));
+        doubled.min(MAX_ACCEPT_PATIENCE).max(accept_wait)
+    }
+
+    fn sent_again(&mut self) {
+        self.sends += 1;
+        self.accepted = false;
+        self.last_sent = Instant::now();
+        self.retry_at = None;
+    }
+}
+
+/// An event to seal and send. See [`Engine::send_event`].
+pub(crate) struct Sending {
+    pub(crate) event_id: String,
+    pub(crate) kind: DeliveryKind,
+    pub(crate) urgency: Urgency,
+    pub(crate) expires_at_unix_ms: u64,
+    pub(crate) plaintext: Vec<u8>,
+    pub(crate) devices: Vec<Arc<Device>>,
+    /// Sent just before, in the same breath: pairing uses it for
+    /// `pair.accept`, which must reach the relay before the first envelope.
+    pub(crate) first: Option<WorkstationFrame>,
+    /// Send only if the event still waits in the core when its turn comes.
+    pub(crate) only_while_pending: bool,
+}
+
+/// Why the relay did not take an event.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Refused {
+    pub(crate) cause: DecidedBy,
+    pub(crate) why: &'static str,
+}
+
+/// The relay's answer to `pair.init`: the slot and its expiry, or why not.
+pub(crate) type SlotAnswer = Result<(String, u64), &'static str>;
+
+/// A hook that waits for the answer to an event.
+struct Waiter {
+    answer: oneshot::Sender<GateOutcome>,
+    /// The policy the request was judged with, for judging edited arguments.
+    policy: Arc<Policy>,
+    context: Context,
+}
+
+pub(crate) struct State {
+    pub(crate) core: Core,
+    waiters: HashMap<String, Waiter>,
+    /// Who waits for the relay to accept an event.
+    pub(crate) acks: HashMap<String, oneshot::Sender<Result<(), Refused>>>,
+    outbox: BTreeMap<String, Outgoing>,
+    /// Events that ended here and their expiry: `event.resolved` to send.
+    resolved: BTreeMap<String, u64>,
+    pub(crate) devices: HashMap<String, Arc<Device>>,
+    /// The devices the relay has for this workstation.
+    pub(crate) relay_knows: HashSet<String>,
+    quota: Option<Quota>,
+    quota_refused_until_unix_ms: u64,
+    away: AwayState,
+    pub(crate) pending_revokes: Vec<String>,
+    grants: GrantStore,
+    grant_records: Vec<GrantRecord>,
+    pub(crate) slots: HashMap<String, Slot>,
+    pub(crate) slot_requests: HashMap<String, oneshot::Sender<SlotAnswer>>,
+}
+
+impl State {
+    /// Builds the state from what was loaded from disk.
+    pub(crate) fn new(
+        devices: Vec<(DeviceRecord, Session)>,
+        saved: &DaemonState,
+        grant_records: Vec<GrantRecord>,
+        now_unix_ms: u64,
+    ) -> State {
+        let mut grants = GrantStore::new();
+        let mut kept = Vec::new();
+        let mut records = grant_records;
+        records.sort_by_key(|r| r.created_at_unix_ms);
+        for record in records {
+            let context = grant_context(&record);
+            // A grant that was stored once is valid; one that no longer
+            // parses, or that has run out, is dropped.
+            if let Ok(active) = grants.add(&record.grant, &context) {
+                if active.is_live(now_unix_ms) {
+                    kept.push(record);
+                }
+            }
+        }
+        State {
+            core: Core::new(),
+            waiters: HashMap::new(),
+            acks: HashMap::new(),
+            outbox: BTreeMap::new(),
+            resolved: BTreeMap::new(),
+            devices: devices.into_iter().map(|(r, s)| (r.device_id.clone(), Device::new(r, s))).collect(),
+            relay_knows: HashSet::new(),
+            quota: None,
+            quota_refused_until_unix_ms: 0,
+            away: AwayState::restore(saved.away_mode, saved.away_until_unix_ms),
+            pending_revokes: saved.pending_revokes.clone(),
+            grants,
+            grant_records: kept,
+            slots: HashMap::new(),
+            slot_requests: HashMap::new(),
+        }
+    }
+
+    fn quota_used_up(&self, now_unix_ms: u64) -> bool {
+        if now_unix_ms < self.quota_refused_until_unix_ms {
+            return true;
+        }
+        self.quota.as_ref().is_some_and(|q| {
+            q.pushes_limit.is_some_and(|limit| q.pushes_used >= limit) && now_unix_ms < q.period_ends_unix_ms
+        })
+    }
+
+    /// Whether the relay has left a frame without an answer. Nothing new is
+    /// sealed then: each seal uses up a sequence number, and a phone gives
+    /// up on a session after too many numbers that never arrive.
+    fn relay_stalled(&self, now_unix_ms: u64) -> bool {
+        self.outbox.values().any(|sent| sent.unanswered && !sent.accepted && now_unix_ms <= sent.expires_at_unix_ms)
+    }
+
+    /// The devices an event can be sent to right now, in a stable order.
+    fn sendable(&self) -> Vec<Arc<Device>> {
+        let mut devices: Vec<Arc<Device>> =
+            self.devices.values().filter(|d| self.relay_knows.contains(&d.record.device_id)).cloned().collect();
+        devices.sort_by(|a, b| a.record.device_id.cmp(&b.record.device_id));
+        devices
+    }
+
+    pub(crate) fn saved(&self, now_unix_ms: u64) -> DaemonState {
+        DaemonState::new(self.away.mode(now_unix_ms), self.away.until(now_unix_ms), self.pending_revokes.clone())
+    }
+}
+
+fn grant_context(record: &GrantRecord) -> Context {
+    Context {
+        harness: record.harness.clone(),
+        session_id: record.session_id.clone(),
+        repository_root: record.repository_root.clone(),
+        now_unix_ms: record.created_at_unix_ms,
+        ..Context::default()
+    }
+}
+
+pub(crate) struct Engine {
+    pub(crate) settings: Settings,
+    pub(crate) log: Logger,
+    pub(crate) store: Arc<Store>,
+    pub(crate) identity: Identity,
+    presence: Arc<dyn Presence>,
+    pub(crate) link: Link,
+    scrub: Arc<ScrubOptions>,
+    state: Mutex<State>,
+    /// Held while envelopes are sealed and queued, so that they reach the
+    /// relay in sealing order.
+    pub(crate) send_lock: tokio::sync::Mutex<()>,
+    /// Set to true to ask the daemon to stop.
+    stop: watch::Sender<bool>,
+}
+
+/// What a request was judged to be, before anything is sent.
+struct Prepared {
+    decision: PolicyDecision,
+    policy: Arc<Policy>,
+    context: Context,
+    general: General,
+    shown: Result<Shown, display::ShowError>,
+    diff: Option<DiffSummary>,
+    /// The repository's settings that were not applied, and whether the
+    /// policy files could not be read.
+    ignored_settings: usize,
+    locked_down: bool,
+}
+
+/// Withdraws a waiting event when the request that waits on it goes away,
+/// for example because the hook's connection closed.
+struct GateGuard<'a> {
+    engine: &'a Engine,
+    event_id: &'a str,
+    armed: bool,
+}
+
+impl Drop for GateGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let ended = self.engine.withdraw(self.event_id, DecidedBy::Offline, "the caller went away");
+            if let Some(resolution) = ended {
+                self.engine.log.info("gate.abandoned", &[("event_id", json!(self.event_id))]);
+                self.engine.settle(resolution);
+            }
+        }
+    }
+}
+
+fn error(code: LocalErrorCode, message: impl Into<String>) -> Outcome {
+    Outcome::Error { code, message: message.into() }
+}
+
+/// The directory that holds `.git`, at or above `start`.
+fn repository_root(start: &Path) -> Option<PathBuf> {
+    if !start.is_absolute() {
+        return None;
+    }
+    start.ancestors().take(64).find(|dir| dir.join(".git").exists()).map(Path::to_owned)
+}
+
+fn user_home() -> Option<String> {
+    std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).ok().filter(|h| !h.is_empty())
+}
+
+/// Largest event plaintext when it goes to `devices` devices: every sealed
+/// copy must fit, base64-encoded, in one relay frame.
+fn payload_limit(devices: usize) -> usize {
+    let per_device = (MAX_FRAME_BYTES - 4096) / devices.max(1);
+    // Base64 turns three bytes into four; padding and the header add a block.
+    (per_device * 3 / 4).saturating_sub(1024)
+}
+
+/// How long to wait for a decision, and what the end of the wait means.
+///
+/// Two limits apply: the caller's (`max_wait_ms`, less a small margin so
+/// that the answer arrives before the caller stops listening) and the user's
+/// approval timeout. The shorter one ends the wait. When it is the caller's,
+/// the decision goes back to the harness; when it is the user's, the
+/// configured timeout action applies.
+fn wait_plan(max_wait_ms: Option<u64>, general: &General) -> (Duration, OnTimeout) {
+    let approval = Duration::from_secs(general.approval_timeout_min.saturating_mul(60));
+    let by_approval = (approval, OnTimeout::Approval(general.default_timeout_action));
+    let Some(caller) = max_wait_ms.map(Duration::from_millis) else { return by_approval };
+    let margin = (caller / 20).clamp(Duration::from_millis(20), Duration::from_secs(1));
+    let caller = caller.saturating_sub(margin);
+    if caller <= approval {
+        (caller, OnTimeout::CallerLimit)
+    } else {
+        by_approval
+    }
+}
+
+fn urgency_for(risk: RiskLevel) -> Urgency {
+    match risk {
+        RiskLevel::Low | RiskLevel::Medium => Urgency::Normal,
+        RiskLevel::High => Urgency::High,
+        RiskLevel::Critical => Urgency::Critical,
+    }
+}
+
+impl Engine {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        settings: Settings,
+        log: Logger,
+        store: Arc<Store>,
+        identity: Identity,
+        presence: Arc<dyn Presence>,
+        link: Link,
+        scrub: ScrubOptions,
+        state: State,
+        stop: watch::Sender<bool>,
+    ) -> Arc<Engine> {
+        Arc::new(Engine {
+            settings,
+            log,
+            store,
+            identity,
+            presence,
+            link,
+            scrub: Arc::new(scrub),
+            state: Mutex::new(state),
+            send_lock: tokio::sync::Mutex::new(()),
+            stop,
+        })
+    }
+
+    /// The shared state. Never held across an `await`. A panic while it was
+    /// held does not make it unusable: every change to it is small and
+    /// leaves it consistent.
+    pub(crate) fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Runs a write to the state directory off the async threads, with a
+    /// time limit. Returns `None`, and logs, when it fails or takes too long.
+    pub(crate) async fn save<T: Send + 'static>(
+        &self,
+        what: &'static str,
+        write: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+    ) -> Option<T> {
+        let store = self.store.clone();
+        let task = tokio::task::spawn_blocking(move || write(&store));
+        match tokio::time::timeout(SAVE_LIMIT, task).await {
+            Ok(Ok(Ok(value))) => Some(value),
+            Ok(Ok(Err(e))) => {
+                self.log.error("store.failed", &[("what", json!(what)), ("error", json!(e.to_string()))]);
+                None
+            }
+            Ok(Err(_)) => {
+                self.log.error("store.failed", &[("what", json!(what)), ("error", json!("the write panicked"))]);
+                None
+            }
+            Err(_) => {
+                self.log.error("store.failed", &[("what", json!(what)), ("error", json!("the write took too long"))]);
+                None
+            }
+        }
+    }
+
+    /// Seals `plaintext` for one device: the session is saved first, then
+    /// the envelope is returned.
+    async fn seal_one(&self, device: &Arc<Device>, plaintext: &[u8]) -> Option<(Vec<u8>, Rollback)> {
+        let mut chain = device.chain.lock().await;
+        if device.revoked.load(Ordering::SeqCst) {
+            return None;
+        }
+        let before = chain.session.clone();
+        let mut next = before.clone();
+        let envelope = match next.seal(plaintext) {
+            Ok(envelope) => envelope,
+            Err(e) => {
+                let id = &device.record.device_id;
+                self.log.error("seal.failed", &[("device_id", json!(id)), ("error", json!(e.to_string()))]);
+                return None;
+            }
+        };
+        let record = device.record.with_session(&next);
+        self.save("device", move |store| store.save_device(&record)).await?;
+        chain.session = next;
+        chain.version += 1;
+        Some((envelope, Rollback { device: device.clone(), version: chain.version, before }))
+    }
+
+    /// Opens an envelope from one device: the session is saved first, then
+    /// the plaintext is returned.
+    async fn open_one(&self, device: &Arc<Device>, envelope: &[u8]) -> Option<Vec<u8>> {
+        let mut chain = device.chain.lock().await;
+        if device.revoked.load(Ordering::SeqCst) {
+            return None;
+        }
+        let mut next = chain.session.clone();
+        let plaintext = match next.open(envelope) {
+            Ok(plaintext) => plaintext,
+            Err(e) => {
+                let id = &device.record.device_id;
+                self.log.warn("open.failed", &[("device_id", json!(id)), ("error", json!(e.to_string()))]);
+                return None;
+            }
+        };
+        let record = device.record.with_session(&next);
+        self.save("device", move |store| store.save_device(&record)).await?;
+        chain.session = next;
+        chain.version += 1;
+        Some(plaintext)
+    }
+
+    /// Takes back seals whose envelope the relay refused, where nothing else
+    /// has used the session since. Without this, every refused event would
+    /// leave a gap in the sequence numbers.
+    async fn roll_back(&self, rollback: Vec<Rollback>) {
+        let _sending = self.send_lock.lock().await;
+        self.roll_back_locked(rollback).await;
+    }
+
+    /// As [`Engine::roll_back`], for a caller that holds the send lock.
+    async fn roll_back_locked(&self, rollback: Vec<Rollback>) {
+        for item in rollback {
+            let mut chain = item.device.chain.lock().await;
+            if chain.version != item.version || item.device.revoked.load(Ordering::SeqCst) {
+                continue;
+            }
+            let record = item.device.record.with_session(&item.before);
+            if self.save("device", move |store| store.save_device(&record)).await.is_some() {
+                chain.session = item.before.clone();
+                chain.version += 1;
+                self.log.info("seal.taken_back", &[("device_id", json!(item.device.record.device_id))]);
+            }
+        }
+    }
+
+    /// Seals an event for each device and hands it to the relay. On success
+    /// the frame is kept until the relay has answered for it.
+    ///
+    /// The work runs in a task of its own. A caller that stops waiting (its
+    /// deadline passed, or its connection closed) does not stop it half way,
+    /// which would leave a seal without a frame.
+    pub(crate) async fn send_event(self: &Arc<Self>, sending: Sending) -> Result<(), &'static str> {
+        let engine = self.clone();
+        let sent = tokio::spawn(async move { engine.send_now(sending).await });
+        sent.await.unwrap_or(Err("the request could not be sent"))
+    }
+
+    async fn send_now(&self, sending: Sending) -> Result<(), &'static str> {
+        let Sending { event_id, kind, urgency, expires_at_unix_ms, plaintext, devices, first, only_while_pending } =
+            sending;
+        let (event_id, plaintext, devices) = (event_id.as_str(), plaintext.as_slice(), devices.as_slice());
+        let _sending = self.send_lock.lock().await;
+        // Checked before anything is sealed, and again before it is sent.
+        if only_while_pending && !self.state().core.is_pending(event_id) {
+            return Err("the request ended before it was sent");
+        }
+        let mut deliveries = Vec::new();
+        let mut rollback = Vec::new();
+        for device in devices {
+            if let Some((ciphertext, undo)) = self.seal_one(device, plaintext).await {
+                deliveries.push(Delivery { device_id: device.record.device_id.clone(), ciphertext });
+                rollback.push(undo);
+            }
+        }
+        if deliveries.is_empty() {
+            return Err("the request could not be sealed and saved");
+        }
+        let frame = WorkstationFrame::EventSend {
+            event_id: event_id.to_owned(),
+            kind,
+            urgency,
+            expires_at_unix_ms,
+            deliveries,
+            live_activity: None,
+        };
+        if let Some(first) = first {
+            if self.link.send(&first).is_err() {
+                // Nothing left this machine: the seals are taken back.
+                self.roll_back_locked(rollback).await;
+                return Err("the relay cannot be reached");
+            }
+        }
+        if only_while_pending && !self.state().core.is_pending(event_id) {
+            // The caller gave up while the seals were being saved.
+            self.roll_back_locked(rollback).await;
+            return Err("the request ended before it was sent");
+        }
+        // Kept before it is sent, so that the relay's answer always finds it.
+        let outgoing = Outgoing {
+            frame: frame.clone(),
+            accepted: false,
+            expires_at_unix_ms,
+            sends: 1,
+            rollback,
+            over: false,
+            unanswered: false,
+            last_sent: Instant::now(),
+            retry_at: None,
+        };
+        self.state().outbox.insert(event_id.to_owned(), outgoing);
+        let refused = match self.link.send(&frame) {
+            // The connection went away a moment ago: the same bytes go out
+            // after the next login, and whoever waits has its own time
+            // limit.
+            Ok(()) | Err(SendError::NotConnected) => return Ok(()),
+            Err(SendError::Busy) => "too many frames are waiting for the relay",
+            Err(SendError::TooLarge) => "the request is too large for the relay",
+        };
+        // The frame was not handed to the connection at all.
+        let unsent = self.state().outbox.remove(event_id);
+        if let Some(unsent) = unsent {
+            self.roll_back_locked(unsent.rollback).await;
+        }
+        Err(refused)
+    }
+
+    /// Does everything that follows from an event's end: tells the relay,
+    /// stores a grant in memory, and answers the hook. Returns the grants to
+    /// write to disk when they changed.
+    fn settle(&self, resolution: Resolution) -> Option<Vec<GrantRecord>> {
+        let now = unix_ms();
+        let Resolution { event_id, outcome, ending, grant, .. } = resolution;
+        let mut changed = None;
+        let mut bad_grant = None;
+        let (waiter, tell_relay) = {
+            let mut state = self.state();
+            state.acks.remove(&event_id);
+            // A frame the relay has not answered stays: it may have to be
+            // sent again, as it is, so that its sequence number is not lost.
+            let sent = match state.outbox.get_mut(&event_id) {
+                Some(sent) if !sent.accepted => {
+                    sent.over = true;
+                    Some(sent.expires_at_unix_ms)
+                }
+                Some(_) => state.outbox.remove(&event_id).map(|sent| sent.expires_at_unix_ms),
+                None => None,
+            };
+            let tell_relay = match sent {
+                Some(expires_at_unix_ms) => {
+                    if state.resolved.len() >= MAX_RESOLVED_KEPT {
+                        state.resolved.pop_first();
+                    }
+                    state.resolved.insert(event_id.clone(), expires_at_unix_ms);
+                    true
+                }
+                None => false,
+            };
+            if let Some((grant, context)) = grant {
+                match self.add_grant(&mut state, &grant, context, now) {
+                    Ok(records) => changed = Some(records),
+                    Err(e) => bad_grant = Some(e),
+                }
+            }
+            (state.waiters.remove(&event_id), tell_relay)
+        };
+        if tell_relay {
+            // When this fails the frame goes out after the next login.
+            let _ = self.link.send(&WorkstationFrame::EventResolved { event_id: event_id.clone() });
+        }
+        if let Some(e) = bad_grant {
+            self.log.warn("grant.refused", &[("event_id", json!(event_id)), ("error", json!(e))]);
+        }
+        let (how, device) = match &ending {
+            Ending::Decision { device_id, kind } => (kind.as_wire(), Some(device_id.as_str())),
+            Ending::Local => ("local", None),
+            Ending::Expired => ("expired", None),
+            Ending::Withdrawn => ("withdrawn", None),
+        };
+        self.log.info(
+            "event.ended",
+            &[
+                ("event_id", json!(event_id)),
+                ("how", json!(how)),
+                ("device_id", json!(device)),
+                ("verdict", json!(outcome.verdict)),
+                ("decided_by", json!(outcome.decided_by)),
+                ("grant_stored", json!(changed.is_some())),
+            ],
+        );
+        if let Some(waiter) = waiter {
+            let _ = waiter.answer.send(outcome);
+        }
+        changed
+    }
+
+    fn add_grant(
+        &self,
+        state: &mut State,
+        grant: &PatternGrant,
+        context: Context,
+        now: u64,
+    ) -> Result<Vec<GrantRecord>, String> {
+        let context = Context { now_unix_ms: now, ..context };
+        state.grants.add(grant, &context).map_err(|e| e.to_string())?;
+        let max_ttl_ms = u64::from(latch_policy::MAX_TTL_SECONDS) * 1000;
+        state.grant_records.retain(|r| {
+            let ttl_ms = (u64::from(r.grant.ttl_seconds) * 1000).min(max_ttl_ms);
+            now < r.created_at_unix_ms.saturating_add(ttl_ms)
+        });
+        state.grant_records.push(GrantRecord {
+            grant: grant.clone(),
+            harness: context.harness,
+            session_id: context.session_id,
+            repository_root: context.repository_root,
+            created_at_unix_ms: now,
+        });
+        Ok(state.grant_records.clone())
+    }
+
+    fn withdraw(&self, event_id: &str, cause: DecidedBy, why: &str) -> Option<Resolution> {
+        self.state().core.withdraw(event_id, cause, why)
+    }
+
+    fn expire(&self, event_id: &str, now_unix_ms: u64) -> Option<Resolution> {
+        self.state().core.expire(event_id, now_unix_ms)
+    }
+
+    /// As [`Engine::settle`], and writes changed grants to disk.
+    async fn finish(&self, resolution: Resolution) {
+        if let Some(records) = self.settle(resolution) {
+            self.save("grants", move |store| store.save_grants(&records)).await;
+        }
+    }
+
+    /// Answers one local request.
+    pub(crate) async fn handle(self: &Arc<Self>, operation: Operation) -> Outcome {
+        match operation {
+            Operation::Hello { client, local_protocol_version } => {
+                if local_protocol_version != LOCAL_PROTOCOL_VERSION {
+                    return error(
+                        LocalErrorCode::UnsupportedVersion,
+                        format!("this daemon speaks local protocol version {LOCAL_PROTOCOL_VERSION}"),
+                    );
+                }
+                self.log.debug("hello", &[("client", json!(display::show_name(&client)))]);
+                Outcome::Hello {
+                    daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
+                    local_protocol_version: LOCAL_PROTOCOL_VERSION,
+                }
+            }
+            Operation::Gate { agent, action, capabilities, diff, max_wait_ms } => {
+                Outcome::Gate { outcome: self.gate(agent, action, capabilities, diff, max_wait_ms).await }
+            }
+            Operation::Notify { agent, notice } => {
+                self.notify(agent, notice).await;
+                Outcome::Ok
+            }
+            Operation::Status => Outcome::Status { status: Box::new(self.status()) },
+            Operation::Away { mode } => self.away(mode).await,
+            Operation::Resolve { event_id, allow, reason } => {
+                let resolved = self.state().core.resolve_local(event_id.as_deref(), allow, reason, unix_ms());
+                match resolved {
+                    Ok(resolution) => {
+                        self.finish(resolution).await;
+                        Outcome::Ok
+                    }
+                    Err(LocalRefusal::NotFound) => error(LocalErrorCode::NotFound, "no such event is waiting"),
+                    Err(LocalRefusal::Expired) => error(LocalErrorCode::Expired, "the event is past its time"),
+                }
+            }
+            Operation::PairStart { referrer } => self.pair_start(referrer).await,
+            Operation::PairWait { slot_id } => self.pair_wait(&slot_id).await,
+            Operation::PairConfirm { slot_id, accept } => {
+                // In a task of its own: a caller that goes away in the
+                // middle must not leave a pairing half done.
+                let engine = self.clone();
+                let confirmed = tokio::spawn(async move { engine.pair_confirm(&slot_id, accept).await });
+                confirmed.await.unwrap_or_else(|_| error(LocalErrorCode::Internal, "the pairing could not be finished"))
+            }
+            Operation::DevicesList => Outcome::Devices { devices: self.device_summaries() },
+            Operation::DevicesRevoke { device_id } => self.revoke(&device_id).await,
+            Operation::Shutdown => {
+                self.log.info("shutdown.requested", &[]);
+                let _ = self.stop.send(true);
+                Outcome::Ok
+            }
+        }
+    }
+
+    fn device_summaries(&self) -> Vec<latch_proto::local::DeviceSummary> {
+        let mut devices: Vec<_> = self.state().devices.values().map(|d| d.record.summary()).collect();
+        devices.sort_by(|a, b| (a.paired_at_unix_ms, &a.device_id).cmp(&(b.paired_at_unix_ms, &b.device_id)));
+        devices
+    }
+
+    fn whereabouts(&self, state: &State, now: u64) -> Whereabouts {
+        state.away.whereabouts(now, &*self.presence, self.settings.headless)
+    }
+
+    fn status(&self) -> DaemonStatus {
+        let now = unix_ms();
+        let devices = self.device_summaries();
+        let state = self.state();
+        DaemonStatus {
+            daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
+            workstation_id: self.identity.workstation_id.clone(),
+            relay: self.settings.relay.as_ref().map(|r| r.base_url()).unwrap_or_default(),
+            relay_connected: self.link.is_connected(),
+            away_mode: state.away.mode(now),
+            away: self.whereabouts(&state, now) == Whereabouts::Away,
+            devices,
+            pending: state.core.summaries(),
+        }
+    }
+
+    async fn away(&self, mode: AwayMode) -> Outcome {
+        let now = unix_ms();
+        let saved = {
+            let mut state = self.state();
+            state.away.set(mode, now, self.settings.away_override.as_millis() as u64);
+            state.saved(now)
+        };
+        self.log.info("away.set", &[("mode", json!(mode))]);
+        // The mode is in force even when it could not be written: it then
+        // lasts until the daemon stops.
+        self.save("state", move |store| store.save_state(&saved)).await;
+        Outcome::Ok
+    }
+
+    async fn revoke(&self, device_id: &str) -> Outcome {
+        let now = unix_ms();
+        let (device, ended, saved) = {
+            let mut state = self.state();
+            let Some(device) = state.devices.remove(device_id) else {
+                return error(LocalErrorCode::NotFound, "no such device is paired");
+            };
+            device.revoked.store(true, Ordering::SeqCst);
+            state.relay_knows.remove(device_id);
+            if !state.pending_revokes.iter().any(|d| d == device_id) {
+                state.pending_revokes.push(device_id.to_owned());
+            }
+            (device, state.core.drop_device(device_id), state.saved(now))
+        };
+        self.log.info("device.revoked", &[("device_id", json!(device_id))]);
+        for resolution in ended {
+            self.finish(resolution).await;
+        }
+        // Wait for a task that is using the session right now, so that it
+        // cannot write the device's file again after it is deleted.
+        drop(device.chain.lock().await);
+        let id = device_id.to_owned();
+        let deleted = self.save("device", move |store| store.delete_device(&id)).await;
+        self.save("state", move |store| store.save_state(&saved)).await;
+        // When this fails the frame goes out after the next login.
+        let _ = self.link.send(&WorkstationFrame::DeviceRevoke { device_id: device_id.to_owned() });
+        match deleted {
+            Some(()) => Outcome::Ok,
+            None => error(
+                LocalErrorCode::Internal,
+                "the device is no longer used, but its key file could not be deleted; see the log",
+            ),
+        }
+    }
+
+    /// Loads policy, judges the action and builds what the phone may see.
+    /// File reads and pattern matching run off the async threads.
+    async fn prepare(
+        &self,
+        agent: &AgentInfo,
+        action: &ActionInput,
+        diff: Option<&DiffSummary>,
+        now: u64,
+        limit: Duration,
+    ) -> Option<Prepared> {
+        let home = self.settings.home.clone();
+        let scrub = self.scrub.clone();
+        let grants = self.state().grants.clone();
+        let (agent, action, diff) = (agent.clone(), action.clone(), diff.cloned());
+        let task = tokio::task::spawn_blocking(move || {
+            let start = action.cwd.as_deref().or(agent.worktree.as_deref()).map(Path::new);
+            let root = start.and_then(repository_root);
+            let repo_file = root.as_ref().map(|root| root.join(".latch.toml"));
+            let user_file = home.join("config.toml");
+            // A policy file that cannot be read must not weaken the policy.
+            let (config, locked_down) = match PolicyConfig::load(Some(&user_file), repo_file.as_deref()) {
+                Ok(config) => (config, false),
+                Err(_) => (PolicyConfig::locked_down(), true),
+            };
+            let general = config.general.clone();
+            let ignored_settings = config.ignored.len();
+            let context = Context {
+                working_directory: action.cwd.clone().or_else(|| agent.worktree.clone()),
+                repository_root: root.map(|r| r.to_string_lossy().into_owned()),
+                home: user_home(),
+                session_id: agent.session_id.clone(),
+                harness: agent.harness.clone(),
+                bypass_mode: agent.bypass_mode,
+                deleted_lines: diff.as_ref().map(|d| d.deletions),
+                now_unix_ms: now,
+            };
+            let policy = Arc::new(Policy::new(config));
+            let decision = policy.evaluate_with_grants(&action, &context, &grants);
+            let options = general.redact_secrets.then_some(&*scrub);
+            // Only an action that will be sent needs to be made showable.
+            let shown = match decision {
+                PolicyDecision::Ask { .. } => display::show_action(&action, options),
+                _ => Ok(Shown {
+                    tool: String::new(),
+                    command: None,
+                    args: None,
+                    cwd: None,
+                    altered: false,
+                    redactions: 0,
+                }),
+            };
+            let diff = diff.as_ref().map(|d| display::show_diff(d, options));
+            Prepared { decision, policy, context, general, shown, diff, ignored_settings, locked_down }
+        });
+        match tokio::time::timeout(limit, task).await {
+            Ok(Ok(prepared)) => Some(prepared),
+            Ok(Err(_)) => {
+                self.log.error("gate.prepare_failed", &[("error", json!("the policy check panicked"))]);
+                None
+            }
+            Err(_) => {
+                self.log.error("gate.prepare_failed", &[("error", json!("the policy check took too long"))]);
+                None
+            }
+        }
+    }
+
+    async fn gate(
+        self: &Arc<Self>,
+        agent: AgentInfo,
+        action: ActionInput,
+        capabilities: Capabilities,
+        diff: Option<DiffSummary>,
+        max_wait_ms: Option<u64>,
+    ) -> GateOutcome {
+        let started = Instant::now();
+        let now = unix_ms();
+        let bypass = agent.bypass_mode;
+        // The caller's limit also covers the time spent before anything is
+        // sent.
+        let prepare_limit =
+            max_wait_ms.map_or(PREPARE_LIMIT, |ms| PREPARE_LIMIT.min(Duration::from_millis(ms) * 4 / 5));
+        let Some(prepared) = self.prepare(&agent, &action, diff.as_ref(), now, prepare_limit).await else {
+            return no_decision(DecidedBy::Offline, bypass, None, "the policy check failed");
+        };
+        if prepared.locked_down || prepared.ignored_settings > 0 {
+            self.log.warn(
+                "policy.config",
+                &[
+                    ("locked_down", json!(prepared.locked_down)),
+                    ("ignored_repository_settings", json!(prepared.ignored_settings)),
+                ],
+            );
+        }
+        let by_policy = |verdict, reason| GateOutcome {
+            verdict,
+            decided_by: DecidedBy::Policy,
+            reason,
+            edited_args: None,
+            event_id: None,
+        };
+        let (risk_level, risk_reasons) = match prepared.decision {
+            PolicyDecision::Allow { .. } => {
+                self.log.info("gate.policy", &[("verdict", json!("allow")), ("harness", json!(agent.harness))]);
+                return by_policy(Verdict::Allow, None);
+            }
+            PolicyDecision::Deny { reason } => {
+                self.log.info("gate.policy", &[("verdict", json!("deny")), ("harness", json!(agent.harness))]);
+                return by_policy(Verdict::Deny, Some(reason));
+            }
+            PolicyDecision::Ask { risk_level, risk_reasons } => (risk_level, risk_reasons),
+        };
+
+        // Policy says a person must decide. Can a phone be asked?
+        let local = |cause: DecidedBy, why: &str| {
+            self.log
+                .info("gate.not_sent", &[("cause", json!(cause)), ("why", json!(why)), ("bypass_mode", json!(bypass))]);
+            no_decision(cause, bypass, None, why)
+        };
+        let (whereabouts, paired, devices, quota_used_up, stalled) = {
+            let state = self.state();
+            (
+                self.whereabouts(&state, now),
+                state.devices.len(),
+                state.sendable(),
+                state.quota_used_up(now),
+                state.relay_stalled(now),
+            )
+        };
+        match whereabouts {
+            Whereabouts::PhoneOff => return local(DecidedBy::Present, "sending to the phone is switched off"),
+            // In bypass mode the harness has no prompt to fall back on, so
+            // the phone is asked even when somebody may be at the keyboard.
+            Whereabouts::Present if !bypass => return local(DecidedBy::Present, "you are at the workstation"),
+            Whereabouts::Present | Whereabouts::Away => {}
+        }
+        if paired == 0 {
+            return local(DecidedBy::Offline, "no phone is paired");
+        }
+        if !self.link.is_connected() {
+            return local(DecidedBy::Offline, "the relay cannot be reached");
+        }
+        if devices.is_empty() {
+            return local(DecidedBy::Offline, "the relay does not know the paired phone");
+        }
+        if stalled {
+            return local(DecidedBy::Offline, "the relay has not answered an earlier request");
+        }
+        if quota_used_up {
+            return local(DecidedBy::Quota, "the push quota is used up");
+        }
+        let shown = match prepared.shown {
+            Ok(shown) => shown,
+            Err(_) => {
+                return local(DecidedBy::Offline, "the action could not be checked for secrets, so it was not sent")
+            }
+        };
+
+        let (wait, on_timeout) = wait_plan(max_wait_ms, &prepared.general);
+        if started.elapsed() >= wait {
+            // No time is left to ask anyone.
+            self.log.info("gate.not_sent", &[("cause", json!("timeout")), ("bypass_mode", json!(bypass))]);
+            return timeout_outcome(on_timeout, bypass, None);
+        }
+        let deadline = started + wait;
+        // An adapter that cannot hold the action back does not wait for the
+        // phone. Its request goes out as a notice: the phone can only
+        // acknowledge it, and the caller is answered at once.
+        let notice_only = !capabilities.can_block;
+        let expires_at = now + if notice_only { NOTICE_LIFETIME_MS } else { wait.as_millis() as u64 };
+
+        let event_id = new_id(EVENT_PREFIX);
+        let mut event = Event {
+            schema_version: latch_proto::SCHEMA_VERSION.to_owned(),
+            event_id: event_id.clone(),
+            event_type: EventType::ApprovalRequest,
+            workstation: self.workstation_ref(),
+            agent: Some(shown_agent(&agent)),
+            action: Some(Action {
+                tool: shown.tool,
+                command: shown.command,
+                args: shown.args,
+                cwd: shown.cwd,
+                risk_level,
+                risk_reasons,
+            }),
+            diff_summary: prepared.diff,
+            loop_info: None,
+            run_summary: None,
+            resolves_event_id: None,
+            // Arguments edited on the phone would be built from what the
+            // phone was shown. When that is not the real action, editing is
+            // not offered.
+            capabilities: Capabilities { can_edit_args: capabilities.can_edit_args && !shown.altered, ..capabilities },
+            integrity: Integrity {
+                // Over the real action, not the shown one: this is what
+                // binds a decision to what will run.
+                action_sha256: Some(action_digest(&action)),
+                pre_image_tree_sha256: None,
+                issued_at_unix_ms: now,
+                expires_at_unix_ms: expires_at,
+            },
+        };
+        let Some(plaintext) = display::fit_event(&mut event, payload_limit(devices.len())) else {
+            return local(DecidedBy::Offline, "the request is too large to send");
+        };
+
+        let sending = Sending {
+            event_id: event_id.clone(),
+            kind: DeliveryKind::Alert,
+            urgency: urgency_for(risk_level),
+            expires_at_unix_ms: expires_at,
+            plaintext,
+            devices: devices.clone(),
+            first: None,
+            only_while_pending: true,
+        };
+        let sent_bytes = sending.plaintext.len();
+        let pending = Pending {
+            event,
+            held_action: Some(action),
+            devices: devices.iter().map(|d| d.record.device_id.clone()).collect(),
+            context: prepared.context.clone(),
+            has_waiter: !notice_only,
+            on_timeout,
+        };
+        if notice_only {
+            if !self.state().core.register(pending) {
+                return local(DecidedBy::Offline, "too many requests are waiting");
+            }
+            let sent = tokio::time::timeout_at(deadline, self.send_event(sending)).await;
+            self.log.info(
+                "gate.notice",
+                &[
+                    ("event_id", json!(event_id)),
+                    ("harness", json!(agent.harness)),
+                    ("risk_level", json!(risk_level)),
+                    ("sent", json!(matches!(sent, Ok(Ok(()))))),
+                ],
+            );
+            if !matches!(sent, Ok(Ok(()))) {
+                if let Some(resolution) = self.withdraw(&event_id, DecidedBy::Offline, "the notice was not sent") {
+                    self.finish(resolution).await;
+                }
+            }
+            let why = "the adapter cannot hold this action, so the phone was only told about it";
+            return no_decision(DecidedBy::Policy, bypass, Some(event_id), why);
+        }
+
+        let (answer, mut answered) = oneshot::channel();
+        let (ack, mut acked) = oneshot::channel();
+        {
+            let mut state = self.state();
+            if !state.core.register(pending) {
+                drop(state);
+                return local(DecidedBy::Offline, "too many requests are waiting");
+            }
+            let waiter = Waiter { answer, policy: prepared.policy, context: prepared.context };
+            state.waiters.insert(event_id.clone(), waiter);
+            state.acks.insert(event_id.clone(), ack);
+        }
+        let mut guard = GateGuard { engine: self, event_id: &event_id, armed: true };
+        self.log.info(
+            "gate.sent",
+            &[
+                ("event_id", json!(event_id)),
+                ("harness", json!(agent.harness)),
+                ("risk_level", json!(risk_level)),
+                ("devices", json!(devices.len())),
+                ("bytes", json!(sent_bytes)),
+                ("redactions", json!(shown.redactions)),
+                ("wait_ms", json!(wait.as_millis() as u64)),
+                ("bypass_mode", json!(bypass)),
+            ],
+        );
+
+        // From here on the answer always comes through `answered`: each
+        // branch below only ends the event, and `settle` answers.
+        // Sealing saves to disk, and a disk can be slow: the deadline covers
+        // this too.
+        let ended = match tokio::time::timeout_at(deadline, self.send_event(sending)).await {
+            Err(_) => self.expire(&event_id, unix_ms().max(expires_at)),
+            Ok(Err(why)) => self.withdraw(&event_id, DecidedBy::Offline, why),
+            Ok(Ok(())) => {
+                let accept_by = tokio::time::sleep(self.settings.relay_accept_wait);
+                let end_at = tokio::time::sleep_until(deadline);
+                tokio::pin!(accept_by, end_at);
+                let mut accepted = false;
+                loop {
+                    tokio::select! {
+                        biased;
+                        outcome = &mut answered => {
+                            guard.armed = false;
+                            return outcome.unwrap_or_else(|_| {
+                                no_decision(DecidedBy::Offline, bypass, Some(event_id.clone()), "the Latch daemon is stopping")
+                            });
+                        }
+                        ack = &mut acked, if !accepted => match ack {
+                            Ok(Err(refused)) => break self.withdraw(&event_id, refused.cause, refused.why),
+                            // Accepted. (When the sender is gone the event
+                            // has ended and the answer is on its way.)
+                            Ok(Ok(())) | Err(_) => accepted = true,
+                        },
+                        _ = &mut accept_by, if !accepted => {
+                            if let Some(sent) = self.state().outbox.get_mut(&event_id) {
+                                sent.unanswered = true;
+                            }
+                            let why = "the relay did not take the request in time";
+                            break self.withdraw(&event_id, DecidedBy::Offline, why);
+                        }
+                        _ = &mut end_at => {
+                            // The timer is the judge here, not the wall
+                            // clock, which may have been set back meanwhile.
+                            break self.expire(&event_id, unix_ms().max(expires_at));
+                        }
+                    }
+                }
+            }
+        };
+        guard.armed = false;
+        if let Some(resolution) = ended {
+            self.finish(resolution).await;
+        }
+        // Either we ended the event just now, or something else did at the
+        // same moment and is about to answer.
+        match tokio::time::timeout(Duration::from_secs(2), answered).await {
+            Ok(Ok(outcome)) => outcome,
+            _ => no_decision(DecidedBy::Timeout, bypass, Some(event_id.clone()), "nobody answered in time"),
+        }
+    }
+
+    fn workstation_ref(&self) -> WorkstationRef {
+        WorkstationRef { id: self.identity.workstation_id.clone(), label: self.identity.label.clone() }
+    }
+
+    /// Sends a notice to the phones. Nothing waits for an answer, and a
+    /// notice that cannot be sent now is dropped.
+    async fn notify(self: &Arc<Self>, agent: AgentInfo, notice: Notice) {
+        let now = unix_ms();
+        let kind = match &notice {
+            Notice::RunComplete { .. } => "run_complete",
+            Notice::LoopDetected { .. } => "loop_detected",
+            Notice::Attention { .. } => "attention",
+        };
+        let dropped = |why: &str| self.log.info("notice.dropped", &[("kind", json!(kind)), ("why", json!(why))]);
+        let (whereabouts, devices, quota_used_up, stalled) = {
+            let state = self.state();
+            (self.whereabouts(&state, now), state.sendable(), state.quota_used_up(now), state.relay_stalled(now))
+        };
+        if whereabouts != Whereabouts::Away {
+            return dropped("the user is at the workstation");
+        }
+        if devices.is_empty() || !self.link.is_connected() || stalled {
+            return dropped("no phone can be reached");
+        }
+        if quota_used_up {
+            return dropped("the push quota is used up");
+        }
+        let options = Some(&*self.scrub);
+        let text = |text: &str| display::show_text(text, options, display::MAX_TEXT_CHARS);
+        // The notice types are the ones the event schema has. It has none
+        // for "the harness wants attention", so that one is sent as a run
+        // summary with its own outcome word.
+        let built = match notice {
+            Notice::RunComplete { summary } => summary.message.as_deref().map(text).transpose().map(|message| {
+                let summary = RunSummary { outcome: display::show_name(&summary.outcome), message, ..summary };
+                (EventType::RunComplete, Some(summary), None, Urgency::Low)
+            }),
+            Notice::Attention { message } => text(&message).map(|message| {
+                let summary =
+                    RunSummary { outcome: "needs_attention".into(), message: Some(message), duration_ms: None };
+                (EventType::RunComplete, Some(summary), None, Urgency::Normal)
+            }),
+            Notice::LoopDetected { info } => text(&info.detail).map(|detail| {
+                let info = latch_proto::event::LoopInfo { detail, ..info };
+                (EventType::LoopDetected, None, Some(info), Urgency::High)
+            }),
+        };
+        let Ok((event_type, run_summary, loop_info, urgency)) = built else {
+            return dropped("the text could not be checked for secrets");
+        };
+        let event_id = new_id(EVENT_PREFIX);
+        let expires_at = now + NOTICE_LIFETIME_MS;
+        let mut event = Event {
+            schema_version: latch_proto::SCHEMA_VERSION.to_owned(),
+            event_id: event_id.clone(),
+            event_type,
+            workstation: self.workstation_ref(),
+            agent: Some(shown_agent(&agent)),
+            action: None,
+            diff_summary: None,
+            loop_info,
+            run_summary,
+            resolves_event_id: None,
+            // A notice has no caller that could carry out a decision.
+            capabilities: Capabilities::default(),
+            integrity: Integrity {
+                action_sha256: None,
+                pre_image_tree_sha256: None,
+                issued_at_unix_ms: now,
+                expires_at_unix_ms: expires_at,
+            },
+        };
+        let Some(plaintext) = display::fit_event(&mut event, payload_limit(devices.len())) else {
+            return dropped("the notice is too large to send");
+        };
+        let count = devices.len();
+        let sending = Sending {
+            event_id: event_id.clone(),
+            kind: DeliveryKind::Alert,
+            urgency,
+            expires_at_unix_ms: expires_at,
+            plaintext,
+            devices,
+            first: None,
+            only_while_pending: false,
+        };
+        match self.send_event(sending).await {
+            Ok(()) => self.log.info(
+                "notice.sent",
+                &[("event_id", json!(event_id)), ("kind", json!(kind)), ("devices", json!(count))],
+            ),
+            Err(why) => dropped(why),
+        }
+    }
+
+    /// Seals and sends the `Paired` message, the first envelope to a new
+    /// device, right after `pair.accept`. Returns the channel that reports
+    /// whether the relay took it.
+    pub(crate) async fn send_paired(
+        self: &Arc<Self>,
+        device: &Arc<Device>,
+        accept: WorkstationFrame,
+    ) -> Result<(String, oneshot::Receiver<Result<(), Refused>>), &'static str> {
+        let message = WorkstationMessage::Paired {
+            workstation_id: self.identity.workstation_id.clone(),
+            workstation_label: self.identity.label.clone(),
+        };
+        let plaintext = serde_json::to_vec(&message).expect("the message serialises");
+        // The protocol has no frame of its own for this message. It goes as
+        // an event with an identifier that names nothing else.
+        let event_id = new_id(EVENT_PREFIX);
+        let (ack, acked) = oneshot::channel();
+        self.state().acks.insert(event_id.clone(), ack);
+        let sending = Sending {
+            event_id: event_id.clone(),
+            kind: DeliveryKind::Background,
+            urgency: Urgency::Low,
+            expires_at_unix_ms: unix_ms() + NOTICE_LIFETIME_MS,
+            plaintext,
+            devices: vec![device.clone()],
+            first: Some(accept),
+            only_while_pending: false,
+        };
+        if let Err(why) = self.send_event(sending).await {
+            self.state().acks.remove(&event_id);
+            return Err(why);
+        }
+        Ok((event_id, acked))
+    }
+
+    /// Forgets an event that was sent but will not be waited for any more.
+    pub(crate) fn forget_sent(&self, event_id: &str) {
+        let mut state = self.state();
+        state.outbox.remove(event_id);
+        state.acks.remove(event_id);
+    }
+
+    /// Handles what the connection task reports, one thing at a time, and
+    /// cleans up once a second. Ends when `stop` becomes true.
+    pub(crate) async fn run(self: Arc<Self>, mut events: mpsc::Receiver<LinkEvent>, mut stop: watch::Receiver<bool>) {
+        use futures_util::FutureExt;
+        let mut tick = tokio::time::interval(Duration::from_secs(1));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                event = events.recv() => {
+                    let Some(event) = event else { return };
+                    // A fault in handling one frame must not stop the rest.
+                    let handled = std::panic::AssertUnwindSafe(self.on_link_event(event)).catch_unwind().await;
+                    if handled.is_err() {
+                        self.log.error("relay.handler_panicked", &[]);
+                    }
+                }
+                _ = tick.tick() => self.housekeeping().await,
+                () = crate::relay::wait_stop(&mut stop) => return,
+            }
+        }
+    }
+
+    async fn housekeeping(&self) {
+        let now = unix_ms();
+        let mut resend = Vec::new();
+        let mut restart = false;
+        let overdue = {
+            let mut state = self.state();
+            let expired: Vec<String> =
+                state.outbox.iter().filter(|(_, o)| now > o.expires_at_unix_ms).map(|(id, _)| id.clone()).collect();
+            for id in expired {
+                // An event a hook waits on is ended by its own timer.
+                if !state.core.is_pending(&id) {
+                    state.outbox.remove(&id);
+                    state.acks.remove(&id);
+                }
+            }
+            // Frames the relay has not answered.
+            if self.link.is_connected() {
+                let accept_wait = self.settings.relay_accept_wait;
+                for sent in state.outbox.values_mut() {
+                    if sent.accepted || now > sent.expires_at_unix_ms {
+                        continue;
+                    }
+                    match sent.retry_at {
+                        // The relay said "later": the same bytes again.
+                        Some(at) if at <= Instant::now() => {
+                            sent.sent_again();
+                            resend.push(sent.frame.clone());
+                        }
+                        Some(_) => {}
+                        // No answer at all: the connection is not to be
+                        // trusted. After the next login everything that is
+                        // unanswered goes out again.
+                        None if sent.last_sent.elapsed() >= sent.patience(accept_wait) => {
+                            sent.unanswered = true;
+                            restart = true;
+                        }
+                        None => {}
+                    }
+                }
+            }
+            state.resolved.retain(|_, expires| now <= *expires);
+            state.slots.retain(|_, slot| now <= slot.expires_at_unix_ms.saturating_add(60_000));
+            // Events without a hook have no timer of their own.
+            let overdue: Vec<String> = state
+                .core
+                .overdue(now)
+                .into_iter()
+                .filter(|id| state.core.get(id).is_some_and(|p| !p.has_waiter))
+                .collect();
+            overdue.iter().filter_map(|id| state.core.expire(id, now)).collect::<Vec<_>>()
+        };
+        if restart {
+            self.log.warn("relay.not_answering", &[]);
+            self.link.restart();
+        } else {
+            for frame in resend {
+                let _ = self.link.send(&frame);
+            }
+        }
+        for resolution in overdue {
+            self.finish(resolution).await;
+        }
+    }
+
+    async fn on_link_event(&self, event: LinkEvent) {
+        match event {
+            LinkEvent::Connected(welcome) => self.on_connected(welcome),
+            LinkEvent::Disconnected => self.log.info("relay.offline", &[]),
+            LinkEvent::UnreadableError { reference } => self.on_refusal(reference, None).await,
+            LinkEvent::Frame(frame) => match frame {
+                RelayFrame::EventAccepted { event_id, quota } => {
+                    let ended_meanwhile = {
+                        let mut state = self.state();
+                        state.quota = Some(quota);
+                        state.quota_refused_until_unix_ms = 0;
+                        let ended_meanwhile = if state.core.is_pending(&event_id) {
+                            if let Some(sent) = state.outbox.get_mut(&event_id) {
+                                sent.accepted = true;
+                                sent.unanswered = false;
+                                sent.retry_at = None;
+                                sent.rollback.clear();
+                            }
+                            false
+                        } else {
+                            // A notice, the `Paired` message, or an event
+                            // that ended while the relay was slow: nothing
+                            // more will happen to it here.
+                            state.outbox.remove(&event_id).is_some_and(|sent| sent.over)
+                        };
+                        if let Some(ack) = state.acks.remove(&event_id) {
+                            let _ = ack.send(Ok(()));
+                        }
+                        ended_meanwhile
+                    };
+                    if ended_meanwhile {
+                        // The relay has the event now, and it is over.
+                        let _ = self.link.send(&WorkstationFrame::EventResolved { event_id });
+                    }
+                }
+                RelayFrame::Decision { event_id, device_id, ciphertext } => {
+                    self.on_decision(event_id, device_id, ciphertext).await;
+                }
+                RelayFrame::Error { code, reference, .. } => self.on_refusal(reference, Some(code)).await,
+                RelayFrame::PairSlot { request_id, slot_id, expires_at_unix_ms } => {
+                    if let Some(waiting) = self.state().slot_requests.remove(&request_id) {
+                        let _ = waiting.send(Ok((slot_id, expires_at_unix_ms)));
+                    }
+                }
+                RelayFrame::PairCompleted { slot_id, device, handshake } => {
+                    self.on_pair_completed(slot_id, device, handshake);
+                }
+                RelayFrame::QuotaUpdate { quota, .. } => {
+                    let mut state = self.state();
+                    state.quota = Some(quota);
+                    state.quota_refused_until_unix_ms = 0;
+                }
+                RelayFrame::DeviceRevoked { device_id } => self.on_device_revoked(device_id).await,
+                // Not asked for by this version, or only part of the login.
+                RelayFrame::BlobTicket { .. }
+                | RelayFrame::Challenge { .. }
+                | RelayFrame::HelloAck { .. }
+                | RelayFrame::Pong { .. } => {}
+            },
+        }
+    }
+
+    /// After a login: learn what the relay knows, and send again everything
+    /// it has not acknowledged.
+    fn on_connected(&self, welcome: Welcome) {
+        let now = unix_ms();
+        let mut frames = Vec::new();
+        let mut unknown = Vec::new();
+        let mut orphaned = Vec::new();
+        {
+            let mut state = self.state();
+            let mut known = HashSet::new();
+            for device in &welcome.devices {
+                match state.devices.get(&device.device_id) {
+                    // The relay must hold the key we paired with. A relay
+                    // that lists another key for a device is not believed.
+                    Some(ours) if ours.record.auth_key == device.auth_key => {
+                        known.insert(device.device_id.clone());
+                    }
+                    _ => unknown.push(device.device_id.clone()),
+                }
+            }
+            state.relay_knows = known;
+            state.quota = Some(welcome.quota);
+            state.quota_refused_until_unix_ms = 0;
+            for device_id in &state.pending_revokes {
+                frames.push(WorkstationFrame::DeviceRevoke { device_id: device_id.clone() });
+            }
+            // An event whose devices the relay no longer has cannot be
+            // answered by anyone.
+            let State { outbox, core, relay_knows, .. } = &mut *state;
+            let lost: Vec<String> = outbox
+                .keys()
+                .filter(|id| core.get(id).is_some_and(|p| !p.devices.iter().any(|d| relay_knows.contains(d))))
+                .cloned()
+                .collect();
+            for event_id in lost {
+                outbox.remove(&event_id);
+                let why = "the relay no longer knows the paired phone";
+                orphaned.extend(core.withdraw(&event_id, DecidedBy::Offline, why));
+            }
+            for sent in outbox.values_mut() {
+                // Sent again, the same bytes, whether or not it was accepted
+                // before: a relay that restarted may have lost it, and one
+                // that still has it answers `event.accepted` again. Until it
+                // does, an error that names the event is a refusal of it.
+                if now <= sent.expires_at_unix_ms {
+                    sent.sent_again();
+                    frames.push(sent.frame.clone());
+                }
+            }
+            for event_id in state.resolved.keys() {
+                frames.push(WorkstationFrame::EventResolved { event_id: event_id.clone() });
+            }
+        }
+        let resent = frames.len();
+        for frame in frames {
+            if self.link.send(&frame).is_err() {
+                break;
+            }
+        }
+        for resolution in orphaned {
+            self.settle(resolution);
+        }
+        self.log.info(
+            "relay.synced",
+            &[
+                ("relay_devices", json!(welcome.devices.len())),
+                ("not_ours", json!(unknown.len())),
+                ("frames_resent", json!(resent)),
+            ],
+        );
+    }
+
+    async fn on_decision(&self, frame_event_id: String, device_id: String, ciphertext: Vec<u8>) {
+        let ids = [("event_id", json!(frame_event_id)), ("device_id", json!(device_id))];
+        let Some(device) = self.state().devices.get(&device_id).cloned() else {
+            return self.log.warn("decision.unknown_device", &ids);
+        };
+        let Some(plaintext) = self.open_one(&device, &ciphertext).await else {
+            return self.log.warn("decision.unreadable", &ids);
+        };
+        let signed = match serde_json::from_slice::<PhoneMessage>(&plaintext) {
+            Ok(PhoneMessage::Decision { decision }) => *decision,
+            Err(_) => return self.log.warn("decision.malformed", &ids),
+        };
+        // The identifier on the frame is the relay's word. The one inside
+        // the signed decision is the phone's, and is the one that counts.
+        let event_id = signed.decision.event_id.clone();
+        let result = {
+            let mut state = self.state();
+            let State { core, waiters, .. } = &mut *state;
+            let waiter = waiters.get(&event_id);
+            core.decide(&device_id, &device.record.decision_key, &signed, unix_ms(), |edited| {
+                let waiter = waiter?;
+                match waiter.policy.evaluate(edited, &waiter.context) {
+                    PolicyDecision::Deny { reason } => Some(reason),
+                    _ => None,
+                }
+            })
+        };
+        match result {
+            Ok(resolution) => self.finish(resolution).await,
+            // The event keeps waiting. A later valid decision can answer it.
+            Err(refusal) => self.log.warn(
+                "decision.refused",
+                &[
+                    ("event_id", json!(event_id)),
+                    ("frame_event_id", json!(frame_event_id)),
+                    ("device_id", json!(device_id)),
+                    ("kind", json!(signed.decision.decision.as_wire())),
+                    ("why", json!(refusal.to_string())),
+                ],
+            ),
+        }
+    }
+
+    /// The relay refused something. `reference` says what.
+    async fn on_refusal(&self, reference: Option<String>, code: Option<ErrorCode>) {
+        let code_name = code.map(|c| json!(c)).unwrap_or(json!("unknown"));
+        let Some(reference) = reference else {
+            return self.log.warn("relay.error", &[("code", code_name)]);
+        };
+        self.log.debug("relay.error", &[("reference", json!(reference)), ("code", code_name.clone())]);
+        let now = unix_ms();
+        let (rollback, refused) = {
+            let mut state = self.state();
+            if let Some(waiting) = state.slot_requests.remove(&reference) {
+                let _ = waiting.send(Err("the relay refused to open a pairing slot"));
+                return;
+            }
+            if let Some(slot) = state.slots.get_mut(&reference) {
+                match code {
+                    Some(ErrorCode::Expired) => {
+                        slot.fail_with(LocalErrorCode::Expired, "the pairing link expired before a phone answered")
+                    }
+                    _ => slot.fail("the relay refused the pairing"),
+                }
+                return;
+            }
+            // An error about an event the relay had accepted is about
+            // something else, such as an `event.resolved` for an event the
+            // relay already dropped.
+            let Some(waiting) = state.outbox.get_mut(&reference).filter(|sent| !sent.accepted) else {
+                return;
+            };
+            // "Later", or a fault in the relay that leaves open whether it
+            // took the frame: the sealed bytes are kept and sent again. The
+            // sequence number is not taken back, and nothing is sealed anew.
+            if matches!(code, Some(ErrorCode::RateLimited | ErrorCode::Internal)) {
+                let wait = RETRY_MIN.saturating_mul(1 << waiting.sends.saturating_sub(1).min(8)).min(RETRY_MAX);
+                waiting.unanswered = true;
+                waiting.retry_at = Some(Instant::now() + wait);
+                self.log.warn(
+                    "relay.later",
+                    &[
+                        ("event_id", json!(reference)),
+                        ("code", code_name),
+                        ("retry_in_ms", json!(wait.as_millis() as u64)),
+                    ],
+                );
+                return;
+            }
+            let sent = state.outbox.remove(&reference).expect("checked above");
+            self.log.warn("relay.refused_event", &[("event_id", json!(reference)), ("code", code_name)]);
+            let refused = match code {
+                Some(ErrorCode::QuotaExceeded) => {
+                    state.quota_refused_until_unix_ms = now + QUOTA_PAUSE_MS;
+                    Refused { cause: DecidedBy::Quota, why: "the push quota is used up" }
+                }
+                _ => Refused { cause: DecidedBy::Offline, why: "the relay refused the request" },
+            };
+            // A frame that was sent once and refused never reached a phone.
+            (if sent.sends == 1 { sent.rollback } else { Vec::new() }, refused)
+        };
+        // First take the seals back, then let the request go on: its caller
+        // may send the next request at once, and that one should find the
+        // session as it was.
+        if !rollback.is_empty() {
+            self.roll_back(rollback).await;
+        }
+        let ack = self.state().acks.remove(&reference);
+        match ack {
+            Some(ack) => {
+                let _ = ack.send(Err(refused));
+            }
+            // Nothing waits for the relay's answer any more: the event was
+            // accepted once and is refused now, after a new login.
+            None => {
+                if let Some(resolution) = self.withdraw(&reference, refused.cause, refused.why) {
+                    self.finish(resolution).await;
+                }
+            }
+        }
+    }
+
+    async fn on_device_revoked(&self, device_id: String) {
+        let now = unix_ms();
+        let (was_ours, saved) = {
+            let mut state = self.state();
+            let before = state.pending_revokes.len();
+            state.pending_revokes.retain(|d| *d != device_id);
+            // Not asked for by us: the relay stops delivering to the device.
+            // Its keys stay here until the user revokes it too.
+            state.relay_knows.remove(&device_id);
+            (state.pending_revokes.len() != before, state.saved(now))
+        };
+        self.log.info("relay.device_revoked", &[("device_id", json!(device_id)), ("asked_by_us", json!(was_ours))]);
+        if was_ours {
+            self.save("state", move |store| store.save_state(&saved)).await;
+        }
+    }
+
+    /// Ends every waiting event, for when the daemon stops. The hooks get
+    /// their answers and the relay is told.
+    pub(crate) fn end_all(&self) {
+        let ended = self.state().core.shutdown();
+        for resolution in ended {
+            self.settle(resolution);
+        }
+    }
+}
+
+/// The agent as the phone sees it: names cut to a sane length.
+fn shown_agent(agent: &AgentInfo) -> AgentInfo {
+    AgentInfo {
+        adapter: display::show_name(&agent.adapter),
+        harness: display::show_name(&agent.harness),
+        version: agent.version.as_deref().map(display::show_name),
+        session_id: display::show_name(&agent.session_id),
+        repo_name: agent.repo_name.as_deref().map(display::show_name),
+        worktree: agent.worktree.as_deref().map(display::show_name),
+        launched_by: agent.launched_by.as_deref().map(display::show_name),
+        bypass_mode: agent.bypass_mode,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn many_devices_leave_less_room_for_each_copy() {
+        // One copy may use the whole envelope.
+        assert!(payload_limit(1) > latch_crypto::session::MAX_PAYLOAD);
+        // Sixteen copies must fit in one frame together.
+        let limit = payload_limit(MAX_DEVICES);
+        assert!(limit > 16 * 1024, "{limit}");
+        let sealed = limit + 1024;
+        assert!(MAX_DEVICES * (sealed * 4 / 3 + 200) < MAX_FRAME_BYTES);
+    }
+
+    #[test]
+    fn the_shorter_limit_ends_the_wait() {
+        use latch_policy::TimeoutAction;
+        let general = General { approval_timeout_min: 2, ..General::default() };
+        let approval = Duration::from_secs(120);
+        // No limit from the caller: the user's timeout, and its action.
+        assert_eq!(wait_plan(None, &general), (approval, OnTimeout::Approval(TimeoutAction::Deny)));
+        // The caller gives up first: a little before its limit.
+        assert_eq!(wait_plan(Some(60_000), &general), (Duration::from_secs(59), OnTimeout::CallerLimit));
+        assert_eq!(wait_plan(Some(1_000), &general), (Duration::from_millis(950), OnTimeout::CallerLimit));
+        assert_eq!(wait_plan(Some(100), &general), (Duration::from_millis(80), OnTimeout::CallerLimit));
+        assert_eq!(wait_plan(Some(0), &general), (Duration::ZERO, OnTimeout::CallerLimit));
+        // The user's timeout comes first.
+        assert_eq!(wait_plan(Some(600_000), &general), (approval, OnTimeout::Approval(TimeoutAction::Deny)));
+        let fallback = General { default_timeout_action: TimeoutAction::FallbackLocal, ..general };
+        assert_eq!(wait_plan(Some(u64::MAX), &fallback), (approval, OnTimeout::Approval(TimeoutAction::FallbackLocal)));
+    }
+
+    #[test]
+    fn the_repository_root_is_where_dot_git_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("repo");
+        let deep = root.join("a/b/c");
+        std::fs::create_dir_all(&deep).unwrap();
+        assert_eq!(repository_root(&deep), None);
+        std::fs::create_dir(root.join(".git")).unwrap();
+        assert_eq!(repository_root(&deep), Some(root.clone()));
+        assert_eq!(repository_root(&root), Some(root));
+        assert_eq!(repository_root(Path::new("relative/path")), None);
+    }
+
+    #[test]
+    fn stored_grants_come_back_and_expired_ones_do_not() {
+        use latch_proto::decision::GrantScope;
+        let record = |pattern: &str, created: u64, ttl: u32| GrantRecord {
+            grant: PatternGrant { pattern: pattern.into(), ttl_seconds: ttl, scope: GrantScope::Session },
+            harness: "claude-code".into(),
+            session_id: "s1".into(),
+            repository_root: None,
+            created_at_unix_ms: created,
+        };
+        let records = vec![record("npm test", 2_000, 60), record("cargo test", 1_000, 1), record("", 1_500, 60)];
+        let state = State::new(Vec::new(), &DaemonState::default(), records, 10_000);
+        assert_eq!(state.grant_records.len(), 1);
+        assert_eq!(state.grant_records[0].grant.pattern, "npm test");
+        let context = Context {
+            harness: "claude-code".into(),
+            session_id: "s1".into(),
+            now_unix_ms: 10_000,
+            ..Context::default()
+        };
+        let live: Vec<_> = state.grants.active(&context).map(|g| g.pattern().as_str().to_owned()).collect();
+        assert_eq!(live, ["npm test"]);
+        let other_session = Context { session_id: "s2".into(), ..context };
+        assert_eq!(state.grants.active(&other_session).count(), 0);
+    }
+}

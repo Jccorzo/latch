@@ -1,0 +1,1000 @@
+//! The life of an event, as plain code: no sockets, no files, no clock.
+//!
+//! An event is registered when it is about to be sent to the phones. It then
+//! ends in exactly one of these ways, whichever comes first:
+//!
+//! - a paired phone sends a decision that passes every check
+//!   ([`Core::decide`]);
+//! - the user decides on the workstation ([`Core::resolve_local`]);
+//! - its time runs out ([`Core::expire`]);
+//! - it can no longer be answered: the relay did not take it, every device
+//!   it was sent to was revoked, or the daemon stops ([`Core::withdraw`],
+//!   [`Core::drop_device`], [`Core::shutdown`]).
+//!
+//! Each of these removes the event and returns a [`Resolution`], so an event
+//! is answered at most once. Whoever calls passes the current time in.
+//!
+//! # The bypass-mode rule
+//!
+//! `ask` normally means "Latch has no decision; the harness asks the user
+//! with its own prompt". A harness that runs with its permission prompts
+//! turned off has no prompt: there, `ask` means the call runs without anyone
+//! being asked. So when policy says an action needs a person, the session is
+//! in bypass mode, and Latch cannot get an answer (nobody answered in time,
+//! no phone is paired, the relay is unreachable, the quota is used up, the
+//! phone is switched off with `away off`), the answer is `deny`, never `ask`.
+//! [`no_decision`] is the one place that applies this rule.
+
+use std::collections::{BTreeMap, HashSet, VecDeque};
+
+use latch_crypto::decision::DecisionError;
+use latch_policy::{Context, TimeoutAction};
+use latch_proto::decision::{DecisionKind, PatternGrant, SignedDecision};
+use latch_proto::event::{Action, Event, RiskLevel};
+use latch_proto::local::{ActionInput, DecidedBy, GateOutcome, PendingSummary, Verdict};
+use serde_json::Value;
+
+/// Most events that may wait for a decision at the same time.
+pub const MAX_PENDING: usize = 256;
+/// How many decided events are remembered, to tell a late second decision
+/// from a decision for an event that never existed.
+const REMEMBER_DECIDED: usize = 2048;
+
+/// The digest that binds a decision to an action: over the tool, the command,
+/// the arguments and the working directory, exactly as the hook sent them.
+pub fn action_digest(action: &ActionInput) -> [u8; 32] {
+    Action {
+        tool: action.tool.clone(),
+        command: action.command.clone(),
+        args: action.args.clone(),
+        cwd: action.cwd.clone(),
+        risk_level: RiskLevel::Low,
+        risk_reasons: Vec::new(),
+    }
+    .digest()
+}
+
+/// The answer when Latch has no decision of its own. See the module
+/// documentation for the bypass-mode rule.
+///
+/// `why` completes the sentence "Latch could not get an answer: ...". It is
+/// shown to the agent only when the answer is `deny`. A timeout carries no
+/// reason, so that the hook uses its own wording for it.
+pub fn no_decision(cause: DecidedBy, bypass_mode: bool, event_id: Option<String>, why: &str) -> GateOutcome {
+    if !bypass_mode {
+        return GateOutcome { verdict: Verdict::Ask, decided_by: cause, reason: None, edited_args: None, event_id };
+    }
+    let reason = (cause != DecidedBy::Timeout).then(|| {
+        format!(
+            "this action needs approval, and Latch could not get an answer: {why}. The session runs without \
+             permission prompts, so the action was not run"
+        )
+    });
+    GateOutcome { verdict: Verdict::Deny, decided_by: cause, reason, edited_args: None, event_id }
+}
+
+/// The answer when an event's time runs out.
+pub fn timeout_outcome(on_timeout: OnTimeout, bypass_mode: bool, event_id: Option<String>) -> GateOutcome {
+    match on_timeout {
+        OnTimeout::Approval(TimeoutAction::Deny) => GateOutcome {
+            verdict: Verdict::Deny,
+            decided_by: DecidedBy::Timeout,
+            reason: None,
+            edited_args: None,
+            event_id,
+        },
+        OnTimeout::Approval(TimeoutAction::FallbackLocal) | OnTimeout::CallerLimit => {
+            no_decision(DecidedBy::Timeout, bypass_mode, event_id, "nobody answered in time")
+        }
+    }
+}
+
+/// What happens when an event's time runs out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OnTimeout {
+    /// The caller could not wait longer: hand the decision back to the
+    /// harness.
+    CallerLimit,
+    /// The user's approval timeout passed: do what the configuration says.
+    Approval(TimeoutAction),
+}
+
+/// An event that waits for a decision.
+#[derive(Debug, Clone)]
+pub struct Pending {
+    /// The event as it was sent: the shown action and the digest of the real
+    /// one.
+    pub event: Event,
+    /// The action the hook waits to run, exactly as it was received. `None`
+    /// for notices.
+    pub held_action: Option<ActionInput>,
+    /// The devices the event was sealed for.
+    pub devices: Vec<String>,
+    /// Where the action comes from. A pattern grant is stored for this
+    /// session or repository.
+    pub context: Context,
+    /// A hook is waiting for the answer.
+    pub has_waiter: bool,
+    /// What to do when the event expires.
+    pub on_timeout: OnTimeout,
+}
+
+impl Pending {
+    fn bypass(&self) -> bool {
+        self.context.bypass_mode
+    }
+
+    fn expires_at(&self) -> u64 {
+        self.event.integrity.expires_at_unix_ms
+    }
+}
+
+/// How an event ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ending {
+    /// A phone decided.
+    Decision {
+        /// The device that decided.
+        device_id: String,
+        /// What it decided.
+        kind: DecisionKind,
+    },
+    /// The user decided on the workstation.
+    Local,
+    /// Time ran out.
+    Expired,
+    /// The event could not be answered any more.
+    Withdrawn,
+}
+
+/// The one answer to an event.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Resolution {
+    /// The event.
+    pub event_id: String,
+    /// The answer for the hook.
+    pub outcome: GateOutcome,
+    /// How the event ended.
+    pub ending: Ending,
+    /// A hook was waiting for this answer.
+    pub had_waiter: bool,
+    /// A temporary allow rule to store, with the context it belongs to.
+    pub grant: Option<(PatternGrant, Context)>,
+}
+
+/// Why a decision was not applied. The event stays pending.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    /// No such event is waiting, and none with this identifier was decided
+    /// recently.
+    #[error("no such event is pending")]
+    UnknownEvent,
+    /// The event already has its answer. The first valid decision won.
+    #[error("the event was already decided")]
+    AlreadyDecided,
+    /// The decision comes from a device the event was not sent to.
+    #[error("the event was not sent to this device")]
+    NotAddressed,
+    /// The decision failed a check.
+    #[error("{0}")]
+    Check(#[from] DecisionError),
+    /// The action the hook holds is not the one the decision approves.
+    #[error("the action held for release is not the one that was approved")]
+    HeldActionChanged,
+}
+
+/// Why a local `resolve` was not applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalRefusal {
+    /// No such event is pending.
+    NotFound,
+    /// The event is past its time.
+    Expired,
+}
+
+/// Every event that waits for a decision.
+#[derive(Debug, Default)]
+pub struct Core {
+    /// Event identifiers sort by creation time, so the first is the oldest.
+    pending: BTreeMap<String, Pending>,
+    decided: HashSet<String>,
+    decided_order: VecDeque<String>,
+}
+
+impl Core {
+    /// An empty set.
+    pub fn new() -> Core {
+        Core::default()
+    }
+
+    /// How many events are waiting.
+    pub fn len(&self) -> usize {
+        self.pending.len()
+    }
+
+    /// Whether no event is waiting.
+    pub fn is_empty(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    /// Whether this event is waiting.
+    pub fn is_pending(&self, event_id: &str) -> bool {
+        self.pending.contains_key(event_id)
+    }
+
+    /// The waiting event, if any.
+    pub fn get(&self, event_id: &str) -> Option<&Pending> {
+        self.pending.get(event_id)
+    }
+
+    /// Starts waiting for a decision on an event. Returns false, and stores
+    /// nothing, when too many events are waiting already or the identifier
+    /// is in use.
+    pub fn register(&mut self, pending: Pending) -> bool {
+        let id = &pending.event.event_id;
+        if self.pending.len() >= MAX_PENDING || self.pending.contains_key(id) || self.decided.contains(id) {
+            return false;
+        }
+        self.pending.insert(id.clone(), pending);
+        true
+    }
+
+    fn finish(&mut self, event_id: &str) -> Option<Pending> {
+        let pending = self.pending.remove(event_id)?;
+        if self.decided_order.len() >= REMEMBER_DECIDED {
+            if let Some(oldest) = self.decided_order.pop_front() {
+                self.decided.remove(&oldest);
+            }
+        }
+        self.decided.insert(event_id.to_owned());
+        self.decided_order.push_back(event_id.to_owned());
+        Some(pending)
+    }
+
+    fn end(pending: &Pending, outcome: GateOutcome, ending: Ending) -> Resolution {
+        Resolution {
+            event_id: pending.event.event_id.clone(),
+            outcome,
+            ending,
+            had_waiter: pending.has_waiter,
+            grant: None,
+        }
+    }
+
+    /// Applies a decision that a device sent.
+    ///
+    /// `device_id` is the device whose session opened the envelope, and
+    /// `decision_key` is that device's stored key. The event is found by the
+    /// identifier inside the signed decision; the one on the relay's frame is
+    /// not trusted.
+    ///
+    /// `edited_action_denied` is asked only for an `EDIT_ARGS` decision: it
+    /// gets the action with the edited arguments and returns the reason when
+    /// a deny rule blocks it.
+    ///
+    /// On refusal nothing changes: the event keeps waiting, and a later valid
+    /// decision can still answer it.
+    pub fn decide(
+        &mut self,
+        device_id: &str,
+        decision_key: &[u8],
+        signed: &SignedDecision,
+        now_unix_ms: u64,
+        edited_action_denied: impl FnOnce(&ActionInput) -> Option<String>,
+    ) -> Result<Resolution, Refusal> {
+        let decision = &signed.decision;
+        let event_id = decision.event_id.as_str();
+        let Some(pending) = self.pending.get(event_id) else {
+            return Err(if self.decided.contains(event_id) { Refusal::AlreadyDecided } else { Refusal::UnknownEvent });
+        };
+        if !pending.devices.iter().any(|d| d == device_id) {
+            return Err(Refusal::NotAddressed);
+        }
+        latch_crypto::decision::check(&pending.event, signed, device_id, decision_key, now_unix_ms)?;
+        // The check above compares the decision with the event. This one
+        // compares it with what will actually run, at the moment of release.
+        if decision.decision.allows_action() {
+            if let Some(held) = &pending.held_action {
+                if decision.action_sha256 != Some(action_digest(held)) {
+                    return Err(Refusal::HeldActionChanged);
+                }
+            }
+        }
+
+        let id = Some(event_id.to_owned());
+        let phone = |verdict, reason: Option<String>| GateOutcome {
+            verdict,
+            decided_by: DecidedBy::Phone,
+            reason,
+            edited_args: None,
+            event_id: id.clone(),
+        };
+        // Only the fields that belong to the decision's kind are read. The
+        // check above has already refused a decision that carries others.
+        let mut grant = None;
+        let outcome = match decision.decision {
+            DecisionKind::Approve | DecisionKind::Continue => phone(Verdict::Allow, None),
+            DecisionKind::ApprovePattern => {
+                grant = decision.pattern_grant.clone().map(|g| (g, pending.context.clone()));
+                phone(Verdict::Allow, None)
+            }
+            DecisionKind::Deny => phone(Verdict::Deny, None),
+            DecisionKind::Steer | DecisionKind::RequestChanges => phone(Verdict::Deny, decision.steer_text.clone()),
+            DecisionKind::EditArgs => {
+                let edited = decision.edited_args.clone().ok_or(Refusal::Check(DecisionError::Incomplete))?;
+                let denied = pending.held_action.as_ref().and_then(|held| {
+                    let mut action = held.clone();
+                    // A command line is also an argument: keep the two the
+                    // same when the phone edited it.
+                    if let (Some(_), Some(command)) = (&action.command, edited.get("command").and_then(Value::as_str)) {
+                        action.command = Some(command.to_owned());
+                    }
+                    action.args = Some(edited.clone());
+                    edited_action_denied(&action)
+                });
+                match denied {
+                    Some(reason) => GateOutcome {
+                        verdict: Verdict::Deny,
+                        decided_by: DecidedBy::Policy,
+                        reason: Some(format!("the arguments edited on the phone are {reason}")),
+                        edited_args: None,
+                        event_id: id.clone(),
+                    },
+                    None => GateOutcome { edited_args: Some(edited), ..phone(Verdict::Allow, None) },
+                }
+            }
+            DecisionKind::Kill => phone(Verdict::Deny, Some("The user stopped this run from their phone.".into())),
+            DecisionKind::Pause => phone(Verdict::Deny, Some("The user paused this run from their phone.".into())),
+            DecisionKind::Revert => {
+                phone(Verdict::Deny, Some("The user asked to undo these changes from their phone.".into()))
+            }
+        };
+        // An event from an adapter that cannot hold its action is a notice.
+        // Its APPROVE means "seen": it ends the event and releases nothing.
+        let outcome = if pending.event.is_acknowledge_only() {
+            no_decision(DecidedBy::Phone, pending.bypass(), id.clone(), "the phone acknowledged a notice")
+        } else {
+            outcome
+        };
+        let ending = Ending::Decision { device_id: device_id.to_owned(), kind: decision.decision };
+        let pending = self.finish(event_id).expect("the event was found above");
+        Ok(Resolution { grant, ..Self::end(&pending, outcome, ending) })
+    }
+
+    /// Applies a decision made on the workstation. Without `event_id`, the
+    /// oldest waiting event.
+    pub fn resolve_local(
+        &mut self,
+        event_id: Option<&str>,
+        allow: bool,
+        reason: Option<String>,
+        now_unix_ms: u64,
+    ) -> Result<Resolution, LocalRefusal> {
+        let event_id = match event_id {
+            Some(id) => id.to_owned(),
+            // A notice waits for nobody, so it is never "the oldest request".
+            None => self
+                .pending
+                .iter()
+                .find(|(_, pending)| pending.has_waiter)
+                .map(|(id, _)| id.clone())
+                .ok_or(LocalRefusal::NotFound)?,
+        };
+        let pending = self.pending.get(&event_id).ok_or(LocalRefusal::NotFound)?;
+        if now_unix_ms > pending.expires_at() {
+            return Err(LocalRefusal::Expired);
+        }
+        let outcome = GateOutcome {
+            verdict: if allow { Verdict::Allow } else { Verdict::Deny },
+            decided_by: DecidedBy::Local,
+            reason: reason.filter(|r| !r.trim().is_empty()),
+            edited_args: None,
+            event_id: Some(event_id.clone()),
+        };
+        let pending = self.finish(&event_id).expect("the event was found above");
+        Ok(Self::end(&pending, outcome, Ending::Local))
+    }
+
+    /// Ends an event whose time has run out. Returns `None` when the event
+    /// is not waiting, or `now` is before its end.
+    pub fn expire(&mut self, event_id: &str, now_unix_ms: u64) -> Option<Resolution> {
+        let pending = self.pending.get(event_id)?;
+        if now_unix_ms < pending.expires_at() {
+            return None;
+        }
+        let outcome = timeout_outcome(pending.on_timeout, pending.bypass(), Some(event_id.to_owned()));
+        let pending = self.finish(event_id)?;
+        Some(Self::end(&pending, outcome, Ending::Expired))
+    }
+
+    /// The waiting events whose time has run out at `now`.
+    pub fn overdue(&self, now_unix_ms: u64) -> Vec<String> {
+        self.pending.iter().filter(|(_, p)| now_unix_ms >= p.expires_at()).map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Ends an event that can no longer be answered by a phone.
+    pub fn withdraw(&mut self, event_id: &str, cause: DecidedBy, why: &str) -> Option<Resolution> {
+        let pending = self.finish(event_id)?;
+        let outcome = no_decision(cause, pending.bypass(), Some(event_id.to_owned()), why);
+        Some(Self::end(&pending, outcome, Ending::Withdrawn))
+    }
+
+    /// Forgets a device. Events that were sent to no other device end, since
+    /// nobody is left to answer them.
+    pub fn drop_device(&mut self, device_id: &str) -> Vec<Resolution> {
+        let mut orphaned = Vec::new();
+        for (id, pending) in &mut self.pending {
+            let before = pending.devices.len();
+            pending.devices.retain(|d| d != device_id);
+            if before > 0 && pending.devices.is_empty() {
+                orphaned.push(id.clone());
+            }
+        }
+        orphaned
+            .iter()
+            .filter_map(|id| self.withdraw(id, DecidedBy::Offline, "the device it was sent to is no longer paired"))
+            .collect()
+    }
+
+    /// Ends every waiting event, for when the daemon stops.
+    pub fn shutdown(&mut self) -> Vec<Resolution> {
+        let ids: Vec<String> = self.pending.keys().cloned().collect();
+        ids.iter().filter_map(|id| self.withdraw(id, DecidedBy::Offline, "the Latch daemon is stopping")).collect()
+    }
+
+    /// The waiting events, oldest first, for `status`. Only events a hook is
+    /// waiting on are listed. The command is the shown one, with secrets
+    /// already taken out.
+    pub fn summaries(&self) -> Vec<PendingSummary> {
+        self.pending
+            .values()
+            .filter(|p| p.has_waiter)
+            .map(|p| PendingSummary {
+                event_id: p.event.event_id.clone(),
+                harness: p.event.agent.as_ref().map(|a| a.harness.clone()).unwrap_or_default(),
+                tool: p.event.action.as_ref().map(|a| a.tool.clone()).unwrap_or_default(),
+                command: p.event.action.as_ref().and_then(|a| a.command.clone()),
+                risk_level: p.event.risk_level(),
+                expires_at_unix_ms: p.expires_at(),
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use latch_crypto::decision::SoftwareDecisionKey;
+    use latch_proto::decision::{Decision, GrantScope, UserPresence};
+    use latch_proto::event::{AgentInfo, Capabilities, EventType, Integrity, WorkstationRef};
+    use serde_json::json;
+
+    use super::*;
+
+    const T0: u64 = 1_000_000;
+    const EXPIRES: u64 = T0 + 60_000;
+
+    struct Phone {
+        device_id: String,
+        key: SoftwareDecisionKey,
+    }
+
+    impl Phone {
+        fn new(device_id: &str) -> Phone {
+            Phone { device_id: device_id.to_owned(), key: SoftwareDecisionKey::generate() }
+        }
+
+        fn public(&self) -> Vec<u8> {
+            self.key.public_sec1()
+        }
+
+        /// A decision as a correct phone makes it: hashes copied from the
+        /// event it was shown.
+        fn decision(&self, event: &Event, kind: DecisionKind, presence: UserPresence) -> Decision {
+            Decision {
+                event_id: event.event_id.clone(),
+                workstation_id: event.workstation.id.clone(),
+                device_id: self.device_id.clone(),
+                decision: kind,
+                steer_text: None,
+                pattern_grant: None,
+                edited_args: None,
+                action_sha256: event.integrity.action_sha256,
+                pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
+                decided_at_unix_ms: T0 + 5,
+                nonce: vec![7; 16],
+                user_presence: presence,
+            }
+        }
+
+        fn sign(&self, decision: Decision) -> SignedDecision {
+            self.key.sign(decision)
+        }
+    }
+
+    fn held() -> ActionInput {
+        ActionInput {
+            tool: "Bash".into(),
+            command: Some("npm run migrate".into()),
+            args: Some(json!({"command": "npm run migrate"})),
+            cwd: Some("/work/app".into()),
+        }
+    }
+
+    fn pending(event_id: &str, risk: RiskLevel, devices: &[&str], bypass: bool) -> Pending {
+        let action = held();
+        let event = Event {
+            schema_version: latch_proto::SCHEMA_VERSION.into(),
+            event_id: event_id.into(),
+            event_type: EventType::ApprovalRequest,
+            workstation: WorkstationRef { id: "wks_1".into(), label: "laptop".into() },
+            agent: Some(AgentInfo {
+                adapter: "claude-code-hook".into(),
+                harness: "claude-code".into(),
+                version: None,
+                session_id: "s1".into(),
+                repo_name: None,
+                worktree: None,
+                launched_by: None,
+                bypass_mode: bypass,
+            }),
+            action: Some(Action {
+                tool: action.tool.clone(),
+                command: action.command.clone(),
+                args: action.args.clone(),
+                cwd: action.cwd.clone(),
+                risk_level: risk,
+                risk_reasons: vec![],
+            }),
+            diff_summary: None,
+            loop_info: None,
+            run_summary: None,
+            resolves_event_id: None,
+            capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false },
+            integrity: Integrity {
+                action_sha256: Some(action_digest(&action)),
+                pre_image_tree_sha256: None,
+                issued_at_unix_ms: T0,
+                expires_at_unix_ms: EXPIRES,
+            },
+        };
+        Pending {
+            event,
+            held_action: Some(action),
+            devices: devices.iter().map(|d| d.to_string()).collect(),
+            context: Context {
+                session_id: "s1".into(),
+                harness: "claude-code".into(),
+                bypass_mode: bypass,
+                now_unix_ms: T0,
+                ..Context::default()
+            },
+            has_waiter: true,
+            on_timeout: OnTimeout::CallerLimit,
+        }
+    }
+
+    fn core_with(pending: Pending) -> (Core, Event) {
+        let mut core = Core::new();
+        let event = pending.event.clone();
+        assert!(core.register(pending));
+        (core, event)
+    }
+
+    fn never_denied(_: &ActionInput) -> Option<String> {
+        None
+    }
+
+    #[test]
+    fn the_digest_covers_every_part_of_the_action() {
+        let base = action_digest(&held());
+        let mut other = held();
+        other.command = Some("npm run migrate --force".into());
+        assert_ne!(action_digest(&other), base);
+        let mut other = held();
+        other.args = Some(json!({"command": "npm run migrate", "timeout": 5}));
+        assert_ne!(action_digest(&other), base);
+        let mut other = held();
+        other.cwd = Some("/work/other".into());
+        assert_ne!(action_digest(&other), base);
+        let mut other = held();
+        other.tool = "Shell".into();
+        assert_ne!(action_digest(&other), base);
+        assert_eq!(action_digest(&held()), base);
+    }
+
+    #[test]
+    fn approve_allows_and_ends_the_event() {
+        let phone = Phone::new("dev_a");
+        let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
+        let signed = phone.sign(phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked));
+        let done = core.decide("dev_a", &phone.public(), &signed, T0 + 10, never_denied).unwrap();
+        assert_eq!(done.event_id, "evt_1");
+        assert_eq!(done.outcome.verdict, Verdict::Allow);
+        assert_eq!(done.outcome.decided_by, DecidedBy::Phone);
+        assert_eq!(done.outcome.reason, None);
+        assert_eq!(done.outcome.event_id.as_deref(), Some("evt_1"));
+        assert!(done.had_waiter);
+        assert_eq!(done.grant, None);
+        assert_eq!(done.ending, Ending::Decision { device_id: "dev_a".into(), kind: DecisionKind::Approve });
+        assert!(core.is_empty());
+    }
+
+    #[test]
+    fn a_notice_can_only_be_acknowledged_and_releases_nothing() {
+        let phone = Phone::new("dev_a");
+        let mut notice = pending("evt_1", RiskLevel::Medium, &["dev_a"], false);
+        notice.event.capabilities.can_block = false;
+        notice.has_waiter = false;
+        let (mut core, event) = core_with(notice);
+        assert!(event.is_acknowledge_only());
+        let deny = phone.sign(phone.decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked));
+        let refused = core.decide("dev_a", &phone.public(), &deny, T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::NotAccepted));
+        // It is not a request that waits for an answer on the workstation.
+        assert!(core.summaries().is_empty());
+        assert_eq!(core.resolve_local(None, true, None, T0 + 10).unwrap_err(), LocalRefusal::NotFound);
+        let seen = phone.sign(phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked));
+        let done = core.decide("dev_a", &phone.public(), &seen, T0 + 10, never_denied).unwrap();
+        assert_ne!(done.outcome.verdict, Verdict::Allow);
+        assert!(!done.had_waiter);
+        assert!(core.is_empty());
+    }
+
+    #[test]
+    fn deny_and_steer_block_and_only_steer_carries_text() {
+        let phone = Phone::new("dev_a");
+        let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
+        // Text on a DENY is not a field of that kind: the decision is refused.
+        let mut deny = phone.decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked);
+        deny.steer_text = Some("smuggled".into());
+        let refused = core.decide("dev_a", &phone.public(), &phone.sign(deny), T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::UnexpectedField));
+        assert!(core.is_pending("evt_1"));
+        let deny = phone.decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked);
+        let done = core.decide("dev_a", &phone.public(), &phone.sign(deny), T0 + 10, never_denied).unwrap();
+        assert_eq!((done.outcome.verdict, done.outcome.reason), (Verdict::Deny, None));
+
+        let (mut core, event) = core_with(pending("evt_2", RiskLevel::Critical, &["dev_a"], false));
+        // Blocking needs no biometric check, whatever the risk.
+        let mut steer = phone.decision(&event, DecisionKind::Steer, UserPresence::DeviceUnlocked);
+        steer.steer_text = Some("Use a transaction.".into());
+        let done = core.decide("dev_a", &phone.public(), &phone.sign(steer), T0 + 10, never_denied).unwrap();
+        assert_eq!(done.outcome.verdict, Verdict::Deny);
+        assert_eq!(done.outcome.decided_by, DecidedBy::Phone);
+        assert_eq!(done.outcome.reason.as_deref(), Some("Use a transaction."));
+    }
+
+    #[test]
+    fn approve_with_a_pattern_allows_and_hands_back_the_grant() {
+        let phone = Phone::new("dev_a");
+        let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
+        let grant = PatternGrant { pattern: "npm run *".into(), ttl_seconds: 900, scope: GrantScope::Session };
+        let mut decision = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
+        decision.pattern_grant = Some(grant.clone());
+        let done = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap();
+        assert_eq!(done.outcome.verdict, Verdict::Allow);
+        let (stored, context) = done.grant.unwrap();
+        assert_eq!(stored, grant);
+        assert_eq!(context.session_id, "s1");
+
+        // A grant on a plain APPROVE is not a field of that kind.
+        let (mut core, event) = core_with(pending("evt_2", RiskLevel::Medium, &["dev_a"], false));
+        let mut decision = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
+        decision.pattern_grant = Some(grant);
+        let refused = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::UnexpectedField));
+        // So is a grant that would last longer than the protocol allows.
+        let long = PatternGrant { pattern: "npm run *".into(), ttl_seconds: 86_400, scope: GrantScope::Session };
+        let mut decision = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
+        decision.pattern_grant = Some(long);
+        let refused = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::InvalidGrant));
+        assert!(core.is_pending("evt_2"));
+    }
+
+    #[test]
+    fn edited_arguments_are_returned_unless_a_deny_rule_blocks_them() {
+        let phone = Phone::new("dev_a");
+        let edited = json!({"command": "npm run migrate -- --dry-run"});
+        let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
+        let mut decision = phone.decision(&event, DecisionKind::EditArgs, UserPresence::DeviceUnlocked);
+        decision.edited_args = Some(edited.clone());
+        let mut seen = None;
+        let done = core
+            .decide("dev_a", &phone.public(), &phone.sign(decision.clone()), T0 + 10, |action| {
+                seen = Some(action.clone());
+                None
+            })
+            .unwrap();
+        assert_eq!(done.outcome.verdict, Verdict::Allow);
+        assert_eq!(done.outcome.edited_args, Some(edited.clone()));
+        // Policy saw the action as it would run: new arguments, new command.
+        let seen = seen.unwrap();
+        assert_eq!(seen.args, Some(edited));
+        assert_eq!(seen.command.as_deref(), Some("npm run migrate -- --dry-run"));
+        assert_eq!(seen.cwd.as_deref(), Some("/work/app"));
+
+        let (mut core, _) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
+        let done = core
+            .decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, |_| {
+                Some("blocked by the deny rule `npm *`".into())
+            })
+            .unwrap();
+        assert_eq!(done.outcome.verdict, Verdict::Deny);
+        assert_eq!(done.outcome.decided_by, DecidedBy::Policy);
+        assert_eq!(done.outcome.edited_args, None);
+        assert!(done.outcome.reason.unwrap().contains("deny rule"));
+    }
+
+    #[test]
+    fn a_high_risk_approval_needs_biometric_presence() {
+        let phone = Phone::new("dev_a");
+        let (mut core, event) = core_with(pending("evt_1", RiskLevel::High, &["dev_a"], false));
+        let weak = phone.sign(phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked));
+        assert_eq!(
+            core.decide("dev_a", &phone.public(), &weak, T0 + 10, never_denied),
+            Err(Refusal::Check(DecisionError::PresenceRequired))
+        );
+        // The refusal changed nothing: the event still waits, and a proper
+        // approval answers it.
+        assert!(core.is_pending("evt_1"));
+        let strong = phone.sign(phone.decision(&event, DecisionKind::Approve, UserPresence::Biometric));
+        let done = core.decide("dev_a", &phone.public(), &strong, T0 + 20, never_denied).unwrap();
+        assert_eq!(done.outcome.verdict, Verdict::Allow);
+    }
+
+    #[test]
+    fn a_decision_for_a_changed_action_is_refused() {
+        let phone = Phone::new("dev_a");
+        let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
+        let mut decision = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
+        decision.action_sha256 = Some([9; 32]);
+        assert_eq!(
+            core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied),
+            Err(Refusal::Check(DecisionError::ActionChanged))
+        );
+        let mut decision = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
+        decision.pre_image_tree_sha256 = Some([9; 32]);
+        assert_eq!(
+            core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied),
+            Err(Refusal::Check(DecisionError::FilesChanged))
+        );
+        assert!(core.is_pending("evt_1"));
+    }
+
+    #[test]
+    fn the_held_action_is_checked_again_at_release() {
+        let phone = Phone::new("dev_a");
+        // The event and the action held for the hook disagree, as they would
+        // after a mix-up inside the daemon. The decision matches the event
+        // and passes the first check; the second one stops it.
+        let mut mixed = pending("evt_1", RiskLevel::Medium, &["dev_a"], false);
+        mixed.held_action.as_mut().unwrap().command = Some("npm run migrate --force".into());
+        let (mut core, event) = core_with(mixed);
+        let approve = phone.sign(phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked));
+        assert_eq!(
+            core.decide("dev_a", &phone.public(), &approve, T0 + 10, never_denied),
+            Err(Refusal::HeldActionChanged)
+        );
+        // Blocking is always possible.
+        let deny = phone.sign(phone.decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked));
+        assert!(core.decide("dev_a", &phone.public(), &deny, T0 + 10, never_denied).is_ok());
+    }
+
+    #[test]
+    fn decisions_from_the_wrong_place_are_refused() {
+        let phone = Phone::new("dev_a");
+        let stranger = Phone::new("dev_x");
+        let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
+        let approve = |p: &Phone| p.sign(p.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked));
+
+        // A device the event was not sent to, even with a valid signature.
+        assert_eq!(
+            core.decide("dev_x", &stranger.public(), &approve(&stranger), T0 + 10, never_denied),
+            Err(Refusal::NotAddressed)
+        );
+        // Signed by another key than the device's stored one.
+        let mut forged = stranger.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
+        forged.device_id = "dev_a".into();
+        assert_eq!(
+            core.decide("dev_a", &phone.public(), &stranger.sign(forged), T0 + 10, never_denied),
+            Err(Refusal::Check(DecisionError::BadSignature))
+        );
+        // The envelope came from dev_a, the decision inside names dev_x.
+        assert_eq!(
+            core.decide("dev_a", &phone.public(), &approve(&stranger), T0 + 10, never_denied),
+            Err(Refusal::Check(DecisionError::WrongTarget))
+        );
+        // Another workstation.
+        let mut elsewhere = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
+        elsewhere.workstation_id = "wks_2".into();
+        assert_eq!(
+            core.decide("dev_a", &phone.public(), &phone.sign(elsewhere), T0 + 10, never_denied),
+            Err(Refusal::Check(DecisionError::WrongTarget))
+        );
+        // An event that never existed.
+        let mut unknown = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
+        unknown.event_id = "evt_9".into();
+        assert_eq!(
+            core.decide("dev_a", &phone.public(), &phone.sign(unknown), T0 + 10, never_denied),
+            Err(Refusal::UnknownEvent)
+        );
+        // After its time.
+        assert_eq!(
+            core.decide("dev_a", &phone.public(), &approve(&phone), EXPIRES + 1, never_denied),
+            Err(Refusal::Check(DecisionError::Expired))
+        );
+        assert!(core.is_pending("evt_1"));
+    }
+
+    #[test]
+    fn decisions_the_event_does_not_accept_are_refused() {
+        let phone = Phone::new("dev_a");
+        let mut no_steer = pending("evt_1", RiskLevel::Medium, &["dev_a"], false);
+        no_steer.event.capabilities.can_steer = false;
+        no_steer.event.capabilities.can_edit_args = false;
+        let (mut core, event) = core_with(no_steer);
+        let mut steer = phone.decision(&event, DecisionKind::Steer, UserPresence::DeviceUnlocked);
+        steer.steer_text = Some("do it differently".into());
+        let mut edit = phone.decision(&event, DecisionKind::EditArgs, UserPresence::DeviceUnlocked);
+        edit.edited_args = Some(json!({}));
+        let kill = phone.decision(&event, DecisionKind::Kill, UserPresence::DeviceUnlocked);
+        let revert = phone.decision(&event, DecisionKind::Revert, UserPresence::DeviceUnlocked);
+        for decision in [steer, edit, kill, revert] {
+            assert_eq!(
+                core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied),
+                Err(Refusal::Check(DecisionError::NotAccepted))
+            );
+        }
+        // Fields that the kind needs must be there.
+        let (mut core, event) = core_with(pending("evt_2", RiskLevel::Medium, &["dev_a"], false));
+        let empty_steer = phone.decision(&event, DecisionKind::Steer, UserPresence::DeviceUnlocked);
+        let no_grant = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
+        for decision in [empty_steer, no_grant] {
+            assert_eq!(
+                core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied),
+                Err(Refusal::Check(DecisionError::Incomplete))
+            );
+        }
+    }
+
+    #[test]
+    fn the_first_valid_decision_wins() {
+        let first = Phone::new("dev_a");
+        let second = Phone::new("dev_b");
+        let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a", "dev_b"], false));
+        let deny = second.sign(second.decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked));
+        let approve = first.sign(first.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked));
+        let done = core.decide("dev_b", &second.public(), &deny, T0 + 10, never_denied).unwrap();
+        assert_eq!(done.outcome.verdict, Verdict::Deny);
+        assert_eq!(
+            core.decide("dev_a", &first.public(), &approve, T0 + 11, never_denied),
+            Err(Refusal::AlreadyDecided)
+        );
+        // The same decision again is no better.
+        assert_eq!(core.decide("dev_b", &second.public(), &deny, T0 + 12, never_denied), Err(Refusal::AlreadyDecided));
+        // Nor is a local answer, or the clock.
+        assert_eq!(core.resolve_local(Some("evt_1"), true, None, T0 + 13), Err(LocalRefusal::NotFound));
+        assert_eq!(core.expire("evt_1", EXPIRES + 1), None);
+        assert_eq!(core.withdraw("evt_1", DecidedBy::Offline, "x"), None);
+        // An identifier that was used cannot be registered again.
+        assert!(!core.register(pending("evt_1", RiskLevel::Medium, &["dev_a"], false)));
+    }
+
+    #[test]
+    fn a_local_answer_takes_the_oldest_event_when_none_is_named() {
+        let mut core = Core::new();
+        for id in ["evt_02", "evt_01", "evt_03"] {
+            assert!(core.register(pending(id, RiskLevel::High, &["dev_a"], false)));
+        }
+        let done = core.resolve_local(None, true, Some("  ".into()), T0 + 10).unwrap();
+        assert_eq!(done.event_id, "evt_01");
+        assert_eq!(done.ending, Ending::Local);
+        assert_eq!(done.outcome.verdict, Verdict::Allow);
+        assert_eq!(done.outcome.decided_by, DecidedBy::Local);
+        assert_eq!(done.outcome.reason, None);
+        let done = core.resolve_local(Some("evt_03"), false, Some("Not now.".into()), T0 + 10).unwrap();
+        assert_eq!(done.outcome.verdict, Verdict::Deny);
+        assert_eq!(done.outcome.reason.as_deref(), Some("Not now."));
+        assert_eq!(core.resolve_local(Some("evt_03"), false, None, T0 + 10), Err(LocalRefusal::NotFound));
+        assert_eq!(core.resolve_local(Some("evt_02"), true, None, EXPIRES + 1), Err(LocalRefusal::Expired));
+        assert!(core.is_pending("evt_02"));
+        assert_eq!(Core::new().resolve_local(None, true, None, T0), Err(LocalRefusal::NotFound));
+    }
+
+    #[test]
+    fn at_the_deadline_the_answer_follows_the_configuration_and_the_bypass_rule() {
+        let cases = [
+            // (what ends the wait, bypass mode, verdict)
+            (OnTimeout::CallerLimit, false, Verdict::Ask),
+            (OnTimeout::CallerLimit, true, Verdict::Deny),
+            (OnTimeout::Approval(TimeoutAction::FallbackLocal), false, Verdict::Ask),
+            (OnTimeout::Approval(TimeoutAction::FallbackLocal), true, Verdict::Deny),
+            (OnTimeout::Approval(TimeoutAction::Deny), false, Verdict::Deny),
+            (OnTimeout::Approval(TimeoutAction::Deny), true, Verdict::Deny),
+        ];
+        for (on_timeout, bypass, verdict) in cases {
+            let mut waiting = pending("evt_1", RiskLevel::High, &["dev_a"], bypass);
+            waiting.on_timeout = on_timeout;
+            let (mut core, _) = core_with(waiting);
+            assert_eq!(core.expire("evt_1", EXPIRES - 1), None, "not yet");
+            assert!(core.overdue(EXPIRES - 1).is_empty());
+            assert_eq!(core.overdue(EXPIRES), ["evt_1"]);
+            let done = core.expire("evt_1", EXPIRES).unwrap();
+            assert_eq!(done.outcome.verdict, verdict, "{on_timeout:?} bypass={bypass}");
+            assert_eq!(done.outcome.decided_by, DecidedBy::Timeout);
+            // No reason: the hook has its own words for a timeout.
+            assert_eq!(done.outcome.reason, None);
+            assert_eq!(done.ending, Ending::Expired);
+            assert!(core.is_empty());
+        }
+    }
+
+    #[test]
+    fn without_a_decision_the_answer_is_ask_except_in_bypass_mode() {
+        for cause in [DecidedBy::Offline, DecidedBy::Quota, DecidedBy::Present, DecidedBy::Timeout] {
+            let normal = no_decision(cause, false, None, "the relay cannot be reached");
+            assert_eq!((normal.verdict, normal.decided_by, normal.reason), (Verdict::Ask, cause, None));
+            let bypass = no_decision(cause, true, Some("evt_1".into()), "the relay cannot be reached");
+            assert_eq!((bypass.verdict, bypass.decided_by), (Verdict::Deny, cause));
+            assert_eq!(bypass.event_id.as_deref(), Some("evt_1"));
+            match cause {
+                DecidedBy::Timeout => assert_eq!(bypass.reason, None),
+                _ => assert!(bypass.reason.unwrap().contains("the relay cannot be reached")),
+            }
+        }
+    }
+
+    #[test]
+    fn revoking_the_only_device_ends_its_events() {
+        let mut core = Core::new();
+        assert!(core.register(pending("evt_1", RiskLevel::High, &["dev_a"], false)));
+        assert!(core.register(pending("evt_2", RiskLevel::High, &["dev_a", "dev_b"], false)));
+        assert!(core.register(pending("evt_3", RiskLevel::High, &["dev_a"], true)));
+        let ended = core.drop_device("dev_a");
+        let verdicts: Vec<_> = ended.iter().map(|r| (r.event_id.as_str(), r.outcome.verdict)).collect();
+        assert_eq!(verdicts, [("evt_1", Verdict::Ask), ("evt_3", Verdict::Deny)]);
+        assert!(ended.iter().all(|r| r.outcome.decided_by == DecidedBy::Offline && r.ending == Ending::Withdrawn));
+        // The other event still waits, and only for the device that is left.
+        assert_eq!(core.get("evt_2").unwrap().devices, ["dev_b"]);
+        let revoked = Phone::new("dev_a");
+        let event = core.get("evt_2").unwrap().event.clone();
+        let late = revoked.sign(revoked.decision(&event, DecisionKind::Approve, UserPresence::Biometric));
+        assert_eq!(core.decide("dev_a", &revoked.public(), &late, T0 + 10, never_denied), Err(Refusal::NotAddressed));
+    }
+
+    #[test]
+    fn stopping_ends_everything_and_status_lists_what_waits() {
+        let mut core = Core::new();
+        assert!(core.register(pending("evt_1", RiskLevel::High, &["dev_a"], false)));
+        let mut notice = pending("evt_2", RiskLevel::Low, &["dev_a"], false);
+        notice.has_waiter = false;
+        assert!(core.register(notice));
+        let listed = core.summaries();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].event_id, "evt_1");
+        assert_eq!(listed[0].harness, "claude-code");
+        assert_eq!(listed[0].tool, "Bash");
+        assert_eq!(listed[0].command.as_deref(), Some("npm run migrate"));
+        assert_eq!(listed[0].risk_level, RiskLevel::High);
+        assert_eq!(listed[0].expires_at_unix_ms, EXPIRES);
+
+        let ended = core.shutdown();
+        assert_eq!(ended.len(), 2);
+        assert_eq!(ended.iter().filter(|r| r.had_waiter).count(), 1);
+        assert!(core.is_empty());
+        assert_eq!(core.len(), 0);
+    }
+
+    #[test]
+    fn the_number_of_waiting_events_is_bounded() {
+        let mut core = Core::new();
+        for n in 0..MAX_PENDING {
+            assert!(core.register(pending(&format!("evt_{n:04}"), RiskLevel::Medium, &["dev_a"], false)));
+        }
+        assert!(!core.register(pending("evt_extra", RiskLevel::Medium, &["dev_a"], false)));
+        assert_eq!(core.len(), MAX_PENDING);
+        assert!(core.expire("evt_0000", EXPIRES).is_some());
+        assert!(core.register(pending("evt_extra", RiskLevel::Medium, &["dev_a"], false)));
+    }
+}
