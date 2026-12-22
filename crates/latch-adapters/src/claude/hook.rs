@@ -145,7 +145,7 @@ impl HookEnv {
 ///
 /// The reading, the deadlines, the call to the daemon and the log lines are
 /// [`hookkit::run`], shared with every other hook adapter. What is Claude
-/// Code's own is in [`ClaudeCode`]: which events ask, and how an answer is
+/// Code's own stays in this module: which events ask, and how an answer is
 /// printed.
 pub fn run_hook<R, W>(stdin: R, stdout: W, env: &HookEnv) -> i32
 where

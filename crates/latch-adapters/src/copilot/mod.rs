@@ -251,7 +251,7 @@ pub fn install(path: &Path, latch_binary: &Path) -> Result<Change, SettingsError
     install::install(&SPEC, path, latch_binary)
 }
 
-/// Like [`install`], for a named platform and not the one this was built
+/// Like [`install()`], for a named platform and not the one this was built
 /// for.
 pub fn install_for(path: &Path, latch_binary: &Path, windows: bool) -> Result<Change, SettingsError> {
     install::install_for(&SPEC, path, latch_binary, windows)

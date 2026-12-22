@@ -113,7 +113,7 @@ impl HookEnv {
 ///
 /// The reading, the deadlines, the call to the daemon and the log lines are
 /// [`hookkit::run`], shared with every other hook adapter. What is Codex's
-/// own is in [`Codex`]: which events ask, and how an answer is printed.
+/// own stays in this module: which events ask, and how an answer is printed.
 pub fn run_hook<R, W>(stdin: R, stdout: W, env: &HookEnv) -> i32
 where
     R: Read + Send + 'static,
