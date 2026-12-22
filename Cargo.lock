@@ -1019,6 +1019,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "latch-afk"
+version = "0.0.1"
+dependencies = [
+ "latch-proto",
+ "rustix",
+ "tempfile",
+ "thiserror",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "latch-client"
 version = "0.0.1"
 dependencies = [
