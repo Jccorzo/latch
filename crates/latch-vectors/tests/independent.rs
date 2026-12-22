@@ -225,14 +225,37 @@ fn phone_side_of_the_handshake_matches_the_vector() {
         &keys.phone_to_workstation,
     );
     assert!(!v.expected.envelopes.is_empty());
+    // What the workstation sends is signed by the identity key in the link.
+    let identity_key: [u8; 32] = {
+        let link = latch_proto::pairing::PairingLink::parse(&v.expected.app_url).unwrap();
+        link.identity_key
+    };
+    let mut signed = 0;
     for published in &v.expected.envelopes {
-        let (sender, receiver) = if published.sender == "workstation" {
-            (&mut workstation, &mut phone)
+        let from_workstation = published.sender == "workstation";
+        let (sender, receiver) =
+            if from_workstation { (&mut workstation, &mut phone) } else { (&mut phone, &mut workstation) };
+        let payload = unhex(&published.payload_hex).unwrap();
+        if from_workstation {
+            let input = message_signing_input(
+                &v.inputs.workstation_id,
+                &v.inputs.device.device_id,
+                &keys.session_id,
+                0,
+                published.seq,
+                published.message.as_bytes(),
+            );
+            let key = ed25519_dalek::VerifyingKey::from_bytes(&identity_key).unwrap();
+            let signature: [u8; 64] = unhex_n(published.signature_hex.as_ref().unwrap()).unwrap();
+            key.verify_strict(&input, &ed25519_dalek::Signature::from_bytes(&signature)).unwrap();
+            assert_eq!(payload, [&signature[..], published.message.as_bytes()].concat());
+            signed += 1;
         } else {
-            (&mut phone, &mut workstation)
-        };
-        let sealed =
-            sender.seal_with_nonce(published.payload.as_bytes(), unhex_n(&published.nonce_hex).unwrap()).unwrap();
+            assert_eq!(published.signature_hex, None);
+            assert_eq!(payload, published.message.as_bytes());
+        }
+        // The envelope around that payload.
+        let sealed = sender.seal_with_nonce(&payload, unhex_n(&published.nonce_hex).unwrap()).unwrap();
         assert_eq!(
             hex::encode(&sealed),
             published.envelope_hex,
@@ -240,8 +263,9 @@ fn phone_side_of_the_handshake_matches_the_vector() {
             published.seq,
             published.sender
         );
-        assert_eq!(receiver.open(&unhex(&published.envelope_hex).unwrap()).unwrap(), published.payload.as_bytes());
+        assert_eq!(receiver.open_payload(&unhex(&published.envelope_hex).unwrap()).unwrap(), payload);
     }
+    assert_eq!(signed, 2);
 }
 
 #[test]
@@ -406,6 +430,99 @@ fn the_websocket_address_names_the_workstation_as_documented() {
     assert_eq!(named(&login.websocket_path_and_query), Some(login.workstation_id.as_str()));
     let signed = unhex(&login.signing_input_hex).unwrap();
     assert!(!signed.windows(6).any(|w| w == b"/v1/ws"));
+}
+
+/// 03-envelope.md, "Messages from the workstation are signed": the label,
+/// the two identifiers with their lengths, the 16-byte session identifier,
+/// the epoch, the sequence number, and the message with its length.
+fn message_signing_input(
+    workstation_id: &str,
+    device_id: &str,
+    session_id: &[u8; 16],
+    epoch: u32,
+    seq: u64,
+    message: &[u8],
+) -> Vec<u8> {
+    let mut input = b"latch/v1/workstation-message\0".to_vec();
+    for field in [workstation_id.as_bytes(), device_id.as_bytes()] {
+        input.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        input.extend_from_slice(field);
+    }
+    input.extend_from_slice(session_id);
+    input.extend_from_slice(&epoch.to_be_bytes());
+    input.extend_from_slice(&seq.to_be_bytes());
+    input.extend_from_slice(&(message.len() as u32).to_be_bytes());
+    input.extend_from_slice(message);
+    input
+}
+
+#[test]
+fn messages_from_the_workstation_are_signed_as_documented() {
+    let file = Vectors::load(&docs_dir()).unwrap().envelope;
+    let signed = &file.signed_messages;
+    let session_id: [u8; 16] = unhex_n(&file.session_id_hex).unwrap();
+    let public: [u8; 32] = unhex_n(&signed.identity_public_hex).unwrap();
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&public).unwrap();
+    // What a phone does with a payload it took out of an envelope with
+    // this sequence number, with the primitive alone.
+    let verifies = |seq: u64, payload: &[u8]| -> Option<Vec<u8>> {
+        if payload.len() < 64 {
+            return None;
+        }
+        let (signature, message) = payload.split_at(64);
+        let input = message_signing_input(&file.workstation_id, &file.device_id, &session_id, 0, seq, message);
+        let signature = ed25519_dalek::Signature::from_bytes(signature.try_into().unwrap());
+        key.verify_strict(&input, &signature).ok().map(|()| message.to_vec())
+    };
+    // The payload inside an envelope, opened with the envelope layer alone.
+    let payload_of = |envelope_hex: &str, opened_before: &[&str]| {
+        let mut phone = envelope::session(
+            Role::Phone,
+            &file.workstation_id,
+            &file.device_id,
+            &session_id,
+            &unhex_n(&file.workstation_to_phone_chain_key_hex).unwrap(),
+            &unhex_n(&file.phone_to_workstation_chain_key_hex).unwrap(),
+        );
+        for earlier in opened_before {
+            phone.open_payload(&unhex(earlier).unwrap()).unwrap();
+        }
+        phone.open_payload(&unhex(envelope_hex).unwrap()).unwrap()
+    };
+
+    assert!(signed.messages.len() >= 4);
+    let mut earlier: Vec<&str> = Vec::new();
+    for m in &signed.messages {
+        let input =
+            message_signing_input(&file.workstation_id, &file.device_id, &session_id, 0, m.seq, m.message.as_bytes());
+        assert_eq!(hex::encode(&input), m.signing_input_hex, "{}", m.name);
+        assert_eq!(join(&m.signing_input_parts).unwrap(), input, "{}", m.name);
+        let payload = payload_of(&m.envelope_hex, &earlier);
+        assert_eq!(hex::encode(&payload), m.payload_hex, "{}", m.name);
+        assert_eq!(hex::encode(&payload[..64]), m.signature_hex, "{}", m.name);
+        assert_eq!(verifies(m.seq, &payload).as_deref(), Some(m.message.as_bytes()), "{}", m.name);
+        // The same payload at any other position does not verify.
+        assert_eq!(verifies(m.seq + 1, &payload), None, "{}", m.name);
+        earlier.push(&m.envelope_hex);
+    }
+    // Every type of message is signed, the one this version does not know
+    // included.
+    let types: Vec<String> = signed
+        .messages
+        .iter()
+        .map(|m| serde_json::from_str::<serde_json::Value>(&m.message).unwrap()["type"].as_str().unwrap().to_owned())
+        .collect();
+    for wanted in ["paired", "event", "decision_refused", "future_message"] {
+        assert!(types.iter().any(|t| t == wanted), "no signed message of type {wanted}");
+    }
+
+    assert!(signed.rejections.len() >= 12);
+    for r in &signed.rejections {
+        let payload = payload_of(&r.envelope_hex, &[]);
+        assert_eq!(hex::encode(&payload), r.payload_hex, "{}", r.name);
+        assert_eq!(verifies(0, &payload), None, "{}", r.name);
+        assert_eq!(r.expected_error, "message_signature", "{}", r.name);
+    }
 }
 
 #[test]

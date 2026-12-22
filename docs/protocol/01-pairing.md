@@ -58,7 +58,7 @@ of the protocol: see [The order of the messages](#the-order-of-the-messages).
 
 | Key | Algorithm | Made by | Lifetime | Role |
 |:--|:--|:--|:--|:--|
-| Workstation identity key | Ed25519 | Workstation | Long-term | Its public half is in the link and is bound into the handshake. It also signs the relay login |
+| Workstation identity key | Ed25519 | Workstation | Long-term | Its public half is in the link and is bound into the handshake. It also signs the relay login, every message the workstation sends to a phone, and "session broken" notices |
 | Pairing key | X25519 | Workstation | One pairing attempt | The workstation's static key in the handshake. Its public half is in the link |
 | Pairing secret | 32 random bytes | Workstation | One pairing attempt | The Noise pre-shared key. In the link |
 | Reveal value | 32 random bytes | Workstation | One pairing attempt | Kept secret until the workstation has read the phone's handshake, then sent to the phone. The link holds a commitment to it. Half of what the six-digit code is made from |
@@ -696,7 +696,7 @@ The phone learns, from `respond`:
 |:--|:--|
 | The session | Opening events and sealing decisions |
 | From the link: relay URL, workstation identifier, label | Reaching the relay; filling `workstation_id` in decisions |
-| From the link: the workstation's identity key | Nothing in version 0 uses it after pairing |
+| From the link: the workstation's identity key | Verifies every message the workstation sends in the session ([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)) and its "session broken" notices. Stored with the session; it changes only by pairing again |
 | The handshake message | Sent once, not kept |
 | The code key and the commitment from the link (`PendingCode`) | In memory only, until the reveal value has been checked. Then the code is shown once, and none of it is kept |
 

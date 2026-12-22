@@ -14,11 +14,11 @@ use crate::json_text::JsonText;
 /// Largest patch, in bytes, that travels inside an event as `inline_hunks`.
 ///
 /// The limit is set so that an approval event with an inline diff still fits
-/// in one push payload: 1024 bytes of patch are 1366 characters of base64url
-/// in the event's JSON, which keeps the envelope at five padding blocks or
-/// fewer. The arithmetic is in `docs/protocol/05-phone-api.md`. A larger
+/// in one push payload: 896 bytes of patch are 1195 characters of base64url
+/// in the event's JSON, which, with the 64 bytes of the workstation's
+/// signature, keeps the envelope at five padding blocks or fewer. The arithmetic is in `docs/protocol/05-phone-api.md`. A larger
 /// patch goes into a blob.
-pub const INLINE_PATCH_MAX_BYTES: usize = 1024;
+pub const INLINE_PATCH_MAX_BYTES: usize = 896;
 
 /// Largest blob, in bytes as stored on the relay: nonce, ciphertext and tag.
 /// A patch whose sealed form is larger is not sent at all; the event then
@@ -619,7 +619,7 @@ mod tests {
 
     #[test]
     fn the_limits_are_the_documented_ones() {
-        assert_eq!(INLINE_PATCH_MAX_BYTES, 1024);
+        assert_eq!(INLINE_PATCH_MAX_BYTES, 896);
         assert_eq!(BLOB_MAX_BYTES, 5_000_000);
     }
 

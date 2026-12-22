@@ -179,8 +179,14 @@ The receiver's limit is on the encrypted body, not on the payload (step 8 of
 envelope whose payload is up to 66043 bytes, the most that frames to the same
 66048 bytes. A sender MUST NOT rely on that.
 
-The payload itself is one JSON message, described in
-[05-phone-api.md](05-phone-api.md#messages-inside-envelopes).
+What the payload holds depends on the direction. From the phone it is one
+JSON message. From the workstation it is a 64-byte signature followed by
+one JSON message
+([Messages from the workstation are signed](#messages-from-the-workstation-are-signed)).
+The messages are described in
+[05-phone-api.md](05-phone-api.md#messages-inside-envelopes). The examples
+and vectors of this section and the next three show the envelope alone, with
+payloads that are any bytes.
 
 ## Sealing
 
@@ -320,6 +326,13 @@ Two of these failures mean that the receiver cannot use the session at all,
 and are answered with a notice: `unknown_session` and `too_far_ahead`
 ([A session that is broken](#a-session-that-is-broken)).
 
+A phone has one more step, between steps 12 and 13: it verifies the
+workstation's signature on the payload, and fails with `message_signature`
+([Messages from the workstation are signed](#messages-from-the-workstation-are-signed)).
+In the reference crate that is `Session::open_signed`; `Session::open` is
+the workstation's call and refuses to run on a phone's session, and
+`Session::seal` refuses to run on a workstation's.
+
 ### What a failed `open` must not do
 
 **A receiver MUST NOT change its session when `open` fails**, whatever the
@@ -339,6 +352,217 @@ the receiving half of a session.
 
 Every entry under `rejections` in `vectors/envelope.json` MUST leave the
 receiver's stored state byte for byte the same.
+
+## Messages from the workstation are signed
+
+Opening an envelope proves that its sender holds the session's chain keys.
+Both ends hold them. So the envelope alone does not prove that a message
+came from the workstation: a copy of a phone's stored session is enough to
+write one. What a phone shows is what its user decides on, so every message
+from the workstation also carries a signature that only the workstation can
+make.
+
+**In the direction workstation to phone, the payload of every envelope is a
+signature followed by a message:**
+
+| Offset | Size | Field | Value |
+|--:|--:|:--|:--|
+| 0 | 64 | Signature | Ed25519, by the workstation's identity key |
+| 64 | the rest | Message | The UTF-8 text of one JSON message ([05-phone-api.md](05-phone-api.md#from-workstation-to-phone-workstationmessage)) |
+
+<!-- include: examples/envelope/signed-payload.txt -->
+```text
+offset  length  field      bytes
+     0      64  signature  8b 0e 2d 88 15 ee cf 1a 55 3b 22 cc 1f 12 3a 9c
+                           05 4a 29 04 97 5e 53 13 6b 7b fd 94 56 b2 4e ea
+                           d8 1f 48 9b 00 2e 8c 22 73 90 98 39 ee 16 0e f7
+                           78 4c ac f1 73 a6 66 2e 92 8f 75 bd 12 e8 df 06
+    64     109  message    7b 22 74 79 70 65 22 3a 22 70 61 69 72 65 64 22
+                           2c 22 77 6f 72 6b 73 74 61 74 69 6f 6e 5f 69 64
+                           ... 77 more bytes
+   173          (end)
+```
+
+The identity key is the one whose public half is `i` in the pairing link
+([01-pairing.md](01-pairing.md)). A phone keeps that public key with the
+session. There is no way to change it short of pairing again.
+
+The signature is over these bytes (the notation is in
+[00-conventions.md](00-conventions.md#length-prefixed-fields)):
+
+```text
+"latch/v1/workstation-message" || 0x00
+|| field(workstation_id)
+|| field(device_id)
+|| session_id          16 bytes
+|| epoch               4 bytes, big-endian
+|| seq                 8 bytes, big-endian
+|| field(message)
+```
+
+<!-- include: examples/envelope/message-signing-input.txt -->
+```text
+offset  length  field                   bytes
+     0      29  tag                     6c 61 74 63 68 2f 76 31 2f 77 6f 72 6b 73 74 61
+                                        74 69 6f 6e 2d 6d 65 73 73 61 67 65 00
+    29       4  workstation_id: length  00 00 00 1e
+    33      30  workstation_id          77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                        30 30 30 30 30 30 30 30 30 30 30 30 30 31
+    63       4  device_id: length       00 00 00 2c
+    67      44  device_id               64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
+                                        66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
+                                        33 61 65 30 37 65 30 61 34 34 62 38
+   111      16  session_id              5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e
+   127       4  epoch                   00 00 00 00
+   131       8  seq                     00 00 00 00 00 00 00 00
+   139       4  message: length         00 00 00 6d
+   143     109  message                 7b 22 74 79 70 65 22 3a 22 70 61 69 72 65 64 22
+                                        2c 22 77 6f 72 6b 73 74 61 74 69 6f 6e 5f 69 64
+                                        ... 77 more bytes
+   252          (end)
+```
+
+`workstation_id`, `device_id`, `session_id` and `epoch` are the session's.
+`seq` is the sequence number in the header of the envelope that carries the
+message. `message` is the message's bytes exactly as they follow the
+signature: nothing is parsed, sorted or written again before signing or
+verifying.
+
+So a signature fits one message, in one place: it does not verify for
+another text, under another sequence number, in another session, for another
+device or for another workstation. The reference functions are
+`latch_proto::phone::workstation_message_signing_input`,
+`Session::seal_signed` and `Session::open_signed`.
+
+### The workstation
+
+A workstation signs every message it seals. The longest message is 65,472
+bytes (65,536 less the signature); a longer one fails with `too_large`.
+
+A prepared envelope keeps its sequence number, so it is signed once and sent
+again as the same bytes ([When to commit](#when-to-commit)). When a
+workstation drops a prepared envelope without committing it and uses the
+number for another message, it signs that message for the same number. Two
+signed messages then exist for one number. Both are the workstation's own,
+and a phone opens the first that arrives.
+
+A workstation MUST NOT sign, with its identity key, anything whose bytes
+start with this label and that it did not build as described here.
+
+### The phone
+
+A phone opens the envelope as in [Opening](#opening), with one more step
+between steps 12 and 13, that is, after the payload has been decrypted and
+unframed and **before the session changes**:
+
+- If the payload is shorter than 64 bytes: `message_signature`.
+- Build the signing input from the session's own identifiers and epoch, the
+  sequence number `n` of the header, and the bytes after the first 64.
+  Verify the first 64 bytes as an Ed25519 signature by the workstation's
+  identity key. Verification is strict, as everywhere in the protocol: a
+  signature that is not in canonical form, a weak (small-order) key, or a
+  signature that does not verify all fail. On failure: `message_signature`.
+
+Only then does step 13 change the session. For a late message (step 9) the
+same check comes before the skipped key is deleted.
+
+A phone MUST verify before it parses the message. A phone MUST NOT open an
+envelope from the workstation in any way that skips this step, whatever the
+message's `type` turns out to be.
+
+When the check fails:
+
+- The session is exactly as it was
+  ([What a failed `open` must not do](#what-a-failed-open-must-not-do)). The
+  sequence number is not used up: the workstation's own message for that
+  number, if it comes, still opens.
+- The phone MUST NOT show, store or act on any part of the message. It drops
+  the envelope and does not ask the relay for it again.
+- The phone MUST report it to its user as a possible attack. The envelope
+  was encrypted with the session's keys and the workstation did not write
+  what is inside, so somebody else holds those keys. The report SHOULD say
+  that pairing again gives new keys.
+- It is not a reason to send a "session broken" notice: the session works.
+
+Every entry under `signed_messages.rejections` in `vectors/envelope.json` is
+an envelope that opens and that a phone MUST refuse this way, with its
+stored state byte for byte the same afterwards.
+
+### Which messages are signed
+
+All of them. The check is made before the type of the message is known, so
+there is no type that travels unsigned, and a later version cannot add one
+by accident.
+
+| Message | Signed | What the user does with it |
+|:--|:--|:--|
+| `paired` | Yes | Believes that the workstation accepted the pairing, and reads its name |
+| `event`, type `APPROVAL_REQUEST`, `DIFF_REVIEW`, `LOOP_DETECTED` | Yes | Decides. The decision is signed over the event's identifier and hashes, and the user chooses it from what the event shows |
+| `event`, type `RUN_COMPLETE`, `ATTENTION`, `EVENT_RESOLVED` | Yes | Goes back to the workstation, or stops waiting for an event |
+| `event`, a type this version does not know | Yes | Sees that there is an event this version cannot show |
+| `decision_refused` | Yes | Learns that a decision did not count, and decides again |
+| A message type this version does not know | Yes | Nothing: the phone ignores it after the check. The session moves, as for any message |
+
+What reaches a phone outside of envelopes is not covered by this signature:
+
+| Item | Why not | What limits it |
+|:--|:--|:--|
+| `resolved` and `paired` in the events answer ([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq)) | They are the relay's statements, not the workstation's | `resolved` can only take an event off the list of waiting events, which a relay can do anyway by not delivering it. `paired` is a hint; the workstation's own word is the signed `paired` message |
+| `session_broken` in the events answer | It has its own signature by the same key, under its own label ([below](#a-session-that-is-broken)) | |
+| `pairing_reveal` | The phone has no session message before the code is shown | It is compared with the commitment in the link ([01-pairing.md](01-pairing.md#the-commitment)) |
+| A blob | A blob is not a message | The signed event names the blob's key and the SHA-256 of its bytes, and the phone checks both ([Blobs](#blobs)) |
+| The cleartext state of a Live Activity | The relay writes it | A phone treats it as a hint from the relay ([05-phone-api.md](05-phone-api.md#live-activity-state-is-cleartext)) |
+
+Nothing changes in the direction phone to workstation. Its one message, a
+decision, is signed by the device's decision key
+([04-decisions.md](04-decisions.md)), and the workstation acts on nothing
+else from a phone.
+
+### Notes
+
+What this defends against: somebody who holds a session's chain keys and
+not the workstation's identity key. The phone's stored session is where
+those keys are most exposed: in a copy of an app's data, in a backup, or,
+for an app in a browser, in storage that page code can read while the
+device's private keys cannot be read. Without the signature such a party
+could write any event. The damaging case is a real, waiting event shown
+with another command: the user approves what looks harmless, and the
+decision, which names the event and carries the real action's hash, lets
+the real action run. With the signature the phone shows only what the
+workstation wrote.
+
+What it does not defend against:
+
+- A workstation that is itself taken over. It holds the identity key.
+- Reading. Whoever holds the chain keys still reads every message in both
+  directions. Pairing again is the remedy, which is why the phone tells its
+  user.
+- Withholding, delay and reordering, which a relay can always do.
+
+Choices:
+
+- *Every message, not only the events that ask for a decision.* One rule has
+  no downgrade: there is no type an attacker can pick to get past the check,
+  and the parser never reads bytes the workstation did not sign. The cost is
+  64 bytes and one signature check per message.
+- *Inside the encrypted payload.* The relay learns nothing new and cannot
+  remove the signature without breaking the envelope.
+- *Over the message and its place, not over the ciphertext.* The signed
+  bytes do not depend on the random nonce, so a signer that lives in
+  hardware signs something that can be shown and compared, and the vectors
+  can be checked. The session identifier and the sequence number do the work
+  that binding to the ciphertext would do.
+- *The identity key, not a new key.* The phone already has it from the link,
+  authenticated by the pairing, and it is the key that signs "session
+  broken" notices. The label keeps the two kinds of signature, and the relay
+  login, apart.
+- *The session does not move on a failure.* Otherwise whoever holds the keys
+  could use up the numbers of the workstation's own messages and make them
+  unreadable.
+
+The 64 bytes come out of what fits in a push. The inline patch limit went
+from 1,024 to 896 bytes for that reason
+([05-phone-api.md](05-phone-api.md#push-payloads)).
 
 ## Sequence numbers, late messages and limits
 

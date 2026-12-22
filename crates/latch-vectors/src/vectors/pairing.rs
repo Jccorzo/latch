@@ -6,7 +6,7 @@ use latch_proto::decision::{DecisionKind, UserPresence};
 use latch_proto::encoding::b64_encode;
 use latch_proto::event::RiskLevel;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
-use latch_proto::phone::{PhoneMessage, WorkstationMessage};
+use latch_proto::phone::{workstation_message_signing_input, PhoneMessage, WorkstationMessage};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -133,8 +133,15 @@ pub struct PairingEnvelope {
     pub seq: u64,
     /// The 24-byte nonce (fixed for the vector).
     pub nonce_hex: String,
-    /// The payload: one message as JSON text.
-    pub payload: String,
+    /// The message: JSON text.
+    pub message: String,
+    /// From the workstation only: the Ed25519 signature of its identity key
+    /// (the `i` of the link) over the message's signing input
+    /// (`docs/protocol/03-envelope.md`).
+    pub signature_hex: Option<String>,
+    /// The payload of the envelope: from the workstation, the signature
+    /// followed by the message; from the phone, the message.
+    pub payload_hex: String,
     /// The envelope.
     pub envelope_hex: String,
 }
@@ -365,17 +372,41 @@ fn pairing_vector(name: &str, description: &str, inputs: PairingInputs, with_env
     let mut envelopes = Vec::new();
     if with_envelopes {
         let (mut workstation, mut phone) = (accepted.session, response.session);
+        let identity =
+            SigningIdentity::from_bytes(&unhex_n(&inputs.workstation_identity_secret_hex).expect("fixture hex"));
         let mut seqs = [0u64; 2];
-        for (index, (sender, payload)) in first_messages().into_iter().enumerate() {
+        for (index, (sender, message)) in first_messages().into_iter().enumerate() {
             let nonce: [u8; 24] = fixtures::counting(0x50 + 0x20 * index as u8);
-            let (session, seq) =
-                if sender == "workstation" { (&mut workstation, &mut seqs[0]) } else { (&mut phone, &mut seqs[1]) };
-            let envelope = session.seal_with_nonce(payload.as_bytes(), nonce).expect("payload fits");
+            let (signature, envelope, seq) = if sender == "workstation" {
+                // What the workstation sends is signed by the key in the link.
+                let input = workstation_message_signing_input(
+                    &link.workstation_id,
+                    &inputs.device.device_id,
+                    &workstation.session_id(),
+                    0,
+                    seqs[0],
+                    message.as_bytes(),
+                );
+                let signature = identity.sign(&input);
+                let prepared = workstation
+                    .prepare_seal_signed_with_nonce(message.as_bytes(), &|bytes| identity.sign(bytes), nonce)
+                    .expect("message fits");
+                workstation.commit_seal(&prepared).expect("the envelope is the next one");
+                (Some(signature), prepared.envelope, &mut seqs[0])
+            } else {
+                (None, phone.seal_with_nonce(message.as_bytes(), nonce).expect("payload fits"), &mut seqs[1])
+            };
+            let payload = match &signature {
+                Some(signature) => [&signature[..], message.as_bytes()].concat(),
+                None => message.clone().into_bytes(),
+            };
             envelopes.push(PairingEnvelope {
                 sender: sender.into(),
                 seq: *seq,
                 nonce_hex: hex::encode(nonce),
-                payload,
+                message,
+                signature_hex: signature.map(hex::encode),
+                payload_hex: hex::encode(payload),
                 envelope_hex: hex::encode(envelope),
             });
             *seq += 1;
@@ -1132,21 +1163,46 @@ pub fn verify(file: &PairingFile) -> Result<(), String> {
         }
 
         let (mut workstation, mut phone) = (accepted.session, response.session);
+        let identity = SigningIdentity::from_bytes(&unhex_n(&v.inputs.workstation_identity_secret_hex)?);
+        // The key the phone read from the link it scanned.
+        let link_identity_key = PairingLink::parse(&e.app_url).map_err(|err| err.to_string())?.identity_key;
         for envelope in &e.envelopes {
             let (sender, receiver) = match envelope.sender.as_str() {
                 "workstation" => (&mut workstation, &mut phone),
                 "phone" => (&mut phone, &mut workstation),
                 other => return Err(format!("{at}: unknown sender {other}")),
             };
-            let sealed = sender
-                .seal_with_nonce(envelope.payload.as_bytes(), unhex_n(&envelope.nonce_hex)?)
-                .map_err(|err| err.to_string())?;
+            let from_workstation = envelope.sender == "workstation";
+            let nonce = unhex_n(&envelope.nonce_hex)?;
+            let sealed = if from_workstation {
+                let prepared = sender
+                    .prepare_seal_signed_with_nonce(envelope.message.as_bytes(), &|bytes| identity.sign(bytes), nonce)
+                    .map_err(|err| err.to_string())?;
+                sender.commit_seal(&prepared).map_err(|err| err.to_string())?;
+                prepared.envelope
+            } else {
+                sender.seal_with_nonce(envelope.message.as_bytes(), nonce).map_err(|err| err.to_string())?
+            };
             if hex::encode(&sealed) != envelope.envelope_hex {
                 return Err(format!("{at}: envelope {} from {} differs", envelope.seq, envelope.sender));
             }
-            let opened = receiver.open(&sealed).map_err(|err| format!("{at}: peer cannot open: {err}"))?;
-            if opened != envelope.payload.as_bytes() {
-                return Err(format!("{at}: peer opened another payload"));
+            if hex::encode(receiver.clone().open_payload(&sealed).map_err(|err| err.to_string())?)
+                != envelope.payload_hex
+            {
+                return Err(format!("{at}: the envelope holds another payload"));
+            }
+            if from_workstation != envelope.signature_hex.is_some() {
+                return Err(format!("{at}: a message from the workstation is signed, and no other"));
+            }
+            // The phone verifies with the key from the link it scanned.
+            let opened = if from_workstation {
+                receiver.open_signed(&sealed, &link_identity_key)
+            } else {
+                receiver.open(&sealed)
+            }
+            .map_err(|err| format!("{at}: peer cannot open: {err}"))?;
+            if opened != envelope.message.as_bytes() {
+                return Err(format!("{at}: peer opened another message"));
             }
             // The payloads are real messages: they must parse as such.
             let parses = if envelope.sender == "workstation" {

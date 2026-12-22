@@ -357,7 +357,7 @@ Signed. Returns what the relay holds for the device.
       "event_id": "evt_00000000000000000000000004",
       "kind": "alert",
       "expires_at_unix_ms": 1800001800000,
-      "ciphertext": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfzgV3tdr8LGq55YOyhmQIFGBJuvp0yYhsZ67C_Gu4Cf_2WUYwFqaghH_KkbG1j7tzEnI1wTa54oBCqpXNIga1REyL2hEnP4y-2lFpWj-cXR6VcX_RkQykuzvGvlbsy3xqcigXWBqvJuOZHi0yXSkcVFuy0SksZ4yZzEwzq_ARn-96wcXr__AG6cAaqeeV0nEpQ1YGZVQ8qc32Rkk_15-1XLD589HqE8-H1jCWH87Esre4lBrsXOcFvu4AO87lkxsf5cM-ESaMyAikOiPz1GTuBVcEMfGIB1YizRhoG6OrxhWxIF21aDUYmllGAwzSu1S20PE2lnrYLvPKjD3ddLlM6AONT0jbt0cBiWtY3HZ2zBRe-RoamkIsq5Uh7toN-kwVkksPIDqi1dmyktZLmwEsLGQ1INmoQ36Ij1IyitBepinnNQ7CwKB4MxCa60K3WIa8EsKYrjEC3RNCYOQVRdyMVJiR2igV3wD7sK3hg98sLj8k25gx5xwvHimTMlDsFLnB8kR4wulVmxNy-2ylRIrwgcY_benwgPxra-E8L2hY9PQaAgcDQrtLRL4tKyDIpv71SC23A4HA1wa-iSfAadyhpfjJeLOJoUrrfQMDnfZGiHLhmZvZGJ4FewW1A_li_HnfD3CdDHR-CMcRXLoT-S2d-1RKIOKg-p-gIeiHlfI9BE5YXUe-GgBOUmZ5WXJgK6mXy0QKigC2ri-env9ceVIs74wi2ckCcOMsosFM6wgooXfrMGJqjckbWnBnYEinlu9bTuMJlwReuIpJcf24AIhuQeJ5UeivoxCzj4ySuCetcCOZVUjPFDQmjAlWxFHORhvVcbwc4D0Y2HoXqXdxs8bpr5dFuonsoP22IGFjkbO6zjFZqNwtIcY9pnGSrmgcUEFdprvJiW5yAGSknXEbLC_kMdm6NkE9PdoKTuT9cpvb3qw2RqP6r6h6TF5xsRSaAANvkC6I8zxj_LmAhwkFFxkqQTD3CsYd6dh9iskjjurI-e9bXL0qDy62UZANVwgZRTSFNtPEVJIpAyMnMIjRWZvQUaGTab6Ohlsiz-xpvwa92oBj6d30s0AaNhGCKjB0sSnO_k-3z9ZKXuEnTbrvSIUyWMg_APHaNol7dlt57C5dXaclkIc_wmu3_oJoa30AmgDsBmrAPWzmGKjHUFZnYOuNz9OLvesBaY9uAZFafJGVeRgZTeKBNys8IuRm6vz19ZlSfSHnPqMVFh7zJdWdqWXXEhC9IrhWtVuODkNHrozqbmn-OiMuHwG2F-XcyiBkXlrBel6uIzHK3rESZ3qk_AXN5fRpLuhY2eX_pIp9gYyKHxxzQQg5GGKemtSolF2_kMwZQBrvmmnvTFxOmZnZtKZidAzTWfDYQ5E0qW7knw_"
+      "ciphertext": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U"
     }
   ],
   "resolved": [
@@ -548,9 +548,18 @@ it is defined
 
 ## Messages inside envelopes
 
-The plaintext of an envelope is one JSON object with a `type` field. The
-reference implementation writes it compactly; white space and field order do
-not matter to the reader.
+A message is one JSON object with a `type` field. The reference
+implementation writes it compactly; white space and field order do not
+matter to the reader.
+
+From the phone, the payload of an envelope is the message. **From the
+workstation, the payload is a 64-byte signature of the workstation's
+identity key followed by the message**, and a phone verifies the signature
+before it reads the message
+([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)).
+That holds for every type below and for types this version does not know. A
+payload that does not verify is not a message: the phone shows nothing from
+it, keeps its session as it was, and reports a possible attack to its user.
 
 ### From workstation to phone: `WorkstationMessage`
 
@@ -562,7 +571,8 @@ not matter to the reader.
 
 The message types are an open enumeration
 ([00-conventions.md](00-conventions.md#open-enumerations)). A phone that
-opens an envelope and finds a `type` it does not know ignores the message.
+opens an envelope, verifies the signature and finds a `type` it does not
+know ignores the message.
 It MUST keep the session state as it is after the opening: the sequence
 number is used.
 
@@ -707,10 +717,10 @@ blocks  largest payload  envelope bytes  base64url characters
      8             4091            4167                  5556
 
 example message                                            payload bytes  blocks  base64url characters
-paired                                                               109       1                   778
-event (the approval request example)                                1015       2                  1460
+paired                                                               173       1                   778
+event (the approval request example)                                1079       3                  2143
 decision (the approve example)                                       615       2                  1460
-event (that request with a 1024-byte inline diff)                   2535       5                  3508
+event (that request with a 896-byte inline diff)                    2428       5                  3508
 ```
 
 To verify: APNs and FCM limit a payload to about 4 kilobytes (4096 bytes for
@@ -727,16 +737,17 @@ an envelope of more than five blocks will not fit. So:
   envelope, so each byte of diff costs about 1.8 bytes of push payload.
 
 **The inline diff limit comes from this table.** An event may carry at most
-`INLINE_PATCH_MAX_BYTES` = 1,024 bytes of patch inline
+`INLINE_PATCH_MAX_BYTES` = 896 bytes of patch inline
 ([07-events.md](07-events.md#diff_summary)). The arithmetic, for the largest
 envelope that fits in a push:
 
 ```text
 five blocks hold a payload of                              2555 bytes
-  1,024 bytes of patch as base64url, no padding            1366
+  the workstation's signature                                64
+  896 bytes of patch as base64url, no padding              1195
   the diff_summary object around it, with its counts       about 130
-  left for the rest of the message                         about 1060
-    (the approval request example takes                     910)
+  left for the rest of the message                         about 1165
+    (the approval request example takes                    about 1040)
 
 five blocks as base64url in the push                       3508 characters
   left under APNs' 4096                                     588
@@ -748,8 +759,10 @@ five blocks as base64url in the push                       3508 characters
 characters of every push, whatever the envelope holds.)
 
 The last row of the table above is that case, built from the real types: the
-approval request example with a 1,024-byte patch is 2,405 bytes and takes
-five blocks. `latch-vectors` has a test that fails if it stops fitting.
+approval request example with an 896-byte patch, signed, is a payload of
+2,428 bytes and takes five blocks. `latch-vectors` has a test that fails if
+it stops fitting. (The limit was 1,024 bytes before messages were signed;
+the signature's 64 bytes took the room.)
 
 This holds for an event of about the example's size. An event with a long
 command or large arguments and a full inline diff can still need a sixth

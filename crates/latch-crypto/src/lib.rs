@@ -75,6 +75,18 @@ pub enum CryptoError {
     Signature,
     #[error("session state is malformed")]
     State,
+    /// An envelope from the workstation opened, and what it holds is not
+    /// signed by the workstation's identity key for this session and this
+    /// position. Whoever made it has the session's keys and is not the
+    /// workstation. Nothing of it is shown, and the session is unchanged.
+    #[error("the message is not signed by the workstation")]
+    MessageSignature,
+    /// A call that seals or opens without a signature was used in the
+    /// direction that carries signed messages: a workstation seals with
+    /// [`session::Session::seal_signed`], a phone opens with
+    /// [`session::Session::open_signed`].
+    #[error("messages from the workstation are signed: use the signed call")]
+    SignatureRequired,
     /// A "session broken" notice is not about the session it was checked
     /// against. The text says how.
     #[error("the notice does not count: {0}")]

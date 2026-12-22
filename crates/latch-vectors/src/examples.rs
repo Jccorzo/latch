@@ -78,7 +78,9 @@ pub fn blocks_for(payload_len: usize) -> usize {
 /// the largest inline diff.
 pub fn largest_inline_diff_payload_len() -> usize {
     let event = fixtures::approval_event_with_largest_inline_diff();
-    serde_json::to_vec(&WorkstationMessage::Event { event: Box::new(event) }).expect("an event serialises").len()
+    // The payload is the workstation's signature, then the message.
+    latch_proto::phone::MESSAGE_SIGNATURE_LEN
+        + serde_json::to_vec(&WorkstationMessage::Event { event: Box::new(event) }).expect("an event serialises").len()
 }
 
 fn envelope_sizes(pairing: &PairingFile) -> String {
@@ -105,8 +107,9 @@ fn envelope_sizes(pairing: &PairingFile) -> String {
     };
     let names = ["paired", "event (the approval request example)", "decision (the approve example)"];
     for (name, envelope) in names.iter().zip(&pairing.vectors[0].expected.envelopes) {
-        assert_eq!(envelope.envelope_hex.len() / 2, envelope_len(blocks_for(envelope.payload.len())));
-        row(name, envelope.payload.len());
+        let payload_len = envelope.payload_hex.len() / 2;
+        assert_eq!(envelope.envelope_hex.len() / 2, envelope_len(blocks_for(payload_len)));
+        row(name, payload_len);
     }
     row(
         &format!("event (that request with a {INLINE_PATCH_MAX_BYTES}-byte inline diff)"),
@@ -491,6 +494,15 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             .raw("zero padding", &framed[5 + payload_len..])
             .into_vec(),
     );
+    // What a workstation puts into an envelope: the signature, then the
+    // message.
+    let signed = &src.envelope.signed_messages.messages[0];
+    out.table("envelope/message-signing-input.txt", &signed.signing_input_parts);
+    let signed_payload = unhex(&signed.payload_hex).expect("vector hex");
+    out.table(
+        "envelope/signed-payload.txt",
+        &Parts::new().raw("signature", &signed_payload[..64]).raw("message", &signed_payload[64..]).into_vec(),
+    );
     // A stored session, after the receiver took message 2 before 0 and 1.
     let mut phone = envelope::session(
         Role::Phone,
@@ -500,8 +512,8 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         &fixtures::CHAIN_WORKSTATION_TO_PHONE,
         &fixtures::CHAIN_PHONE_TO_WORKSTATION,
     );
-    phone.open(&unhex(&src.envelope.seal[2].envelope_hex).expect("vector hex")).expect("vector envelope opens");
-    phone.open(&unhex(&src.envelope.seal[0].envelope_hex).expect("vector hex")).expect("vector envelope opens");
+    phone.open_payload(&unhex(&src.envelope.seal[2].envelope_hex).expect("vector hex")).expect("vector envelope opens");
+    phone.open_payload(&unhex(&src.envelope.seal[0].envelope_hex).expect("vector hex")).expect("vector envelope opens");
     let state: serde_json::Value = serde_json::from_slice(&phone.to_bytes()).expect("state is JSON");
     out.text("envelope/session-state.json", sorted_pretty(&state));
 
@@ -613,11 +625,11 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     out.text("phone/error-statuses.txt", error_statuses());
     out.json(
         "phone/workstation-message-paired.json",
-        &serde_json::from_str::<WorkstationMessage>(&envelopes[0].payload).expect("vector payload parses"),
+        &serde_json::from_str::<WorkstationMessage>(&envelopes[0].message).expect("vector payload parses"),
     );
     out.json(
         "phone/workstation-message-event.json",
-        &serde_json::from_str::<WorkstationMessage>(&envelopes[1].payload).expect("vector payload parses"),
+        &serde_json::from_str::<WorkstationMessage>(&envelopes[1].message).expect("vector payload parses"),
     );
     out.json(
         "phone/workstation-message-decision-refused.json",
@@ -628,7 +640,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     );
     out.json(
         "phone/phone-message-decision.json",
-        &serde_json::from_str::<PhoneMessage>(&envelopes[2].payload).expect("vector payload parses"),
+        &serde_json::from_str::<PhoneMessage>(&envelopes[2].message).expect("vector payload parses"),
     );
 
     // Local socket protocol: one line per message.

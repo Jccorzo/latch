@@ -760,6 +760,6 @@
       "description": "A message of a type this version does not know. The phone ignores\nit, or says that the app is older than the workstation. The session\nhas advanced all the same: the envelope was opened."
     }
   ],
-  "description": "Plaintext of an envelope from workstation to phone.",
+  "description": "What travels, signed, inside an envelope from workstation to phone.\n\nThe payload of such an envelope is a 64-byte Ed25519 signature by the\nworkstation's identity key followed by the JSON text of one of these\n([`workstation_message_signing_input`]). There is no unsigned message in\nthis direction: a phone verifies the signature before it reads the type.",
   "title": "WorkstationMessage"
 }

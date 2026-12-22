@@ -19,11 +19,11 @@ files when the code defines it, and is then listed under
 
 The finding that most needs a decision before anyone builds further:
 
-1. [N-4](#n-4-events-are-not-signed-by-the-workstation) with
-   [R-9](#r-9-no-recovery-after-a-key-is-copied): events are authenticated
-   only by a symmetric key that the phone must be able to read while locked,
-   and a session cannot heal after its keys were copied (re-keying is
-   [planned](#planned), not built).
+1. [R-9](#r-9-no-recovery-after-a-key-is-copied): a session cannot heal
+   after its keys were copied (re-keying is [planned](#planned), not
+   built). Whoever copied them reads every later message. They can no longer
+   write one: messages from the workstation are signed by its identity key
+   (see [Settled](#settled)).
 
 ---
 
@@ -57,25 +57,6 @@ after decompression and what the decompressed limit is, and how compression
 interacts with padding. Compressing text that mixes secrets with content an
 attacker can influence leaks through length; padding to 512 bytes reduces
 that leak and does not remove it.
-
-### N-4. Events are not signed by the workstation
-
-The workstation's Ed25519 identity key signs the relay login and is bound
-into the pairing prologue. It signs nothing else. The phone receives it in the
-link and then has no use for it.
-
-Events are authenticated by the session only: an envelope that opens came
-from someone who holds the chain key. Both ends hold both chain keys. So:
-
-- an event carries no proof of origin that a third party could check;
-- whoever copies the phone's stored session can produce envelopes that the
-  phone accepts as events from the workstation. With control of the relay as
-  well, they can show the user a request that differs from the one actually
-  pending, while keeping the real `event_id` and hashes. The user's approval
-  would then bind to the real pending action, not to what was displayed.
-
-A signature by the identity key over each event would close this, at the cost
-of 64 bytes and a signing input to define.
 
 ### N-5. The approval gate for agents that run in the cloud
 
@@ -245,7 +226,7 @@ holding the notes is not misled.
 
 | # | Topic | Design notes | Code |
 |:--|:--|:--|:--|
-| D-1 | Workstation identity key | Signs events, so that the phone knows their origin | Signs the relay login only. Events are not signed (N-4) |
+| D-1 | Workstation identity key | Signs events, so that the phone knows their origin | Signs the relay login, "session broken" notices and every message to a phone, not only events (see the Settled table) |
 | D-2 | Workstation agreement key | A long-term X25519 key in the keychain | None. The workstation's only X25519 key is the single-use pairing key |
 | D-3 | Pairing secret | 128 bits | 256 bits (32 bytes) |
 | D-4 | Contents of the QR code | Slot, the workstation's public keys, secret, relay host | Version, relay base URL, slot, workstation identifier, label, pairing public key, secret, identity public key, optional referrer |
@@ -270,7 +251,7 @@ holding the notes is not misled.
 | D-23 | Slot lifetime | Five minutes | Whatever `pair.slot.expires_at_unix_ms` says (N-12) |
 | D-24 | Event lifetime | Thirty minutes | Whatever the workstation writes in `expires_at_unix_ms` |
 | D-25 | Push payload | A custom object with named fields | No type (N-7) |
-| D-26 | Inline diff budget | 3 kilobytes of hunks fit in a push | They do not. The limit is 1,024 bytes (`INLINE_PATCH_MAX_BYTES`); see the Settled table |
+| D-26 | Inline diff budget | 3 kilobytes of hunks fit in a push | They do not. The limit is 896 bytes (`INLINE_PATCH_MAX_BYTES`); see the Settled table |
 
 ---
 
@@ -472,9 +453,13 @@ notification extension while the phone is locked, so it cannot sit behind a
 biometric check.
 
 A copied session does not let an attacker forge a decision (that needs the
-decision key). It lets them read every later event, and with relay access
-show false events (N-4) and send envelopes the workstation accepts as coming
-from the phone (which then fail the decision signature).
+decision key), and it does not let them show false events: every message
+from the workstation is signed by its identity key, and a phone reports one
+that is not
+([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)).
+It lets them read every later event, and with relay access send envelopes
+the workstation accepts as coming from the phone (which then fail the
+decision signature).
 
 Re-keying with fresh key agreement would bound this. It is decided that this
 version has none ([Planned](#planned)); the only recovery is to revoke the
@@ -516,8 +501,8 @@ signed state would not help, because no app code runs to verify it.
   who can alter the QR code can replace all of it, so binding more would not
   stop that attacker; binding the relay URL and version would still make the
   handshake fail on accidental mismatch and costs nothing.
-- The identity key is bound and then never used by the phone (N-4). Binding it
-  only pays off once the phone verifies something with it.
+- The identity key is bound, and the phone verifies every message of the
+  session and every "session broken" notice with it.
 - The handshake is one message. The phone gets no cryptographic confirmation
   that the workstation completed it until the `paired` envelope arrives.
 - Past sessions stay safe after a later theft of the phone's long-term
@@ -693,6 +678,42 @@ details were chosen with it:
 - **Limits on sockets without a verified `hello`** are a SHOULD without
   numbers, like the rest of relay policy (N-12).
 
+### C-9. To confirm: the details of signed messages
+
+The decision was: events are signed by the workstation's identity key, with
+a 64-byte Ed25519 signature inside the encrypted payload, over a labelled
+input that binds the event to the session and the sequence number; every
+message that leads the user to act is covered; the phone verifies before it
+shows anything and reports a failure as a possible attack. These details
+were chosen with it
+([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)):
+
+- **Every message is signed, with no exception by type**, including
+  `paired`, `decision_refused`, notices that take no decision, and types a
+  phone does not know. The narrower reading (approval events only) would
+  leave a type to downgrade to.
+- **The signed fields.** The label `latch/v1/workstation-message`, then
+  `workstation_id`, `device_id`, the session identifier, the epoch, the
+  sequence number and the message. The two identifiers and the epoch are
+  more than was asked for; they cost nothing on the wire.
+- **The signature covers the message text, not the ciphertext.**
+- **A failed check leaves the session unchanged**, so the number is not used
+  up. The other choice (count the number as used) would let a forger make
+  the workstation's own message for that number unreadable.
+- **What the phone does after it reports.** It drops the envelope and keeps
+  working. It does not revoke the pairing by itself and sends no "session
+  broken" notice. Whether an app should stop using the pairing after the
+  first forged message is left to the app.
+- **The relay's `resolved` list and `paired` flag are not signed.** They are
+  the relay's statements. Covering `resolved` would need a signed message
+  from the workstation in its place (the `EVENT_RESOLVED` event is one, and
+  is signed); see N-13.
+- **The inline patch limit is now 896 bytes** (`INLINE_PATCH_MAX_BYTES`, was
+  1,024), so that the example approval request with a full inline diff still
+  takes five blocks with the signature in it. Keeping 1,024 and letting that
+  case go to six blocks, which is delivered by the fetch and not in the
+  push, was the other choice.
+
 ---
 
 ## Settled
@@ -725,7 +746,7 @@ it is written.
 | A check without the signature | `decision::check_unsigned(event, decision, device_id, now)` runs every rule but the signature; `check` is built on it, and the phone binding uses it before asking for a signature | [04-decisions.md](04-decisions.md#the-check-without-the-signature) |
 | The phone learns that its decision was refused | `WorkstationMessage::DecisionRefused { event_id, reason }`, with `reason` one of the ten check names. No `resolved` message was added: the relay's `resolved` list and `EVENT_RESOLVED` already say that an event is over (N-13) | [04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused) |
 | Identifiers (was "nothing checks their shape") | One rule for every identifier: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, not `.` or `..`. Exported as `latch_proto::ids::is_valid_id` and applied by the link parser, the workstation, the reference relay and the test phone | [00-conventions.md](00-conventions.md#identifiers) |
-| R-11. Inline diffs barely fit in a push | The inline limit is set from the arithmetic: `INLINE_PATCH_MAX_BYTES` = 1,024, so the example approval request with a full inline diff takes five blocks (3,508 characters in a push, since the header carries a session identifier). The platform limits themselves are still marked "To verify" | [05-phone-api.md](05-phone-api.md#push-payloads) |
+| R-11. Inline diffs barely fit in a push | The inline limit is set from the arithmetic: `INLINE_PATCH_MAX_BYTES` = 896 (it was 1,024 until messages carried a 64-byte signature), so the example approval request with a full inline diff takes five blocks (3,508 characters in a push, since the header carries a session identifier). The platform limits themselves are still marked "To verify" | [05-phone-api.md](05-phone-api.md#push-payloads) |
 | N-6 (part). Blob size | `BLOB_MAX_BYTES` = 5,000,000, and `BlobRef.size` is the stored size (nonce, ciphertext, tag). Upload, lifetime and associated data are still open in N-6 | [07-events.md](07-events.md#diff_summary) |
 | What the phone is shown | `Event.redacted` and `Action.redacted` say that the phone sees a scrubbed form. `integrity.action_sha256` covers the real action, and a phone never compares it with what it displays | [07-events.md](07-events.md#what-the-phone-is-shown) |
 | Diff summary additions | `secrets_hidden`, `hidden_by_repository_rules`, `nested_repositories` and `patch_omitted`, all optional | [07-events.md](07-events.md#diff_summary) |
@@ -736,3 +757,4 @@ it is written.
 | Local protocol version 1 | `away` takes `duration_ms` and the daemon ends the mode; `withdraw` takes back an event; `gate` has `mode` (`decide` or `observe_only`) and its answer has `stop_run` and the causes `cannot_block`, `no_device` and `withdrawn`; `notify` takes `capabilities`, so that a loop notice can be answered with `KILL`, `PAUSE` or `STEER`; `status` reports why and since when the relay is down, why the user counts as away and until when, the quota and a configuration problem; `pair.code` carries the platform; `pair.confirm` with `accept: false` answers `ok`; a refused pairing has the error `pairing_refused` | [06-local.md](06-local.md) |
 | R-1 (part). The six-digit code cannot be searched for | The pairing link (now version 1) carries a commitment, `c`, to a random value of the workstation. The workstation reveals the value (`pair.reveal`) only after it has read the phone's one handshake; the code is a hash of the handshake's code key and that value; the phone checks the value against the commitment before it shows a code and stops the pairing on a mismatch (`reveal_mismatch`). Labels `latch/v1/pair`, `latch/v1/sas`, `latch/v1/pair-commit`, `latch/v1/pair-code`. The user's comparison of the codes is still required | [01-pairing.md](01-pairing.md#the-six-digit-code), [02-relay.md](02-relay.md#pairreveal-workstation-to-relay), `vectors/pairing.json` |
 | The WebSocket address names the workstation | A workstation opens `<relay>/v1/ws?workstation_id=<id>`. The relay reads the name without decoding, refuses an address that does not name exactly one workstation (HTTP 400), uses the name only to place the connection until a `hello` for the same workstation is verified, and refuses a `hello` that names another one (`bad_request`, close code 4001). The path and the query are not in the login signing input, which already holds the identifier | [02-relay.md](02-relay.md#the-websocket-address), `vectors/relay-hello.json` |
+| N-4, D-1. Messages from the workstation are signed | In the direction workstation to phone the payload of every envelope is a 64-byte Ed25519 signature by the workstation's identity key, then the message. The signature covers the label `latch/v1/workstation-message`, both identifiers, the session identifier, the epoch, the envelope's sequence number and the message, so it fits one message in one place. A phone verifies before it parses and before its session changes; on a failure (`message_signature`) it shows nothing, keeps its session as it was and reports a possible attack. Every message type is covered, known or not. The longest message is 65,472 bytes. The details chosen with it are in C-9 | [03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed), [05-phone-api.md](05-phone-api.md#messages-inside-envelopes), `vectors/envelope.json` (`signed_messages`), `vectors/pairing.json` (`envelopes`) |

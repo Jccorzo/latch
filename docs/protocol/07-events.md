@@ -377,7 +377,7 @@ another value (`latch-vectors` has a test that says so).
 | `insertions` | yes | Lines added |
 | `deletions` | yes | Lines removed |
 | `paths` | default: empty; left out when empty | The files the diff changes; see [Paths](#paths) |
-| `inline_hunks` | no | The diff itself, when it is at most 1,024 bytes |
+| `inline_hunks` | no | The diff itself, when it is at most 896 bytes |
 | `external_blob` | no | A reference to an encrypted blob, when it is larger |
 | `secrets_hidden` | default `0`; left out when `0` | How many secrets were replaced by markers in the patch and its paths |
 | `hidden_by_repository_rules` | default `0`; left out when `0` | How many of those were found by rules that come from the repository itself and not from the workstation's own. Never more than `secrets_hidden` |
@@ -429,7 +429,7 @@ SHOULD show each of them when set:
 
 | Constant | Value | Applies to |
 |:--|:--|:--|
-| `INLINE_PATCH_MAX_BYTES` | 1,024 | `inline_hunks.data`, decoded. A larger patch goes into a blob |
+| `INLINE_PATCH_MAX_BYTES` | 896 | `inline_hunks.data`, decoded. A larger patch goes into a blob |
 | `BLOB_MAX_BYTES` | 5,000,000 | A blob as stored: nonce, ciphertext and tag. The largest patch is therefore 4,999,960 bytes. A larger one is not sent, and the summary says `patch_omitted` |
 
 A workstation MUST NOT send more than `INLINE_PATCH_MAX_BYTES` inline. The

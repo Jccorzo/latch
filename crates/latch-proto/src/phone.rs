@@ -265,7 +265,60 @@ pub struct DecisionRequest {
     pub ciphertext: Vec<u8>,
 }
 
-/// Plaintext of an envelope from workstation to phone.
+/// The label that starts the signing input of a message from the
+/// workstation, with its zero byte.
+pub const WORKSTATION_MESSAGE_LABEL: &[u8] = b"latch/v1/workstation-message\0";
+
+/// Length of the Ed25519 signature that starts the payload of every
+/// envelope from the workstation.
+pub const MESSAGE_SIGNATURE_LEN: usize = 64;
+
+/// The bytes the workstation's identity key signs for one message to a
+/// phone.
+///
+/// ```text
+/// "latch/v1/workstation-message" || 0x00
+/// || field(workstation_id)
+/// || field(device_id)
+/// || session_id (16 bytes)
+/// || epoch (4 bytes, big-endian)
+/// || seq (8 bytes, big-endian)
+/// || field(message)
+/// ```
+///
+/// `field(x)` is a four-byte big-endian length followed by `x`.
+/// `session_id`, `epoch` and `seq` are the ones in the header of the
+/// envelope that carries the message, and `message` is the exact bytes of
+/// the [`WorkstationMessage`] as they travel, after the signature. So a
+/// signature fits one message, in one session, at one position, and nowhere
+/// else. The rules are in `docs/protocol/03-envelope.md`.
+pub fn workstation_message_signing_input(
+    workstation_id: &str,
+    device_id: &str,
+    session_id: &[u8; crate::notice::SESSION_ID_LEN],
+    epoch: u32,
+    seq: u64,
+    message: &[u8],
+) -> Vec<u8> {
+    let mut out = Vec::with_capacity(
+        WORKSTATION_MESSAGE_LABEL.len() + 12 + workstation_id.len() + device_id.len() + 28 + message.len(),
+    );
+    out.extend_from_slice(WORKSTATION_MESSAGE_LABEL);
+    put_field(&mut out, workstation_id.as_bytes());
+    put_field(&mut out, device_id.as_bytes());
+    out.extend_from_slice(session_id);
+    out.extend_from_slice(&epoch.to_be_bytes());
+    out.extend_from_slice(&seq.to_be_bytes());
+    put_field(&mut out, message);
+    out
+}
+
+/// What travels, signed, inside an envelope from workstation to phone.
+///
+/// The payload of such an envelope is a 64-byte Ed25519 signature by the
+/// workstation's identity key followed by the JSON text of one of these
+/// ([`workstation_message_signing_input`]). There is no unsigned message in
+/// this direction: a phone verifies the signature before it reads the type.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WorkstationMessage {
@@ -331,6 +384,36 @@ crate::unknown::unknown_typed!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_message_signature_fits_one_message_session_and_position() {
+        let input = |w: &str, d: &str, id: [u8; 16], epoch: u32, seq: u64, m: &[u8]| {
+            workstation_message_signing_input(w, d, &id, epoch, seq, m)
+        };
+        let base = input("wks_1", "dev_1", [7; 16], 0, 5, b"{}");
+        assert!(base.starts_with(b"latch/v1/workstation-message\0"));
+        assert_eq!(base.len(), 29 + (4 + 5) + (4 + 5) + 16 + 4 + 8 + (4 + 2));
+        // Every part changes the bytes, and no two splits of the same text
+        // give the same bytes.
+        let others = [
+            input("wks_2", "dev_1", [7; 16], 0, 5, b"{}"),
+            input("wks_1", "dev_2", [7; 16], 0, 5, b"{}"),
+            input("wks_1d", "ev_1", [7; 16], 0, 5, b"{}"),
+            input("wks_1", "dev_1", [8; 16], 0, 5, b"{}"),
+            input("wks_1", "dev_1", [7; 16], 1, 5, b"{}"),
+            input("wks_1", "dev_1", [7; 16], 0, 6, b"{}"),
+            input("wks_1", "dev_1", [7; 16], 0, 5 << 32, b"{}"),
+            input("wks_1", "dev_1", [7; 16], 5, 0, b"{}"),
+            input("wks_1", "dev_1", [7; 16], 0, 5, b"{ }"),
+            input("wks_1", "dev_1", [7; 16], 0, 5, b""),
+        ];
+        for (index, other) in others.iter().enumerate() {
+            assert_ne!(&base, other, "case {index}");
+        }
+        // It is no other signing input of the protocol.
+        assert!(!base.starts_with(crate::notice::SESSION_BROKEN_LABEL));
+        assert!(!base.starts_with(b"latch/v0/device-request\0"));
+    }
 
     #[test]
     fn refusal_reasons_are_written_as_their_wire_names() {

@@ -4,7 +4,6 @@
 
 use latch_crypto::session::Role;
 use latch_crypto::CryptoError;
-use latch_vectors::parts::unhex;
 use latch_vectors::vectors::{blob, decision, digest, envelope, identifiers, notice, pairing, signing, unknown};
 use latch_vectors::{docs_dir, fixtures, manual, Vectors};
 
@@ -321,6 +320,20 @@ fn verification_notices_a_wrong_vector() {
     v.envelope.rejections[0].expected_error = "authentication".into();
     assert!(envelope::verify(&v.envelope).unwrap_err().contains("expected authentication"));
 
+    // Signed messages: a signature that is not the key's, and a "refused"
+    // payload that is in fact the workstation's own message.
+    let mut v = committed();
+    v.envelope.signed_messages.messages[0].signature_hex = "00".repeat(64);
+    assert!(envelope::verify(&v.envelope).unwrap_err().contains("signature differs"));
+    let mut v = committed();
+    let honest = v.envelope.signed_messages.messages[0].clone();
+    v.envelope.signed_messages.rejections[0].envelope_hex = honest.envelope_hex;
+    v.envelope.signed_messages.rejections[0].payload_hex = honest.payload_hex;
+    assert!(envelope::verify(&v.envelope).unwrap_err().contains("must be refused"));
+    let mut v = committed();
+    v.envelope.signed_messages.rejections[1].expected_error = "authentication".into();
+    assert!(envelope::verify(&v.envelope).unwrap_err().contains("expected authentication"));
+
     let mut v = committed();
     v.envelope.sequences[0].steps[0].skipped_after.clear();
     assert!(envelope::verify(&v.envelope).unwrap_err().contains("receiver state"));
@@ -488,7 +501,7 @@ fn size_limits_are_as_documented() {
     let largest = vec![7u8; 65_536];
     let envelope = manual::seal_framed(&key, &header, &nonce, &aad, &manual::frame(&largest));
     assert_eq!(envelope.len(), 31 + 24 + 65_536 + 512 + 16);
-    assert_eq!(phone().open(&envelope).unwrap(), largest);
+    assert_eq!(phone().open_payload(&envelope).unwrap(), largest);
 
     // The receiver's limit is on the body, not the payload. A payload that
     // still frames to 65536 + 512 bytes opens, although no sender built on
@@ -496,14 +509,14 @@ fn size_limits_are_as_documented() {
     let widest = vec![7u8; 65_536 + 507];
     let same_size = manual::seal_framed(&key, &header, &nonce, &aad, &manual::frame(&widest));
     assert_eq!(same_size.len(), envelope.len());
-    assert_eq!(phone().open(&same_size).unwrap(), widest);
+    assert_eq!(phone().open_payload(&same_size).unwrap(), widest);
 
     // One more block of authentic, correctly framed plaintext is refused.
     let too_big = manual::seal_framed(&key, &header, &nonce, &aad, &manual::frame(&vec![7u8; 65_536 + 508]));
     assert_eq!(too_big.len(), envelope.len() + 512);
     let mut receiver = phone();
     let before = receiver.to_bytes();
-    assert_eq!(receiver.open(&too_big), Err(CryptoError::TooLarge));
+    assert_eq!(receiver.open_payload(&too_big), Err(CryptoError::TooLarge));
     assert_eq!(receiver.to_bytes(), before);
 
     // The sender refuses a payload of 65537 bytes.
@@ -515,7 +528,13 @@ fn size_limits_are_as_documented() {
         &fixtures::CHAIN_WORKSTATION_TO_PHONE,
         &fixtures::CHAIN_PHONE_TO_WORKSTATION,
     );
-    assert_eq!(sender.seal(&vec![0u8; 65_537]), Err(CryptoError::TooLarge));
+    assert_eq!(sender.seal_with_nonce(&vec![0u8; 65_537], [0; 24]), Err(CryptoError::TooLarge));
+    // What a workstation sends starts with a 64-byte signature, so its
+    // longest message is 64 bytes shorter than the longest payload.
+    let identity = fixtures::identity();
+    let sign = |input: &[u8]| identity.sign(input);
+    assert!(sender.prepare_seal_signed(&vec![b'a'; 65_536 - 64], &sign).is_ok());
+    assert_eq!(sender.prepare_seal_signed(&vec![b'a'; 65_536 - 63], &sign).map(|_| ()), Err(CryptoError::TooLarge));
 }
 
 #[test]
@@ -531,9 +550,12 @@ fn a_random_nonce_gives_the_same_plaintext() {
         &fixtures::CHAIN_WORKSTATION_TO_PHONE,
         &fixtures::CHAIN_PHONE_TO_WORKSTATION,
     );
-    let payload = unhex(&file.seal[0].payload_hex).unwrap();
-    let sealed = sender.seal(&payload).unwrap();
-    assert_ne!(hex::encode(&sealed), file.seal[0].envelope_hex);
-    assert_eq!(sealed.len() * 2, file.seal[0].envelope_hex.len());
-    assert_eq!(phone().open(&sealed).unwrap(), payload);
+    let published = &file.signed_messages.messages[0];
+    let identity = fixtures::identity();
+    let sealed = sender.seal_signed(published.message.as_bytes(), &|input| identity.sign(input)).unwrap();
+    assert_ne!(hex::encode(&sealed), published.envelope_hex);
+    assert_eq!(sealed.len() * 2, published.envelope_hex.len());
+    // The signature does not depend on the nonce: the payload is the same.
+    assert_eq!(hex::encode(phone().open_payload(&sealed).unwrap()), published.payload_hex);
+    assert_eq!(phone().open_signed(&sealed, &identity.public()).unwrap(), published.message.as_bytes());
 }

@@ -28,6 +28,7 @@ the full table are in
 | `latch/v1/device-id` | New: the hash that gives a device identifier |
 | `latch/v1/session-id` | New: the HKDF info that gives a session identifier |
 | `latch/v1/session-broken` | New: the signing input of a "session broken" notice |
+| `latch/v1/workstation-message` | New: the signing input of every message a workstation sends to a phone |
 | `latch/v1/pair` | Was `latch/v0/pair`: the Noise prologue has a fourth field, the commitment from the pairing link |
 | `latch/v1/sas` | Was `latch/v0/sas`: it gives a 32-byte code key, not the four bytes of the code |
 | `latch/v1/pair-commit` | New: the hash that commits the pairing link to the workstation's reveal value |
@@ -52,7 +53,7 @@ Not compatible:
 | The user presence a decision needs | `biometric` for a kind that lets a `HIGH` or `CRITICAL` action run; nothing else was asked, and an event without an action counted as `LOW` | One rule, `latch_proto::event::required_presence`: every decision needs at least `device_unlocked` (`none` is never accepted, also for a denial); `REVERT` needs `biometric`; a kind that lets the action run needs `biometric` at `HIGH` or above, and **an event with no risk level counts as `HIGH`**, so `APPROVE` of a diff review and `CONTINUE` of a loop notice need `biometric` ([04-decisions.md](04-decisions.md#user_presence)) |
 | A new message to the phone, `decision_refused` | A phone was not told that its decision was refused | `{"type":"decision_refused","event_id":…,"reason":…}` ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)). A phone of version 0 cannot read it |
 | A new event type, `ATTENTION` | "The agent needs you" was sent as `RUN_COMPLETE` with the outcome `needs_attention` | Its own type, with `attention.message`. Accepts no decision |
-| Inline patch limit | Not stated; the reference workstation sent up to 3 KiB | `INLINE_PATCH_MAX_BYTES` = 1,024 bytes before base64. `BLOB_MAX_BYTES` = 5,000,000, and `external_blob.size` is the stored size |
+| Inline patch limit | Not stated; the reference workstation sent up to 3 KiB | `INLINE_PATCH_MAX_BYTES` = 896 bytes before base64. `BLOB_MAX_BYTES` = 5,000,000, and `external_blob.size` is the stored size |
 | Open enumerations | A value the receiver did not know made it refuse the whole message | Event types, risk levels, hunk encodings, device platforms, error codes, frame types and message types are open: a receiver keeps the value and never fails on it ([00-conventions.md](00-conventions.md#open-enumerations)). An unknown risk level counts as above `CRITICAL`. The decision kind stays closed |
 | A new device platform, `web` | `ios`, `android`, `test` | Also `web` |
 | Device identifiers | Chosen by the phone: any identifier | Derived from the device's `auth_key`: `dev_` and the first 20 bytes, in lowercase hex, of `SHA-256("latch/v1/device-id" \|\| 0x00 \|\| field(auth_key))`. A phone makes a new `auth_key` for every pairing. The workstation refuses a pairing whose `device_id` is not its key's (`device_id`), the relay refuses such a `pair/complete` and `pair.accept` (`bad_request`), and a relay refuses a `device_id` it already has: a device belongs to one workstation |
@@ -60,6 +61,7 @@ Not compatible:
 | The WebSocket address | `<relay>/v1/ws` | `<relay>/v1/ws?workstation_id=<id>`. A relay refuses an address that does not name exactly one workstation with HTTP 400 `bad_request` and opens no WebSocket. A `hello` whose `workstation_id` is not the one in the address is refused with `error`, code `bad_request`, and WebSocket close code 4001, before the signature is looked at. The login signing input is unchanged: it already holds the workstation identifier, and not the path or the query ([02-relay.md](02-relay.md#the-websocket-address)) |
 | The pairing link | `v=0`; parameters `r`, `s`, `w`, `n`, `k`, `p`, `i`, `ref` | `v=1`, with a new required parameter `c`: the commitment to a random value the workstation keeps to itself (32 bytes, base64url). A link of version 0, or without `c`, is refused |
 | The six-digit code | The first four bytes of HKDF output under `latch/v0/sas`, mod 1,000,000. Both sides could compute it as soon as the handshake was written | Made from the handshake **and** the workstation's reveal value: `SHA-256("latch/v1/pair-code" \|\| 0x00 \|\| field(code_key) \|\| field(value))`, first four bytes, mod 1,000,000. The phone has no code until the workstation has revealed the value, and it checks the value against the link's commitment first; on a mismatch it stops the pairing (`reveal_mismatch`) ([01-pairing.md](01-pairing.md#the-six-digit-code)) |
+| Messages from the workstation to a phone | The payload of an envelope was the message. Opening the envelope was the only proof of who wrote it | The payload is **a 64-byte Ed25519 signature by the workstation's identity key, then the message**. The signature is over `"latch/v1/workstation-message" \|\| 0x00 \|\| field(workstation_id) \|\| field(device_id) \|\| session_id \|\| epoch \|\| seq \|\| field(message)`. Every message type is signed. A phone verifies before it parses the message and before its session changes; a payload that does not verify is refused with `message_signature`, nothing is shown, the session stays as it was, and the phone reports a possible attack. The longest message is 65,472 bytes ([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)). Nothing changes in the direction phone to workstation |
 | A new frame, `pair.reveal`, and a new field of the events answer, `pairing_reveal` | — | The workstation sends `pair.reveal {slot_id, value}` after it has read a sound handshake; the relay returns the value to the pending device as `pairing_reveal` in `GET /v1/devices/{device_id}/events` ([02-relay.md](02-relay.md#pairreveal-workstation-to-relay)). Both are required: a pairing without them shows no code on the phone |
 
 Compatible (a field that may be left out):
@@ -74,7 +76,9 @@ Compatible (a field that may be left out):
 
 New in the reference crates, with no change on the wire: `Session::prepare_seal`
 and `Session::commit_seal` (seal without committing, so that a sender
-commits only after the relay took the message), and
+commits only after the relay took the message; for a workstation the calls
+are `prepare_seal_signed` and `seal_signed`, and a phone opens with
+`open_signed`), and
 `decision::check_unsigned` (every rule of the decision check except the
 signature).
 
@@ -113,6 +117,6 @@ Compatible (a field that may be left out, with the old behaviour when it is):
 | `broken_since_unix_ms` in each entry of `devices` (`status` and `devices.list`) | The phone said, in a notice the daemon verified, that it cannot use this pairing's session. Show it and tell the user to pair again. Left out for a pairing that works |
 | `gate` answer: `stop_run` | The user asked for the whole run to stop. Left out, `false` |
 | `agent.agent_id`, `agent.agent_type` | Name a sub-agent |
-| `diff` in `gate` | The new optional fields of a diff summary ([07-events.md](07-events.md#diff_summary)). An inline patch over 1,024 bytes is no longer sent to the phone; the summary then says `patch_omitted` |
+| `diff` in `gate` | The new optional fields of a diff summary ([07-events.md](07-events.md#diff_summary)). An inline patch over 896 bytes is no longer sent to the phone; the summary then says `patch_omitted` |
 
 Stated, and not changed: `pair.confirm` with `accept: false` answers `ok`.

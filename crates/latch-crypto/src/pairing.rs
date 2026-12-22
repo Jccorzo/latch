@@ -505,8 +505,12 @@ pub(crate) mod tests {
         )
     }
 
+    /// The secret half of the test workstation's identity key.
+    const IDENTITY_SECRET: [u8; 32] = [9; 32];
+
     fn offer() -> PairingOffer {
-        PairingOffer::new("https://relay.example", "slot_1", "wks_1", "laptop", [9; 32], None)
+        let identity = SigningIdentity::from_bytes(&IDENTITY_SECRET).public();
+        PairingOffer::new("https://relay.example", "slot_1", "wks_1", "laptop", identity, None)
     }
 
     /// The error from pairing with a device description changed by `change`.
@@ -585,9 +589,17 @@ pub(crate) mod tests {
         // Both sides give the session the same identifier.
         assert_eq!(wks.session_id(), phone.session_id());
         assert_ne!(wks.session_id(), [0; 16]);
-        let e = wks.seal(b"to phone").unwrap();
+        // The key in the link is the one that verifies what the workstation
+        // sends from now on. A session with the same keys and another
+        // signer is not the workstation.
+        let identity = SigningIdentity::from_bytes(&IDENTITY_SECRET);
+        assert_eq!(link.identity_key, identity.public());
+        let e = wks.seal_signed(b"to phone", &|input| identity.sign(input)).unwrap();
         assert_eq!(crate::session::EnvelopeHeader::parse(&e).unwrap().session_id, wks.session_id());
-        assert_eq!(phone.open(&e).unwrap(), b"to phone");
+        let stranger = SigningIdentity::generate();
+        let forged = wks.clone().seal_signed(b"to phone", &|input| stranger.sign(input)).unwrap();
+        assert_eq!(phone.open_signed(&forged, &link.identity_key), Err(CryptoError::MessageSignature));
+        assert_eq!(phone.open_signed(&e, &link.identity_key).unwrap(), b"to phone");
         let e = phone.seal(b"to workstation").unwrap();
         assert_eq!(wks.open(&e).unwrap(), b"to workstation");
     }
@@ -745,11 +757,12 @@ pub(crate) mod tests {
         let accepted = offer.accept(&a.handshake).unwrap();
         let mut wks = accepted.session;
         let mut other_phone = b.session;
-        let e = wks.seal(b"secret").unwrap();
+        let identity = SigningIdentity::from_bytes(&IDENTITY_SECRET);
+        let e = wks.seal_signed(b"secret", &|input| identity.sign(input)).unwrap();
         // Another handshake gives another session identifier, so the phone
         // that was not accepted knows at once that it holds no such session.
         assert_ne!(wks.session_id(), other_phone.session_id());
-        assert_eq!(other_phone.open(&e), Err(CryptoError::UnknownSession));
+        assert_eq!(other_phone.open_signed(&e, &identity.public()), Err(CryptoError::UnknownSession));
     }
 
     #[test]

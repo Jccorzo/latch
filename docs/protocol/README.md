@@ -148,6 +148,8 @@ vector must fail, using the names in the table below.
 | `unknown_session` | The envelope names a session identifier the receiver does not hold for this pairing |
 | `notice` | A "session broken" notice is about another pairing or another session, or names the wrong sender ([03-envelope.md](03-envelope.md#when-a-notice-counts)) |
 | `authentication` | The AEAD tag did not verify |
+| `message_signature` | The envelope opened, and its payload is not a message signed by the workstation's identity key for that sequence number of that session. The phone shows nothing, keeps its session as it was, and reports a possible attack ([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)) |
+| `signature_required` | Not a wire error: the reference crate refuses to seal a workstation's message without a signature, and to open one on a phone without verifying it |
 | `replay: <n>` | Sequence number `n` was opened before |
 | `too_far_ahead` | The sequence number is more than 65536 past the next expected one |
 | `too_old: <n>` | Sequence number `n` is below the receiver's floor: its key was discarded, or it was opened long ago |

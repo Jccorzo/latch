@@ -116,6 +116,8 @@ pub fn crypto_error_name(error: &CryptoError) -> String {
         CryptoError::PairingPayload => "pairing_payload".into(),
         CryptoError::Envelope(detail) => format!("envelope: {detail}"),
         CryptoError::WrongSession => "wrong_session".into(),
+        CryptoError::MessageSignature => "message_signature".into(),
+        CryptoError::SignatureRequired => "signature_required".into(),
         CryptoError::Authentication => "authentication".into(),
         CryptoError::Replay(seq) => format!("replay: {seq}"),
         CryptoError::TooOld(seq) => format!("too_old: {seq}"),
