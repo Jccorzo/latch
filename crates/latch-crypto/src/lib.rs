@@ -26,8 +26,7 @@ pub enum CryptoError {
     #[error("pairing payload is malformed")]
     PairingPayload,
     /// A public key in the phone's device description cannot be used. The
-    /// text names the field: `decision_key`, `presence_key` or `auth_key`.
-    /// For `presence_key` this also covers a key equal to `decision_key`.
+    /// text names the field: `decision_key` or `auth_key`.
     #[error("the device's {0} is not a usable public key")]
     DeviceKey(&'static str),
     #[error("envelope is malformed: {0}")]

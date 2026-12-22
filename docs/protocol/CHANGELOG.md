@@ -25,7 +25,8 @@ Not compatible:
 | A long gap in a session | More than 256 undelivered envelopes in one direction made every later envelope unreadable for good | A receiver accepts an envelope up to 65,536 numbers ahead (`MAX_GAP`) and keeps keys for the 256 highest skipped numbers (`MAX_SKIP_STORED`). An older skipped envelope fails with `too_old`, and the session carries on ([03-envelope.md](03-envelope.md#sequence-numbers-late-messages-and-limits)) |
 | Stored session state | `state_version` 1 | `state_version` 2, with `recv_floor`. A stored state of version 1 is refused: pair again |
 | `edited_args: null` in a decision | Accepted | Refused: `incomplete` on `EDIT_ARGS`, `unexpected_field` elsewhere |
-| The `APPROVE` of an event that cannot be blocked | Needed `biometric` for `HIGH` and `CRITICAL` | Never needs `biometric`: it acknowledges a notice |
+| The `APPROVE` of an event that cannot be blocked | Needed `biometric` for `HIGH` and `CRITICAL` | Never needs `biometric`: it acknowledges a notice. It needs `device_unlocked`, like every decision |
+| The user presence a decision needs | `biometric` for a kind that lets a `HIGH` or `CRITICAL` action run; nothing else was asked, and an event without an action counted as `LOW` | One rule, `latch_proto::event::required_presence`: every decision needs at least `device_unlocked` (`none` is never accepted, also for a denial); `REVERT` needs `biometric`; a kind that lets the action run needs `biometric` at `HIGH` or above, and **an event with no risk level counts as `HIGH`**, so `APPROVE` of a diff review and `CONTINUE` of a loop notice need `biometric` ([04-decisions.md](04-decisions.md#user_presence)) |
 | A new message to the phone, `decision_refused` | A phone was not told that its decision was refused | `{"type":"decision_refused","event_id":…,"reason":…}` ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)). A phone of version 0 cannot read it |
 | A new event type, `ATTENTION` | "The agent needs you" was sent as `RUN_COMPLETE` with the outcome `needs_attention` | Its own type, with `attention.message`. Accepts no decision |
 | Inline patch limit | Not stated; the reference workstation sent up to 3 KiB | `INLINE_PATCH_MAX_BYTES` = 1,024 bytes before base64. `BLOB_MAX_BYTES` = 5,000,000, and `external_blob.size` is the stored size |
@@ -46,6 +47,10 @@ and `Session::commit_seal` (seal without committing, so that a sender
 commits only after the relay took the message), and
 `decision::check_unsigned` (every rule of the decision check except the
 signature).
+
+Not changed: a device has one decision key (`decision_key`), and it signs
+every decision. `user_presence` stays the phone app's own statement
+([open-items.md](open-items.md#r-5-user_presence-is-self-reported)).
 
 ## Local protocol version 1
 

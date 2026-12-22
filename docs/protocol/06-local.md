@@ -421,7 +421,7 @@ link in its `latch://` form. The caller shows it as a QR code.
 
 <!-- include: examples/local/response-pair-code.json -->
 ```json
-{"id":"10","result":"pair.code","slot_id":"slot_00000000000000000000000003","code":"480090","device_label":"Test phone","platform":"ios"}
+{"id":"10","result":"pair.code","slot_id":"slot_00000000000000000000000003","code":"386062","device_label":"Test phone","platform":"ios"}
 ```
 
 The caller shows `code`, `device_label` and `platform` and asks the user

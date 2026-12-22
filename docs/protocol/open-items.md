@@ -426,14 +426,11 @@ sent, and carry them as a string?
 
 ### R-4. What the decision check leaves open
 
-- **Steering needs no presence.** `STEER` and `REQUEST_CHANGES` put text from
-  the phone into an agent's context. That text is an instruction. They are
-  accepted with `user_presence: none` at any risk level, because only kinds
-  that "let the action run" need biometrics. A lock-screen tap cannot type
-  text, but the rule as coded does not depend on that.
-- **Events without an action are low risk.** `DIFF_REVIEW` and
-  `LOOP_DETECTED` carry no `action`, so approving any diff, or continuing any
-  flagged run, never needs biometrics.
+- **Steering needs no biometrics.** `STEER` and `REQUEST_CHANGES` put text
+  from the phone into an agent's context. That text is an instruction. They
+  are accepted with `user_presence: device_unlocked` at any risk level,
+  because only `REVERT` and the kinds that "let the action run" need
+  biometrics.
 - **Pattern grants outlive the check.** `APPROVE_PATTERN` on a high-risk event
   needs biometrics once and creates a rule that then approves matching actions
   with no one present, for up to eight hours. The lifetime is bounded now; the
@@ -448,26 +445,28 @@ sent, and carry them as a string?
 - **No decision by a device after it is revoked** is the caller's job too: the
   check takes whatever key it is given.
 
-### R-5. What is left of user presence
+### R-5. `user_presence` is self-reported
 
-The presence rule is now enforced by a second hardware key
-([Settled](#settled)). Three points are left:
+Decided: one key, one approval. A device has one decision key, and it signs
+every decision. A second, hardware-gated key for `biometric` decisions was
+considered and is not part of the protocol.
 
-- **No attestation.** The workstation receives two public keys at pairing
-  and nothing that shows how either was made. An app that was changed, or
-  that has a bug in how it creates the key, can register a presence key with
-  no biometric rule. Both platforms can attest a hardware key (App Attest and
-  DeviceCheck on iOS, key attestation on Android). Checking an attestation
-  needs the platform vendors' certificate chains on the workstation, or a
-  relay that vouches; neither is designed.
-- **Passcode as a fallback.** Should the presence key accept the device
-  passcode where the user cannot use biometrics? The specification says
-  "biometric check" and the reference value is named `biometric`; a passcode
-  can be watched over a shoulder. Not decided.
-- **A changed enrolment ends the key.** A user who adds a fingerprint loses
-  the presence key and has to pair again. A message that replaces one key of
-  a pairing, authorised by the other key, would avoid that; it needs a
-  design.
+So this is a known limit, not something a later version is expected to
+close on its own: `user_presence` is a field the phone app fills in. It is
+signed with the decision, so it cannot be changed afterwards, but the
+workstation learns "the app says a biometric check happened", not "a check
+was enforced". Code that runs as the app, without the user, can claim
+`biometric`. A reader of this specification must not take a `biometric`
+decision as proof that a person was present.
+
+What the rule still gives: one place that says what each decision needs
+(`latch_proto::event::required_presence`), applied the same way by the phone
+before it signs and by the workstation before it acts, and no decision at
+all from a locked phone.
+
+Not designed: attestation of the phone's key or of the app (App Attest and
+DeviceCheck on iOS, key attestation on Android), which is what it would take
+to say more.
 
 ### R-6. Signed requests can be repeated for five minutes
 
@@ -627,7 +626,7 @@ it is written.
 | N-1. Re-keying | Decided, not built: no re-keying in this version. Forward secrecy comes from the hash ratchet; recovery after a key compromise needs a new pairing; `epoch` is reserved and must be 0. An asymmetric ratchet is listed under [Planned](#planned) | [03-envelope.md](03-envelope.md#epoch) |
 | R-8. A long gap no longer ends a session | A receiver accepts an envelope up to 65536 numbers ahead (`MAX_GAP`) and keeps keys for the 256 highest skipped numbers (`MAX_SKIP_STORED`). An older skipped envelope fails with `too_old` and the session carries on. A jump costs at most about 66,000 HMAC computations | [03-envelope.md](03-envelope.md#sequence-numbers-late-messages-and-limits) |
 | R-8. Sealing without committing | `Session::prepare_seal` builds an envelope without changing the session; `Session::commit_seal` advances the chain and refuses an envelope that is not the next one (`not_next`). A sender commits only after the relay took the message and sends the same bytes again until then. `seal` is prepare and commit together | [03-envelope.md](03-envelope.md#when-to-commit) |
-| R-5. Biometric presence is enforced by a second hardware key | A device has two P-256 keys. `decision_key` signs decisions with `user_presence` `none` or `device_unlocked`; `presence_key`, which the phone's hardware releases only after a biometric check, signs `biometric` ones. Pairing validates both and refuses equal keys. `check` verifies each decision under the key for its value, so a high-risk approval is valid only under the presence key. What is left is the new R-5 above | [04-decisions.md](04-decisions.md#user_presence) |
+| What presence each decision needs | One function, `latch_proto::event::required_presence(event, kind)`: at least `device_unlocked` for every decision, `biometric` for `REVERT` and for a kind that lets an action of risk `HIGH` or above run (no risk level counts as `HIGH`, an unknown level as above `CRITICAL`); an acknowledgement needs `device_unlocked` only. One decision key per device signs every decision; that presence is the app's own claim stays a known limit, R-5 above | [04-decisions.md](04-decisions.md#user_presence) |
 | R-4 (part). Acknowledging a notice | The `APPROVE` of an acknowledge-only event never needs `biometric`, whatever the risk (`Event::requires_biometric`) | [07-events.md](07-events.md#events-that-cannot-be-blocked) |
 | R-4 (part). `edited_args: null` | Refused by the check: `incomplete` on `EDIT_ARGS`, `unexpected_field` elsewhere. It does not survive a round trip through JSON | [04-decisions.md](04-decisions.md#fields-by-kind) |
 | A check without the signature | `decision::check_unsigned(event, decision, device_id, now)` runs every rule but the signature; `check` is built on it, and the phone binding uses it before asking for a signature | [04-decisions.md](04-decisions.md#the-check-without-the-signature) |

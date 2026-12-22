@@ -125,7 +125,7 @@ fn encoded_event() -> Event {
 fn decision_of_unknown_kind() -> String {
     let event = fixtures::approval_event(RiskLevel::Medium);
     let decision = fixtures::decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
-    let signed = fixtures::decision_keys().sign(decision);
+    let signed = fixtures::decision_key().sign(decision);
     let mut value = serde_json::to_value(PhoneMessage::Decision { decision: Box::new(signed) })
         .expect("a decision message serialises");
     assert_eq!(value["decision"]["decision"], DecisionKind::Approve.as_wire());

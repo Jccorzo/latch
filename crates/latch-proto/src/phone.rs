@@ -176,8 +176,7 @@ pub struct DeviceEventsResponse {
 pub enum RefusalReason {
     /// The decision names another event, workstation or device.
     WrongTarget,
-    /// The signature does not verify under the key that must sign a decision
-    /// with this `user_presence`.
+    /// The signature does not verify under the device's decision key.
     BadSignature,
     /// `action_sha256` is not the event's, or the action the workstation
     /// holds is no longer the one the event described.
@@ -188,7 +187,8 @@ pub enum RefusalReason {
     Expired,
     /// The event does not accept this kind of decision.
     NotAccepted,
-    /// The decision needed `user_presence: biometric` and did not have it.
+    /// The decision's `user_presence` is less than the event and the kind
+    /// need (`latch_proto::event::required_presence`).
     PresenceRequired,
     /// A field the kind needs is missing.
     Incomplete,

@@ -156,9 +156,9 @@ not waiting for the phone: it runs, or has run, whatever the phone answers.
   question. It MUST NOT show a deny control. `Event::is_acknowledge_only` is
   the test.
 - **Acknowledging needs no biometrics, whatever the risk level.** The
-  `APPROVE` of a notice lets nothing run, so the presence rule does not
-  apply to it: a notice about a `HIGH` or `CRITICAL` action is acknowledged
-  with any `user_presence`. `Event::requires_biometric` is the test a phone
+  `APPROVE` of a notice lets nothing run, so a notice about a `HIGH` or
+  `CRITICAL` action is acknowledged with `user_presence` `device_unlocked`,
+  like a denial. `latch_proto::event::required_presence` is the test a phone
   uses to decide whether to ask for a fingerprint. The other checks on the
   decision are unchanged
   ([04-decisions.md](04-decisions.md#checks-before-a-decision-is-accepted)).
@@ -220,9 +220,11 @@ by `session_id` and, inside a session, tells sub-agents apart by `agent_id`.
 | `risk_reasons` | default: empty | no | Short names of why the level was chosen |
 | `redacted` | default `false`; left out when `false` | no | `true` when `tool`, `command`, `args` or `cwd` as sent differ from the action that will run |
 
-The risk level of an **event** is its action's `risk_level`, or `LOW` when it
-has no action. `HIGH` and `CRITICAL` need biometric user presence to approve,
-which means a signature by the phone's presence key
+The risk level of an **event** is its action's `risk_level`. For display and
+sorting, an event with no action counts as `LOW` (`Event::risk_level`). For
+the presence rule it counts as `HIGH`: a decision that lets something run on
+an event that names no risk needs biometric user presence, like one on a
+`HIGH` or `CRITICAL` action
 ([04-decisions.md](04-decisions.md#user_presence)). An acknowledge-only event
 is the exception: see above.
 

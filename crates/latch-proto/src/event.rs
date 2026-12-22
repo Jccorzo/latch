@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::decision::DecisionKind;
+use crate::decision::{DecisionKind, UserPresence};
 use crate::encoding::{canonical_json, put_field, put_opt_field};
 
 /// Largest patch, in bytes, that travels inside an event as `inline_hunks`.
@@ -93,7 +93,9 @@ pub enum RiskLevel {
 }
 
 impl RiskLevel {
-    /// High and critical decisions must carry biometric user presence.
+    /// True for `HIGH` and above. A decision that lets an action of such a
+    /// level run must carry biometric user presence: see
+    /// [`required_presence`], which is the rule.
     pub fn requires_biometric(&self) -> bool {
         *self >= RiskLevel::High
     }
@@ -355,8 +357,39 @@ pub struct Event {
     pub redacted: bool,
 }
 
+/// The least `user_presence` a decision of `kind` on `event` must carry.
+/// This is the one place the rule is written: the workstation's check and
+/// the phone bindings both call it.
+///
+/// - Every decision needs at least `device_unlocked`. A decision made from
+///   a locked device (`none`) is never accepted.
+/// - `REVERT` needs `biometric`.
+/// - A decision that lets the action run (`DecisionKind::allows_action`)
+///   needs `biometric` when the action's risk is `HIGH` or above. An event
+///   with no risk level (it has no action) counts as `HIGH` here, and a
+///   level this version does not know counts as above `CRITICAL`.
+/// - The `APPROVE` of an acknowledge-only event
+///   ([`Event::is_acknowledge_only`]) lets nothing run: it needs
+///   `device_unlocked` only, whatever the risk.
+///
+/// `user_presence` is the phone app's own statement. Nothing in the
+/// protocol proves that a fingerprint was checked.
+pub fn required_presence(event: &Event, kind: DecisionKind) -> UserPresence {
+    if event.is_acknowledge_only() {
+        return UserPresence::DeviceUnlocked;
+    }
+    let risk = event.action.as_ref().map_or(RiskLevel::High, |action| action.risk_level.clone());
+    if kind == DecisionKind::Revert || (kind.allows_action() && risk >= RiskLevel::High) {
+        UserPresence::Biometric
+    } else {
+        UserPresence::DeviceUnlocked
+    }
+}
+
 impl Event {
     /// Risk level of the pending action, or `Low` when the event has none.
+    /// For display and sorting; [`required_presence`] counts an event with
+    /// no risk level as `HIGH`.
     pub fn risk_level(&self) -> RiskLevel {
         self.action.as_ref().map(|a| a.risk_level.clone()).unwrap_or(RiskLevel::Low)
     }
@@ -371,13 +404,9 @@ impl Event {
     }
 
     /// True when a decision of this kind on this event must carry
-    /// `user_presence: biometric`, and so must be signed by the device's
-    /// presence key: the event is high or critical risk, the kind lets the
-    /// action run, and the event is not acknowledge-only. Acknowledging a
-    /// notice lets nothing run, so it never needs biometrics, whatever the
-    /// risk.
+    /// `user_presence: biometric`: [`required_presence`] says so.
     pub fn requires_biometric(&self, kind: DecisionKind) -> bool {
-        self.risk_level().requires_biometric() && kind.allows_action() && !self.is_acknowledge_only()
+        required_presence(self, kind) == UserPresence::Biometric
     }
 
     /// Decisions the workstation will accept for this event: the list for the
@@ -543,6 +572,64 @@ mod tests {
             capabilities,
             attention: None,
             redacted: false,
+        }
+    }
+
+    /// The whole rule of `required_presence`, one row per case.
+    #[test]
+    fn required_presence_is_unlocked_for_all_and_biometric_for_what_lets_risk_run() {
+        use DecisionKind::*;
+        use UserPresence::{Biometric, DeviceUnlocked};
+        let able = Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true };
+        let approval = |risk: RiskLevel| {
+            let mut event = event(EventType::ApprovalRequest, able);
+            event.action.as_mut().unwrap().risk_level = risk;
+            event
+        };
+
+        // Low and medium risk: an unlocked device for every kind.
+        for risk in [RiskLevel::Low, RiskLevel::Medium] {
+            for kind in [Approve, ApprovePattern, Deny, Steer, EditArgs] {
+                assert_eq!(required_presence(&approval(risk.clone()), kind), DeviceUnlocked, "{risk:?} {kind:?}");
+            }
+        }
+        // High, critical and a level this version does not know: biometric
+        // for the kinds that let the action run, and for no other.
+        for risk in [RiskLevel::High, RiskLevel::Critical, RiskLevel::Unknown("CATASTROPHIC".into())] {
+            let event = approval(risk.clone());
+            for kind in [Approve, ApprovePattern, EditArgs] {
+                assert_eq!(required_presence(&event, kind), Biometric, "{risk:?} {kind:?}");
+                assert!(event.requires_biometric(kind));
+            }
+            for kind in [Deny, Steer] {
+                assert_eq!(required_presence(&event, kind), DeviceUnlocked, "{risk:?} {kind:?}");
+                assert!(!event.requires_biometric(kind));
+            }
+        }
+        // No risk level counts as high.
+        let diff = event(EventType::DiffReview, able);
+        assert!(diff.action.is_none());
+        assert_eq!(required_presence(&diff, Approve), Biometric);
+        assert_eq!(required_presence(&diff, RequestChanges), DeviceUnlocked);
+        let looping = event(EventType::LoopDetected, able);
+        assert_eq!(required_presence(&looping, Continue), Biometric);
+        for kind in [Pause, Kill, Steer] {
+            assert_eq!(required_presence(&looping, kind), DeviceUnlocked, "{kind:?}");
+        }
+        // A revert always needs biometric, also when the event names a low
+        // risk.
+        assert_eq!(required_presence(&diff, Revert), Biometric);
+        assert_eq!(required_presence(&approval(RiskLevel::Low), Revert), Biometric);
+        // An acknowledgement lets nothing run.
+        let mut notice = approval(RiskLevel::Critical);
+        notice.capabilities.can_block = false;
+        assert!(notice.is_acknowledge_only());
+        assert_eq!(required_presence(&notice, Approve), DeviceUnlocked);
+        // Nothing is ever taken from a locked device.
+        for kind in DecisionKind::ALL {
+            for event in [approval(RiskLevel::Low), diff.clone(), looping.clone(), notice.clone()] {
+                assert!(required_presence(&event, kind) > UserPresence::None);
+            }
         }
     }
 

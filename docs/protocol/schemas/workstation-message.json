@@ -502,7 +502,7 @@
         },
         {
           "const": "bad_signature",
-          "description": "The signature does not verify under the key that must sign a decision\nwith this `user_presence`.",
+          "description": "The signature does not verify under the device's decision key.",
           "type": "string"
         },
         {
@@ -527,7 +527,7 @@
         },
         {
           "const": "presence_required",
-          "description": "The decision needed `user_presence: biometric` and did not have it.",
+          "description": "The decision's `user_presence` is less than the event and the kind\nneed (`latch_proto::event::required_presence`).",
           "type": "string"
         },
         {

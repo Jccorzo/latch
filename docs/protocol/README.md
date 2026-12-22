@@ -139,7 +139,7 @@ vector must fail, using the names in the table below.
 |:--|:--|
 | `handshake` | The pairing handshake message was not accepted |
 | `pairing_payload` | The handshake was sound but the device description inside it could not be read, or its device identifier is not a valid identifier |
-| `device_key: decision_key`, `device_key: presence_key`, `device_key: auth_key` | The handshake was sound but that public key in the device description cannot be used; for `presence_key` this includes a key equal to `decision_key` ([01-pairing.md](01-pairing.md#what-the-workstation-checks-in-the-payload)) |
+| `device_key: decision_key`, `device_key: auth_key` | The handshake was sound but that public key in the device description cannot be used ([01-pairing.md](01-pairing.md#what-the-workstation-checks-in-the-payload)) |
 | `envelope: <detail>` | The envelope or its plaintext framing is malformed |
 | `wrong_session` | The envelope's direction or epoch does not fit the receiving session |
 | `authentication` | The AEAD tag did not verify |

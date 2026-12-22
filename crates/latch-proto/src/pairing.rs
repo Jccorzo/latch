@@ -229,19 +229,11 @@ pub struct DeviceDescription {
     pub device_id: String,
     pub label: String,
     pub platform: DevicePlatform,
-    /// P-256 public key that signs decisions made with the device unlocked
-    /// (`user_presence` is `none` or `device_unlocked`): SEC1 uncompressed
-    /// point, 65 bytes, base64url.
+    /// P-256 public key that signs every decision of this device: SEC1
+    /// uncompressed point, 65 bytes, base64url.
     #[serde(with = "crate::encoding::b64")]
     #[schemars(with = "String")]
     pub decision_key: Vec<u8>,
-    /// P-256 public key that signs decisions whose `user_presence` is
-    /// `biometric`: SEC1 uncompressed point, 65 bytes, base64url. The phone
-    /// creates this key with an access rule that makes its hardware ask for
-    /// a biometric check on every use. It must differ from `decision_key`.
-    #[serde(with = "crate::encoding::b64")]
-    #[schemars(with = "String")]
-    pub presence_key: Vec<u8>,
     /// Ed25519 public key that signs the phone's requests to the relay, 32
     /// bytes, base64url.
     #[serde(with = "crate::encoding::b64")]

@@ -164,11 +164,9 @@ impl PairingOffer {
     /// - a `platform` this version does not know is accepted and kept, if
     ///   its text passes `latch_proto::ids::is_valid_id`; if not, the error
     ///   is [`CryptoError::PairingPayload`];
-    /// - `decision_key` and `presence_key` pass
-    ///   [`crate::decision::validate_device_keys`] (each a usable P-256 key,
-    ///   and not the same key) and `auth_key` passes
-    ///   [`crate::keys::validate_auth_key`], or the error is
-    ///   [`CryptoError::DeviceKey`], which names the field.
+    /// - `decision_key` passes [`crate::decision::validate_decision_key`] and
+    ///   `auth_key` passes [`crate::keys::validate_auth_key`], or the error
+    ///   is [`CryptoError::DeviceKey`], which names the field.
     ///
     /// A second call on the same offer does not compile:
     ///
@@ -205,10 +203,8 @@ impl PairingOffer {
                 return Err(CryptoError::PairingPayload);
             }
         }
-        crate::decision::validate_device_keys(crate::decision::DecisionKeys {
-            decision_key: &device.decision_key,
-            presence_key: &device.presence_key,
-        })?;
+        crate::decision::validate_decision_key(&device.decision_key)
+            .map_err(|_| CryptoError::DeviceKey("decision_key"))?;
         crate::keys::validate_auth_key(&device.auth_key).map_err(|_| CryptoError::DeviceKey("auth_key"))?;
         let device_agreement_key: [u8; 32] =
             state.get_remote_static().and_then(|k| k.try_into().ok()).ok_or(CryptoError::Handshake)?;
@@ -325,13 +321,11 @@ pub(crate) mod tests {
     /// A device description with real public keys, made from fixed secrets.
     pub(crate) fn device() -> DeviceDescription {
         let decision_key = p256::ecdsa::SigningKey::from_slice(&[4; 32]).unwrap();
-        let presence_key = p256::ecdsa::SigningKey::from_slice(&[6; 32]).unwrap();
         DeviceDescription {
             device_id: "dev_01TEST".into(),
             label: "Test phone".into(),
             platform: DevicePlatform::Test,
             decision_key: decision_key.verifying_key().to_sec1_point(false).as_bytes().to_vec(),
-            presence_key: presence_key.verifying_key().to_sec1_point(false).as_bytes().to_vec(),
             auth_key: SigningIdentity::from_bytes(&[5; 32]).public().to_vec(),
             app_version: None,
         }
@@ -499,21 +493,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_presence_key_that_is_unusable_or_equal_to_the_decision_key_is_rejected() {
-        let refused = CryptoError::DeviceKey("presence_key");
-        let good = device().presence_key;
-        let compressed = p256::ecdsa::VerifyingKey::from_sec1_bytes(&good).unwrap().to_sec1_point(true);
-        let mut off_curve = good.clone();
-        off_curve[40] ^= 0x10;
-        for bad in [vec![4; 65], compressed.as_bytes().to_vec(), off_curve, good[..64].to_vec(), vec![]] {
-            assert_eq!(accept_changed(|d| d.presence_key = bad.clone()).unwrap_err(), refused, "{}", hex::encode(&bad));
-        }
-        // One key in both fields: a biometric check would then prove nothing.
-        assert_eq!(accept_changed(|d| d.presence_key = d.decision_key.clone()).unwrap_err(), refused);
-        assert_eq!(accept_changed(|d| d.decision_key = d.presence_key.clone()).unwrap_err(), refused);
-    }
-
-    #[test]
     fn an_auth_key_that_is_not_a_usable_ed25519_key_is_rejected() {
         let refused = CryptoError::DeviceKey("auth_key");
         let mut no_point = vec![0u8; 32];
@@ -526,17 +505,11 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_decision_key_is_checked_before_the_presence_key_and_the_auth_key() {
-        let all = accept_changed(|d| {
+    fn the_decision_key_is_checked_before_the_auth_key() {
+        let both = accept_changed(|d| {
             d.decision_key = vec![4; 65];
-            d.presence_key = vec![4; 65];
             d.auth_key = vec![0; 32];
         });
-        assert_eq!(all.unwrap_err(), CryptoError::DeviceKey("decision_key"));
-        let two = accept_changed(|d| {
-            d.presence_key = vec![4; 65];
-            d.auth_key = vec![0; 32];
-        });
-        assert_eq!(two.unwrap_err(), CryptoError::DeviceKey("presence_key"));
+        assert_eq!(both.unwrap_err(), CryptoError::DeviceKey("decision_key"));
     }
 }

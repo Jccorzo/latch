@@ -48,7 +48,7 @@
       "reader": "The description is read and the pairing goes on. The platform is shown as its text.",
       "read_as": "device_description",
       "expect": "kept",
-      "input": "{\"device_id\":\"dev_00000000000000000000000002\",\"label\":\"Test phone\",\"platform\":\"visionos\",\"decision_key\":\"BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM\",\"presence_key\":\"BJ00aqvhRm21AGdJrlJR91kSojNrUCJUDynx29yY6jI2LBKWtwJ7tZIU1ZcXe3zJDsxyrr6icpsWGAu6ich8h1c\",\"auth_key\":\"iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc\",\"app_version\":\"0.0.1\"}"
+      "input": "{\"device_id\":\"dev_00000000000000000000000002\",\"label\":\"Test phone\",\"platform\":\"visionos\",\"decision_key\":\"BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM\",\"auth_key\":\"iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc\",\"app_version\":\"0.0.1\"}"
     },
     {
       "name": "error_code_in_a_frame",

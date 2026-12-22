@@ -24,14 +24,8 @@ fn pairing_vectors_hold() {
     // refused, and so does the device identifier.
     let errors: std::collections::BTreeSet<&str> =
         file.handshake_rejections.iter().map(|r| r.expected_error.as_str()).collect();
-    for required in
-        ["handshake", "pairing_payload", "device_key: decision_key", "device_key: presence_key", "device_key: auth_key"]
-    {
+    for required in ["handshake", "pairing_payload", "device_key: decision_key", "device_key: auth_key"] {
         assert!(errors.contains(required), "no handshake rejection with {required}");
-    }
-    let names: Vec<&str> = file.handshake_rejections.iter().map(|r| r.name.as_str()).collect();
-    for required in ["presence_key_same_as_decision_key", "presence_key_missing"] {
-        assert!(names.contains(&required), "no handshake rejection named {required}");
     }
     // The link rules each have a refused link.
     let names: Vec<&str> = file.link_rejections.iter().map(|r| r.name.as_str()).collect();
@@ -112,15 +106,18 @@ fn decision_vectors_hold() {
     let reasons: std::collections::BTreeSet<&str> =
         latch_proto::phone::RefusalReason::ALL.iter().map(|r| r.as_wire()).collect();
     assert_eq!(errors, reasons);
-    // The presence rule is shown from both sides, and the notice exception.
+    // The presence rule is shown from each side, and the notice exception.
     let names: Vec<&str> = file.rejections.iter().map(|r| r.name.as_str()).collect();
-    for required in
-        ["biometric_signed_by_decision_key", "unlocked_signed_by_presence_key", "keys_swapped_at_the_workstation"]
-    {
+    for required in [
+        "altered_user_presence",
+        "high_risk_without_biometric",
+        "decision_from_a_locked_device",
+        "revert_without_biometric",
+        "diff_approval_without_biometric",
+    ] {
         assert!(names.contains(&required), "no rejection named {required}");
     }
     assert!(file.vectors.iter().any(|v| v.name == "acknowledge_high_risk_without_biometric"));
-    assert_ne!(file.decision_public_sec1_hex, file.presence_public_sec1_hex);
     assert!(file.unsigned_rejections.iter().filter(|r| r.set_edited_args_to_null).count() >= 2);
 }
 
