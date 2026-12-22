@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::io::IsTerminal;
 
 use latch_adapters::claude::{self, HookEnv};
+use latch_adapters::codex;
 use latch_adapters::hooklog::{default_log_path, HookLog};
 
 /// The arguments after `hook`, when this is a hook call: the first argument
@@ -23,6 +24,9 @@ pub fn run(args: &[OsString]) -> i32 {
     // The adapter catches its own panics. This is for the few lines around it.
     let result = std::panic::catch_unwind(|| match args {
         [harness] if harness == "claude" => claude::run_hook(std::io::stdin(), std::io::stdout(), &claude_env()),
+        [harness] if harness == "codex" => {
+            codex::run_hook(std::io::stdin(), std::io::stdout(), &codex::HookEnv::from_process())
+        }
         _ => {
             reject(args);
             claude::EXIT_OK
@@ -55,7 +59,7 @@ fn reject(args: &[OsString]) {
     // A harness reads standard error through a pipe. At a terminal a person
     // is trying the command out, and silence would be confusing.
     if std::io::stderr().is_terminal() {
-        eprintln!("latch hook: {problem}. Harnesses run `latch hook claude`; it reads the event from standard input.");
+        eprintln!("latch hook: {problem}. Harnesses run `latch hook claude` or `latch hook codex`; it reads the event from standard input.");
     }
 }
 
