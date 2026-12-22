@@ -1,0 +1,32 @@
+{
+  "name": "latch-embed",
+  "version": "0.0.1",
+  "private": true,
+  "description": "For editors, agent orchestrators and multiplexers: ask Latch for decisions and show its state",
+  "license": "Apache-2.0",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "build": "tsc",
+    "test": "npm run build && node --test test/latch.test.mjs test/wire.test.mjs test/real.test.mjs",
+    "test:bun": "npm run build && bun test ./test/latch.test.mjs ./test/wire.test.mjs ./test/real.test.mjs",
+    "test:real": "npm run build && node scripts/test-real.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^18.19.0",
+    "typescript": "^5.9.0"
+  }
+}

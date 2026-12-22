@@ -1,0 +1,35 @@
+[package]
+name = "latch-embed"
+description = "For editors, agent orchestrators and multiplexers: ask Latch for decisions and show its state"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# The async flavour, `latch_embed::AsyncLatch`. Off by default.
+tokio = ["dep:tokio"]
+
+# Kept to one direct dependency on purpose: this crate is linked into other
+# people's programs. It does not depend on `latch-proto`; the tests in
+# `src/wire.rs` check every message against it instead.
+[dependencies]
+serde_json = { version = "1", default-features = false, features = ["std"] }
+tokio = { version = "1.44", default-features = false, features = ["rt", "net", "time", "io-util"], optional = true }
+
+[dev-dependencies]
+# This crate itself, so that its tests always cover the async flavour too.
+latch-embed = { path = ".", features = ["tokio"] }
+latch-proto.workspace = true
+latch-client.workspace = true
+latch-daemon = { path = "../latch-daemon" }
+latch-dev-relay = { path = "../latch-dev-relay" }
+latch-testphone = { path = "../latch-testphone" }
+serde_json.workspace = true
+tempfile = "3.27"
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util"] }
+
+[[example]]
+name = "two-agents"
+path = "../../examples/embed/main.rs"
