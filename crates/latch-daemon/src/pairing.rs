@@ -227,7 +227,7 @@ impl Engine {
                     Some(Stage::Answered(accepted)) => {
                         // Only a device that is paired here can be replaced.
                         let replaces = accepted.device.replaces_device_id.as_ref();
-                        let replaces = replaces.and_then(|id| state.devices.get(id)).map(|d| d.record.summary());
+                        let replaces = replaces.and_then(|id| state.devices.get(id)).map(|d| d.summary());
                         return Outcome::PairCode {
                             slot_id: slot_id.to_owned(),
                             code: accepted.code.clone(),

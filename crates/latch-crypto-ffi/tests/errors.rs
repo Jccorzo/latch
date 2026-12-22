@@ -233,17 +233,29 @@ fn envelope_errors() {
 
     // MalformedEnvelope.
     assert!(matches!(open(vec![]), Some(LatchError::MalformedEnvelope(_))));
-    assert!(matches!(open(vec![0; 54]), Some(LatchError::MalformedEnvelope(_))));
-    let mut other_version = envelope.clone();
-    other_version[0] = 2;
-    assert!(matches!(open(other_version), Some(LatchError::MalformedEnvelope(_))));
+    assert!(matches!(open(vec![0; 70]), Some(LatchError::MalformedEnvelope(_))));
+    // The envelope version before this one (a 15-byte header with no
+    // session identifier) and a later one are both refused.
+    for version in [1, 3] {
+        let mut other_version = envelope.clone();
+        other_version[0] = version;
+        assert!(matches!(open(other_version), Some(LatchError::MalformedEnvelope(_))), "version {version}");
+    }
 
-    // AuthenticationFailed: changed in transit, or sealed for another phone.
+    // AuthenticationFailed: changed in transit.
     let mut changed = envelope.clone();
     changed[60] ^= 1;
     assert_eq!(open(changed), Some(LatchError::AuthenticationFailed));
+
+    // UnknownSession: sealed in another session, here another phone's. The
+    // header says so, and no key is tried.
     let for_other_phone = other_workstation.seal_event(&event);
-    assert_eq!(open(for_other_phone.clone()), Some(LatchError::AuthenticationFailed));
+    assert_eq!(open(for_other_phone.clone()), Some(LatchError::UnknownSession));
+    // Writing this session's identifier over it does not help: the
+    // identifier is authenticated with the rest.
+    let mut relabelled = for_other_phone.clone();
+    relabelled[3..19].copy_from_slice(&envelope[3..19]);
+    assert_eq!(open(relabelled), Some(LatchError::AuthenticationFailed));
     assert!(open_envelope(other_phone.state.clone(), for_other_phone).is_ok());
 
     // TooLarge: more ciphertext than any envelope holds.
@@ -280,7 +292,7 @@ fn too_far_ahead() {
     let envelope = workstation.seal_paired();
     let claims = |seq: u64| {
         let mut changed = envelope.clone();
-        changed[7..15].copy_from_slice(&seq.to_be_bytes());
+        changed[23..31].copy_from_slice(&seq.to_be_bytes());
         open_envelope(phone.state.clone(), changed).err()
     };
     assert_eq!(claims(65_537), Some(LatchError::TooFarAhead));

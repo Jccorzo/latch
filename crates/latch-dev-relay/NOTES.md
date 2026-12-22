@@ -11,7 +11,7 @@ must pass it.
 - A client signs `signing_host` of the URL it dials. A default port written out in the URL (`ws://host:80/`) no longer matters: client and relay both leave it out of the signed host.
 - A `Host` header that is not `host[:port]` gets 400 `bad_request` on the WebSocket request.
 - The challenge nonce is 32 random bytes, new for every connection. **[suite]** checks at least 16 bytes and that two connections differ.
-- `protocol_versions` in `challenge` is `[0]`. A hello with any other version gets `error` with `unsupported_version`, then the socket is closed. **[suite]**
+- `protocol_versions` in `challenge` is `[1]` (`latch_proto::PROTOCOL_VERSION`). A hello with any other version gets `error` with `unsupported_version`, then the socket is closed. **[suite]**
 - A hello whose signature does not verify, or whose identity key differs from the one first seen for that `workstation_id`, gets `error` with `unauthorized`, then the socket is closed. **[suite]**
 - The first hello for an unknown `workstation_id` registers its key (trust on first use). There is no way to change or remove a registered key.
 - A first frame that is not `hello` gets `error` with `unauthorized` and the socket is closed. **[suite]** checks that it gets no service.
@@ -67,6 +67,15 @@ must pass it.
 - The relay does not limit a device to one decision per event. Each one is forwarded; the workstation enforces single use.
 - A successful decision request answers 204 with no body, whether it was forwarded or held.
 
+## Session broken notices
+
+- The checks and their order are the specification's (`docs/protocol/02-relay.md`, "Session notices"; `docs/protocol/05-phone-api.md`, "Session broken notices"): the device is paired with the workstation (`not_found`), the notice names that workstation, that device and the right sender, and its signature verifies under the sender's long-lived key (`bad_request`). **[suite]** checks a genuine notice in each direction, and that a notice with a false signature, for another device, with the wrong sender or from another workstation is refused and never delivered.
+- One notice from the workstation is kept per device, the newest, and returned in every `events` answer, whatever `after` is, until the device is revoked. **[suite]**
+- A device's notice is forwarded as `session.broken` at once when the workstation is connected. Otherwise the newest one per device is kept, outside the 256 held frames, and sent right after `hello_ack` and after the held frames, in the order of the device identifiers. **[suite]** checks the delivery to a connected workstation.
+- The relay does not look at `session_id` or `sent_at_unix_ms`: it holds no session. A notice older than the one it keeps replaces it all the same.
+- The relay sets no rate limit of its own on notices beyond the limits of every frame and request. The body cap of the phone's request is that of `push-token`, 4 KiB.
+- A `session.broken.send` that is taken has no answer frame. A refused one gets `error` with the frame's `device_id` as `reference`.
+
 ## Signed phone requests
 
 - The signed path is the request target exactly as sent: path and query, such as `/v1/devices/dev_1/events?after=3`. **[suite]** checks that a signature over another path or query is refused.
@@ -102,7 +111,7 @@ must pass it.
 ## Size and rate limits
 
 - A WebSocket message over 1 MiB closes the connection; the relay tries to send `error` `too_large` first. **[suite]** sends 4 MiB and accepts an error frame or a closed socket.
-- Body caps: `pair/complete` 16 KiB, `push-token` 4 KiB, `decision` 128 KiB, `GET` requests no body, blob upload exactly the announced size. Larger is 413. **[suite]** sends 4 MiB and accepts any 4xx or a closed connection.
+- Body caps: `pair/complete` 16 KiB, `push-token` and `session-broken` 4 KiB, `decision` 128 KiB, `GET` requests no body, blob upload exactly the announced size. Larger is 413. **[suite]** sends 4 MiB and accepts any 4xx or a closed connection.
 - An oversized body is read and thrown away (up to 32 MiB) before the 413 is sent, so the client can read the answer.
 - Each WebSocket may send 100 frames a second with a burst of 200. A frame over the limit is dropped and answered with `error` `rate_limited`; the connection stays open.
 - Each HTTP connection may make 100 requests a second with a burst of 200; over that is 429. The limit is per TCP connection, so it does not slow a client that opens many connections.

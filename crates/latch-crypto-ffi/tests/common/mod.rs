@@ -61,6 +61,8 @@ pub struct Workstation {
     pub device: DeviceDescription,
     pub device_agreement_key: [u8; 32],
     pub workstation_id: String,
+    /// The identity key whose public half was in the pairing link.
+    pub identity: SigningIdentity,
 }
 
 /// A phone as the app would hold it: what it stores, and its keystore.
@@ -75,14 +77,12 @@ pub struct Phone {
 }
 
 pub fn offer(relay: &str) -> PairingOffer {
-    PairingOffer::new(
-        relay,
-        &new_id(SLOT_PREFIX),
-        &new_id(WORKSTATION_PREFIX),
-        "Test laptop",
-        SigningIdentity::generate().public(),
-        None,
-    )
+    offer_from(relay, &SigningIdentity::generate())
+}
+
+/// An offer from the workstation that holds `identity`.
+pub fn offer_from(relay: &str, identity: &SigningIdentity) -> PairingOffer {
+    PairingOffer::new(relay, &new_id(SLOT_PREFIX), &new_id(WORKSTATION_PREFIX), "Test laptop", identity.public(), None)
 }
 
 pub fn device_info() -> DeviceInfo {
@@ -101,7 +101,8 @@ pub fn pair() -> (Workstation, Phone) {
 }
 
 pub fn pair_with(keystore: Keystore, public_key: impl Fn(&Keystore) -> Vec<u8>) -> (Workstation, Phone) {
-    let offer = offer(RELAY);
+    let identity = SigningIdentity::generate();
+    let offer = offer_from(RELAY, &identity);
     let keys = create_device_keys().unwrap();
     let (auth, agreement) = (keys.auth_key.clone(), keys.agreement_key.clone());
     let response =
@@ -117,6 +118,7 @@ pub fn pair_with(keystore: Keystore, public_key: impl Fn(&Keystore) -> Vec<u8>) 
         device: accepted.device,
         device_agreement_key: accepted.device_agreement_key,
         workstation_id,
+        identity,
     };
     let phone = Phone {
         keystore,

@@ -23,6 +23,12 @@ pub(crate) fn check_hello(
         .map_err(|_| Refusal::new(ErrorCode::Unauthorized, "hello signature does not verify"))
 }
 
+/// Verifies an Ed25519 signature. Used for "session broken" notices, which
+/// the relay checks before it stores or forwards them.
+pub(crate) fn verify(key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), ()> {
+    verify_signature(key, message, signature).map_err(|_| ())
+}
+
 /// The three `Latch-*` headers of a phone request, as text.
 pub(crate) struct SignedHeaders<'a> {
     pub device_id: &'a str,

@@ -45,11 +45,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use latch_crypto::session::Session;
+use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowed, sign_session_broken};
+use latch_crypto::session::{EnvelopeHeader, Role, Session};
 use latch_policy::{Config as PolicyConfig, Context, General, GrantStore, Policy, PolicyDecision};
 use latch_proto::decision::PatternGrant;
 use latch_proto::event::{
@@ -61,6 +62,7 @@ use latch_proto::local::{
     ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, GateMode, GateOutcome, LocalErrorCode, Notice,
     Operation, Outcome, QuotaStatus, Verdict, LOCAL_PROTOCOL_VERSION,
 };
+use latch_proto::notice::SessionBrokenNotice;
 use latch_proto::phone::{PhoneMessage, RefusalReason, WorkstationMessage};
 use latch_proto::relay::{Delivery, DeliveryKind, ErrorCode, Quota, RelayFrame, Urgency, WorkstationFrame};
 use latch_scrub::Options as ScrubOptions;
@@ -93,6 +95,10 @@ const NOTICE_LIFETIME_MS: u64 = 30 * 60 * 1000;
 const QUOTA_PAUSE_MS: u64 = 60 * 1000;
 /// Most `event.resolved` frames kept for sending again.
 const MAX_RESOLVED_KEPT: usize = 1024;
+/// Most devices whose last "session broken" notice is remembered. While
+/// the table is full of entries younger than ten minutes, no notice is sent
+/// about a device that is not in it.
+const MAX_NOTICE_TIMES: usize = 256;
 /// Longest time one frame gets before the connection is started over.
 const MAX_ACCEPT_PATIENCE: Duration = Duration::from_secs(300);
 /// First wait before a frame the relay answered "later" is sent again.
@@ -109,6 +115,10 @@ pub(crate) struct Device {
     /// Set when the device is revoked, so that a task that still holds it
     /// does not write its file again.
     pub(crate) revoked: AtomicBool,
+    /// When the device said that its session is broken, in milliseconds
+    /// since 1970; 0 while it has not. Starts from the record and is written
+    /// back with it.
+    broken_since: AtomicU64,
 }
 
 /// A session and a counter that changes with every use of it.
@@ -120,10 +130,31 @@ pub(crate) struct Chain {
 impl Device {
     pub(crate) fn new(record: DeviceRecord, session: Session) -> Arc<Device> {
         Arc::new(Device {
+            broken_since: AtomicU64::new(record.broken_since_unix_ms.unwrap_or(0)),
             record,
             chain: tokio::sync::Mutex::new(Chain { session, version: 0 }),
             revoked: AtomicBool::new(false),
         })
+    }
+
+    /// When the device said that its session is broken, if it did.
+    pub(crate) fn broken_since(&self) -> Option<u64> {
+        Some(self.broken_since.load(Ordering::SeqCst)).filter(|at| *at != 0)
+    }
+
+    /// The record to store: the description, the broken mark as it is now,
+    /// and `session`.
+    fn record_with(&self, session: &Session) -> DeviceRecord {
+        let mut record = self.record.with_session(session);
+        record.broken_since_unix_ms = self.broken_since();
+        record
+    }
+
+    /// What the local protocol shows about the device.
+    pub(crate) fn summary(&self) -> latch_proto::local::DeviceSummary {
+        let mut summary = self.record.summary();
+        summary.broken_since_unix_ms = self.broken_since();
+        summary
     }
 }
 
@@ -231,6 +262,9 @@ pub(crate) struct State {
     /// The repository policy file of the last request whose policy files
     /// could not be read. `status` reads it again to say what is wrong.
     troubled_repo_file: Option<PathBuf>,
+    /// When a "session broken" notice was last sent about a device, by
+    /// device identifier. Bounded by [`MAX_NOTICE_TIMES`].
+    notice_times: HashMap<String, u64>,
 }
 
 impl State {
@@ -273,6 +307,7 @@ impl State {
             slot_requests: HashMap::new(),
             directives: HashMap::new(),
             troubled_repo_file: None,
+            notice_times: HashMap::new(),
         }
     }
 
@@ -524,7 +559,7 @@ impl Engine {
                 return None;
             }
         };
-        let record = device.record.with_session(&next);
+        let record = device.record_with(&next);
         self.save("device", move |store| store.save_device(&record)).await?;
         chain.session = next;
         chain.version += 1;
@@ -544,10 +579,13 @@ impl Engine {
             Err(e) => {
                 let id = &device.record.device_id;
                 self.log.warn("open.failed", &[("device_id", json!(id)), ("error", json!(e.to_string()))]);
+                if calls_for_notice(&e) {
+                    self.send_session_broken(id, envelope);
+                }
                 return None;
             }
         };
-        let record = device.record.with_session(&next);
+        let record = device.record_with(&next);
         self.save("device", move |store| store.save_device(&record)).await?;
         chain.session = next;
         chain.version += 1;
@@ -569,7 +607,7 @@ impl Engine {
             if chain.version != item.version || item.device.revoked.load(Ordering::SeqCst) {
                 continue;
             }
-            let record = item.device.record.with_session(&item.before);
+            let record = item.device.record_with(&item.before);
             if self.save("device", move |store| store.save_device(&record)).await.is_some() {
                 chain.session = item.before.clone();
                 chain.version += 1;
@@ -837,7 +875,7 @@ impl Engine {
     }
 
     fn device_summaries(&self) -> Vec<latch_proto::local::DeviceSummary> {
-        let mut devices: Vec<_> = self.state().devices.values().map(|d| d.record.summary()).collect();
+        let mut devices: Vec<_> = self.state().devices.values().map(|d| d.summary()).collect();
         devices.sort_by(|a, b| (a.paired_at_unix_ms, &a.device_id).cmp(&(b.paired_at_unix_ms, &b.device_id)));
         devices
     }
@@ -1643,6 +1681,7 @@ impl Engine {
                     state.quota_refused_until_unix_ms = 0;
                 }
                 RelayFrame::DeviceRevoked { device_id } => self.on_device_revoked(device_id).await,
+                RelayFrame::SessionBroken { device_id, notice } => self.on_session_broken(device_id, notice).await,
                 // Not asked for by this version, or only part of the login.
                 RelayFrame::BlobTicket { .. }
                 | RelayFrame::Challenge { .. }
@@ -1733,6 +1772,9 @@ impl Engine {
     async fn on_decision(&self, frame_event_id: String, device_id: String, ciphertext: Vec<u8>) {
         let ids = [("event_id", json!(frame_event_id)), ("device_id", json!(device_id))];
         let Some(device) = self.state().devices.get(&device_id).cloned() else {
+            // The phone thinks it is paired and this workstation holds
+            // nothing for it. It is told, so that its user pairs again.
+            self.send_session_broken(&device_id, &ciphertext);
             return self.log.warn("decision.unknown_device", &ids);
         };
         let Some(plaintext) = self.open_one(&device, &ciphertext).await else {
@@ -1890,6 +1932,84 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Tells a device, with a signed notice, that this workstation cannot
+    /// use the session `envelope` names. At most one notice per device in
+    /// ten minutes, so that envelopes somebody made up cannot be turned into
+    /// a stream of signatures.
+    fn send_session_broken(&self, device_id: &str, envelope: &[u8]) {
+        // Only an envelope that is well formed and comes from the phone's
+        // side names a session.
+        let Ok(header) = EnvelopeHeader::parse(envelope) else { return };
+        if header.direction != 1 || !latch_proto::ids::is_valid_id(device_id) {
+            return;
+        }
+        let now = unix_ms();
+        {
+            let mut state = self.state();
+            if !notice_allowed(state.notice_times.get(device_id).copied(), now) {
+                return;
+            }
+            if state.notice_times.len() >= MAX_NOTICE_TIMES {
+                // Entries old enough to allow a notice again say nothing.
+                state.notice_times.retain(|_, sent| !notice_allowed(Some(*sent), now));
+            }
+            if state.notice_times.len() >= MAX_NOTICE_TIMES {
+                return;
+            }
+            state.notice_times.insert(device_id.to_owned(), now);
+        }
+        let notice = sign_session_broken(
+            &self.identity.key,
+            Role::Workstation,
+            &self.identity.workstation_id,
+            device_id,
+            header.session_id,
+            now,
+        );
+        let session_id: String = header.session_id.iter().map(|b| format!("{b:02x}")).collect();
+        self.log.warn("session.broken.sent", &[("device_id", json!(device_id)), ("session_id", json!(session_id))]);
+        // Best effort: when the frame cannot be sent, the next unusable
+        // envelope after ten minutes causes another.
+        let _ = self.link.send(&WorkstationFrame::SessionBrokenSend { device_id: device_id.to_owned(), notice });
+    }
+
+    /// A device says that it cannot use its session. When the notice is
+    /// genuine and about the session held now, the pairing is marked as
+    /// broken, and nothing else happens: no key is deleted, nothing is
+    /// revoked, no event ends. A notice that does not verify is ignored.
+    async fn on_session_broken(&self, device_id: String, notice: SessionBrokenNotice) {
+        let ids = [("device_id", json!(device_id))];
+        let Some(device) = self.state().devices.get(&device_id).cloned() else {
+            return self.log.warn("session.broken.ignored", &[ids[0].clone(), ("why", json!("no such device"))]);
+        };
+        let chain = device.chain.lock().await;
+        if device.revoked.load(Ordering::SeqCst) {
+            return;
+        }
+        // The device named by the relay's frame and the one in the signed
+        // notice must be the same: the check compares the notice with the
+        // session of the device the frame named.
+        if let Err(e) = check_session_broken(&notice, &chain.session, &device.record.auth_key) {
+            return self.log.warn("session.broken.ignored", &[ids[0].clone(), ("why", json!(e.to_string()))]);
+        }
+        let now = unix_ms();
+        if device.broken_since.compare_exchange(0, now.max(1), Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            // Marked before. A second notice changes nothing.
+            return;
+        }
+        let record = device.record_with(&chain.session);
+        self.save("device", move |store| store.save_device(&record)).await;
+        drop(chain);
+        self.log.warn(
+            "session.broken",
+            &[
+                ids[0].clone(),
+                ("sent_at_unix_ms", json!(notice.sent_at_unix_ms)),
+                ("label", json!(device.record.label)),
+            ],
+        );
     }
 
     async fn on_device_revoked(&self, device_id: String) {

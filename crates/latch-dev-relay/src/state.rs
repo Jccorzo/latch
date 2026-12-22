@@ -8,6 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use latch_proto::ids::{device_id_matches_key, is_valid_id, new_id, BLOB_PREFIX, SLOT_PREFIX};
+use latch_proto::notice::{NoticeSender, SessionBrokenNotice};
 use latch_proto::phone::{DeviceEventsResponse, PairCompleteRequest, PushRegistration, QueuedEvent};
 use latch_proto::relay::{Delivery, ErrorCode, Quota, RelayDevice, RelayFrame, WorkstationFrame};
 use sha2::{Digest, Sha256};
@@ -105,6 +106,12 @@ struct Device {
     next_seq: u64,
     resolved: VecDeque<Resolved>,
     push: Option<PushRegistration>,
+    /// The newest "session broken" notice the workstation sent for this
+    /// device. Handed out with every answer to the events request.
+    broken_from_workstation: Option<SessionBrokenNotice>,
+    /// The newest notice the device sent, kept while the workstation is not
+    /// connected.
+    broken_for_workstation: Option<SessionBrokenNotice>,
 }
 
 struct EventRecord {
@@ -298,6 +305,15 @@ impl State {
         workstation.connection = Some(Connection { id: connection_id, tx });
         let mut frames = vec![ack];
         frames.extend(workstation.held.drain(..).map(|h| h.frame));
+        // Notices that devices sent while the workstation was away.
+        let mut waiting: Vec<(&String, &mut Device)> =
+            self.devices.iter_mut().filter(|(_, d)| d.workstation_id == workstation_id).collect();
+        waiting.sort_by(|a, b| a.0.cmp(b.0));
+        for (device_id, device) in waiting {
+            if let Some(notice) = device.broken_for_workstation.take() {
+                frames.push(RelayFrame::SessionBroken { device_id: device_id.clone(), notice });
+            }
+        }
         self.log.line(format!("workstation {workstation_id}: connected, {} held frame(s) delivered", frames.len() - 1));
         Ok((connection_id, frames))
     }
@@ -405,6 +421,9 @@ impl State {
                 // workstation asked for holds either way.
                 vec![RelayFrame::DeviceRevoked { device_id }]
             }
+            WorkstationFrame::SessionBrokenSend { device_id, notice } => {
+                self.session_broken_from_workstation(workstation_id, &device_id, notice)
+            }
             // A frame of a type this relay does not know changes nothing.
             // The sender is told, and the connection stays.
             WorkstationFrame::Unknown(frame) => {
@@ -501,6 +520,8 @@ impl State {
                 next_seq: 1,
                 resolved: VecDeque::new(),
                 push: request.push,
+                broken_from_workstation: None,
+                broken_for_workstation: None,
             },
         );
         self.log.line(format!(
@@ -653,6 +674,84 @@ impl State {
         }
     }
 
+    // ----- "session broken" notices -----
+
+    /// Checks what a relay can check about a notice: that it names this
+    /// pairing and this sender, and that the sender's key signed it. The
+    /// receiver of the notice makes these checks again, and one more that
+    /// only it can make (the session identifier).
+    fn check_notice(
+        notice: &SessionBrokenNotice,
+        workstation_id: &str,
+        device_id: &str,
+        sender: NoticeSender,
+        key: &[u8],
+    ) -> Result<(), Refusal> {
+        let bad = |message: &str| Refusal::new(ErrorCode::BadRequest, message);
+        if notice.workstation_id != workstation_id || notice.device_id != device_id {
+            return Err(bad("the notice names another workstation or device"));
+        }
+        if notice.sender != sender {
+            return Err(bad("the notice names another sender"));
+        }
+        crate::auth::verify(key, &notice.signing_input(), &notice.signature)
+            .map_err(|_| bad("the notice is not signed by its sender"))
+    }
+
+    fn session_broken_from_workstation(
+        &mut self,
+        workstation_id: &str,
+        device_id: &str,
+        notice: SessionBrokenNotice,
+    ) -> Vec<RelayFrame> {
+        if !self.devices.get(device_id).is_some_and(|d| d.is_paired_with(workstation_id)) {
+            return vec![error(ErrorCode::NotFound, "no such device is paired with this workstation", device_id)];
+        }
+        let identity_key = self.workstations.get(workstation_id).map(|w| w.identity_key.clone()).unwrap_or_default();
+        if let Err(refusal) =
+            Self::check_notice(&notice, workstation_id, device_id, NoticeSender::Workstation, &identity_key)
+        {
+            return vec![error(refusal.code, &refusal.message, device_id)];
+        }
+        if let Some(device) = self.devices.get_mut(device_id) {
+            device.broken_from_workstation = Some(notice);
+        }
+        self.log.line(format!("device {device_id}: workstation {workstation_id} says its session is broken"));
+        Vec::new()
+    }
+
+    /// Passes a device's notice to its workstation: at once when the
+    /// workstation is connected, otherwise at its next login. Only the
+    /// newest notice of a device is kept.
+    pub(crate) fn session_broken_from_device(
+        &mut self,
+        now: u64,
+        device_id: &str,
+        notice: SessionBrokenNotice,
+    ) -> Result<(), Refusal> {
+        self.prune(now);
+        let device = self.device_mut(device_id)?;
+        if device.link != Link::Paired {
+            return Err(Refusal::new(ErrorCode::NotFound, "the device is not paired"));
+        }
+        let workstation_id = device.workstation_id.clone();
+        Self::check_notice(&notice, &workstation_id, device_id, NoticeSender::Phone, &device.auth_key)?;
+        let frame = RelayFrame::SessionBroken { device_id: device_id.to_owned(), notice: notice.clone() };
+        let sent = self
+            .workstations
+            .get(&workstation_id)
+            .and_then(|w| w.connection.as_ref())
+            .is_some_and(|connection| connection.tx.try_send(frame).is_ok());
+        if !sent {
+            self.device_mut(device_id)?.broken_for_workstation = Some(notice);
+        }
+        self.log.line(format!(
+            "device {device_id}: says its session is broken; {}",
+            if sent { "passed on" } else { "kept for the workstation" }
+        ));
+        Ok(())
+    }
+
     // ----- phone requests -----
 
     /// The key that must have signed a request from this device.
@@ -691,6 +790,7 @@ impl State {
                 .collect(),
             resolved: device.resolved.iter().filter(|r| r.seq > after).map(|r| r.event_id.clone()).collect(),
             paired: device.link == Link::Paired,
+            session_broken: device.broken_from_workstation.clone(),
         })
     }
 
@@ -1278,6 +1378,146 @@ mod tests {
         let replies =
             state.handle_frame(T0, "wks_1", WorkstationFrame::DeviceRevoke { device_id: DEV_A.as_str().into() }, "");
         assert_eq!(replies, vec![RelayFrame::DeviceRevoked { device_id: DEV_A.as_str().into() }]);
+    }
+
+    fn notice(key: u8, sender: NoticeSender, workstation: &str, device: &str) -> SessionBrokenNotice {
+        let mut notice = SessionBrokenNotice {
+            workstation_id: workstation.into(),
+            device_id: device.into(),
+            sender,
+            session_id: [0x5e; 16],
+            sent_at_unix_ms: T0,
+            signature: Vec::new(),
+        };
+        let signer = latch_crypto::keys::SigningIdentity::from_bytes(&[key; 32]);
+        notice.signature = signer.sign(&notice.signing_input()).to_vec();
+        notice
+    }
+
+    /// A workstation whose identity key is the public half of `[key; 32]`.
+    fn connect_signing(state: &mut State, id: &str, key: u8) -> mpsc::Receiver<RelayFrame> {
+        let (tx, rx) = mpsc::channel(16);
+        let public = latch_crypto::keys::SigningIdentity::from_bytes(&[key; 32]).public();
+        state.hello(T0, id, &public, tx).unwrap();
+        rx
+    }
+
+    /// The identifier and relay entry of the device whose request key is the
+    /// public half of `[key; 32]`.
+    fn signing_device(key: u8) -> RelayDevice {
+        let public = latch_crypto::keys::SigningIdentity::from_bytes(&[key; 32]).public();
+        RelayDevice { device_id: latch_proto::ids::device_id_for_key(&public), auth_key: public.to_vec() }
+    }
+
+    fn pair_signing(state: &mut State, rx: &mut mpsc::Receiver<RelayFrame>, workstation: &str, key: u8) -> String {
+        let device = signing_device(key);
+        let slot = open_slot(state, T0, workstation);
+        let request = PairCompleteRequest { device: device.clone(), handshake: vec![1], push: None };
+        state.pair_complete(T0, &slot, request).unwrap();
+        rx.try_recv().unwrap();
+        state.handle_frame(T0, workstation, WorkstationFrame::PairAccept { slot_id: slot, device: device.clone() }, "");
+        device.device_id
+    }
+
+    #[test]
+    fn a_workstations_notice_is_kept_for_the_device_and_handed_out_with_its_events() {
+        let mut state = new_state(settings());
+        let mut rx = connect_signing(&mut state, "wks_1", 1);
+        let device = pair_signing(&mut state, &mut rx, "wks_1", 7);
+        assert_eq!(state.device_events(T0, &device, 0).unwrap().session_broken, None);
+
+        let good = notice(1, NoticeSender::Workstation, "wks_1", &device);
+        let send = |state: &mut State, notice: &SessionBrokenNotice| {
+            let frame = WorkstationFrame::SessionBrokenSend { device_id: device.clone(), notice: notice.clone() };
+            state.handle_frame(T0, "wks_1", frame, "")
+        };
+        // Refused, and nothing kept: another key, another sender, other names.
+        let mut renamed = good.clone();
+        renamed.device_id = "dev_other".into();
+        for bad in [
+            notice(2, NoticeSender::Workstation, "wks_1", &device),
+            notice(1, NoticeSender::Phone, "wks_1", &device),
+            notice(1, NoticeSender::Workstation, "wks_2", &device),
+            renamed,
+        ] {
+            let replies = send(&mut state, &bad);
+            assert_eq!(error_code(&replies[0]), ErrorCode::BadRequest, "{bad:?}");
+            assert_eq!(state.device_events(T0, &device, 0).unwrap().session_broken, None);
+        }
+        // A device that is not this workstation's.
+        let frame = WorkstationFrame::SessionBrokenSend { device_id: "dev_unknown".into(), notice: good.clone() };
+        assert_eq!(error_code(&state.handle_frame(T0, "wks_1", frame, "")[0]), ErrorCode::NotFound);
+
+        assert!(send(&mut state, &good).is_empty());
+        // It stays: every fetch repeats it.
+        for _ in 0..2 {
+            assert_eq!(state.device_events(T0, &device, 0).unwrap().session_broken, Some(good.clone()));
+        }
+        // A newer one replaces it.
+        let mut newer = good.clone();
+        newer.sent_at_unix_ms += 1;
+        newer.signature =
+            latch_crypto::keys::SigningIdentity::from_bytes(&[1; 32]).sign(&newer.signing_input()).to_vec();
+        assert!(send(&mut state, &newer).is_empty());
+        assert_eq!(state.device_events(T0, &device, 0).unwrap().session_broken, Some(newer));
+    }
+
+    #[test]
+    fn a_devices_notice_reaches_the_workstation_now_or_at_its_next_login() {
+        let mut state = new_state(settings());
+        let mut rx = connect_signing(&mut state, "wks_1", 1);
+        let device = pair_signing(&mut state, &mut rx, "wks_1", 7);
+        let good = notice(7, NoticeSender::Phone, "wks_1", &device);
+
+        // Refused: another key, the workstation as sender, another workstation.
+        for bad in [
+            notice(8, NoticeSender::Phone, "wks_1", &device),
+            notice(7, NoticeSender::Workstation, "wks_1", &device),
+            notice(7, NoticeSender::Phone, "wks_2", &device),
+        ] {
+            let refusal = state.session_broken_from_device(T0, &device, bad).unwrap_err();
+            assert_eq!(refusal.code, ErrorCode::BadRequest);
+        }
+        assert!(rx.try_recv().is_err());
+
+        state.session_broken_from_device(T0, &device, good.clone()).unwrap();
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            RelayFrame::SessionBroken { device_id: device.clone(), notice: good.clone() }
+        );
+
+        // While the workstation is away the newest notice waits for it.
+        drop(rx);
+        let mut newer = good.clone();
+        newer.sent_at_unix_ms += 5;
+        newer.signature =
+            latch_crypto::keys::SigningIdentity::from_bytes(&[7; 32]).sign(&newer.signing_input()).to_vec();
+        state.session_broken_from_device(T0, &device, good.clone()).unwrap();
+        state.session_broken_from_device(T0, &device, newer.clone()).unwrap();
+        let (tx, _rx) = mpsc::channel(16);
+        let public = latch_crypto::keys::SigningIdentity::from_bytes(&[1; 32]).public();
+        let (_, frames) = state.hello(T0, "wks_1", &public, tx).unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[1], RelayFrame::SessionBroken { device_id: device.clone(), notice: newer });
+        // Delivered once.
+        let (tx, _rx2) = mpsc::channel(16);
+        assert_eq!(state.hello(T0, "wks_1", &public, tx).unwrap().1.len(), 1);
+    }
+
+    #[test]
+    fn a_device_that_is_not_paired_yet_sends_no_notice() {
+        let mut state = new_state(settings());
+        let mut rx = connect_signing(&mut state, "wks_1", 1);
+        let device = signing_device(7);
+        let slot = open_slot(&mut state, T0, "wks_1");
+        state
+            .pair_complete(T0, &slot, PairCompleteRequest { device: device.clone(), handshake: vec![1], push: None })
+            .unwrap();
+        rx.try_recv().unwrap();
+        let notice = notice(7, NoticeSender::Phone, "wks_1", &device.device_id);
+        let refusal = state.session_broken_from_device(T0, &device.device_id, notice).unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::NotFound);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

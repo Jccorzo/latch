@@ -30,6 +30,8 @@ pub struct Inner {
     events: HashSet<String>,
     /// Decisions accepted: event, device, envelope.
     pub decisions: Vec<(String, String, Vec<u8>)>,
+    /// "Session broken" notices devices posted: device, notice.
+    pub notices: Vec<(String, latch_proto::notice::SessionBrokenNotice)>,
     /// Why requests were refused.
     pub refused: Vec<String>,
     /// Answer this many requests with status 500.
@@ -44,6 +46,7 @@ struct Device {
     paired: bool,
     queue: Vec<QueuedEvent>,
     resolved: Vec<String>,
+    session_broken: Option<latch_proto::notice::SessionBrokenNotice>,
 }
 
 pub struct Relay {
@@ -88,6 +91,11 @@ impl Relay {
         seq
     }
 
+    /// Hands `notice` out with the device's events from now on.
+    pub fn set_session_broken(&self, device_id: &str, notice: Option<latch_proto::notice::SessionBrokenNotice>) {
+        self.inner().devices.get_mut(device_id).unwrap().session_broken = notice;
+    }
+
     pub fn resolve(&self, device_id: &str, event_id: &str) {
         self.inner().devices.get_mut(device_id).unwrap().resolved.push(event_id.to_owned());
     }
@@ -126,6 +134,7 @@ impl Inner {
                         paired: false,
                         queue: vec![],
                         resolved: vec![],
+                        session_broken: None,
                     };
                     self.devices.insert(parsed.device.device_id.clone(), device);
                     *answer = Some(parsed);
@@ -149,9 +158,18 @@ impl Inner {
                 let mut events: Vec<QueuedEvent> = device.queue.iter().filter(|e| e.seq > after).cloned().collect();
                 // The protocol does not promise an order inside a response.
                 events.reverse();
-                let response =
-                    DeviceEventsResponse { events, resolved: device.resolved.clone(), paired: device.paired };
+                let response = DeviceEventsResponse {
+                    events,
+                    resolved: device.resolved.clone(),
+                    paired: device.paired,
+                    session_broken: device.session_broken.clone(),
+                };
                 (200, serde_json::to_vec(&response).unwrap())
+            }
+            ("POST", ["v1", "devices", id, "session-broken"]) if *id == device_id => {
+                let parsed: SessionBrokenRequest = serde_json::from_slice(&body).unwrap();
+                self.notices.push((device_id, parsed.notice));
+                (204, vec![])
             }
             ("POST", ["v1", "events", event_id, "decision"]) if self.events.contains(*event_id) => {
                 let parsed: DecisionRequest = serde_json::from_slice(&body).unwrap();
@@ -204,6 +222,8 @@ pub struct Workstation {
     offer: Option<PairingOffer>,
     slot: String,
     pub peer: Option<Peer>,
+    /// The workstation's identity key, whose public half is in the link.
+    pub identity: SigningIdentity,
 }
 
 pub struct Peer {
@@ -221,7 +241,7 @@ impl Workstation {
         relay.inner().slots.insert(slot.clone(), None);
         let identity = SigningIdentity::generate();
         let offer = PairingOffer::new(&relay.url, &slot, WORKSTATION, "laptop", identity.public(), None);
-        Workstation { relay, link: offer.link().clone(), offer: Some(offer), slot, peer: None }
+        Workstation { relay, link: offer.link().clone(), offer: Some(offer), slot, peer: None, identity }
     }
 
     /// Reads the phone's handshake. The user has not confirmed the code yet.

@@ -30,6 +30,7 @@ mod decision;
 mod error;
 mod keys;
 mod message;
+mod notice;
 mod pairing;
 mod relay;
 mod state;
@@ -45,6 +46,7 @@ pub use message::{
     event_summary, open_envelope, BlobSummary, DecisionKind, EventSummary, EventType, IncomingMessage, OpenedEnvelope,
     RefusalReason, RiskLevel,
 };
+pub use notice::{check_session_broken, session_broken_request, SessionBroken};
 pub use pairing::{
     parse_pairing_link, respond_to_pairing, DeviceInfo, PairingLinkInfo, PairingResponse, Platform, PushEnvironment,
     PushRegistration, PushService,

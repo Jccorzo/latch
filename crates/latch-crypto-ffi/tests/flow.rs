@@ -44,7 +44,8 @@ fn pair_receive_and_approve() {
     assert_eq!(versions().binding_version, env!("CARGO_PKG_VERSION"));
 
     // The workstation shows a link.
-    let offer = offer("https://relay.example/base/");
+    let identity = SigningIdentity::generate();
+    let offer = offer_from("https://relay.example/base/", &identity);
     let link = offer.link().clone();
     let link_text = link.to_app_url();
 
@@ -112,6 +113,7 @@ fn pair_receive_and_approve() {
         device: accepted.device,
         device_agreement_key: accepted.device_agreement_key,
         workstation_id: link.workstation_id.clone(),
+        identity,
     };
     let mut phone = Phone {
         keystore,
@@ -391,24 +393,31 @@ fn damaged_states_are_refused() {
     assert!(session_info(good.clone()).is_ok());
 
     let mut cases: Vec<(&str, Vec<u8>)> = vec![("empty", vec![]), ("text", b"not a state".to_vec())];
-    assert_eq!(&good[..4], b"LPS1");
+    assert_eq!(&good[..4], b"LPS2");
+    // The layout before this one had no identity key and is not read.
     let mut other_version = good.clone();
-    other_version[3] = b'2';
-    cases.push(("another layout", other_version));
-    cases.push(("header only", good[..77].to_vec()));
+    other_version[3] = b'1';
+    cases.push(("the layout before", other_version));
+    let mut later_version = good.clone();
+    later_version[3] = b'3';
+    cases.push(("another layout", later_version));
+    cases.push(("header only", good[..109].to_vec()));
     cases.push(("cut short", good[..good.len() - 10].to_vec()));
     let mut bad_key = good.clone();
     bad_key[12] = 0x05;
     cases.push(("decision key is not a point", bad_key));
     // The session inside is JSON; a session of a version this library does
     // not read is refused, not guessed at.
-    let text = String::from_utf8(good[77..].to_vec()).unwrap();
-    assert!(text.contains("\"state_version\":2"));
-    let mut newer = good[..77].to_vec();
-    newer.extend_from_slice(text.replace("\"state_version\":2", "\"state_version\":3").as_bytes());
-    cases.push(("session of another version", newer));
+    let text = String::from_utf8(good[109..].to_vec()).unwrap();
+    assert!(text.contains("\"state_version\":3"));
+    for other in [2, 4] {
+        let mut state = good[..109].to_vec();
+        let changed = text.replace("\"state_version\":3", &format!("\"state_version\":{other}"));
+        state.extend_from_slice(changed.as_bytes());
+        cases.push(("session of another version", state));
+    }
     // A workstation's session in a phone's state.
-    let mut workstation_side = good[..77].to_vec();
+    let mut workstation_side = good[..109].to_vec();
     workstation_side.extend_from_slice(&workstation.session.to_bytes());
     cases.push(("a workstation's session", workstation_side));
 
@@ -528,6 +537,7 @@ fn the_events_response_is_read_and_ordered() {
         ],
         resolved: vec!["evt_old".into()],
         paired: true,
+        session_broken: None,
     };
     let parsed = parse_events_response(serde_json::to_vec(&response).unwrap()).unwrap();
     assert!(parsed.paired);
@@ -874,4 +884,176 @@ fn the_specifications_vectors_are_read_the_same_way() {
 fn the_longest_grant_is_the_protocols() {
     assert_eq!(max_grant_ttl_seconds(), latch_proto::decision::MAX_GRANT_TTL_SECONDS);
     assert_eq!(max_grant_ttl_seconds(), 8 * 60 * 60);
+}
+
+/// An envelope of this pairing's direction that names `session_id` and the
+/// sequence number `seq`. Its ciphertext is noise: the checks that matter
+/// here come before any key is used.
+fn unopenable(session_id: &[u8], seq: u64) -> Vec<u8> {
+    let mut envelope = vec![2u8, 1, 0];
+    envelope.extend_from_slice(session_id);
+    envelope.extend_from_slice(&0u32.to_be_bytes());
+    envelope.extend_from_slice(&seq.to_be_bytes());
+    envelope.extend_from_slice(&[7u8; 24 + 512 + 16]);
+    envelope
+}
+
+#[test]
+fn the_state_says_which_session_and_which_workstation_key() {
+    let (workstation, phone) = pair();
+    let info = session_info(phone.state.clone()).unwrap();
+    assert_eq!(info.session_id, workstation.session.session_id().to_vec());
+    assert_eq!(info.session_id.len(), 16);
+    assert_eq!(info.workstation_identity_key, workstation.identity.public().to_vec());
+}
+
+#[test]
+fn a_notice_counts_only_when_this_pairings_workstation_signed_it_for_this_session() {
+    use latch_crypto::notice::sign_session_broken;
+    use latch_crypto::session::Role;
+    let (workstation, phone) = pair();
+    let id = workstation.session.session_id();
+    let device = phone.device_id.as_str();
+    let wks = workstation.workstation_id.as_str();
+    let json = |n: &latch_proto::notice::SessionBrokenNotice| serde_json::to_vec(n).unwrap();
+    let good = sign_session_broken(&workstation.identity, Role::Workstation, wks, device, id, 1_800_000_000_000);
+
+    // It arrives in the relay's answer, and is read from there.
+    let response =
+        DeviceEventsResponse { events: vec![], resolved: vec![], paired: true, session_broken: Some(good.clone()) };
+    let parsed = parse_events_response(serde_json::to_vec(&response).unwrap()).unwrap();
+    let carried = parsed.session_broken.expect("the notice is passed on");
+    assert_eq!(
+        check_session_broken(phone.state.clone(), carried),
+        Ok(SessionBroken {
+            workstation_id: wks.to_owned(),
+            device_id: device.to_owned(),
+            sent_at_unix_ms: 1_800_000_000_000
+        })
+    );
+
+    // Everything else is ignored, with one answer whatever was wrong.
+    let stranger = SigningIdentity::generate();
+    let mut other_session = id;
+    other_session[15] ^= 1;
+    let phone_key = SigningIdentity::from_bytes(&phone.keys_auth.clone().try_into().unwrap());
+    let mut altered_time = good.clone();
+    altered_time.sent_at_unix_ms += 1;
+    let mut cut_signature = good.clone();
+    cut_signature.signature.pop();
+    let ignored = [
+        ("another signer", json(&sign_session_broken(&stranger, Role::Workstation, wks, device, id, 1))),
+        (
+            "another session",
+            json(&sign_session_broken(&workstation.identity, Role::Workstation, wks, device, other_session, 1)),
+        ),
+        (
+            "another workstation",
+            json(&sign_session_broken(&workstation.identity, Role::Workstation, "wks_other", device, id, 1)),
+        ),
+        (
+            "another device",
+            json(&sign_session_broken(&workstation.identity, Role::Workstation, wks, "dev_other", id, 1)),
+        ),
+        (
+            "said to be from the phone",
+            json(&sign_session_broken(&workstation.identity, Role::Phone, wks, device, id, 1)),
+        ),
+        ("the phone's own notice", json(&sign_session_broken(&phone_key, Role::Phone, wks, device, id, 1))),
+        ("a changed time", json(&altered_time)),
+        ("a short signature", json(&cut_signature)),
+        ("not a notice", b"{}".to_vec()),
+        ("not JSON", b"session broken".to_vec()),
+        ("empty", vec![]),
+    ];
+    for (name, notice) in ignored {
+        assert_eq!(check_session_broken(phone.state.clone(), notice), Err(LatchError::NoticeIgnored), "{name}");
+    }
+    // A state that cannot be read is its own error: the app has a bug or a
+    // damaged store, and that is not the same as a notice to ignore.
+    assert_eq!(check_session_broken(vec![1, 2, 3], json(&good)), Err(LatchError::InvalidState));
+}
+
+#[test]
+fn an_envelope_the_phone_cannot_use_gives_one_signed_request() {
+    let (mut workstation, mut phone) = pair();
+    let id = workstation.session.session_id();
+    let now = 1_800_000_000_000u64;
+    let ask = |phone: &Phone, envelope: &[u8], last: Option<u64>, now: u64| {
+        session_broken_request(phone.state.clone(), phone.keys_auth.clone(), envelope.to_vec(), last, now)
+    };
+
+    // Envelopes that say nothing about the session: nothing to send.
+    let good = workstation.seal_paired();
+    assert_eq!(ask(&phone, &good, None, now), Ok(None), "an envelope that opens");
+    let mut damaged = workstation.seal_paired();
+    *damaged.last_mut().unwrap() ^= 1;
+    assert_eq!(open_envelope(phone.state.clone(), damaged.clone()).err(), Some(LatchError::AuthenticationFailed));
+    assert_eq!(ask(&phone, &damaged, None, now), Ok(None), "a damaged envelope");
+    assert_eq!(ask(&phone, &[2, 1], None, now), Ok(None), "too short to read");
+    let mut own_direction = unopenable(&id, 0);
+    own_direction[2] = 1;
+    assert_eq!(ask(&phone, &own_direction, None, now), Ok(None), "the phone's own direction");
+    phone.open(&good).unwrap();
+    assert_eq!(open_envelope(phone.state.clone(), good.clone()).err(), Some(LatchError::Replay));
+    assert_eq!(ask(&phone, &good, None, now), Ok(None), "a replay");
+
+    // The two that do.
+    let other = [9u8; 16];
+    let cases = [
+        ("another session", unopenable(&other, 0), LatchError::UnknownSession, other),
+        ("far ahead", unopenable(&id, 1_000_000), LatchError::TooFarAhead, id),
+    ];
+    for (name, envelope, error, named) in cases {
+        assert_eq!(open_envelope(phone.state.clone(), envelope.clone()).err(), Some(error), "{name}");
+        let request = ask(&phone, &envelope, None, now).unwrap().expect(name);
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.path, format!("/v1/devices/{}/session-broken", phone.device_id));
+        let body: latch_proto::phone::SessionBrokenRequest = serde_json::from_slice(&request.body).unwrap();
+        let notice = body.notice;
+        assert_eq!(notice.session_id, named, "{name}: the notice names the session of the envelope");
+        assert_eq!(notice.sender, latch_proto::notice::NoticeSender::Phone);
+        assert_eq!(notice.sent_at_unix_ms, now);
+        assert_eq!(
+            (notice.workstation_id.as_str(), notice.device_id.as_str()),
+            (workstation.workstation_id.as_str(), phone.device_id.as_str())
+        );
+        // The workstation verifies it with the request key from pairing.
+        assert_eq!(verify_signature(&workstation.device.auth_key, &notice.signing_input(), &notice.signature), Ok(()));
+        // The request is signed like any other.
+        let signed =
+            sign_request(phone.keys_auth.clone(), phone.device_id.clone(), phone.relay_url.clone(), request).unwrap();
+        assert_signed(
+            &signed,
+            &format!("/v1/devices/{}/session-broken", phone.device_id),
+            &workstation.device.auth_key,
+            &phone.device_id,
+        );
+
+        // Not again within ten minutes; again after; and a clock that went
+        // back does not silence the phone for ever.
+        assert_eq!(ask(&phone, &envelope, Some(now), now + 599_999), Ok(None), "{name}");
+        assert!(ask(&phone, &envelope, Some(now), now + 600_000).unwrap().is_some(), "{name}");
+        assert!(ask(&phone, &envelope, Some(now + 5), now).unwrap().is_some(), "{name}");
+    }
+
+    // The state did not move, whatever was asked.
+    let before = phone.state.clone();
+    ask(&phone, &unopenable(&other, 0), None, now).unwrap();
+    assert_eq!(phone.state, before);
+
+    // Keys of another pairing are refused, and so is a damaged state.
+    let stranger = create_device_keys().unwrap();
+    assert!(matches!(
+        session_broken_request(phone.state.clone(), stranger.auth_key, unopenable(&other, 0), None, now),
+        Err(LatchError::InvalidArgument(_))
+    ));
+    assert_eq!(
+        session_broken_request(vec![], phone.keys_auth.clone(), unopenable(&other, 0), None, now),
+        Err(LatchError::InvalidState)
+    );
+    assert_eq!(
+        session_broken_request(phone.state.clone(), vec![1; 31], unopenable(&other, 0), None, now),
+        Err(LatchError::InvalidKey)
+    );
 }

@@ -545,6 +545,158 @@ async fn a_lost_relay_connection_does_not_lose_the_event_or_the_decision() {
     world.stop().await;
 }
 
+/// An envelope from the phone's side that names `session_id` and a sequence
+/// number far past anything the workstation expects. Nobody needs a key to
+/// build it: the header is not secret.
+fn far_ahead_envelope(session_id: [u8; 16]) -> Vec<u8> {
+    let mut envelope = vec![2u8, 1, 1];
+    envelope.extend_from_slice(&session_id);
+    envelope.extend_from_slice(&0u32.to_be_bytes());
+    envelope.extend_from_slice(&1_000_000u64.to_be_bytes());
+    envelope.extend_from_slice(&[7u8; 24 + 512 + 16]);
+    envelope
+}
+
+fn count_in_log(world: &World, name: &str) -> usize {
+    world.log().lines().filter(|line| line.contains(name)).count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_envelope_the_workstation_cannot_use_is_answered_with_one_signed_notice() {
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = phone.next_event().await;
+    let session_id = phone.with(|p| p.session_id()).await;
+
+    // A damaged envelope says nothing about the session: no notice.
+    let mut damaged = far_ahead_envelope(session_id);
+    damaged[23..31].copy_from_slice(&0u64.to_be_bytes());
+    let id = event.event_id.clone();
+    phone.with(move |p| p.send_envelope(&id, damaged)).await.unwrap();
+    world.wait_for_log(&["open.failed", "authenticated"]).await;
+    assert_eq!(count_in_log(&world, "session.broken.sent"), 0);
+
+    // An envelope the workstation can never open: it tells the phone, once.
+    for round in 1..=3 {
+        let id = event.event_id.clone();
+        phone.with(move |p| p.send_envelope(&id, far_ahead_envelope(session_id))).await.unwrap();
+        let give_up = Instant::now() + STEP;
+        while count_in_log(&world, "too far ahead") < round {
+            assert!(Instant::now() < give_up, "the daemon did not look at envelope {round}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let sent = world.wait_for_log(&["session.broken.sent", &phone.device_id]).await;
+    let hex: String = session_id.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(sent.contains(&hex), "{sent}");
+    assert_eq!(count_in_log(&world, "session.broken.sent"), 1, "one notice in ten minutes");
+
+    // The phone checks the notice with the workstation's identity key and
+    // marks the pairing. Nothing else changes on either side.
+    let item = phone.wait_for(|item| matches!(item, Item::SessionBroken { .. })).await;
+    assert!(matches!(item, Item::SessionBroken { .. }));
+    assert!(phone.with(|p| p.broken_since()).await.is_some());
+    assert_eq!(world.status().await.devices[0].broken_since_unix_ms, None);
+    phone.approve(&event).await;
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phones_notice_marks_the_pairing_as_broken_and_does_nothing_else() {
+    let mut world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let other = world.pair("Other phone").await;
+    let session_id = phone.with(|p| p.session_id()).await;
+    let now = latch_proto::ids::unix_ms();
+    let broken = |status: latch_proto::local::DaemonStatus, id: &str| {
+        status.devices.iter().find(|d| d.device_id == id).expect("the device is listed").broken_since_unix_ms
+    };
+
+    // A genuine signature over another session identifier: ignored.
+    let mut other_session = session_id;
+    other_session[0] ^= 1;
+    phone.with(move |p| p.send_session_broken(other_session, now)).await.unwrap();
+    let ignored = world.wait_for_log(&["session.broken.ignored", &phone.device_id]).await;
+    assert!(ignored.contains("another session"), "{ignored}");
+    assert_eq!(broken(world.status().await, &phone.device_id), None);
+
+    // The real one.
+    phone.with(move |p| p.send_session_broken(session_id, now)).await.unwrap();
+    world.wait_for_log(&["\"session.broken\"", &phone.device_id]).await;
+    let since = broken(world.status().await, &phone.device_id).expect("the pairing is marked as broken");
+    assert!(since >= now);
+    // Only that pairing.
+    assert_eq!(broken(world.status().await, &other.device_id), None);
+    match world.call(Operation::DevicesList).await {
+        Outcome::Devices { devices } => {
+            assert_eq!(devices.len(), 2);
+            assert!(devices.iter().any(|d| d.device_id == phone.device_id && d.broken_since_unix_ms == Some(since)));
+        }
+        other => panic!("{other:?}"),
+    }
+    // A second notice does not move the mark.
+    phone.with(move |p| p.send_session_broken(session_id, now + 1)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(broken(world.status().await, &phone.device_id), Some(since));
+
+    // No key was deleted and nothing was revoked: the device is still
+    // served, and its session still works in both directions.
+    let file = world.home.path().join("devices").join(format!("{}.json", phone.device_id));
+    assert!(file.exists());
+    assert_eq!(count_in_log(&world, "device.revoked"), 0);
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = phone.next_event().await;
+    other.next_event().await;
+    phone.approve(&event).await;
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    // The workstation sent no notice in return.
+    assert_eq!(count_in_log(&world, "session.broken.sent"), 0);
+
+    // The mark is on disk and survives a restart.
+    world.stop_daemon().await;
+    let settings = common::settings(world.home.path(), Some(&world.relay.base_url));
+    world.daemon = Some(Daemon::start(settings).await.unwrap());
+    world.wait_connected(true).await;
+    assert_eq!(broken(world.status().await, &phone.device_id), Some(since));
+    assert_eq!(broken(world.status().await, &other.device_id), None);
+
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_decision_from_a_device_the_workstation_no_longer_holds_is_answered_with_a_notice() {
+    let relay = latch_dev_relay::Relay::spawn(latch_dev_relay::Config::default()).await.unwrap();
+    let proxy = Proxy::start(relay.local_addr).await;
+    let home = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(common::settings(home.path(), Some(&proxy.base_url))).await.unwrap();
+    let world = World { relay, home, daemon: Some(daemon), phones: tempfile::tempdir().unwrap() };
+    world.wait_connected(true).await;
+    let phone = world.pair("Test phone").await;
+    let session_id = phone.with(|p| p.session_id()).await;
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = phone.next_event().await;
+
+    // The workstation forgets the device while the relay cannot be told.
+    proxy.cut_and_block();
+    world.wait_connected(false).await;
+    world.call(Operation::DevicesRevoke { device_id: phone.device_id.clone() }).await;
+    answer(gate).await;
+    // The phone knows nothing of that and answers. The relay holds it.
+    phone.approve(&event).await;
+    proxy.unblock();
+    world.wait_connected(true).await;
+
+    world.wait_for_log(&["decision.unknown_device", &phone.device_id]).await;
+    let sent = world.wait_for_log(&["session.broken.sent", &phone.device_id]).await;
+    let hex: String = session_id.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(sent.contains(&hex), "the notice names the session of the phone's envelope: {sent}");
+
+    world.stop().await;
+}
+
 /// The sending counter in a device's stored session.
 fn stored_send_seq(world: &World, device_id: &str) -> u64 {
     let path = world.home.path().join("devices").join(format!("{device_id}.json"));

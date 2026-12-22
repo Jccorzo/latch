@@ -14,7 +14,7 @@ use crate::{Error, Result};
 const STATE_FILE: &str = "phone.json";
 const TEMP_FILE: &str = "phone.json.tmp";
 const LOCK_FILE: &str = "lock";
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 3;
 
 /// An event the phone has decrypted and that is not resolved or expired yet.
 ///
@@ -54,6 +54,13 @@ pub(crate) struct State {
     /// True once the workstation's `Paired` message was opened.
     pub paired: bool,
     pub pending: Vec<PendingEvent>,
+    /// Set when the workstation said, in a signed notice, that it cannot use
+    /// this pairing's session: the time the phone learned it.
+    #[serde(default)]
+    pub broken_since_unix_ms: Option<u64>,
+    /// When this phone last sent a "session broken" notice.
+    #[serde(default)]
+    pub last_notice_unix_ms: Option<u64>,
 }
 
 impl State {
@@ -81,6 +88,8 @@ impl State {
             last_seq: 0,
             paired: false,
             pending: Vec::new(),
+            broken_since_unix_ms: None,
+            last_notice_unix_ms: None,
         }
     }
 }

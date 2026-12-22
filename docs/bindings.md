@@ -75,7 +75,8 @@ These calls return a new state:
 | `openEnvelope` | show or act on the message |
 | `finishDecision` | send the decision request |
 
-`prepareDecision` and `sessionInfo` read the state and do not change it.
+`prepareDecision`, `sessionInfo`, `checkSessionBroken` and
+`sessionBrokenRequest` read the state and do not change it.
 
 What goes wrong otherwise:
 
@@ -149,7 +150,7 @@ decision is checked against it before it is sealed.
 | Prepared decision (`PreparedDecision.prepared`) | no more than the event | Memory only | | |
 | A decision request that waits for the relay's answer (`SealedDecision.request`) | no: it is ciphertext | App storage, so that it can be sent again after a restart | | **Excluded** |
 | The state from before that seal | yes | Same as the session state. Delete it when the relay has answered | Same | **Excluded** |
-| Device identifier, workstation identifier and label, relay URL, the relay's last `seq` | no | Ordinary app storage | | Delete them with the session |
+| Device identifier, workstation identifier and label, relay URL, the relay's last `seq`, whether the pairing is marked as broken, when the last "session broken" notice was sent | no | Ordinary app storage | | Delete them with the session |
 
 On iOS, "after first unlock, this device only" is
 `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, with
@@ -326,12 +327,26 @@ for queued in response.envelopes {                       // lowest seq first
             }
         } catch LatchError.Replay {
             // Already opened, for example by the notification extension.
+        } catch LatchError.UnknownSession, LatchError.TooFarAhead {
+            // This phone cannot use the session the envelope names.
+            // The library decides whether the workstation is told.
+            if let notice = try sessionBrokenRequest(
+                state: state, authKey: authKey, envelope: queued.envelope,
+                lastNoticeUnixMs: loadLastNotice(), nowUnixMs: now()) {
+                sendLater(notice, thenStoreLastNotice: now())    // signRequest, then send; store on 204
+            }
         }
         // Any other error: this envelope will never open. Log it and move on.
         storeLastSeq(queued.seq)
     }
 }
 response.resolved.forEach(clear)
+if let notice = response.sessionBroken {
+    // Counts only if this pairing's workstation signed it for this session.
+    if let broken = try? checkSessionBroken(state: try loadState(), notice: notice) {
+        markBroken(broken)                               // tell the user to pair again; nothing else
+    }
+}
 ```
 
 ```kotlin
@@ -367,6 +382,30 @@ when (val message = opened.message) {
 - `QueuedEnvelope.eventId` and `expiresAtUnixMs` come from the relay and are
   not authenticated. Trust the values inside the opened event.
 - An envelope that fails will fail every time. Move `lastSeq` past it.
+- **A session that is broken** (`docs/protocol/03-envelope.md`, "A session
+  that is broken"). Either side can find that it cannot use the session the
+  other one writes to, for example after one of them was restored from a
+  backup. Each tells the other with a signed notice, so that the user is not
+  left with a phone that shows nothing.
+  - *From the workstation.* `EventsResponse.sessionBroken` holds the notice
+    while the relay has one; the relay repeats it in every answer. Pass it to
+    `checkSessionBroken` with the state of the pairing the answer is for. A
+    value means: the workstation of this pairing signed, with its identity
+    key, that it cannot use the session this phone holds. The app then does
+    exactly one thing: it marks the pairing as broken and tells the user to
+    pair again. It deletes no key, revokes nothing and sends nothing because
+    of a notice. `NoticeIgnored` means what it says: anyone can write a
+    notice, and one that does not verify changes nothing and is not shown.
+  - *To the workstation.* When `openEnvelope` fails with `UnknownSession` or
+    `TooFarAhead`, pass the same envelope to `sessionBrokenRequest`. It
+    returns a request, or nothing. Nothing is the usual answer: at most one
+    notice goes out per pairing in ten minutes, because anyone who can reach
+    the relay's queue can write an envelope that fails this way. The app
+    stores when it last sent one (`lastNoticeUnixMs`) and passes that in.
+    Sign the request with `signRequest` and send it; the relay answers 204.
+  - No other error says anything about the session. `AuthenticationFailed`
+    in particular is what a forged or damaged envelope gives, and never
+    leads to a notice.
 - `unsupported` means the envelope was authentic but this version cannot use
   what was inside: a message type or an enumeration value from a later
   version, an event that names another workstation, or an identifier that
@@ -662,13 +701,15 @@ Names are as Swift and Kotlin spell them.
 | `parseEventsResponse` | waiting envelopes in order, resolved events, whether paired | `InvalidArgument` |
 | `parseErrorResponse` | the code of a refused request, the relay's log text, and what to do with a sealed envelope | none in normal use |
 | `decodeBase64url` | bytes | `InvalidArgument` |
-| `openEnvelope` | **new state**, and the message: the pairing confirmation, an event, a refused decision, or something this version cannot use | `InvalidState`, `MalformedEnvelope`, `WrongSession`, `AuthenticationFailed`, `Replay`, `TooOld`, `TooFarAhead`, `TooLarge` |
+| `openEnvelope` | **new state**, and the message: the pairing confirmation, an event, a refused decision, or something this version cannot use | `InvalidState`, `MalformedEnvelope`, `WrongSession`, `UnknownSession`, `AuthenticationFailed`, `Replay`, `TooOld`, `TooFarAhead`, `TooLarge` |
 | `eventSummary` | the summary of stored event JSON | `InvalidArgument` |
 | `prepareDecision` | the bytes to sign, and the prepared decision | `InvalidState`, `InvalidArgument`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant` |
 | `finishDecision` | **new state**, the envelope, the decision request | `InvalidState`, `InvalidArgument`, `InvalidSignature`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `TooLarge` |
 | `maxGrantTtlSeconds` | the longest lifetime of a pattern grant, 28800 | none |
 | `openBlob` | the decrypted diff | `InvalidArgument`, `BlobMismatch`, `InvalidKey`, `MalformedEnvelope`, `AuthenticationFailed` |
-| `sessionInfo` | device and workstation identifiers, decision public key, generation | `InvalidState` |
+| `sessionInfo` | device and workstation identifiers, session identifier, the workstation's identity key, decision public key, generation | `InvalidState` |
+| `checkSessionBroken` | who sent a "session broken" notice and when, once it is verified against the state | `NoticeIgnored`, `InvalidState` |
+| `sessionBrokenRequest` | the request that tells the workstation the phone cannot use an envelope's session, or nothing | `InvalidState`, `InvalidKey`, `InvalidArgument` |
 
 ## Errors
 
@@ -683,7 +724,7 @@ the current one.
 |:--|:--|:--|
 | `InvalidPairingLink` | Not a Latch pairing link, a version this library does not read, or a link that breaks a rule of the protocol: the relay URL, an identifier, a key | Ask the user to scan again. Do not contact the relay the link names |
 | `InvalidKey` | A key has the wrong length or is not a valid key of its kind | A bug in the app, or damaged storage |
-| `InvalidState` | The session state is damaged, was written by another version (the session inside a state of protocol version 0 is not read), or is not a phone's state | Pair again |
+| `InvalidState` | The session state is damaged, was written by another version (a state that starts with `LPS1`, or whose session has no identifier, is not read), or is not a phone's state | Pair again |
 | `InvalidArgument` | Another argument is malformed: event JSON, edited arguments, a relay URL, an identifier, a prepared decision, a response body | A bug in the app, or a relay that answers wrongly |
 | `PairingFailed` | The handshake could not be built. The device label and app version together must stay under about 3 KB | Shorten the label |
 | `MalformedEnvelope` | The envelope is too short or of a version this library does not read | Drop the envelope |
@@ -691,7 +732,9 @@ the current one.
 | `AuthenticationFailed` | The envelope or blob was changed, or was made with another key | Drop it |
 | `Replay` | The envelope was opened before | Drop it. Normal when the app and its extension both fetch |
 | `TooOld` | The envelope is older than the keys the session keeps: more than 256 later envelopes were skipped after it, or it was opened long ago | Drop it. Its content is lost; the session works as before |
-| `TooFarAhead` | More than 65536 envelopes before this one never arrived | Drop it. If every new envelope fails this way, the session cannot catch up: pair again |
+| `TooFarAhead` | More than 65536 envelopes before this one never arrived | Drop it, and pass it to `sessionBrokenRequest`. If every new envelope fails this way, the session cannot catch up: pair again |
+| `UnknownSession` | The envelope names a session this phone does not hold for this pairing: the workstation writes to a session the phone lost or never had | Drop it, and pass it to `sessionBrokenRequest`. If it keeps happening, pair again |
+| `NoticeIgnored` | A "session broken" notice is not signed by this pairing's workstation, is about another pairing or another session, or cannot be read | Ignore the notice. Mark nothing and show nothing |
 | `TooLarge` | The message does not fit in one envelope, which holds 64 KB | Shorten the text |
 | `EventExpired` | The event's time to answer is over | Tell the user |
 | `DecisionNotAccepted` | The event does not take this kind of decision | Offer only `acceptedDecisions` |
@@ -851,9 +894,10 @@ The rules:
    After `1.0` such a change is a new major version.
 4. The session state has its own format version inside the blob. A later
    binding either reads an older state or answers `InvalidState`, and then
-   the user pairs again. It never guesses. A state starts with `LPS1`; the
-   session inside it has its own version, 2 since protocol version 1, and a
-   session of protocol version 0 is not read.
+   the user pairs again. It never guesses. A state starts with `LPS2` (it
+   holds the workstation's identity key, which `LPS1` did not); the session
+   inside it has its own version, 3, since it holds the session identifier.
+   No earlier form is read.
 5. A phone and a workstation must be on the same protocol version. The
    pairing link and every envelope carry a version, and a link or envelope of
    another version is refused (`InvalidPairingLink`, `MalformedEnvelope`).

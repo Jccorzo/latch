@@ -11,10 +11,15 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use latch_crypto::keys::SigningIdentity;
+use latch_crypto::notice::{check_session_broken, sign_session_broken};
+use latch_crypto::session::Role;
 use latch_proto::decision::{DecisionKind, UserPresence};
 use latch_proto::event::RiskLevel;
 use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX, EVENT_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
-use latch_proto::phone::{PushEnvironment, PushRegistration, PushService, WorkstationMessage, MAX_CLOCK_SKEW_MS};
+use latch_proto::notice::SessionBrokenNotice;
+use latch_proto::phone::{
+    PushEnvironment, PushRegistration, PushService, SessionBrokenRequest, WorkstationMessage, MAX_CLOCK_SKEW_MS,
+};
 use latch_proto::relay::{Delivery, DeliveryKind, ErrorCode, RelayFrame, WorkstationFrame};
 use latch_proto::PROTOCOL_VERSION;
 use sha2::{Digest, Sha256};
@@ -145,6 +150,16 @@ pub(crate) const CASES: &[Case] = &[
     case!("blob.round_trip", "A blob is uploaded, downloaded and decrypted", blob_round_trip),
     case!("blob.refusals", "Uploads must match the ticket; downloads must be signed", blob_refusals),
     case!("device.revoke", "A revoked device is refused and the workstation is told", device_revoke),
+    case!(
+        "notice.from_workstation",
+        "A workstation's session-broken notice is checked, kept and handed out with the device's events",
+        notice_from_workstation
+    ),
+    case!(
+        "notice.from_phone",
+        "A phone's session-broken notice is checked and passed to the workstation, now or at its next login",
+        notice_from_phone
+    ),
     case!("quota.limit", "event.send is refused with quota_exceeded at the limit", quota_limit),
     case!(
         "limits.oversize_http_body",
@@ -1203,6 +1218,163 @@ async fn device_revoke(context: Context) -> CaseResult {
         "hello_ack still lists the revoked device"
     );
     Ok("device.revoked sent; the device's requests and events for it are refused".to_owned())
+}
+
+/// A notice about the pairing of `workstation` and `phone`, signed by
+/// `signer`.
+fn notice_for(workstation: &Workstation, phone: &Phone, signer: &SigningIdentity, sender: Role) -> SessionBrokenNotice {
+    let session_id = phone.session.as_ref().map(|s| s.session_id()).unwrap_or([0; 16]);
+    sign_session_broken(signer, sender, &workstation.id, &phone.device_id, session_id, workstation.relay_now())
+}
+
+async fn notice_from_workstation(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    let (mut other_workstation, other_phone) = paired(&context).await?;
+    ensure!(phone.events(0).await?.session_broken.is_none(), "a new device already has a notice");
+
+    let good = notice_for(&workstation, &phone, &workstation.identity, Role::Workstation);
+    // Each of these must be refused and must not reach the device.
+    let mut renamed = good.clone();
+    renamed.device_id = other_phone.device_id.clone();
+    let mut changed = good.clone();
+    changed.sent_at_unix_ms += 1;
+    let bad = [
+        ("signed by another key", notice_for(&workstation, &phone, &phone.auth, Role::Workstation)),
+        ("said to come from the phone", notice_for(&workstation, &phone, &workstation.identity, Role::Phone)),
+        ("naming another device than the frame", renamed),
+        ("changed after signing", changed),
+    ];
+    for (what, notice) in bad {
+        workstation.send(&WorkstationFrame::SessionBrokenSend { device_id: phone.device_id.clone(), notice }).await?;
+        let seen = workstation.frames_until_pong().await?;
+        ensure!(
+            seen.iter().any(|f| matches!(f, RelayFrame::Error { code: ErrorCode::BadRequest, .. })),
+            "a notice {what} was not refused with bad_request: {seen:?}"
+        );
+        ensure!(phone.events(0).await?.session_broken.is_none(), "a notice {what} reached the device");
+    }
+    // A workstation cannot leave a notice for a device that is not its own.
+    let foreign = notice_for(&workstation, &other_phone, &workstation.identity, Role::Workstation);
+    workstation
+        .send(&WorkstationFrame::SessionBrokenSend { device_id: other_phone.device_id.clone(), notice: foreign })
+        .await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        seen.iter().any(|f| matches!(f, RelayFrame::Error { code: ErrorCode::NotFound, .. })),
+        "a notice for another workstation's device was not refused with not_found: {seen:?}"
+    );
+    ensure!(other_phone.events(0).await?.session_broken.is_none(), "it reached the other workstation's device");
+
+    workstation
+        .send(&WorkstationFrame::SessionBrokenSend { device_id: phone.device_id.clone(), notice: good.clone() })
+        .await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(!seen.iter().any(|f| matches!(f, RelayFrame::Error { .. })), "a good notice was refused: {seen:?}");
+    for round in 0..2 {
+        let events = phone.events(0).await?;
+        ensure!(
+            events.session_broken.as_ref() == Some(&good),
+            "fetch {round}: the device did not get the notice unchanged: {:?}",
+            events.session_broken
+        );
+    }
+    // The notice is checked by the phone, with the workstation's identity key.
+    let session = phone.session.as_ref().ok_or("the phone has no session")?;
+    check_session_broken(&good, session, &workstation.identity.public())
+        .map_err(|e| format!("the notice the relay handed out does not verify: {e}"))?;
+    // A newer notice replaces it, and the other pairing saw nothing.
+    let mut newer = good.clone();
+    newer.sent_at_unix_ms += 1000;
+    newer.signature = workstation.identity.sign(&newer.signing_input()).to_vec();
+    workstation
+        .send(&WorkstationFrame::SessionBrokenSend { device_id: phone.device_id.clone(), notice: newer.clone() })
+        .await?;
+    workstation.frames_until_pong().await?;
+    ensure!(phone.events(0).await?.session_broken == Some(newer), "a newer notice did not replace the older one");
+    ensure!(other_phone.events(0).await?.session_broken.is_none(), "another device got the notice");
+    other_workstation.frames_until_pong().await?;
+    Ok("checked, kept, repeated at every fetch, replaced by a newer one".to_owned())
+}
+
+async fn notice_from_phone(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    let (other_workstation, other_phone) = paired(&context).await?;
+    let path = format!("/v1/devices/{}/session-broken", phone.device_id);
+    let body =
+        |notice: &SessionBrokenNotice| serde_json::to_vec(&SessionBrokenRequest { notice: notice.clone() }).unwrap();
+    let good = notice_for(&workstation, &phone, &phone.auth, Role::Phone);
+
+    // Not signed as a request: refused.
+    let unsigned = phone.signed_with("POST", &path, body(&good), Tamper::NoHeaders).await?;
+    ensure!(
+        matches!(unsigned.status, 401 | 403),
+        "an unsigned notice request was not refused with 401 or 403: {}",
+        unsigned.describe()
+    );
+
+    let mut renamed = good.clone();
+    renamed.workstation_id = other_workstation.id.clone();
+    let mut changed = good.clone();
+    changed.sent_at_unix_ms += 1;
+    let bad = [
+        ("signed by another key", notice_for(&workstation, &phone, &workstation.identity, Role::Phone)),
+        ("said to come from the workstation", notice_for(&workstation, &phone, &phone.auth, Role::Workstation)),
+        ("naming another workstation", renamed),
+        ("changed after signing", changed),
+    ];
+    for (what, notice) in bad {
+        let response = phone.signed("POST", &path, body(&notice)).await?;
+        ensure!(response.status == 400, "a notice {what} was not refused with 400: {}", response.describe());
+    }
+    // Another device cannot post for this one.
+    let response = other_phone.signed("POST", &path, body(&good)).await?;
+    ensure!(response.refused(), "another device posted a notice for this one: {}", response.describe());
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        !seen.iter().any(|f| matches!(f, RelayFrame::SessionBroken { .. })),
+        "a refused notice reached the workstation: {seen:?}"
+    );
+
+    let response = phone.signed("POST", &path, body(&good)).await?;
+    ensure!(response.status == 204, "a good notice was not taken with 204: {}", response.describe());
+    let wanted = phone.device_id.clone();
+    let passed = workstation
+        .wait_for("session.broken", |frame| match frame {
+            RelayFrame::SessionBroken { device_id, notice } if *device_id == wanted => Some(notice.clone()),
+            _ => None,
+        })
+        .await?;
+    ensure!(passed == good, "the workstation got another notice than the phone sent");
+    let session = &workstation.devices.get(&phone.device_id).ok_or("no session")?.session;
+    check_session_broken(&passed, session, &phone.auth.public())
+        .map_err(|e| format!("the notice the relay passed on does not verify: {e}"))?;
+
+    // While the workstation is away, the newest notice waits for it.
+    workstation.disconnect().await;
+    let mut newer = good.clone();
+    newer.sent_at_unix_ms += 1000;
+    newer.signature = phone.auth.sign(&newer.signing_input()).to_vec();
+    for notice in [&good, &newer] {
+        let response = phone.signed("POST", &path, body(notice)).await?;
+        ensure!(response.status == 204, "a notice for an absent workstation was refused: {}", response.describe());
+    }
+    workstation.reconnect().await?;
+    let seen = workstation.frames_until_pong().await?;
+    let notices: Vec<&SessionBrokenNotice> = seen
+        .iter()
+        .filter_map(|f| match f {
+            RelayFrame::SessionBroken { device_id, notice } if *device_id == wanted => Some(notice),
+            _ => None,
+        })
+        .collect();
+    ensure!(notices == vec![&newer], "after login the workstation got {notices:?}, not the newest notice once");
+    workstation.reconnect().await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        !seen.iter().any(|f| matches!(f, RelayFrame::SessionBroken { .. })),
+        "a delivered notice was delivered again"
+    );
+    Ok("checked, passed on at once, and kept for an absent workstation".to_owned())
 }
 
 async fn quota_limit(context: Context) -> CaseResult {

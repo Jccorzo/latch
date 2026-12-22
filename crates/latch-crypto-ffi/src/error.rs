@@ -50,10 +50,22 @@ pub enum LatchError {
     #[error("the envelope is older than the keys the session keeps")]
     TooOld,
     /// The envelope is more than 65536 messages ahead of the last one
-    /// opened. If every new envelope fails this way the session cannot
-    /// catch up, and the user has to pair again.
+    /// opened. The session cannot catch up, and the user has to pair
+    /// again. Pass the envelope to `session_broken_request`, which says
+    /// whether to tell the workstation.
     #[error("the envelope is too far ahead of the last one opened")]
     TooFarAhead,
+    /// The envelope names a session this phone does not hold for this
+    /// pairing. The session state is unchanged. Pass the envelope to
+    /// `session_broken_request`, which says whether to tell the
+    /// workstation.
+    #[error("the envelope names a session this phone does not hold")]
+    UnknownSession,
+    /// A "session broken" notice does not count: it is not signed by the
+    /// workstation of this pairing, or it is about another pairing or
+    /// another session. Ignore it: mark nothing and show nothing.
+    #[error("the notice does not count and is ignored")]
+    NoticeIgnored,
     /// The message does not fit in one envelope.
     #[error("the message is too large for one envelope")]
     TooLarge,
@@ -117,6 +129,8 @@ impl From<CryptoError> for LatchError {
             CryptoError::DeviceId => LatchError::InvalidArgument("device_id"),
             CryptoError::Signature => LatchError::InvalidSignature,
             CryptoError::State => LatchError::InvalidState,
+            CryptoError::UnknownSession => LatchError::UnknownSession,
+            CryptoError::Notice(_) => LatchError::NoticeIgnored,
         }
     }
 }
@@ -159,6 +173,8 @@ mod tests {
             (DeviceId, LatchError::InvalidArgument("device_id")),
             (Signature, LatchError::InvalidSignature),
             (State, LatchError::InvalidState),
+            (UnknownSession, LatchError::UnknownSession),
+            (Notice("it names another session"), LatchError::NoticeIgnored),
         ];
         for (from, to) in table {
             assert_eq!(LatchError::from(from), to);

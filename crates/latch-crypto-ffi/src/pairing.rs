@@ -240,7 +240,7 @@ pub fn respond_to_pairing(
         };
         Ok(PairingResponse {
             request: http_request(&link.relay, &request, None)?,
-            state: PhoneState::new(response.session, decision_key).to_bytes(),
+            state: PhoneState::new(response.session, decision_key, link.identity_key).to_bytes(),
             device_id: description.device_id,
             workstation_id: link.workstation_id,
             workstation_label: link.workstation_label,

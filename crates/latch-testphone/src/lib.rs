@@ -18,7 +18,8 @@ use std::path::Path;
 
 use latch_crypto::decision::SoftwareDecisionKey;
 use latch_crypto::keys::{random_bytes, AgreementKeypair, SigningIdentity};
-use latch_crypto::session::Session;
+use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowed, sign_session_broken};
+use latch_crypto::session::{EnvelopeHeader, Role, Session};
 use latch_crypto::CryptoError;
 use latch_proto::decision::{Decision, DecisionKind, PatternGrant, SignedDecision, UserPresence};
 use latch_proto::event::{BlobRef, Event, EventType};
@@ -26,7 +27,7 @@ use latch_proto::ids::unix_ms;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
     DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushRegistration, PushService,
-    QueuedEvent, RefusalReason, WorkstationMessage,
+    QueuedEvent, RefusalReason, SessionBrokenRequest, WorkstationMessage,
 };
 use latch_proto::relay::RelayDevice;
 use sha2::{Digest, Sha256};
@@ -67,7 +68,16 @@ pub enum Item {
     /// the session moved on; nothing else is done with it.
     UnknownMessage { message_type: String },
     /// An envelope that did not open. The session is unchanged by it.
-    Failed { seq: u64, event_id: String, error: OpenError },
+    /// `notice_sent` says whether the phone told the workstation that it
+    /// cannot use the session the envelope names.
+    Failed { seq: u64, event_id: String, error: OpenError, notice_sent: bool },
+    /// The workstation says, in a notice that verified, that it cannot use
+    /// this pairing's session. The pairing is marked as broken; the user has
+    /// to pair again.
+    SessionBroken { sent_at_unix_ms: u64 },
+    /// The relay handed out a "session broken" notice that does not count.
+    /// It is ignored.
+    NoticeIgnored { why: CryptoError },
 }
 
 /// Result of [`TestPhone::poll`].
@@ -199,6 +209,17 @@ impl TestPhone {
         &self.state.device_id
     }
 
+    /// The identifier of this pairing's session.
+    pub fn session_id(&self) -> [u8; 16] {
+        self.session.session_id()
+    }
+
+    /// When the workstation said that this pairing's session is broken, if
+    /// it did.
+    pub fn broken_since(&self) -> Option<u64> {
+        self.state.broken_since_unix_ms
+    }
+
     pub fn workstation_id(&self) -> &str {
         &self.state.workstation_id
     }
@@ -258,6 +279,22 @@ impl TestPhone {
         for queued in response.events {
             items.push(self.receive(queued)?);
         }
+        // A notice counts only when the workstation's identity key signed it
+        // and it names the session this phone holds now. Its one effect is
+        // the mark.
+        if let Some(notice) = &response.session_broken {
+            match check_session_broken(notice, &self.session, &self.state.workstation_identity_key) {
+                Ok(()) => {
+                    if self.state.broken_since_unix_ms.is_none() {
+                        let mut state = self.state.clone();
+                        state.broken_since_unix_ms = Some(unix_ms());
+                        self.commit(state, self.session.clone())?;
+                    }
+                    items.push(Item::SessionBroken { sent_at_unix_ms: notice.sent_at_unix_ms });
+                }
+                Err(why) => items.push(Item::NoticeIgnored { why }),
+            }
+        }
 
         let now = unix_ms();
         let mut state = self.state.clone();
@@ -304,10 +341,50 @@ impl TestPhone {
             Ok(WorkstationMessage::Unknown(message)) => {
                 Item::UnknownMessage { message_type: message.type_name().to_owned() }
             }
-            Err(error) => Item::Failed { seq: queued.seq, event_id: queued.event_id, error },
+            Err(error) => {
+                // The two failures that mean "this session cannot be used"
+                // are answered with a notice, at most once in ten minutes.
+                let now = unix_ms();
+                let mut notice_sent = false;
+                if let OpenError::Crypto(e) = &error {
+                    if calls_for_notice(e) && notice_allowed(state.last_notice_unix_ms, now) {
+                        if let Ok(header) = EnvelopeHeader::parse(&queued.ciphertext) {
+                            notice_sent = self.send_session_broken(header.session_id, now).is_ok();
+                        }
+                        if notice_sent {
+                            state.last_notice_unix_ms = Some(now);
+                        }
+                    }
+                }
+                Item::Failed { seq: queued.seq, event_id: queued.event_id, error, notice_sent }
+            }
         };
         self.commit(state, session)?;
         Ok(item)
+    }
+
+    /// Signs a "session broken" notice about `session_id` with the request
+    /// key and posts it for the workstation. [`TestPhone::poll`] does this
+    /// by itself, within the limit of one notice in ten minutes; calling it
+    /// directly is for tests.
+    pub fn send_session_broken(&self, session_id: [u8; 16], now_unix_ms: u64) -> Result<()> {
+        let notice = sign_session_broken(
+            &self.auth_key,
+            Role::Phone,
+            &self.state.workstation_id,
+            &self.state.device_id,
+            session_id,
+            now_unix_ms,
+        );
+        let path = format!("/v1/devices/{}/session-broken", path_segment(&self.state.device_id)?);
+        self.client.post_json(&path, &SessionBrokenRequest { notice }, Some(&self.signer()))
+    }
+
+    /// Sends `envelope` as it is where a decision for `event_id` goes. For
+    /// tests of what a workstation does with an envelope it cannot use.
+    pub fn send_envelope(&self, event_id: &str, envelope: Vec<u8>) -> Result<()> {
+        let path = format!("/v1/events/{}/decision", path_segment(event_id)?);
+        self.client.post_json(&path, &DecisionRequest { ciphertext: envelope }, Some(&self.signer()))
     }
 
     /// Seals `plaintext` and sends it where a decision for `event_id` goes.

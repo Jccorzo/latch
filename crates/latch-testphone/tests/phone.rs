@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use common::{approval, event, Workstation};
 use latch_crypto::decision::DecisionError;
+use latch_crypto::keys::SigningIdentity;
 use latch_crypto::session::EnvelopeHeader;
 use latch_crypto::CryptoError;
 use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence};
@@ -525,4 +526,126 @@ fn bad_scripts_are_refused() {
     ] {
         assert!(Policy::parse_script(script).is_err(), "{script} was accepted");
     }
+}
+
+#[test]
+fn an_envelope_of_a_session_the_phone_does_not_hold_is_answered_with_one_notice() {
+    use latch_crypto::session::{Role, Session};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let device = wks.device_id();
+
+    // A damaged envelope says nothing about the session: no notice.
+    let good = approval("ls", RiskLevel::Low);
+    let mut corrupt = wks.seal_event(&good);
+    *corrupt.last_mut().unwrap() ^= 1;
+    wks.relay.enqueue(&device, "evt_corrupt", corrupt);
+    let items = phone.poll().unwrap().items;
+    assert!(
+        matches!(
+            &items[..],
+            [Item::Failed { error: OpenError::Crypto(CryptoError::Authentication), notice_sent: false, .. }]
+        ),
+        "{items:?}"
+    );
+    assert!(wks.relay.inner().notices.is_empty());
+
+    // An envelope that names another session: the phone says so, signed
+    // with its request key, and names that session.
+    let other_id = [9u8; 16];
+    let mut stranger =
+        Session::from_chain_keys(Role::Workstation, common::WORKSTATION, &device, other_id, [1; 32], [2; 32]);
+    wks.relay.enqueue(&device, "evt_foreign_1", stranger.seal(b"{}").unwrap());
+    let items = phone.poll().unwrap().items;
+    assert!(
+        matches!(
+            &items[..],
+            [Item::Failed { error: OpenError::Crypto(CryptoError::UnknownSession), notice_sent: true, .. }]
+        ),
+        "{items:?}"
+    );
+    let notices = wks.relay.inner().notices.clone();
+    assert_eq!(notices.len(), 1);
+    let (from, notice) = &notices[0];
+    assert_eq!(*from, device);
+    assert_eq!(notice.session_id, other_id);
+    assert_eq!((notice.workstation_id.as_str(), notice.device_id.as_str()), (common::WORKSTATION, device.as_str()));
+    // The workstation side of that session accepts it, with the device's
+    // request key; the workstation's real session does not, because the
+    // notice is about another one.
+    let auth_key = wks.peer.as_ref().unwrap().device.auth_key.clone();
+    assert_eq!(latch_crypto::notice::check_session_broken(notice, &stranger, &auth_key), Ok(()));
+    assert!(matches!(
+        latch_crypto::notice::check_session_broken(notice, &wks.peer.as_ref().unwrap().session, &auth_key),
+        Err(CryptoError::Notice(_))
+    ));
+
+    // More of them, also after a restart: no second notice inside ten minutes.
+    drop(phone);
+    let mut phone = TestPhone::open(dir.path()).unwrap();
+    for n in 2..5 {
+        wks.relay.enqueue(&device, &format!("evt_foreign_{n}"), stranger.seal(b"{}").unwrap());
+    }
+    let items = phone.poll().unwrap().items;
+    assert_eq!(items.len(), 3);
+    assert!(items.iter().all(|i| matches!(i, Item::Failed { notice_sent: false, .. })), "{items:?}");
+    assert_eq!(wks.relay.inner().notices.len(), 1);
+
+    // None of this touched the real session.
+    wks.send(&good);
+    assert_eq!(received(&mut phone), std::slice::from_ref(&good.event_id));
+    assert_eq!(phone.broken_since(), None);
+}
+
+#[test]
+fn a_verified_notice_marks_the_pairing_as_broken_and_does_nothing_else() {
+    use latch_crypto::notice::sign_session_broken;
+    use latch_crypto::session::Role;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let device = wks.device_id();
+    let id = phone.session_id();
+    let sign = |key: &SigningIdentity, sender: Role, workstation: &str, device: &str, session: [u8; 16]| {
+        sign_session_broken(key, sender, workstation, device, session, 1_800_000_000_000)
+    };
+
+    // Notices that do not count are ignored.
+    let stranger = SigningIdentity::generate();
+    let mut other_session = id;
+    other_session[0] ^= 1;
+    let ignored = [
+        sign(&stranger, Role::Workstation, common::WORKSTATION, &device, id),
+        sign(&wks.identity, Role::Workstation, common::WORKSTATION, &device, other_session),
+        sign(&wks.identity, Role::Workstation, "wks_other", &device, id),
+        sign(&wks.identity, Role::Workstation, common::WORKSTATION, "dev_other", id),
+        sign(&wks.identity, Role::Phone, common::WORKSTATION, &device, id),
+    ];
+    for notice in ignored {
+        wks.relay.set_session_broken(&device, Some(notice.clone()));
+        let items = phone.poll().unwrap().items;
+        assert!(matches!(&items[..], [Item::NoticeIgnored { .. }]), "{notice:?}: {items:?}");
+        assert_eq!(phone.broken_since(), None);
+    }
+
+    // The real one.
+    wks.relay
+        .set_session_broken(&device, Some(sign(&wks.identity, Role::Workstation, common::WORKSTATION, &device, id)));
+    let items = phone.poll().unwrap().items;
+    assert!(matches!(&items[..], [Item::SessionBroken { sent_at_unix_ms: 1_800_000_000_000 }]), "{items:?}");
+    let since = phone.broken_since().expect("the pairing is marked");
+    // The mark survives a restart and is not moved by a repeated notice.
+    drop(phone);
+    let mut phone = TestPhone::open(dir.path()).unwrap();
+    phone.poll().unwrap();
+    assert_eq!(phone.broken_since(), Some(since));
+    // Nothing else happened: the keys and the session are still there, and
+    // the phone sent no notice of its own.
+    assert!(phone.is_paired());
+    let event = approval("ls", RiskLevel::Low);
+    wks.send(&event);
+    let items = phone.poll().unwrap().items;
+    assert!(items.iter().any(|i| matches!(i, Item::Event(e) if **e == event)), "{items:?}");
+    phone.decide(&event, DecisionKind::Approve, DecideOptions::default()).unwrap();
+    assert_eq!(wks.decisions().len(), 1);
+    assert!(wks.relay.inner().notices.is_empty());
 }

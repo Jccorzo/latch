@@ -225,6 +225,11 @@ pub struct EventsResponse {
     pub envelopes: Vec<QueuedEnvelope>,
     /// Events decided elsewhere. Clear them from the screen.
     pub resolved: Vec<String>,
+    /// A notice from the workstation that it cannot use this pairing's
+    /// session, when the relay holds one. Pass it to
+    /// `check_session_broken` before believing it: the relay repeats it in
+    /// every answer, and anyone can write one.
+    pub session_broken: Option<Vec<u8>>,
 }
 
 /// Reads the body of the relay's answer to [`events_request`].
@@ -252,7 +257,11 @@ pub fn parse_events_response(body: Vec<u8>) -> Result<EventsResponse, LatchError
             })
             .collect();
         envelopes.sort_by_key(|e| e.seq);
-        Ok(EventsResponse { paired: response.paired, envelopes, resolved: response.resolved })
+        let session_broken = match &response.session_broken {
+            Some(notice) => Some(serde_json::to_vec(notice).map_err(|_| LatchError::Internal)?),
+            None => None,
+        };
+        Ok(EventsResponse { paired: response.paired, envelopes, resolved: response.resolved, session_broken })
     })
 }
 

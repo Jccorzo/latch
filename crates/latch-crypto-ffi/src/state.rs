@@ -4,14 +4,17 @@
 //!
 //! ```text
 //! offset  size  field
-//!      0     4  the ASCII bytes "LPS1"
+//!      0     4  the ASCII bytes "LPS2"
 //!      4     8  generation: how many times the session has moved
 //!     12    65  the decision public key given at pairing (SEC1, uncompressed)
-//!     77     n  the session as `latch-crypto` serialises it
+//!     77    32  the workstation's Ed25519 identity key, from the pairing link
+//!    109     n  the session as `latch-crypto` serialises it
 //! ```
 //!
 //! The app treats the whole blob as opaque. The layout is written down so
-//! that a later version of this library can read an older blob.
+//! that a later version of this library can read an older blob. A blob that
+//! starts with "LPS1" (no identity key, and a session without an identifier)
+//! is refused: nothing was released with it.
 
 use latch_crypto::session::{Role, Session};
 use zeroize::Zeroizing;
@@ -19,19 +22,23 @@ use zeroize::Zeroizing;
 use crate::error::{guard, LatchError};
 use crate::keys::DECISION_PUBLIC_KEY_LEN;
 
-const MAGIC: &[u8; 4] = b"LPS1";
-const HEADER_LEN: usize = 4 + 8 + DECISION_PUBLIC_KEY_LEN;
+const MAGIC: &[u8; 4] = b"LPS2";
+const IDENTITY_KEY_LEN: usize = 32;
+const KEY_END: usize = 4 + 8 + DECISION_PUBLIC_KEY_LEN;
+const HEADER_LEN: usize = KEY_END + IDENTITY_KEY_LEN;
 
 /// One phone's end of a session, with what the binding adds to it.
 pub(crate) struct PhoneState {
     pub generation: u64,
     pub decision_public_key: Vec<u8>,
+    /// The key that signs what the workstation says outside the session.
+    pub workstation_identity_key: [u8; IDENTITY_KEY_LEN],
     pub session: Session,
 }
 
 impl PhoneState {
-    pub fn new(session: Session, decision_public_key: Vec<u8>) -> Self {
-        PhoneState { generation: 0, decision_public_key, session }
+    pub fn new(session: Session, decision_public_key: Vec<u8>, workstation_identity_key: [u8; 32]) -> Self {
+        PhoneState { generation: 0, decision_public_key, workstation_identity_key, session }
     }
 
     /// Reads a blob. The input is wiped when this returns.
@@ -42,12 +49,14 @@ impl PhoneState {
         }
         let generation = u64::from_be_bytes(bytes[4..12].try_into().map_err(|_| LatchError::InvalidState)?);
         let decision_public_key =
-            crate::keys::decision_public_key(&bytes[12..HEADER_LEN]).map_err(|_| LatchError::InvalidState)?;
+            crate::keys::decision_public_key(&bytes[12..KEY_END]).map_err(|_| LatchError::InvalidState)?;
+        let workstation_identity_key: [u8; IDENTITY_KEY_LEN] =
+            bytes[KEY_END..HEADER_LEN].try_into().map_err(|_| LatchError::InvalidState)?;
         let session = Session::from_bytes(&bytes[HEADER_LEN..]).map_err(|_| LatchError::InvalidState)?;
         if session.role() != Role::Phone {
             return Err(LatchError::InvalidState);
         }
-        Ok(PhoneState { generation, decision_public_key, session })
+        Ok(PhoneState { generation, decision_public_key, workstation_identity_key, session })
     }
 
     /// Counts one more seal or open.
@@ -62,6 +71,7 @@ impl PhoneState {
         out.extend_from_slice(MAGIC);
         out.extend_from_slice(&self.generation.to_be_bytes());
         out.extend_from_slice(&self.decision_public_key);
+        out.extend_from_slice(&self.workstation_identity_key);
         out.extend_from_slice(&session);
         out
     }
@@ -74,6 +84,12 @@ pub struct SessionInfo {
     pub device_id: String,
     /// The workstation the session is with.
     pub workstation_id: String,
+    /// The session's identifier, 16 bytes. Not secret: it is in the header
+    /// of every envelope of the session.
+    pub session_id: Vec<u8>,
+    /// The workstation's Ed25519 identity key from the pairing link, 32
+    /// bytes. It verifies what the workstation signs.
+    pub workstation_identity_key: Vec<u8>,
     /// The decision public key given at pairing, 65 bytes. Decisions are
     /// checked against it before they are sealed.
     pub decision_public_key: Vec<u8>,
@@ -94,6 +110,8 @@ pub fn session_info(state: Vec<u8>) -> Result<SessionInfo, LatchError> {
         Ok(SessionInfo {
             device_id: state.session.device_id().to_owned(),
             workstation_id: state.session.workstation_id().to_owned(),
+            session_id: state.session.session_id().to_vec(),
+            workstation_identity_key: state.workstation_identity_key.to_vec(),
             decision_public_key: state.decision_public_key.clone(),
             generation: state.generation,
         })

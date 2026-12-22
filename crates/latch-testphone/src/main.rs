@@ -303,9 +303,9 @@ fn events_json(phone: &TestPhone, items: &[Item]) -> serde_json::Value {
     let failed: Vec<serde_json::Value> = items
         .iter()
         .filter_map(|i| match i {
-            Item::Failed { seq, event_id, error } => {
-                Some(serde_json::json!({"seq": seq, "event_id": event_id, "error": error.to_string()}))
-            }
+            Item::Failed { seq, event_id, error, notice_sent } => Some(serde_json::json!({
+                "seq": seq, "event_id": event_id, "error": error.to_string(), "notice_sent": notice_sent
+            })),
             _ => None,
         })
         .collect();
@@ -325,6 +325,7 @@ fn events_json(phone: &TestPhone, items: &[Item]) -> serde_json::Value {
         "resolved": resolved,
         "refused": refused,
         "failed": failed,
+        "broken_since_unix_ms": phone.broken_since(),
     })
 }
 
@@ -413,8 +414,15 @@ fn describe_item(item: &Item) -> String {
         Item::UnknownMessage { message_type } => {
             format!("a message of a type this version does not know ({}); ignored\n", clean(message_type))
         }
-        Item::Failed { seq, event_id, error } => {
-            format!("cannot open message {seq} ({}): {}\n", clean(event_id), clean(&error.to_string()))
+        Item::Failed { seq, event_id, error, notice_sent } => {
+            let told = if *notice_sent { "; the workstation was told that this session cannot be used" } else { "" };
+            format!("cannot open message {seq} ({}): {}{told}\n", clean(event_id), clean(&error.to_string()))
+        }
+        Item::SessionBroken { .. } => {
+            "the workstation cannot use this pairing any more: pair this phone again\n".to_owned()
+        }
+        Item::NoticeIgnored { why } => {
+            format!("a notice that this pairing is broken was ignored: {}\n", clean(&why.to_string()))
         }
     }
 }

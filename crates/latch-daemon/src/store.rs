@@ -111,7 +111,7 @@ struct IdentityFile {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DeviceRecord {
     version: u32,
-    /// The identifier the phone chose.
+    /// The identifier of the device: the one its `auth_key` gives.
     pub device_id: String,
     /// Name the phone gave itself. Untrusted text.
     pub label: String,
@@ -131,6 +131,10 @@ pub struct DeviceRecord {
     pub app_version: Option<String>,
     /// When the pairing was confirmed.
     pub paired_at_unix_ms: u64,
+    /// When the device said, in a signed notice, that it cannot use this
+    /// pairing's session any more. The user has to pair it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken_since_unix_ms: Option<u64>,
     /// The session, as `Session::to_bytes` writes it.
     session: serde_json::Value,
 }
@@ -159,6 +163,7 @@ impl DeviceRecord {
             agreement_key,
             app_version,
             paired_at_unix_ms,
+            broken_since_unix_ms: None,
             session: serde_json::Value::Null,
         };
         record.set_session(session);
@@ -194,6 +199,7 @@ impl DeviceRecord {
             label: self.label.clone(),
             platform: self.platform.clone(),
             paired_at_unix_ms: self.paired_at_unix_ms,
+            broken_since_unix_ms: self.broken_since_unix_ms,
         }
     }
 }
@@ -596,8 +602,8 @@ mod tests {
     fn paired(device_id: &str) -> (DeviceRecord, Session, Session) {
         use latch_crypto::session::Role;
         let chains = (latch_crypto::keys::random_bytes::<32>(), latch_crypto::keys::random_bytes::<32>());
-        let workstation = Session::from_chain_keys(Role::Workstation, "wks_1", device_id, chains.0, chains.1);
-        let phone = Session::from_chain_keys(Role::Phone, "wks_1", device_id, chains.0, chains.1);
+        let workstation = Session::from_chain_keys(Role::Workstation, "wks_1", device_id, [5; 16], chains.0, chains.1);
+        let phone = Session::from_chain_keys(Role::Phone, "wks_1", device_id, [5; 16], chains.0, chains.1);
         let record = DeviceRecord::new(
             device_id.to_owned(),
             "Test phone".into(),

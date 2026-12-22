@@ -371,8 +371,14 @@ fn read_message(plaintext: &[u8], workstation_id: &str) -> IncomingMessage {
 /// the state you have. An envelope that fails will fail every time, so do
 /// not ask the relay for it again.
 ///
+/// Two errors mean that this phone cannot use the session the envelope
+/// names: `UnknownSession` and `TooFarAhead`. For those, pass the same
+/// envelope to [`crate::session_broken_request`], which says whether to tell
+/// the workstation.
+///
 /// Errors: `InvalidState`, `MalformedEnvelope`, `WrongSession`,
-/// `AuthenticationFailed`, `Replay`, `TooFarAhead`, `TooLarge`.
+/// `UnknownSession`, `AuthenticationFailed`, `Replay`, `TooOld`,
+/// `TooFarAhead`, `TooLarge`.
 #[uniffi::export]
 pub fn open_envelope(state: Vec<u8>, envelope: Vec<u8>) -> Result<OpenedEnvelope, LatchError> {
     guard(|| {
