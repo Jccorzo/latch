@@ -40,6 +40,8 @@ use crate::{keys, pty, Ended, ExitKind, RunOptions, Terminal};
 const DRAIN_QUIET: Duration = Duration::from_millis(50);
 /// Most output that is still passed on after the program has ended.
 const DRAIN_BYTES: u64 = 4 * 1024 * 1024;
+/// How long a suspend waits for output already written to reach the user.
+const SETTLE_OUTPUT: Duration = Duration::from_millis(250);
 /// Pause between a message and Enter.
 const BEFORE_ENTER: Duration = Duration::from_millis(150);
 
@@ -156,6 +158,8 @@ struct Wire {
     enters: AtomicU64,
     /// Bytes read from the program so far.
     output: AtomicU64,
+    /// Bytes of those that have been passed on to the user.
+    delivered: AtomicU64,
     /// The program was paused from outside.
     paused: AtomicBool,
     tap: Arc<Tap>,
@@ -202,7 +206,21 @@ impl Wire {
             // When the user's terminal is gone the program must still not
             // block on output that nobody reads.
             user_there = user_there && pty::write_all(user, &buffer[..read]).is_ok();
+            self.delivered.fetch_add(read as u64, SeqCst);
             self.tap.output(&buffer[..read], typed);
+        }
+    }
+
+    /// Waits, for a short time at most, until everything the program has
+    /// written so far is on the user's terminal.
+    fn settle_output(&self) {
+        let give_up = Instant::now() + SETTLE_OUTPUT;
+        while Instant::now() < give_up {
+            let waiting = pty::wait_readable([self.program.as_fd()], Some(Duration::ZERO));
+            if !matches!(waiting, Ok([true])) && self.delivered.load(SeqCst) == self.output.load(SeqCst) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
         }
     }
 
@@ -427,6 +445,7 @@ pub(crate) fn run(command: &[OsString], options: RunOptions) -> io::Result<Ended
         typed: AtomicU64::new(0),
         enters: AtomicU64::new(0),
         output: AtomicU64::new(0),
+        delivered: AtomicU64::new(0),
         paused: AtomicBool::new(false),
         tap: tap.clone(),
     });
@@ -654,6 +673,10 @@ impl Runner {
             .and_then(|parent| rustix::process::getsid(Some(parent)).ok())
             .is_some_and(|session| rustix::process::getsid(None) == Ok(session));
         if shell_above {
+            // What the program wrote before it stopped belongs on the screen
+            // before the shell's prompt, and while the terminal is still in
+            // the mode it was written for.
+            wire.settle_output();
             raw.leave();
             let _ = rustix::process::kill_current_process_group(Signal::STOP);
             // Stopping is not immediate. The rest must wait for the
@@ -701,6 +724,7 @@ mod tests {
             typed: AtomicU64::new(4),
             enters: AtomicU64::new(2),
             output: AtomicU64::new(100),
+            delivered: AtomicU64::new(100),
             paused: AtomicBool::new(false),
             tap: Arc::default(),
         };
