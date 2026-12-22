@@ -1,6 +1,8 @@
 //! Paths as text. Nothing here touches the file system, so symbolic links are
 //! not followed.
 
+use crate::pattern::component_match;
+
 /// Stands for a directory that is not known.
 const UNKNOWN: &str = "(unknown)";
 
@@ -64,12 +66,27 @@ pub(crate) enum Base {
     Unknown,
 }
 
+/// The name of the Latch home directory, unless `LATCH_HOME` moves it.
+const LATCH_DIRECTORY: &str = ".latch";
+
+/// How a path relates to the Latch home directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    /// It is the directory, or something in it.
+    Inside,
+    /// It is a directory above it, or a `*` that covers it among others.
+    Above,
+}
+
 /// Where the action runs.
 #[derive(Debug, Clone)]
 pub(crate) struct Places {
     pub cwd: Base,
     pub root: Option<Vec<String>>,
     pub home: Option<Vec<String>>,
+    /// The Latch home directory in use, when it is known. `~/.latch` is
+    /// protected as well, whatever this says.
+    latch_home: Option<Vec<String>>,
 }
 
 impl Places {
@@ -80,13 +97,71 @@ impl Places {
             Base::Known(components) => Some(components.clone()),
             _ => None,
         });
-        Places { cwd, root, home: home.and_then(absolute) }
+        Places { cwd, root, home: home.and_then(absolute), latch_home: None }
+    }
+
+    /// Adds the directory that `LATCH_HOME` or the daemon's settings name. A
+    /// path that is not absolute is ignored.
+    pub fn with_latch_home(mut self, path: Option<&str>) -> Self {
+        self.latch_home = path
+            .filter(|path| split_absolute(path).is_some_and(|(start, _)| !start.starts_with(['$', '`'])))
+            .map(|path| self.resolve(&Base::Unknown, path).components);
+        self
+    }
+
+    /// `~/.latch`, with the home directory filled in when it is known.
+    fn conventional_latch_home(&self) -> Vec<String> {
+        let mut path = self.home.clone().unwrap_or_else(|| vec!["~".to_owned()]);
+        path.push(LATCH_DIRECTORY.to_owned());
+        path
+    }
+
+    /// The Latch home directories, as text to look for in program code.
+    pub fn latch_home_texts(&self) -> Vec<String> {
+        self.latch_home
+            .iter()
+            .map(|path| path.join("/").to_lowercase())
+            .map(|text| text.strip_prefix("//").map(|rest| format!("/{rest}")).unwrap_or(text))
+            .filter(|text| text.len() > 1)
+            .collect()
+    }
+
+    /// Whether a path leads to the Latch home directory.
+    ///
+    /// A directory called `.latch` counts wherever it is, because the text
+    /// does not always say where a command looks for a relative path.
+    pub fn reach(&self, path: &Resolved) -> Option<Reach> {
+        let inside_repository = path.in_repository.is_some();
+        let is_named = |component: &String| {
+            // In a repository `.*` is an ordinary way to list files.
+            component == LATCH_DIRECTORY
+                || ((!inside_repository || component.contains(".lat"))
+                    && component_match(LATCH_DIRECTORY, component, false))
+        };
+        if path.lowercase.iter().any(is_named) {
+            return Some(Reach::Inside);
+        }
+        let conventional = self.conventional_latch_home();
+        let homes = self.latch_home.iter().chain([&conventional]);
+        let reached = homes.filter_map(|home| reach_of(home, &path.lowercase)).min_by_key(|reach| *reach as u8);
+        let could_be_a_parent = || {
+            // Without the user's home directory, the usual places count.
+            let parts: Vec<&str> = path.lowercase.iter().map(String::as_str).collect();
+            self.home.is_none() && matches!(parts[..], ["/"] | ["/", "home" | "users"] | ["/", "home" | "users", _])
+        };
+        reached.or_else(|| could_be_a_parent().then_some(Reach::Above))
     }
 
     /// Resolves path text against one base directory.
     pub fn resolve(&self, base: &Base, text: &str) -> Resolved {
         let text = without_variable_prefix(text);
-        let components = if let Some((start, rest)) = split_absolute(&text) {
+        let latch_home = ["$LATCH_HOME", "${LATCH_HOME}"]
+            .iter()
+            .find_map(|name| text.strip_prefix(name))
+            .filter(|rest| rest.is_empty() || rest.starts_with('/'));
+        let components = if let Some(rest) = latch_home {
+            normalise(self.latch_home.clone().unwrap_or_else(|| self.conventional_latch_home()), rest)
+        } else if let Some((start, rest)) = split_absolute(&text) {
             match &self.home {
                 Some(home) if start == "~" => normalise(home.clone(), rest),
                 _ => normalise(vec![start], rest),
@@ -117,6 +192,23 @@ impl Places {
     pub fn is_inside(&self, base: &Base) -> bool {
         self.resolve(base, ".").in_repository.is_some()
     }
+}
+
+/// Compares a path, in lower case, with a Latch home directory.
+fn reach_of(home: &[String], path: &[String]) -> Option<Reach> {
+    let mut only_covered = false;
+    for (index, wanted) in home.iter().enumerate() {
+        let Some(found) = path.get(index) else { return (index > 0).then_some(Reach::Above) };
+        let wanted = wanted.to_lowercase();
+        if !component_match(&wanted, found, false) {
+            // A lone `*` names this directory among others.
+            if index == 0 || !component_match(&wanted, found, true) {
+                return None;
+            }
+            only_covered = true;
+        }
+    }
+    Some(if only_covered { Reach::Above } else { Reach::Inside })
 }
 
 /// `$HOME/x` is `~/x`, `$PWD/x` is `./x`, and `$TMPDIR` is a scratch area.
@@ -234,6 +326,41 @@ mod tests {
         assert!(places.resolve(&Base::Unstated, "a/../b").in_repository.is_some());
         assert!(places.resolve(&Base::Unstated, "a/../../b").in_repository.is_none());
         assert!(places.resolve(&Base::Unknown, "a").in_repository.is_none());
+    }
+
+    #[test]
+    fn knows_what_leads_to_the_latch_home() {
+        let reach = |places: &Places, text: &str| places.reach(&places.resolve(&places.cwd, text));
+        let known =
+            Places::new(Some("/work/repo"), None, Some("/home/u")).with_latch_home(Some("/srv/State/latch-data"));
+        let unknown = Places::new(Some("/work/repo"), None, None);
+        for places in [&known, &unknown] {
+            for text in
+                ["~/.latch", "$HOME/.latch/x", "/home/u/.latch/x", "$LATCH_HOME", "${LATCH_HOME}/x", "~/.LATCH/x"]
+            {
+                assert_eq!(reach(places, text), Some(Reach::Inside), "{text}");
+            }
+            for text in ["~/.l*/x", "~/x/../.latch", "~/.lat[c]h", ".latch/x", "/root/.latch", "$X/.latch/y"] {
+                assert_eq!(reach(places, text), Some(Reach::Inside), "{text}");
+            }
+            for text in ["~", "/", "/home", "/home/u"] {
+                assert_eq!(reach(places, text), Some(Reach::Above), "{text}");
+            }
+            for text in [".", "src", ".*", "~/.latch.toml", "~/latch", "/srv/x", "~/work", "/tmp/a"] {
+                assert_eq!(reach(places, text), None, "{text}");
+            }
+        }
+        for text in ["/srv/state/latch-data/identity.json", "/srv/x/../state/latch-data", "/srv/state/latch*/x"] {
+            assert_eq!(reach(&known, text), Some(Reach::Inside), "{text}");
+        }
+        for text in ["/srv", "/srv/state", "/srv/state/*", "/srv/*/latch-data/x"] {
+            assert_eq!(reach(&known, text), Some(Reach::Above), "{text}");
+        }
+        assert_eq!(known.latch_home_texts(), ["/srv/state/latch-data"]);
+        let tilde = Places::new(None, None, Some("/home/u")).with_latch_home(Some("~/state"));
+        assert_eq!(reach(&tilde, "/home/u/state/x"), Some(Reach::Inside));
+        let relative = Places::new(None, None, None).with_latch_home(Some("state"));
+        assert_eq!(reach(&relative, "state/x"), None);
     }
 
     #[test]

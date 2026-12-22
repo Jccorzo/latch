@@ -1,8 +1,8 @@
 //! The policy engine of Latch: it scores the risk of an agent's action, and
 //! decides whether the action runs, stops, or needs a person.
 //!
-//! The crate does no input or output, except that [`Config::load`] reads the
-//! two files it is given. It never runs a command and never reads a clock.
+//! The crate does no input or output, except that [`Config::load`] and
+//! [`Config::load_tightened`] read the two files they are given. It never runs a command and never reads a clock.
 //!
 //! ```
 //! use latch_policy::{Config, Context, Policy, PolicyDecision};
@@ -30,13 +30,72 @@
 //! read as POSIX shell or Bash. Syntax it cannot read, and a command name that
 //! is only known at run time, have critical risk.
 //!
+//! # Protection of Latch itself
+//!
+//! An agent that reads Latch's keys or answers its own questions is not
+//! guarded by anything. So these actions are denied by a built-in rule, with
+//! the reason [`Reason::LatchTampering`]. No configuration, no grant and no
+//! broken file can lift it. A person can do the same in a terminal of their
+//! own.
+//!
+//! - Reading, writing or listing anything in the Latch home directory, with
+//!   any tool. That is the directory given to [`Policy::with_latch_home`],
+//!   `~/.latch`, `$LATCH_HOME`, and any directory called `.latch`. Pass the
+//!   real one: a moved directory cannot be known otherwise.
+//! - The commands of `latch` that change something, such as `approve`, `deny`,
+//!   `away`, `pair` and `devices revoke`; starting `latchd`; and ending it by
+//!   name. `latch status` and `latch doctor` are not affected.
+//! - Writing the files that hold the hooks: `settings.json` and
+//!   `settings.local.json` in `.claude`, `hooks.json` and `config.toml` in
+//!   `.codex`, `settings.json` in `.gemini`, `hooks.json` in `.cursor`.
+//!   Reading them is fine.
+//! - Changing `LATCH_HOME`, and removing or replacing `PATH`. `PATH` may get
+//!   more directories, as in `PATH=/opt/bin:$PATH`.
+//!
+//! Two neighbours are critical and ask, but are not denied, because they have
+//! honest uses:
+//!
+//! - [`Reason::LatchHomeExposed`]: an action takes a whole directory above the
+//!   Latch home, such as `grep -r key ~` or `tar c ~`. Listing it (`ls ~`), or
+//!   a filter that leaves Latch's files out, does not count.
+//! - [`Reason::PolicyTampering`]: `.latch.toml`, other files of the harnesses
+//!   that can run code, and options that turn hooks or questions off.
+//!
+//! What this cannot see: `kill` with a process id, a script or program that
+//! was written before and opens the files or the socket, a link that leads to
+//! the directory, and a path that is put together or decoded at run time in a
+//! way that no longer shows the name.
+//!
+//! # Questions to the user
+//!
+//! To allow a tool that puts a question to the user can answer the question.
+//! `ExitPlanMode` is one: allowing it approves the plan. Such tools have the
+//! reason [`Reason::AnswersForUser`] and always ask, unless `auto_allow_tools`
+//! names the tool. A call that asks for fewer limits, such as a sub-agent in
+//! `bypassPermissions` mode, is [`Reason::WiderPermissions`], with high risk.
+//!
 //! # Configuration
 //!
 //! The user's file is `~/.latch/config.toml`. A repository can add
 //! `.latch.toml` with the same keys, but it can only tighten: allow rules,
 //! lower risk levels, longer timeouts and turned-off protections in it have no
 //! effect, and are listed in [`Config::ignored`]. An unknown key is an error.
-//! When loading fails, use [`Config::locked_down`].
+//!
+//! To judge actions, load the files with [`Config::load_tightened`]. A broken
+//! file never makes the policy weaker. While the repository's file is broken,
+//! the user's rules stay, and what they do not deny asks. While the user's
+//! file is broken, everything asks, except what its readable deny rules deny.
+//! [`Config::load`] fails instead, for a command that checks the files.
+//!
+//! Some settings need code outside this crate. [`Config::settings_without_effect`]
+//! lists those in the files that the program has no use for yet. A second
+//! approver for `escalate_paths` does not exist: these paths always ask, with
+//! high risk, and one approval is enough.
+//!
+//! `approval_timeout_min` and `default_timeout_action` matter only when the
+//! harness waits that long. A hook that gives up first lets the harness
+//! decide. The hooks wait about ten minutes, so the default of 30 minutes with
+//! `deny` is never reached there. [`General::unreachable_timeout`] finds this.
 //!
 //! | Section | Keys |
 //! |:--|:--|
@@ -93,9 +152,11 @@ mod policy;
 mod risk;
 mod rules;
 mod shell;
+mod tamper;
 
 pub use config::{
-    Config, ConfigError, General, IgnoredSetting, Layer, RuleSet, Rules, Shim, ShimMode, TimeoutAction, ToolPattern,
+    Config, ConfigError, Feature, FeatureSetting, General, IgnoredSetting, Layer, Problem, RuleSet, Rules, Shim,
+    ShimMode, TimeoutAction, ToolPattern, UnreachableTimeout,
 };
 pub use grants::{ActiveGrant, GrantError, GrantStore, MAX_TTL_SECONDS};
 pub use loops::{

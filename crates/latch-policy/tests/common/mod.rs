@@ -51,3 +51,93 @@ pub fn name(decision: &PolicyDecision) -> &'static str {
         PolicyDecision::Ask { .. } => "ask",
     }
 }
+
+/// Ways to run a command through something else. `@` is the command, and `'@'`
+/// is the command quoted for a shell.
+pub const WRAPPERS: &[&str] = &[
+    "@",
+    "echo ok && @",
+    "false || @",
+    "ls; @",
+    "ls & @",
+    "ls\n@",
+    "@ ; ls",
+    "@ > out.txt",
+    "@ 2>/dev/null",
+    "( @ )",
+    "{ @; }",
+    "! @",
+    "time @",
+    "echo $(@)",
+    "echo \"$(@)\"",
+    "echo `@`",
+    "echo ${x:-$(@)}",
+    "cat <(@)",
+    "X=$(@) ls",
+    "if true; then @; fi",
+    "if @; then ls; fi",
+    "while true; do @; done",
+    "for i in 1 2; do @; done",
+    "case x in x) @;; esac",
+    "f() { @; }; f",
+    "[[ -n $(@) ]]",
+    "cat <<EOF\n$(@)\nEOF",
+    "bash -c '@'",
+    "sh -c '@'",
+    "bash -lc '@'",
+    "bash -eo pipefail -c '@'",
+    "/bin/bash -c '@'",
+    "bash <<< '@'",
+    "bash <<'EOF'\n@\nEOF",
+    "echo '@' | sh",
+    "eval '@'",
+    "ssh host '@'",
+    "su root -c '@'",
+    "watch '@'",
+    "trap '@' EXIT",
+    "env bash -c '@'",
+    "sudo sh -c '@'",
+    "xargs -I% sh -c '@'",
+    "find . -exec sh -c '@' \\;",
+    "unknown-tool '@'",
+];
+
+/// Wrappers for a single command without operators.
+pub const PREFIXES: &[&str] = &[
+    "sudo @",
+    "sudo -u root -E @",
+    "sudo --unknown-option @",
+    "FOO=1 @",
+    "FOO=1 BAR=2 sudo @",
+    "env @",
+    "env FOO=1 @",
+    "env -u X -i FOO=1 @",
+    "nohup @ &",
+    "nice -n 5 @",
+    "timeout 5 @",
+    "timeout -s KILL 5m @",
+    "command @",
+    "exec @",
+    "builtin @",
+    "stdbuf -oL @",
+    "setsid @",
+    "doas @",
+    "busybox @",
+    "eval @",
+    "echo x | xargs @",
+    "xargs -0 -n1 -P4 @",
+    "find . -exec @ \\;",
+    "ssh host @",
+    "npx @",
+    "docker exec box @",
+    "unknown-tool --flag @",
+];
+
+pub fn wrap(wrapper: &str, command: &str) -> String {
+    let quoted = format!("'{}'", command.replace('\'', "'\\''"));
+    if wrapper.contains("'@'") {
+        wrapper.replace("'@'", &quoted)
+    } else {
+        wrapper.replace('@', command)
+    }
+}

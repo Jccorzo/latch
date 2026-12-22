@@ -1,11 +1,14 @@
 //! Configuration: the user's file, the repository's file, and how they merge.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use latch_proto::event::RiskLevel;
 use serde::Deserialize;
+use toml::de::{DeTable, DeValue};
 use toml::Spanned;
 
 use crate::loops::LoopLimits;
@@ -14,6 +17,10 @@ use crate::rules::Reason;
 
 /// Largest configuration file that is read.
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
+
+/// Most patterns that a repository's file may have. Every action is compared
+/// with all of them, and a check that takes too long decides nothing.
+const MAX_REPOSITORY_PATTERNS: usize = 2_000;
 
 /// Which of the two files a setting or an error comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +40,29 @@ pub enum ConfigError {
     /// The file is not valid TOML, or has a key or a value that is not known.
     #[error("{file}, line {line}, column {column}: {message}")]
     Invalid { layer: Layer, file: String, line: usize, column: usize, message: String },
+}
+
+/// A policy file that could not be used, from [`Config::load_tightened`]. Its
+/// text says what is wrong and what that does to the policy.
+#[derive(Debug, thiserror::Error)]
+#[error("{error}. {}", self.effect())]
+pub struct Problem {
+    pub layer: Layer,
+    pub error: ConfigError,
+}
+
+impl Problem {
+    /// What the policy does while the file is broken.
+    pub fn effect(&self) -> &'static str {
+        match self.layer {
+            Layer::User => {
+                "Until it is fixed, Latch asks about every action. Deny rules that can still be read stay in force"
+            }
+            Layer::Repository => {
+                "Until it is fixed, your own rules apply and Latch asks about every other action in this repository"
+            }
+        }
+    }
 }
 
 /// What to do when nobody answers in time.
@@ -77,6 +107,129 @@ impl Default for General {
             ask_threshold: RiskLevel::Medium,
             bypass_ask_threshold: RiskLevel::High,
         }
+    }
+}
+
+/// A time limit of the user that a harness's hook does not wait for. From
+/// [`General::unreachable_timeout`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnreachableTimeout {
+    pub approval_timeout_min: u64,
+    pub action: TimeoutAction,
+    /// How long the daemon can wait before it must answer the hook.
+    pub answer_within: Duration,
+}
+
+impl UnreachableTimeout {
+    /// The largest `approval_timeout_min` that this hook does wait for.
+    pub fn longest_effective_min(&self) -> Option<u64> {
+        // The limit must end before the hook's, so a whole minute is too long.
+        let whole_minutes = self.answer_within.saturating_sub(Duration::from_nanos(1)).as_secs() / 60;
+        (whole_minutes > 0).then_some(whole_minutes)
+    }
+}
+
+impl std::fmt::Display for UnreachableTimeout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let action = match self.action {
+            TimeoutAction::Deny => "deny",
+            TimeoutAction::FallbackLocal => "fallback_local",
+        };
+        write!(
+            f,
+            "`approval_timeout_min = {}` with `default_timeout_action = \"{action}\"` has no effect here: this harness \
+             stops waiting after {} seconds, and then its own prompt decides, or a deny when it runs without prompts.",
+            self.approval_timeout_min,
+            self.answer_within.as_secs(),
+        )?;
+        match self.longest_effective_min() {
+            Some(minutes) => write!(f, " The longest limit that works is {minutes}."),
+            None => write!(f, " No limit is short enough."),
+        }
+    }
+}
+
+impl General {
+    /// Checks whether the end of `approval_timeout_min`, and so
+    /// `default_timeout_action`, can ever be reached for a caller that waits
+    /// `caller_wait` at most. For a hook that is the `max_wait_ms` it sends.
+    ///
+    /// The daemon answers a little before the caller's limit, by a twentieth
+    /// of it but one second at most. This counts the same way.
+    pub fn unreachable_timeout(&self, caller_wait: Duration) -> Option<UnreachableTimeout> {
+        let margin = (caller_wait / 20).clamp(Duration::from_millis(20), Duration::from_secs(1));
+        let answer_within = caller_wait.saturating_sub(margin);
+        let approval = Duration::from_secs(self.approval_timeout_min.saturating_mul(60));
+        (answer_within <= approval).then_some(UnreachableTimeout {
+            approval_timeout_min: self.approval_timeout_min,
+            action: self.default_timeout_action,
+            answer_within,
+        })
+    }
+}
+
+/// A part of Latch that has settings here and needs other code to work. The
+/// caller of [`Config::settings_without_effect`] says which ones it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Feature {
+    /// `local_grace_sec`
+    GracePeriod,
+    /// `[loop_detection]`
+    LoopDetection,
+    /// `[shim]`
+    Shim,
+    /// The second person that `escalate_paths` was made for. The paths do
+    /// have an effect: they always ask, with high risk.
+    SecondApprover,
+}
+
+impl Feature {
+    pub const ALL: &'static [Feature] =
+        &[Feature::GracePeriod, Feature::LoopDetection, Feature::Shim, Feature::SecondApprover];
+
+    /// What the settings do not do while the feature is missing.
+    pub fn missing_effect(self) -> &'static str {
+        match self {
+            Feature::GracePeriod => "the grace period is not built yet, so this has no effect",
+            Feature::LoopDetection => "loop detection is not built yet, so this has no effect",
+            Feature::Shim => "the shim is not built yet, so this has no effect",
+            Feature::SecondApprover => {
+                "a second approver is not built yet: these paths always ask, and one approval is enough"
+            }
+        }
+    }
+
+    fn of_setting(key: &str) -> Option<Feature> {
+        match key {
+            "local_grace_sec" => Some(Feature::GracePeriod),
+            "enabled"
+            | "max_identical_failures"
+            | "stdin_deadlock_sec"
+            | "max_files_per_turn"
+            | "max_deleted_lines_per_turn"
+            | "window_sec"
+            | "max_files_per_window"
+            | "max_tokens_per_window"
+            | "max_turns_per_window" => Some(Feature::LoopDetection),
+            "shim" => Some(Feature::Shim),
+            "escalate_paths" => Some(Feature::SecondApprover),
+            _ => None,
+        }
+    }
+}
+
+/// A setting in one of the files that was accepted and needs a [`Feature`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeatureSetting {
+    pub feature: Feature,
+    pub file: String,
+    pub line: usize,
+    pub key: String,
+}
+
+impl std::fmt::Display for FeatureSetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}, line {}: `{}`: {}", self.file, self.line, self.key, self.feature.missing_effect())
     }
 }
 
@@ -133,9 +286,17 @@ impl Default for Shim {
 /// have loosened the user's policy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IgnoredSetting {
+    /// The file, as given to [`Config::load`].
+    pub file: String,
     pub key: String,
     pub line: usize,
     pub why: &'static str,
+}
+
+impl std::fmt::Display for IgnoredSetting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}, line {}: `{}` is ignored: {}", self.file, self.line, self.key, self.why)
+    }
 }
 
 /// The merged configuration.
@@ -145,13 +306,20 @@ pub struct Config {
     pub loops: LoopLimits,
     pub rules: Rules,
     pub shim: Shim,
-    /// Paths that need a second approver.
+    /// Paths that always ask, with high risk. They are meant for a second
+    /// approver, which does not exist yet: one approval is enough.
     pub escalate_paths: Vec<PathPattern>,
     /// Changed levels, by reason.
     pub risk: BTreeMap<Reason, RiskLevel>,
     /// Show these to the user, so that a repository's author knows why a
     /// setting has no effect.
     pub ignored: Vec<IgnoredSetting>,
+    /// Accepted settings that need a feature. Read them with
+    /// [`Config::settings_without_effect`].
+    pub feature_settings: Vec<FeatureSetting>,
+    /// Nothing runs without a question, not even with an allow rule or a
+    /// temporary grant. Set while a policy file is broken.
+    pub ask_about_everything: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -248,9 +416,14 @@ struct Source<'s> {
     name: &'s str,
     text: &'s str,
     ignored: Vec<IgnoredSetting>,
+    feature_settings: Vec<FeatureSetting>,
 }
 
-impl Source<'_> {
+impl<'s> Source<'s> {
+    fn new(layer: Layer, name: &'s str, text: &'s str) -> Self {
+        Source { layer, name, text, ignored: Vec::new(), feature_settings: Vec::new() }
+    }
+
     fn position(&self, at: usize) -> (usize, usize) {
         let before = &self.text.as_bytes()[..at.min(self.text.len())];
         let line_start = before.iter().rposition(|b| *b == b'\n').map_or(0, |i| i + 1);
@@ -265,7 +438,20 @@ impl Source<'_> {
 
     fn ignore(&mut self, key: &str, span: Range<usize>, why: &'static str) {
         let line = self.position(span.start).0;
-        self.ignored.push(IgnoredSetting { key: key.to_owned(), line, why });
+        self.ignored.push(IgnoredSetting { file: self.name.to_owned(), key: key.to_owned(), line, why });
+    }
+
+    /// Remembers an accepted setting when it needs a feature.
+    fn accept(&mut self, key: &str, span: Range<usize>) {
+        if let Some(feature) = Feature::of_setting(key) {
+            let line = self.position(span.start).0;
+            self.feature_settings.push(FeatureSetting {
+                feature,
+                file: self.name.to_owned(),
+                line,
+                key: key.to_owned(),
+            });
+        }
     }
 
     /// Applies a setting. A repository can only move it in the direction for
@@ -281,6 +467,7 @@ impl Source<'_> {
         let value: T = (*new.get_ref()).into();
         if self.layer == Layer::User || tightens(*current, value) {
             *current = value;
+            self.accept(key, new.span());
         } else if value != *current {
             self.ignore(key, new.span(), "a repository can only tighten the user's policy");
         }
@@ -334,8 +521,10 @@ fn allow_tool_pattern(text: &str) -> Result<ToolPattern, PatternError> {
 
 impl Config {
     /// Reads and merges the two files. A file that does not exist counts as
-    /// empty. Any other problem is an error, and then the caller must not fall
-    /// back to a weaker policy: use [`Config::locked_down`].
+    /// empty. Any other problem is an error, for a command that checks the
+    /// files. To judge actions, use [`Config::load_tightened`]: a caller that
+    /// replaces the policy after an error here loses the user's deny rules,
+    /// also when only the repository's file is broken.
     pub fn load(user_path: Option<&Path>, repo_path: Option<&Path>) -> Result<Config, ConfigError> {
         let read = |path: Option<&Path>| match path {
             Some(path) => read_file(path),
@@ -352,12 +541,51 @@ impl Config {
         Self::merge(user.map(|t| ("config.toml".to_owned(), t)), repo.map(|t| (".latch.toml".to_owned(), t)))
     }
 
-    /// The policy to use when the configuration cannot be loaded: it allows
-    /// nothing without asking, also in bypass mode.
+    /// Reads and merges the two files for judging actions. It always gives a
+    /// policy, and a broken file never makes that policy weaker:
+    ///
+    /// - **The repository's file is broken.** The user's policy stays as it
+    ///   is, deny rules above all. Nothing else of the broken file is used.
+    ///   The file may have had rules that nobody can read now, so every action
+    ///   that is not denied asks, whatever allow rules and grants say.
+    /// - **The user's file is broken.** The policy is [`Config::locked_down`]
+    ///   with the deny rules that can still be read from the file. A
+    ///   repository's file still adds its rules.
+    ///
+    /// The built-in rule that protects Latch is not part of the configuration
+    /// and applies in both cases.
+    ///
+    /// Show the problems to the user.
+    pub fn load_tightened(user_path: Option<&Path>, repo_path: Option<&Path>) -> (Config, Vec<Problem>) {
+        let read = |path: Option<&Path>| {
+            let path = path?;
+            let text = read_file(path).transpose()?;
+            Some((path.display().to_string(), text))
+        };
+        Self::merge_tightened(read(user_path), read(repo_path))
+    }
+
+    /// The same as [`Config::load_tightened`], for text that is already in
+    /// memory.
+    pub fn from_strs_tightened(user: Option<&str>, repo: Option<&str>) -> (Config, Vec<Problem>) {
+        let file = |name: &str, text: Option<&str>| text.map(|text| (name.to_owned(), Ok(text.to_owned())));
+        Self::merge_tightened(file("config.toml", user), file(".latch.toml", repo))
+    }
+
+    /// The accepted settings that have no effect, or not all of it, because
+    /// the program does not have the feature they belong to. `built` lists the
+    /// features that it has.
+    pub fn settings_without_effect(&self, built: &[Feature]) -> Vec<&FeatureSetting> {
+        self.feature_settings.iter().filter(|setting| !built.contains(&setting.feature)).collect()
+    }
+
+    /// The policy to use when nothing else is known: it allows nothing without
+    /// asking, also in bypass mode. It has none of the user's deny rules, so
+    /// prefer [`Config::load_tightened`].
     pub fn locked_down() -> Config {
         let general =
             General { ask_threshold: RiskLevel::Low, bypass_ask_threshold: RiskLevel::Low, ..General::default() };
-        Config { general, ..Config::default() }
+        Config { general, ask_about_everything: true, ..Config::default() }
     }
 
     /// The level of a reason, after changes by the `[risk]` section.
@@ -369,10 +597,38 @@ impl Config {
         let mut config = Config::default();
         for (layer, file) in [(Layer::User, user), (Layer::Repository, repo)] {
             if let Some((name, text)) = file {
-                config.apply(Source { layer, name: &name, text, ignored: Vec::new() })?;
+                config.apply(Source::new(layer, &name, text))?;
             }
         }
         Ok(config)
+    }
+
+    fn merge_tightened(user: Option<ReadFile>, repo: Option<ReadFile>) -> (Config, Vec<Problem>) {
+        let mut config = Config::default();
+        let mut problems = Vec::new();
+        for (layer, file) in [(Layer::User, user), (Layer::Repository, repo)] {
+            let Some((name, text)) = file else { continue };
+            let mut readable = None;
+            let result = text.and_then(|text| {
+                // A file that fails half-way must leave nothing behind.
+                let mut next = config.clone();
+                let result = next.apply(Source::new(layer, &name, &text)).map(|()| next);
+                readable = Some(text);
+                result
+            });
+            match result {
+                Ok(next) => config = next,
+                Err(error) => {
+                    problems.push(Problem { layer, error });
+                    if layer == Layer::User {
+                        config = Config::locked_down();
+                        config.rules.deny = readable.as_deref().map(readable_deny_rules).unwrap_or_default();
+                    }
+                    config.ask_about_everything = true;
+                }
+            }
+        }
+        (config, problems)
     }
 
     fn apply(&mut self, mut source: Source) -> Result<(), ConfigError> {
@@ -388,6 +644,25 @@ impl Config {
             if let Some(value) = value.as_ref().filter(|v| *v.get_ref() == 0) {
                 return Err(s.error(value.span(), format!("`{name}` must be at least 1")));
             }
+        }
+        let from = &file.rules;
+        let lists = [
+            &from.auto_allow_tools,
+            &from.auto_allow_bash_prefixes,
+            &from.ask_tools,
+            &from.ask_bash_patterns,
+            &from.ask_paths,
+            &from.high_risk_bash_patterns,
+            &from.high_risk_paths,
+            &from.deny_tools,
+            &from.deny_bash_patterns,
+            &from.deny_paths,
+            &file.team.escalate_paths,
+        ];
+        let patterns: usize = lists.iter().map(|list| list.as_ref().map_or(0, Vec::len)).sum();
+        if s.layer == Layer::Repository && patterns > MAX_REPOSITORY_PATTERNS {
+            let message = format!("a repository can have {MAX_REPOSITORY_PATTERNS} patterns at most, not {patterns}");
+            return Err(s.error(0..0, message));
         }
 
         let general = &mut self.general;
@@ -458,6 +733,9 @@ impl Config {
         rules.deny.tools.extend(s.patterns("deny_tools", from.deny_tools, tool_pattern)?);
         rules.deny.commands.extend(s.patterns("deny_bash_patterns", from.deny_bash_patterns, command)?);
         rules.deny.paths.extend(s.patterns("deny_paths", from.deny_paths, PathPattern::parse)?);
+        if let Some(first) = file.team.escalate_paths.iter().flatten().next() {
+            s.accept("escalate_paths", first.span());
+        }
         self.escalate_paths.extend(s.patterns("escalate_paths", file.team.escalate_paths, PathPattern::parse)?);
 
         for (name, level) in file.risk {
@@ -477,6 +755,7 @@ impl Config {
 
         if let Some(shim) = file.shim {
             if s.layer == Layer::User {
+                s.accept("shim", shim.span());
                 let shim = shim.into_inner();
                 self.shim.mode = shim.mode.unwrap_or(self.shim.mode);
                 self.shim.guard_tools = shim.guard_tools.unwrap_or_default();
@@ -485,19 +764,51 @@ impl Config {
             }
         }
         self.ignored.append(&mut source.ignored);
+        self.feature_settings.append(&mut source.feature_settings);
         Ok(())
+    }
+}
+
+/// The name of a file and what reading it gave.
+type ReadFile = (String, Result<String, ConfigError>);
+
+/// The deny rules of a file that is not valid as a whole. Whatever does not
+/// look like one is left out.
+fn readable_deny_rules(text: &str) -> RuleSet {
+    let (table, _) = DeTable::parse_recoverable(text);
+    let list = |key: &str| -> Vec<&str> {
+        let Some(DeValue::Table(rules)) = table.get_ref().get("rules").map(Spanned::get_ref) else { return Vec::new() };
+        let Some(DeValue::Array(items)) = rules.get(key).map(Spanned::get_ref) else { return Vec::new() };
+        items.iter().filter_map(|item| item.get_ref().as_str()).collect()
+    };
+    RuleSet {
+        tools: list("deny_tools").into_iter().filter_map(|text| tool_pattern(text).ok()).collect(),
+        commands: list("deny_bash_patterns")
+            .into_iter()
+            .filter_map(|text| CommandPattern::for_restriction(text).ok())
+            .collect(),
+        paths: list("deny_paths").into_iter().filter_map(|text| PathPattern::parse(text).ok()).collect(),
     }
 }
 
 fn read_file(path: &Path) -> Result<Option<String>, ConfigError> {
     let error = |source| ConfigError::Read { path: path.to_owned(), source };
     match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(error(e)),
-        Ok(metadata) if metadata.len() > MAX_FILE_BYTES => {
-            return Err(ConfigError::TooLarge { path: path.to_owned() });
+        // A link that leads nowhere is there, but its rules are missing.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::fs::symlink_metadata(path).is_err() => {
+            return Ok(None);
         }
+        Err(e) => return Err(error(e)),
+        // A repository can hold a link to a device or a pipe, and reading that
+        // may never end.
+        Ok(metadata) if !metadata.is_file() => return Err(error(std::io::Error::other("it is not a regular file"))),
         Ok(_) => {}
     }
-    std::fs::read_to_string(path).map(Some).map_err(error)
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)).map_err(error)?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(ConfigError::TooLarge { path: path.to_owned() });
+    }
+    let text = String::from_utf8(bytes).map_err(|e| error(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?;
+    Ok(Some(text))
 }

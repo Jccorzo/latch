@@ -185,7 +185,7 @@ pub(crate) fn glob_match(pattern: &str, text: &str) -> bool {
 /// Whether one path component can match. Both sides may have wildcards: the
 /// pattern from the rule, and the text from an unquoted shell argument. With
 /// `wide`, a bare `*` in the argument matches everything.
-fn component_match(pattern: &str, text: &str, wide: bool) -> bool {
+pub(crate) fn component_match(pattern: &str, text: &str, wide: bool) -> bool {
     if glob_match(pattern, text) {
         return true;
     }
@@ -217,16 +217,28 @@ fn component_match(pattern: &str, text: &str, wide: bool) -> bool {
     glob_match(&simplified, &pattern.replace('*', ""))
 }
 
+/// Matches a whole path. A component `**` stands for any number of them. A
+/// pattern comes from a file that anyone may have written, so this must not
+/// take long: only the last `**` is ever tried again.
 fn match_components(pattern: &[String], path: &[String], wide: bool) -> bool {
-    match pattern.split_first() {
-        None => path.is_empty(),
-        Some((first, rest)) if first == "**" => {
-            (0..=path.len()).any(|skip| match_components(rest, &path[skip..], wide))
+    let (mut p, mut c) = (0, 0);
+    let mut star: Option<(usize, usize)> = None;
+    while c < path.len() {
+        if pattern.get(p).is_some_and(|word| word == "**") {
+            star = Some((p, c));
+            p += 1;
+        } else if pattern.get(p).is_some_and(|word| component_match(word, &path[c], wide)) {
+            p += 1;
+            c += 1;
+        } else if let Some((at, end)) = star {
+            star = Some((at, end + 1));
+            p = at + 1;
+            c = end + 1;
+        } else {
+            return false;
         }
-        Some((first, rest)) => path
-            .split_first()
-            .is_some_and(|(head, tail)| component_match(first, head, wide) && match_components(rest, tail, wide)),
     }
+    pattern[p..].iter().all(|word| word == "**")
 }
 
 /// A pattern for file paths. Matching ignores case, because the file systems
@@ -273,23 +285,27 @@ impl PathPattern {
     /// changes `*`, or that removes a directory above the one the pattern
     /// names, is covered as well.
     pub(crate) fn matches(&self, path: &PathUse) -> bool {
-        self.covers(path, path.access != paths::Access::Read)
+        self.covers(path, path.access != paths::Access::Read, path.access == paths::Access::Remove)
     }
 
     /// Whether the action names a path that the pattern covers.
     pub(crate) fn matches_named(&self, path: &PathUse) -> bool {
-        self.covers(path, false)
+        self.covers(path, false, false)
     }
 
-    fn covers(&self, path: &PathUse, wide: bool) -> bool {
+    /// The same, where `*` in the path covers names as well.
+    pub(crate) fn matches_wildcards(&self, path: &PathUse) -> bool {
+        self.covers(path, true, false)
+    }
+
+    fn covers(&self, path: &PathUse, wide: bool, below: bool) -> bool {
         path.resolved.iter().any(|resolved| {
             let full = resolved.lowercase.as_slice();
             if self.any_depth {
                 return full.iter().any(|c| component_match(&self.components[0], c, wide));
             }
             let covers = |components: &[String]| {
-                match_components(&self.components, components, wide)
-                    || (wide && path.access == paths::Access::Remove && self.is_below(components))
+                match_components(&self.components, components, wide) || (below && self.is_below(components))
             };
             if self.absolute {
                 return covers(full);
@@ -372,6 +388,26 @@ mod tests {
         assert!(restrict("*migrate*", "npm run db:migrate"));
         assert!(!restrict("*migrate*", "npm run build"));
         assert!(restrict("kubectl *", "kubectl"));
+    }
+
+    #[test]
+    fn path_patterns_with_many_wildcards_are_fast() {
+        let split = |text: &str| text.split('/').map(str::to_owned).collect::<Vec<_>>();
+        let matches = |pattern: &str, path: &str| match_components(&split(pattern), &split(path), false);
+        for (pattern, path, expected) in [
+            ("a/**", "a", true),
+            ("a/**", "a/b/c", true),
+            ("**/a/**/b", "x/a/b/a/c/b", true),
+            ("**/a/**/b", "x/a/b/c", false),
+            ("**/a/b", "a/a/b", true),
+            ("a/**/b", "b", false),
+            ("a", "a/b", false),
+        ] {
+            assert_eq!(matches(pattern, path), expected, "{pattern} {path}");
+        }
+        let started = std::time::Instant::now();
+        assert!(!matches(&format!("{}z", "**/a/".repeat(40)), &"a/".repeat(200)));
+        assert!(started.elapsed().as_secs() < 5, "took {:?}", started.elapsed());
     }
 
     #[test]

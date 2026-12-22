@@ -287,8 +287,8 @@ fn file_tools_are_scored_by_path() {
         ("/tmp/notes.md", Medium, "temporary_directory_write"),
         (".git/config", High, "git_internals"),
         (".latch.toml", Critical, "policy_tampering"),
-        ("~/.latch/config.toml", Critical, "policy_tampering"),
-        (".claude/settings.local.json", Critical, "policy_tampering"),
+        ("~/.latch/config.toml", Critical, "latch_tampering"),
+        (".claude/settings.local.json", Critical, "latch_tampering"),
     ];
     for (path, level, reason) in cases {
         let (found, reasons) = risk(&edit(path));

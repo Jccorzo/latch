@@ -3,9 +3,11 @@
 mod common;
 
 use common::{context, merged, name, policy, shell, tool, verdict};
-use latch_policy::{Config, ConfigError, Layer, Policy, Reason, ShimMode, TimeoutAction};
+use latch_policy::{Config, ConfigError, Context, Feature, GrantStore, Layer, Policy, Reason, ShimMode, TimeoutAction};
+use latch_proto::decision::{GrantScope, PatternGrant};
 use latch_proto::event::RiskLevel;
 use serde_json::json;
+use std::time::Duration;
 
 const FIXTURE: &str = include_str!("fixtures/latch.toml");
 
@@ -193,6 +195,7 @@ fn a_repository_cannot_loosen_any_setting() {
     let alone = Config::from_strs(Some(USER), None).unwrap();
     let mut both = Config::from_strs(Some(USER), Some(LOOSER)).unwrap();
     let ignored = std::mem::take(&mut both.ignored);
+    assert!(ignored.iter().all(|i| i.file == ".latch.toml"));
     assert_eq!(both, alone);
 
     let keys: Vec<&str> = ignored.iter().map(|i| i.key.as_str()).collect();
@@ -208,6 +211,7 @@ fn a_repository_cannot_loosen_any_setting() {
     defaults.ignored.clear();
     // The default has no token limit, so this one is an added limit.
     defaults.loops.max_tokens_per_window = None;
+    defaults.feature_settings.clear();
     assert_eq!(defaults, Config::default());
 }
 
@@ -312,4 +316,179 @@ build = "critical"
 fn repeating_a_users_own_allow_rule_is_not_reported() {
     let rule = "[rules]\nauto_allow_bash_prefixes = [\"cargo build\"]";
     assert!(Config::from_strs(Some(rule), Some(rule)).unwrap().ignored.is_empty());
+}
+
+/// Ways a policy file can be wrong.
+const BROKEN: &[&str] = &[
+    "[",
+    "oops = 1",
+    "[rules]\ndeny_path = []",
+    "[general]\nask_threshold = 5",
+    "[rules]\ndeny_paths = [\"ok/**\"]\nask_paths = [\"../x\"]",
+    "[risk]\nunparsed_command = \"low\"",
+];
+
+#[test]
+fn a_broken_repository_file_keeps_the_users_rules() {
+    let user = format!("{USER}\n[team]\nescalate_paths = [\"api/**\"]");
+    let alone = policy(&user);
+    for repo in BROKEN {
+        let (config, problems) = Config::from_strs_tightened(Some(&user), Some(repo));
+        assert_eq!(problems.len(), 1, "{repo}");
+        assert_eq!(problems[0].layer, Layer::Repository);
+        let shown = problems[0].to_string();
+        assert!(shown.starts_with(".latch.toml, line ") && shown.contains("your own rules apply"), "{shown}");
+        // Nothing of the broken file is left, not even its valid lines.
+        let mut same = config.clone();
+        same.ask_about_everything = false;
+        assert_eq!(&same, alone.config(), "{repo}");
+
+        let broken = Policy::new(config);
+        assert_eq!(verdict(&broken, &shell("git push --force")), "deny", "{repo}");
+        // What the user's rules, a grant or bypass mode allow now asks.
+        let mut grants = GrantStore::new();
+        let grant = PatternGrant { pattern: "npm test".into(), ttl_seconds: 900, scope: GrantScope::Session };
+        grants.add(&grant, &context()).unwrap();
+        for command in ["cargo build", "npm test", "ls"] {
+            assert_eq!(name(&alone.evaluate_with_grants(&shell(command), &context(), &grants)), "allow", "{command}");
+            for bypass_mode in [false, true] {
+                let context = Context { bypass_mode, ..context() };
+                let decision = broken.evaluate_with_grants(&shell(command), &context, &grants);
+                assert_eq!(name(&decision), "ask", "{command} with {repo}");
+            }
+        }
+        for action in [tool("Edit", json!({"file_path": "a.rs"})), tool("TodoWrite", json!({}))] {
+            assert_eq!(verdict(&broken, &action), "ask");
+        }
+    }
+}
+
+#[test]
+fn a_broken_user_file_asks_for_everything_and_keeps_readable_deny_rules() {
+    for broken in BROKEN {
+        let (config, problems) = Config::from_strs_tightened(Some(broken), None);
+        assert_eq!((problems.len(), problems[0].layer), (1, Layer::User), "{broken}");
+        assert!(problems[0].to_string().contains("asks about every action"));
+        assert_eq!(verdict(&Policy::new(config), &shell("ls")), "ask");
+    }
+    let user = "[rules]\nauto_allow_bash_prefixes = [\"ls\"]\ndeny_tools = [\"mcp__shop__*\"]\n\
+                deny_bash_patterns = [\"git push --force\", \"a | b\"]\ndeny_paths = [\"legal/**\"]\n[genral]\n";
+    let repo = "[rules]\ndeny_bash_patterns = [\"cargo publish\"]";
+    let (config, problems) = Config::from_strs_tightened(Some(user), Some(repo));
+    assert_eq!(problems.len(), 1);
+    let policy = Policy::new(config);
+    for command in ["git push --force", "cat legal/a.md", "cargo publish"] {
+        assert_eq!(verdict(&policy, &shell(command)), "deny", "{command}");
+    }
+    assert_eq!(verdict(&policy, &tool("mcp__shop__buy", json!({}))), "deny");
+    assert_eq!(verdict(&policy, &shell("ls")), "ask");
+
+    // Both broken: both are reported, and the user's deny rules still hold.
+    let (config, problems) = Config::from_strs_tightened(Some(user), Some("["));
+    assert_eq!(problems.len(), 2);
+    assert_eq!(verdict(&Policy::new(config), &shell("git push --force")), "deny");
+}
+
+#[test]
+fn files_without_mistakes_give_the_same_policy_either_way() {
+    for (user, repo) in [(None, None), (Some(USER), None), (Some(USER), Some(LOOSER)), (Some(FIXTURE), Some(FIXTURE))] {
+        let (config, problems) = Config::from_strs_tightened(user, repo);
+        assert!(problems.is_empty());
+        assert_eq!(config, Config::from_strs(user, repo).unwrap());
+    }
+}
+
+#[test]
+fn a_repository_file_with_too_many_patterns_is_broken() {
+    let list = |count: usize| format!("[rules]\nask_paths = [{}]", "\"a/**\",".repeat(count));
+    assert!(Config::from_strs(None, Some(&list(2_000))).is_ok());
+    assert!(error(None, Some(&list(2_001))).contains("2000 patterns at most"));
+    assert!(Config::from_strs(Some(&list(2_001)), None).is_ok());
+}
+
+/// Reading must neither hang nor find an empty policy.
+#[cfg(unix)]
+#[test]
+fn special_files_and_dead_links_are_problems() {
+    use std::os::unix::fs::symlink;
+    let directory = std::env::temp_dir().join(format!("latch-policy-links-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let user = directory.join("config.toml");
+    std::fs::write(&user, "[rules]\ndeny_bash_patterns = [\"git push\"]\n").unwrap();
+    for (index, target) in ["/dev/zero", "/dev/null", "missing", "."].iter().enumerate() {
+        let link = directory.join(format!("link{index}"));
+        symlink(target, &link).unwrap();
+        let (config, problems) = Config::load_tightened(Some(&user), Some(&link));
+        assert_eq!(problems.len(), 1, "{target}");
+        let policy = Policy::new(config);
+        assert_eq!(verdict(&policy, &shell("git push")), "deny", "{target}");
+        assert_eq!(verdict(&policy, &shell("ls")), "ask", "{target}");
+        let (config, problems) = Config::load_tightened(Some(&link), None);
+        assert_eq!((problems.len(), problems[0].layer), (1, Layer::User), "{target}");
+        assert_eq!(verdict(&Policy::new(config), &shell("ls")), "ask", "{target}");
+    }
+    let (config, problems) = Config::load_tightened(Some(&directory.join("none")), None);
+    assert!(problems.is_empty());
+    assert_eq!(config, Config::default());
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+#[test]
+fn settings_that_need_a_missing_feature_are_listed() {
+    let config = Config::from_strs(Some(FIXTURE), Some("[loop_detection]\nmax_identical_failures = 2")).unwrap();
+    let listed = config.settings_without_effect(&[]);
+    for key in ["local_grace_sec", "max_identical_failures", "shim", "escalate_paths"] {
+        assert!(listed.iter().any(|setting| setting.key == key && setting.line > 0), "{key}: {listed:?}");
+    }
+    assert!(listed.iter().any(|setting| setting.file == ".latch.toml" && setting.line == 2));
+    let shown = listed.iter().find(|setting| setting.key == "local_grace_sec").unwrap().to_string();
+    assert!(shown.starts_with("config.toml, line ") && shown.contains("no effect"), "{shown}");
+    let rest = config.settings_without_effect(&[Feature::LoopDetection, Feature::GracePeriod, Feature::Shim]);
+    assert!(!rest.is_empty() && rest.iter().all(|setting| setting.feature == Feature::SecondApprover));
+    assert!(config.settings_without_effect(Feature::ALL).is_empty());
+    assert!(Config::default().settings_without_effect(&[]).is_empty());
+}
+
+#[test]
+fn an_ignored_setting_says_where_and_why() {
+    let config = Config::from_strs(None, Some("[rules]\nauto_allow_tools = [\"Edit\"]")).unwrap();
+    let shown = config.ignored[0].to_string();
+    assert!(shown.starts_with(".latch.toml, line 2: `auto_allow_tools` is ignored: "), "{shown}");
+}
+
+#[test]
+fn escalated_paths_have_an_honest_name() {
+    let policy = policy("[team]\nescalate_paths = [\"api/**\"]");
+    let action = tool("Edit", json!({"file_path": "api/a.rs"}));
+    assert!(policy.assess(&action, &context()).reasons.contains(&Reason::EscalatedPath));
+    assert_eq!(Reason::EscalatedPath.as_str(), "escalated_path");
+    // Files written for the old name still load.
+    for name in ["escalated_path", "second_approver_required"] {
+        let config = Config::from_strs(Some(&format!("[risk]\n{name} = \"critical\"")), None).unwrap();
+        assert_eq!(config.level_of(Reason::EscalatedPath), RiskLevel::Critical);
+    }
+}
+
+#[test]
+fn a_time_limit_behind_the_hooks_own_limit_is_reported() {
+    let hook = Duration::from_secs(590);
+    // The default has the problem.
+    let found = Config::default().general.unreachable_timeout(hook).unwrap();
+    assert_eq!((found.approval_timeout_min, found.action), (30, TimeoutAction::Deny));
+    assert_eq!(found.answer_within, Duration::from_secs(589));
+    assert_eq!(found.longest_effective_min(), Some(9));
+    let shown = found.to_string();
+    assert!(shown.contains("`default_timeout_action = \"deny\"`") && shown.contains("that works is 9"), "{shown}");
+
+    let minutes = |minutes: u64| {
+        let text = format!("[general]\napproval_timeout_min = {minutes}");
+        Config::from_strs(Some(&text), None).unwrap().general
+    };
+    assert!(minutes(9).unreachable_timeout(hook).is_none());
+    assert!(minutes(10).unreachable_timeout(hook).is_some());
+    // The limit itself is too long when it ends together with the hook's.
+    let found = minutes(1).unreachable_timeout(Duration::from_secs(61)).unwrap();
+    assert_eq!(found.longest_effective_min(), None);
+    assert!(minutes(1).unreachable_timeout(Duration::from_secs(62)).is_none());
+    assert!(minutes(1).unreachable_timeout(Duration::ZERO).is_some());
 }
