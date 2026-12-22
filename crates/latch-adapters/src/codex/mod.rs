@@ -35,8 +35,8 @@ pub use hook::{run_hook, HookEnv, CLIENT_NAME, EXIT_OK};
 pub use hook_input::{Event, HookInput};
 pub use hook_output::{permission_request_output, pre_tool_use_output, EDIT_NOT_APPLIED};
 pub use install::{
-    hook_command, install, installed_events, uninstall, windows_hook_command, Change, ChangeKind, CODEX_EVENTS,
-    GATE_HOOK_TIMEOUT_SECS, HOOK_EVENTS, NOTIFY_HOOK_TIMEOUT_SECS,
+    hook_command, install, install_for, installed_events, uninstall, windows_hook_command, Change, ChangeKind,
+    CODEX_EVENTS, GATE_HOOK_TIMEOUT_SECS, HOOK_EVENTS, NOTIFY_HOOK_TIMEOUT_SECS,
 };
 pub use patch::patch_summary;
 

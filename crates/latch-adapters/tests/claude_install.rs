@@ -9,14 +9,26 @@ use std::path::PathBuf;
 
 use common::Scratch;
 use latch_adapters::claude::{
-    detect_in, events_for, install, install_with, installed_events, uninstall, ChangeKind, DetectEnv, Detection,
-    GateOn, GATE_HOOK_TIMEOUT_SECS, HOOK_EVENTS, NOTIFY_HOOK_TIMEOUT_SECS, PERMISSION_EVENT,
+    detect_in, events_for, install_in_form, installed_events, uninstall, Change, ChangeKind, CommandForm, DetectEnv,
+    Detection, GateOn, GATE_HOOK_TIMEOUT_SECS, HOOK_EVENTS, NOTIFY_HOOK_TIMEOUT_SECS, PERMISSION_EVENT,
 };
 use latch_adapters::ordered_json::Node;
 use latch_adapters::settings_file::SettingsError;
 use serde_json::{json, Value};
 
 const LATCH: &str = "/usr/local/bin/latch";
+
+/// `claude::install` in the shell form, whatever the platform. The tests
+/// below compare whole files, so they name the form; the exec form and the
+/// choice by platform have tests of their own.
+fn install(settings_path: &Path, latch_binary: &Path) -> Result<Change, SettingsError> {
+    install_with(settings_path, latch_binary, GateOn::EveryToolCall)
+}
+
+/// `claude::install_with` in the shell form.
+fn install_with(settings_path: &Path, latch_binary: &Path, gate_on: GateOn) -> Result<Change, SettingsError> {
+    install_in_form(settings_path, latch_binary, gate_on, CommandForm::Shell)
+}
 
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).unwrap()
@@ -386,6 +398,111 @@ fn old_shapes_of_the_latch_entry_are_cleaned_up() {
     );
     assert!(after["hooks"].get("PostToolUse").is_none(), "{after}");
     assert_eq!(installed_events(&path).unwrap(), ["PreToolUse", "Stop", "Notification", "SubagentStop"]);
+}
+
+/// A path as `latch init` would pass it on Windows.
+const WINDOWS_LATCH: &str = r"C:\Users\dev\AppData\Local\Latch\latch.exe";
+
+fn exec_entry(timeout: u64) -> Value {
+    json!({ "hooks": [{ "type": "command", "command": WINDOWS_LATCH, "args": ["hook", "claude"], "timeout": timeout }] })
+}
+
+#[test]
+fn the_exec_form_is_written_with_the_bare_path_and_the_arguments_apart() {
+    let scratch = Scratch::new();
+    let path = scratch.path.join("settings.json");
+    let change = install_in_form(&path, Path::new(WINDOWS_LATCH), GateOn::EveryToolCall, CommandForm::Exec).unwrap();
+    assert_eq!(change.kind, ChangeKind::Created);
+    assert_eq!(
+        read_json(&path),
+        json!({"hooks": {
+            "PreToolUse": [exec_entry(600)],
+            "Notification": [exec_entry(10)],
+            "Stop": [exec_entry(10)],
+            "SubagentStop": [exec_entry(10)],
+        }})
+    );
+    // No quoting of any kind: nothing but the path is in `command`.
+    assert!(
+        read(&path).contains(r#""command": "C:\\Users\\dev\\AppData\\Local\\Latch\\latch.exe""#),
+        "{}",
+        read(&path)
+    );
+    assert_eq!(installed_events(&path).unwrap(), HOOK_EVENTS);
+
+    // A second install changes nothing, and `args` is still there.
+    let again = install_in_form(&path, Path::new(WINDOWS_LATCH), GateOn::EveryToolCall, CommandForm::Exec).unwrap();
+    assert_eq!(again.kind, ChangeKind::Unchanged);
+    assert_eq!(read_json(&path)["hooks"]["Stop"], json!([exec_entry(10)]));
+
+    // From another place: the path changes, the arguments stay.
+    let moved = r"D:\Tools\latch.exe";
+    install_in_form(&path, Path::new(moved), GateOn::EveryToolCall, CommandForm::Exec).unwrap();
+    assert_eq!(
+        read_json(&path)["hooks"]["PreToolUse"],
+        json!([{ "hooks": [{ "type": "command", "command": moved, "args": ["hook", "claude"], "timeout": 600 }] }])
+    );
+
+    // Uninstall finds the exec form and removes all of it.
+    assert_eq!(uninstall(&path).unwrap().kind, ChangeKind::Updated);
+    assert_eq!(read_json(&path), json!({}));
+}
+
+#[test]
+fn an_entry_in_the_other_form_is_rewritten_whole_and_the_users_hooks_are_kept() {
+    let original = json!({
+        "hooks": {
+            "PreToolUse": [
+                { "matcher": "Bash", "hooks": [{ "type": "command", "command": "~/.claude/hooks/audit.sh", "args": [] }] },
+                { "hooks": [{ "type": "command", "command": "/opt/old/latch hook claude", "timeout": 600, "statusMessage": "Latch" }] }
+            ]
+        }
+    });
+    let scratch = Scratch::new();
+    let path = scratch.write("settings.json", &original.to_string());
+
+    // Shell form to exec form, as on a Windows machine with an old entry.
+    install_in_form(&path, Path::new(WINDOWS_LATCH), GateOn::EveryToolCall, CommandForm::Exec).unwrap();
+    let after = read_json(&path);
+    assert_eq!(
+        after["hooks"]["PreToolUse"][0], original["hooks"]["PreToolUse"][0],
+        "the user's own hook, args and all"
+    );
+    assert_eq!(
+        after["hooks"]["PreToolUse"][1],
+        json!({ "hooks": [{
+            "type": "command", "command": WINDOWS_LATCH, "timeout": 600, "statusMessage": "Latch", "args": ["hook", "claude"]
+        }] })
+    );
+
+    // And back: the arguments must not end up in both places.
+    install_in_form(&path, Path::new(LATCH), GateOn::EveryToolCall, CommandForm::Shell).unwrap();
+    let after = read_json(&path);
+    assert_eq!(
+        after["hooks"]["PreToolUse"][1],
+        json!({ "hooks": [{
+            "type": "command", "command": "/usr/local/bin/latch hook claude", "timeout": 600, "statusMessage": "Latch"
+        }] })
+    );
+    assert_eq!(after["hooks"]["PreToolUse"][0], original["hooks"]["PreToolUse"][0]);
+
+    uninstall(&path).unwrap();
+    assert_eq!(read_json(&path), json!({"hooks": {"PreToolUse": [original["hooks"]["PreToolUse"][0].clone()]}}));
+}
+
+#[test]
+fn install_writes_the_form_of_the_platform() {
+    let scratch = Scratch::new();
+    let path = scratch.path.join("settings.json");
+    latch_adapters::claude::install(&path, Path::new(LATCH)).unwrap();
+    let handler = read_json(&path)["hooks"]["PreToolUse"][0]["hooks"][0].clone();
+    if cfg!(windows) {
+        assert_eq!(CommandForm::for_platform(), CommandForm::Exec);
+        assert_eq!(handler, json!({"type": "command", "command": LATCH, "args": ["hook", "claude"], "timeout": 600}));
+    } else {
+        assert_eq!(CommandForm::for_platform(), CommandForm::Shell);
+        assert_eq!(handler, json!({"type": "command", "command": "/usr/local/bin/latch hook claude", "timeout": 600}));
+    }
 }
 
 #[test]

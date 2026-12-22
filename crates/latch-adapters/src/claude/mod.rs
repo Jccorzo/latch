@@ -27,8 +27,8 @@ pub use detect::{
 pub use hook::{run_hook, GateOn, HookEnv, CLIENT_NAME, EXIT_OK};
 pub use input::{Event, HookInput};
 pub use install::{
-    events_for, hook_command, install, install_with, installed_events, uninstall, Change, ChangeKind,
-    GATE_HOOK_TIMEOUT_SECS, HOOK_EVENTS, NOTIFY_HOOK_TIMEOUT_SECS, PERMISSION_EVENT,
+    events_for, handler_program, hook_command, install, install_in_form, install_with, installed_events, uninstall,
+    Change, ChangeKind, CommandForm, GATE_HOOK_TIMEOUT_SECS, HOOK_EVENTS, NOTIFY_HOOK_TIMEOUT_SECS, PERMISSION_EVENT,
 };
 pub use output::{deny_reason, permission_request_output, pre_tool_use_output};
 

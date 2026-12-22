@@ -201,7 +201,13 @@ impl Commands {
 /// not use, or that has a top-level key Codex does not accept, is left
 /// untouched and an error is returned.
 pub fn install(hooks_path: &Path, latch_binary: &Path) -> Result<Change, SettingsError> {
-    let commands = Commands::for_binary(latch_binary, cfg!(windows))?;
+    install_for(hooks_path, latch_binary, cfg!(windows))
+}
+
+/// Like [`install`], for a named platform and not the one this was built
+/// for: with `windows`, the handlers get `commandWindows` as well.
+pub fn install_for(hooks_path: &Path, latch_binary: &Path, windows: bool) -> Result<Change, SettingsError> {
+    let commands = Commands::for_binary(latch_binary, windows)?;
     apply(hooks_path, Some(&commands))
 }
 

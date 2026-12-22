@@ -7,12 +7,20 @@ use std::path::{Path, PathBuf};
 
 use common::Scratch;
 use latch_adapters::codex::{
-    detect_in, hook_command, install, installed_events, uninstall, ChangeKind, DetectEnv, CODEX_EVENTS, HOOK_EVENTS,
+    detect_in, hook_command, install_for, installed_events, uninstall, Change, ChangeKind, DetectEnv, CODEX_EVENTS,
+    HOOK_EVENTS,
 };
 use latch_adapters::settings_file::SettingsError;
 use serde_json::{json, Value};
 
 const LATCH: &str = "/usr/local/bin/latch";
+
+/// `codex::install` as it writes away from Windows, whatever the platform.
+/// The tests below compare whole handlers; the Windows command has a test
+/// of its own.
+fn install(hooks_path: &Path, latch_binary: &Path) -> Result<Change, SettingsError> {
+    install_for(hooks_path, latch_binary, false)
+}
 
 fn read(path: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
@@ -364,16 +372,33 @@ fn on_windows_the_handler_also_gets_a_command_for_cmd() {
         assert!(matches!(windows_hook_command(Path::new(bad)), Err(SettingsError::BadArgument(_))), "{bad:?}");
     }
 
+    // On Windows the handler carries both. Everything else is as before.
+    let windows_latch = r"C:\Users\dev\AppData\Local\Latch\latch.exe";
     let scratch = Scratch::new();
-    let path = scratch.path.join("hooks.json");
-    let change = install(&path, Path::new(LATCH)).unwrap();
-    let handler = read(&path)["hooks"]["PermissionRequest"][0]["hooks"][0].clone();
-    if cfg!(windows) {
-        assert_eq!(handler["commandWindows"], json!(windows_hook_command(Path::new(LATCH)).unwrap()));
-    } else {
-        assert!(handler.get("commandWindows").is_none(), "{handler}");
-    }
+    let path = scratch.write("hooks.json", USER_FILE);
+    let before = user_positions(&path);
+    let change = install_for(&path, Path::new(windows_latch), true).unwrap();
     assert!(change.needs_review);
+    assert_eq!(
+        read(&path)["hooks"]["PermissionRequest"],
+        json!([{"hooks": [{
+            "type": "command",
+            "command": hook_command(Path::new(windows_latch)).unwrap(),
+            "commandWindows": r#""C:\Users\dev\AppData\Local\Latch\latch.exe" hook codex"#,
+            "timeout": 600
+        }]}])
+    );
+    assert_eq!(installed_events(&path).unwrap(), ["PreToolUse", "PermissionRequest", "Stop", "SubagentStop"]);
+    assert_eq!(install_for(&path, Path::new(windows_latch), true).unwrap().kind, ChangeKind::Unchanged);
+    uninstall(&path).unwrap();
+    assert_eq!(user_positions(&path), before);
+    assert_eq!(read(&path), serde_json::from_str::<Value>(USER_FILE).unwrap());
+
+    // `install` itself goes by the platform it was built for.
+    let path = scratch.path.join("platform/hooks.json");
+    latch_adapters::codex::install(&path, Path::new(LATCH)).unwrap();
+    let handler = read(&path)["hooks"]["PermissionRequest"][0]["hooks"][0].clone();
+    assert_eq!(handler.get("commandWindows").is_some(), cfg!(windows), "{handler}");
 }
 
 #[cfg(unix)]
