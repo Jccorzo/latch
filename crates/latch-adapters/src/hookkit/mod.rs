@@ -17,8 +17,9 @@
 //! [`Harness`] (how to read an event, how to print a verdict) and a small
 //! table describing its configuration file.
 //!
-//! The Claude Code and Codex adapters were written before this module and do
-//! not use it.
+//! Every hook adapter in this crate runs on [`run`], the Claude Code and
+//! Codex adapters included. Those two keep installers of their own, because
+//! their settings files have rules the table in [`install`] does not cover.
 
 pub mod detect;
 pub mod install;
@@ -26,6 +27,8 @@ pub mod install;
 use std::io::{Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use latch_proto::event::{AgentInfo, RunSummary};
@@ -51,7 +54,7 @@ macro_rules! hook_api {
             stdout: W,
             env: &$crate::hookkit::HookEnv,
         ) -> i32 {
-            $crate::hookkit::run(stdin, stdout, env, &$harness)
+            $crate::hookkit::run(stdin, stdout, env, $harness)
         }
 
         #[doc = concat!("Looks for ", $title, " on this machine. Nothing is run.")]
@@ -185,6 +188,15 @@ pub enum Decoded {
         /// What to report.
         notice: Notice,
     },
+    /// A call that should have been asked about and cannot be: something
+    /// the request needs is missing. Nothing is sent and nothing is printed;
+    /// the log gets a warning.
+    NoDecision {
+        /// The harness's name for the event.
+        event: String,
+        /// What is missing, for the log. Never text from the input.
+        why: &'static str,
+    },
     /// Do nothing. `event` is `Some` for an event the adapter does not know,
     /// which is worth a line in the log; `None` for a known event that needs
     /// nothing.
@@ -204,6 +216,10 @@ pub trait Harness {
 
     /// Reads one hook input. An error means the bytes are not a hook input
     /// of this harness; the hook then gives no answer.
+    ///
+    /// This runs under the deadline for reading the input, on another
+    /// thread. It may look at the file system (the repository of the
+    /// working directory); if that hangs, the hook gives up on time.
     fn decode(&self, raw: &[u8], env: &HookEnv) -> Result<Decoded, serde_json::Error>;
 
     /// The line to print for the daemon's answer, or `None` to print
@@ -217,18 +233,20 @@ pub trait Harness {
 ///
 /// Nothing but the answer is ever written to `stdout`. Diagnostics go to the
 /// log file named in `env`.
-pub fn run<R, W>(stdin: R, mut stdout: W, env: &HookEnv, harness: &dyn Harness) -> i32
+pub fn run<R, W, H>(stdin: R, mut stdout: W, env: &HookEnv, harness: H) -> i32
 where
     R: Read + Send + 'static,
     W: Write,
+    H: Harness + Send + Sync + 'static,
 {
     let log = match &env.log_path {
         Some(path) => HookLog::new(path, harness.name()),
         None => HookLog::disabled(),
     };
     let started = Instant::now();
+    let harness: Arc<dyn Harness + Send + Sync> = Arc::new(harness);
     let outcome = catch_unwind(AssertUnwindSafe(|| {
-        if let Some(mut line) = decide(stdin, env, harness, &log, started) {
+        if let Some(mut line) = decide(stdin, env, &harness, &log, started) {
             line.push('\n');
             if let Err(error) = stdout.write_all(line.as_bytes()).and_then(|()| stdout.flush()) {
                 log.warn(&format!("the answer could not be written to standard output: {error}"));
@@ -241,16 +259,54 @@ where
     EXIT_OK
 }
 
+/// Why the input gave nothing to act on.
+enum InputProblem {
+    /// It could not be read.
+    Read(String),
+    /// It was read and is not a hook input of this harness.
+    Decode(serde_json::Error),
+}
+
 /// Returns the line to print, or `None` for no answer.
-fn decide<R>(stdin: R, env: &HookEnv, harness: &dyn Harness, log: &HookLog, started: Instant) -> Option<String>
+fn decide<R>(
+    stdin: R,
+    env: &HookEnv,
+    harness: &Arc<dyn Harness + Send + Sync>,
+    log: &HookLog,
+    started: Instant,
+) -> Option<String>
 where
     R: Read + Send + 'static,
 {
+    // Reading and decoding run together under one deadline, off this
+    // thread: a harness that never closes the input, or a directory that
+    // never answers, must not keep the hook alive.
     let max_bytes = env.max_input_bytes;
-    let raw = match run_with_deadline(env.input_deadline, move || read_capped(stdin, max_bytes)) {
-        Guarded::Done(Ok(bytes)) => bytes,
-        Guarded::Done(Err(problem)) => {
+    let arrived = Arc::new(AtomicBool::new(false));
+    let (worker, worker_env, worker_arrived) = (Arc::clone(harness), env.clone(), Arc::clone(&arrived));
+    let decoded = run_with_deadline(env.input_deadline, move || {
+        let raw = read_capped(stdin, max_bytes).map_err(InputProblem::Read)?;
+        worker_arrived.store(true, Ordering::SeqCst);
+        worker.decode(&raw, &worker_env).map_err(InputProblem::Decode)
+    });
+    let decoded = match decoded {
+        Guarded::Done(Ok(decoded)) => decoded,
+        Guarded::Done(Err(InputProblem::Read(problem))) => {
             log.warn(&format!("no decision: the hook input could not be read: {problem}"));
+            return None;
+        }
+        Guarded::Done(Err(InputProblem::Decode(error))) => {
+            // Not the error's own text: it can quote parts of the input.
+            log.warn(&format!(
+                "no decision: the hook input is not understood ({:?} error at line {} column {})",
+                error.classify(),
+                error.line(),
+                error.column()
+            ));
+            return None;
+        }
+        Guarded::TimedOut if arrived.load(Ordering::SeqCst) => {
+            log.warn("no decision: looking at the hook input took too long");
             return None;
         }
         Guarded::TimedOut => {
@@ -262,23 +318,15 @@ where
             return None;
         }
     };
-    let decoded = match harness.decode(&raw, env) {
-        Ok(decoded) => decoded,
-        Err(error) => {
-            // Not the error's own text: it can quote parts of the input.
-            log.warn(&format!(
-                "no decision: the hook input is not understood ({:?} error at line {} column {})",
-                error.classify(),
-                error.line(),
-                error.column()
-            ));
-            return None;
-        }
-    };
     match decoded {
-        Decoded::Gate(call) => gate(*call, env, harness, log, Deadline::after(started, env.gate_deadline)),
+        Decoded::Gate(call) => gate(*call, env, harness.as_ref(), log, Deadline::after(started, env.gate_deadline)),
         Decoded::Notify { event, agent, notice } => {
-            notify(&event, agent, notice, env, harness, log, Deadline::after(started, env.notify_deadline));
+            let deadline = Deadline::after(started, env.notify_deadline);
+            notify(&event, agent, notice, env, harness.as_ref(), log, deadline);
+            None
+        }
+        Decoded::NoDecision { event, why } => {
+            log.warn(&format!("{}: no decision: {why}", label(&event)));
             None
         }
         Decoded::Ignore { event: Some(event) } => {
@@ -520,6 +568,73 @@ mod tests {
         assert_eq!(label("Bash; rm -rf /\n"), "Bashrm-rf/");
         assert_eq!(label("\n"), "(unnamed)");
         assert_eq!(label(&"x".repeat(200)).len(), 64);
+    }
+
+    /// A harness whose `decode` does what the test says.
+    struct Scripted(fn() -> Result<Decoded, serde_json::Error>);
+
+    impl Harness for Scripted {
+        fn name(&self) -> &'static str {
+            "scripted"
+        }
+        fn client_name(&self) -> &'static str {
+            "latch-test"
+        }
+        fn decode(&self, _raw: &[u8], _env: &HookEnv) -> Result<Decoded, serde_json::Error> {
+            (self.0)()
+        }
+        fn render(&self, _call: &GateCall, _outcome: &GateOutcome) -> Option<String> {
+            Some("{\"never\":\"printed\"}".to_owned())
+        }
+    }
+
+    /// Runs one hook call in a new directory and returns what was printed,
+    /// how long it took and the log.
+    fn run_scripted(name: &str, harness: Scripted, change: fn(&mut HookEnv)) -> (String, Duration, String) {
+        let dir = std::env::temp_dir().join(format!("latch-hookkit-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut env = HookEnv::with_timeouts(&dir, 600, 10);
+        change(&mut env);
+        let mut printed = Vec::new();
+        let started = Instant::now();
+        assert_eq!(run(&b"{}"[..], &mut printed, &env, harness), EXIT_OK);
+        let took = started.elapsed();
+        let log = std::fs::read_to_string(dir.join("logs").join("hooks.log")).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&dir);
+        (String::from_utf8(printed).unwrap(), took, log)
+    }
+
+    #[test]
+    fn a_harness_that_hangs_while_looking_at_the_input_is_given_up_on() {
+        // For example a working directory on a file system that never
+        // answers, while the repository is looked up.
+        let stuck = Scripted(|| {
+            std::thread::sleep(Duration::from_secs(5));
+            Ok(Decoded::Ignore { event: None })
+        });
+        let (printed, took, log) = run_scripted("stuck", stuck, |env| env.input_deadline = Duration::from_millis(200));
+        assert_eq!(printed, "");
+        assert!(took < Duration::from_secs(3), "the hook waited {took:?}");
+        assert!(log.contains("no decision: looking at the hook input took too long"), "{log}");
+        assert!(!log.contains("did not arrive in time"), "the input did arrive: {log}");
+    }
+
+    #[test]
+    fn a_harness_that_panics_while_looking_at_the_input_gives_no_answer() {
+        let (printed, _, log) = run_scripted("panic", Scripted(|| panic!("simulated bug in decode")), |_| {});
+        assert_eq!(printed, "");
+        assert!(log.contains("ERROR scripted: no decision"), "{log}");
+        assert!(log.contains("panic: simulated bug in decode"), "{log}");
+    }
+
+    #[test]
+    fn a_call_that_cannot_be_asked_about_is_logged_and_gives_no_answer() {
+        let unusable =
+            Scripted(|| Ok(Decoded::NoDecision { event: "PreToolUse; x".into(), why: "the input names no tool" }));
+        let (printed, _, log) = run_scripted("unusable", unusable, |_| {});
+        assert_eq!(printed, "");
+        assert!(log.contains("WARN scripted: PreToolUsex: no decision: the input names no tool"), "{log}");
     }
 
     #[test]
