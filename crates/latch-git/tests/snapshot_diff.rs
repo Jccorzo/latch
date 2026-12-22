@@ -128,22 +128,27 @@ fn works_in_a_linked_worktree_and_from_a_subdirectory() {
 #[test]
 fn odd_file_names_come_through() {
     let repo = Repo::new();
-    let odd: [&[u8]; 6] =
+    // macOS file systems refuse names that are not UTF-8, so the two such
+    // names are only tried elsewhere.
+    let utf8_only = cfg!(target_os = "macos");
+    let all: [&[u8]; 6] =
         [b"with space", b"quote\"d", b"new\nline", b"latin\xe9", "na\u{ef}ve".as_bytes(), b"-n --cached*"];
-    for name in odd {
+    let odd: Vec<&[u8]> = all.into_iter().filter(|name| !utf8_only || std::str::from_utf8(name).is_ok()).collect();
+    let added: &[u8] = if utf8_only { b"added\n" } else { b"added\xff\n" };
+    for name in &odd {
         repo.write(name, "x\n");
     }
     let ws = repo.open();
     let before = ws.take_snapshot().unwrap();
-    for name in odd {
+    for name in &odd {
         repo.write(name, "y\n");
     }
-    repo.write(b"added\xff\n", "z\n");
+    repo.write(added, "z\n");
     let d = diff(&ws, &before);
     let mut raw: Vec<&[u8]> = d.files().iter().map(|f| f.path.raw_never_send()).collect();
     raw.sort();
-    let mut want: Vec<&[u8]> = odd.to_vec();
-    want.push(b"added\xff\n");
+    let mut want: Vec<&[u8]> = odd.clone();
+    want.push(added);
     want.sort();
     assert_eq!(raw, want);
     assert!(d.files().iter().all(|f| f.insertions == 1));

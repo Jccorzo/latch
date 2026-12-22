@@ -187,8 +187,7 @@ impl Net {
     }
 
     async fn connect(&self, url: &Url) -> Result<Stream, String> {
-        let address = (url.host.as_str(), url.port);
-        let tcp = tokio::time::timeout(self.timeout, TcpStream::connect(address))
+        let tcp = tokio::time::timeout(self.timeout, connect_tcp(&url.host, url.port))
             .await
             .map_err(|_| format!("timed out connecting to {}", url.authority()))?
             .map_err(|e| format!("cannot connect to {}: {e}", url.authority()))?;
@@ -344,6 +343,25 @@ impl Socket {
         })
         .await;
     }
+}
+
+/// Connects to the first address of `host` that answers, IPv4 addresses first.
+///
+/// A name such as `localhost` often resolves to `::1` and `127.0.0.1`. On
+/// Windows a connection to a loopback address where nothing listens takes
+/// about two seconds to fail, so trying `::1` first against a relay bound to
+/// `127.0.0.1` makes every request slow enough to break the timed cases.
+async fn connect_tcp(host: &str, port: u16) -> std::io::Result<TcpStream> {
+    let mut addresses: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, port)).await?.collect();
+    addresses.sort_by_key(|address| address.is_ipv6());
+    let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, "the name has no address");
+    for address in addresses {
+        match TcpStream::connect(address).await {
+            Ok(stream) => return Ok(stream),
+            Err(error) => last = error,
+        }
+    }
+    Err(last)
 }
 
 #[cfg(test)]
