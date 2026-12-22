@@ -76,6 +76,23 @@ fn settings(args: &Args) -> Result<Settings, String> {
     Ok(settings)
 }
 
+/// Stops the background process from inheriting this program's input and
+/// output. Windows hands down every handle marked as inheritable, whatever
+/// the child is given as its own, and a caller that reads our output to its
+/// end would then wait for as long as the daemon runs.
+#[cfg(windows)]
+fn keep_own_output() {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
+    let (stdin, stdout, stderr) = (std::io::stdin(), std::io::stdout(), std::io::stderr());
+    for handle in [stdin.as_raw_handle(), stdout.as_raw_handle(), stderr.as_raw_handle()] {
+        // SAFETY: changes one flag of a handle that stays open. A handle that
+        // is missing or cannot be changed only makes the call fail. The
+        // standard library has no call for this.
+        unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+    }
+}
+
 /// Starts this program again, detached, and waits until it answers.
 fn start_in_background(settings: &Settings) -> Result<(), String> {
     let socket = settings.home.join("latchd.sock");
@@ -98,6 +115,17 @@ fn start_in_background(settings: &Settings) -> Result<(), String> {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
+    #[cfg(windows)]
+    {
+        // A console of its own that has no window, so that closing this
+        // terminal does not end it, and programs it starts open no window
+        // either. A process group of its own, so that Ctrl-C does not reach
+        // it.
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW};
+        command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+        keep_own_output();
+    }
     let mut child = command.spawn().map_err(|e| format!("cannot start the background process: {e}"))?;
     let give_up = Instant::now() + Duration::from_secs(10);
     loop {
@@ -115,8 +143,8 @@ fn start_in_background(settings: &Settings) -> Result<(), String> {
     }
 }
 
-/// Returns when the process is asked to end: Ctrl-C, or on Unix a
-/// termination signal.
+/// Returns when the process is asked to end: Ctrl-C, on Unix a termination
+/// signal, on Windows also Ctrl-Break or the closing of the console window.
 async fn end_signal() {
     #[cfg(unix)]
     {
@@ -133,7 +161,20 @@ async fn end_signal() {
             }
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows::{ctrl_break, ctrl_close};
+        if let (Ok(mut ctrl_break), Ok(mut ctrl_close)) = (ctrl_break(), ctrl_close()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = ctrl_break.recv() => {}
+                _ = ctrl_close.recv() => {}
+            }
+        } else {
+            let _ = tokio::signal::ctrl_c().await;
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = tokio::signal::ctrl_c().await;
     }

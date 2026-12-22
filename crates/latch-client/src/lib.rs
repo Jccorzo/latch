@@ -1,19 +1,64 @@
-//! A small blocking client for the `latchd` socket.
+//! A small blocking client for `latchd`, the workstation daemon.
 //!
 //! Hooks are short-lived processes that must start fast and must never hang
-//! the harness that called them, so this client uses only the standard
-//! library and puts a deadline on every call.
+//! the harness that called them, so this client has no async runtime and
+//! puts a deadline on every call.
+//!
+//! # Transport
+//!
+//! On Unix the daemon listens on a Unix domain socket, `latchd.sock` in the
+//! Latch home. On Windows it listens on a named pipe, and `latchd.sock` is a
+//! small text file that holds the pipe's name. Callers pass the same path on
+//! both.
+//!
+//! How the Windows side is kept to one user:
+//!
+//! - The daemon makes a new random name (`\\.\pipe\latchd-...`) at every
+//!   start, and refuses to start if a pipe with that name exists. Daemons with
+//!   different homes have different names and different files.
+//! - The pipe's access rules let only the current user open it, and it takes
+//!   no connections from other computers. These rules do the work of the
+//!   check of the peer's user on Unix.
+//! - The client checks that the pipe belongs to the current user before it
+//!   sends anything, and does not let the other end act in its name. So a
+//!   name left in the file by a daemon that crashed is harmless: normally no
+//!   such pipe exists and the daemon counts as not running, and a pipe that
+//!   another user made under the old name is refused.
+//!
+//! Not covered, as on Unix: other programs of the same user, and
+//! administrators.
+//!
+//! To verify: when this was written, the Windows side had been run under Wine
+//! only, never on Windows.
 
+#[cfg(any(unix, windows))]
+mod connection;
+pub mod pipe_file;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod sddl;
 #[cfg(unix)]
-use std::io::{BufRead, BufReader, Write};
+mod unix;
+#[cfg(windows)]
+pub mod windows;
+
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 use std::time::Instant;
 
 use latch_proto::local::{Operation, Outcome, LOCAL_PROTOCOL_VERSION};
+
+pub use sddl::Access;
 #[cfg(unix)]
-use latch_proto::local::{Request, Response};
+use unix as transport;
+#[cfg(windows)]
+use windows as transport;
+
+/// Longest [`Client::connect`] waits for a daemon that is busy. Used on
+/// Windows only.
+#[cfg(any(unix, windows))]
+const CONNECT_LIMIT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
@@ -30,62 +75,77 @@ pub enum ClientError {
     Unsupported,
 }
 
-/// The directory that holds Latch's state: `$LATCH_HOME`, or `~/.latch`.
+/// The directory that holds Latch's state: `$LATCH_HOME`, or `.latch` in the
+/// user's home directory.
+///
+/// The home directory is `$HOME`, and on Windows `%USERPROFILE%`. There
+/// `HOME` is only a fallback: Git Bash sets it and other shells do not, so a
+/// hook and a daemon that went by it could look in different places.
 pub fn latch_home() -> PathBuf {
-    if let Some(home) = std::env::var_os("LATCH_HOME") {
+    home_from(cfg!(windows), |name| std::env::var_os(name))
+}
+
+fn home_from(windows: bool, var: impl Fn(&str) -> Option<OsString>) -> PathBuf {
+    if let Some(home) = var("LATCH_HOME") {
         return PathBuf::from(home);
     }
-    let base = std::env::var_os("HOME")
-        .or_else(|| std::env::var_os("USERPROFILE"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("."));
+    let names = if windows { ["USERPROFILE", "HOME"] } else { ["HOME", "USERPROFILE"] };
+    let base = names.into_iter().find_map(var).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     base.join(".latch")
 }
 
-/// Where the daemon listens by default.
+/// Where the daemon listens by default. On Windows this is the file that
+/// names the daemon's pipe.
 pub fn default_socket_path() -> PathBuf {
     latch_home().join("latchd.sock")
 }
 
-#[cfg(unix)]
-type Stream = std::os::unix::net::UnixStream;
-
 /// One connection to the daemon.
 ///
-/// Only Unix has a local transport so far. On other systems
-/// [`Client::connect`] answers [`ClientError::Unsupported`], so no `Client`
-/// exists there.
+/// On a system that is neither Unix nor Windows, [`Client::connect`] answers
+/// [`ClientError::Unsupported`], so no `Client` exists there.
 pub struct Client {
     #[cfg(unix)]
-    reader: BufReader<Stream>,
-    #[cfg(unix)]
-    writer: Stream,
-    #[cfg(unix)]
-    next_id: u64,
+    connection: connection::Connection<std::os::unix::net::UnixStream>,
+    #[cfg(windows)]
+    connection: connection::Connection<windows::Pipe>,
     /// Keeps the type from being built outside this crate where it has no
     /// other field.
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     _no_transport: (),
 }
 
 impl Client {
-    /// Connects to the daemon's socket.
-    #[cfg(unix)]
+    /// Connects to the daemon that listens at `path`: `latchd.sock` in its
+    /// home directory.
     pub fn connect(path: &Path) -> Result<Self, ClientError> {
-        let stream =
-            Stream::connect(path).map_err(|source| ClientError::Unreachable { path: path.to_owned(), source })?;
-        let writer = stream.try_clone()?;
-        Ok(Client { reader: BufReader::new(stream), writer, next_id: 1 })
+        #[cfg(any(unix, windows))]
+        return Self::connect_within(path, CONNECT_LIMIT);
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = path;
+            Err(ClientError::Unsupported)
+        }
     }
 
-    /// Connects to the daemon's socket. Not supported on this system yet.
-    #[cfg(not(unix))]
-    pub fn connect(_path: &Path) -> Result<Self, ClientError> {
-        Err(ClientError::Unsupported)
+    #[cfg(any(unix, windows))]
+    fn connect_within(path: &Path, limit: Duration) -> Result<Self, ClientError> {
+        match transport::connect(path, limit) {
+            Ok(stream) => Ok(Client { connection: connection::Connection::new(stream) }),
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut => Err(ClientError::Timeout),
+            Err(source) => Err(ClientError::Unreachable { path: path.to_owned(), source }),
+        }
     }
 
-    /// Connects and exchanges `hello`.
+    /// Connects and exchanges `hello`. On Windows `wait` covers both; on Unix
+    /// it covers the exchange, because connecting has no limit there.
     pub fn connect_and_greet(path: &Path, client_name: &str, wait: Duration) -> Result<Self, ClientError> {
+        #[cfg(windows)]
+        let (mut client, wait) = {
+            let deadline = Instant::now() + wait;
+            (Self::connect_within(path, wait.min(CONNECT_LIMIT))?, deadline.saturating_duration_since(Instant::now()))
+        };
+        #[cfg(not(windows))]
         let mut client = Self::connect(path)?;
         let hello = Operation::Hello { client: client_name.to_owned(), local_protocol_version: LOCAL_PROTOCOL_VERSION };
         match client.call(hello, wait)? {
@@ -96,66 +156,43 @@ impl Client {
     }
 
     /// Sends one operation and waits up to `wait` for its reply.
-    #[cfg(unix)]
     pub fn call(&mut self, operation: Operation, wait: Duration) -> Result<Outcome, ClientError> {
-        let deadline = Instant::now() + wait;
-        let id = self.next_id.to_string();
-        self.next_id += 1;
-        let mut line = serde_json::to_string(&Request { id: id.clone(), operation })
-            .map_err(|e| ClientError::Protocol(e.to_string()))?;
-        line.push('\n');
-        // Setting a timeout can fail once the daemon has closed its end (macOS
-        // answers "invalid argument"). The write or read that follows reports
-        // the closed socket properly, so the failure here is not an error.
-        let _ = self.writer.set_write_timeout(Some(remaining(deadline)?));
-        self.writer.write_all(line.as_bytes()).map_err(timeout_or_io)?;
-
-        loop {
-            let _ = self.reader.get_ref().set_read_timeout(Some(remaining(deadline)?));
-            let mut reply = String::new();
-            let read = self.reader.read_line(&mut reply).map_err(timeout_or_io)?;
-            if read == 0 {
-                return Err(ClientError::Io(std::io::ErrorKind::UnexpectedEof.into()));
-            }
-            let response: Response =
-                serde_json::from_str(reply.trim_end()).map_err(|e| ClientError::Protocol(e.to_string()))?;
-            if response.id == id {
-                return Ok(response.outcome);
-            }
-            // A reply to an earlier request on this connection: skip it.
+        #[cfg(any(unix, windows))]
+        return self.connection.call(operation, Instant::now() + wait);
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (operation, wait);
+            Err(ClientError::Unsupported)
         }
     }
-
-    /// Sends one operation. Not supported on this system yet.
-    #[cfg(not(unix))]
-    pub fn call(&mut self, _operation: Operation, _wait: Duration) -> Result<Outcome, ClientError> {
-        Err(ClientError::Unsupported)
-    }
 }
 
-#[cfg(unix)]
-fn remaining(deadline: Instant) -> Result<Duration, ClientError> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        Err(ClientError::Timeout)
-    } else {
-        Ok(left)
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[cfg(unix)]
-fn timeout_or_io(error: std::io::Error) -> ClientError {
-    match error.kind() {
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => ClientError::Timeout,
-        _ => ClientError::Io(error),
+    fn home(windows: bool, vars: &[(&str, &str)]) -> PathBuf {
+        home_from(windows, |name| vars.iter().find(|(n, _)| *n == name).map(|(_, v)| OsString::from(v)))
+    }
+
+    #[test]
+    fn the_home_directory_follows_the_system() {
+        let both = [("HOME", "/h"), ("USERPROFILE", "/u")];
+        assert_eq!(home(false, &both), Path::new("/h").join(".latch"));
+        assert_eq!(home(true, &both), Path::new("/u").join(".latch"));
+        assert_eq!(home(true, &both[..1]), Path::new("/h").join(".latch"));
+        assert_eq!(home(false, &both[1..]), Path::new("/u").join(".latch"));
+        assert_eq!(home(true, &[("LATCH_HOME", "/l"), both[1]]), Path::new("/l"));
+        assert_eq!(home(false, &[]), Path::new("./.latch"));
     }
 }
 
 #[cfg(all(test, unix))]
-mod tests {
+mod socket_tests {
+    use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
 
-    use latch_proto::local::{AwayMode, Outcome};
+    use latch_proto::local::{AwayMode, Outcome, Request};
 
     use super::*;
 

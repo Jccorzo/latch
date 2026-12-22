@@ -51,8 +51,10 @@ pub mod log;
 mod pairing;
 pub mod presence;
 pub mod relay;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod server;
+#[cfg(windows)]
+mod server_windows;
 pub mod store;
 
 use std::path::{Path, PathBuf};
@@ -103,7 +105,7 @@ pub enum StartError {
     #[error("{0}")]
     Setup(String),
     /// This platform has no local socket transport yet.
-    #[error("latchd does not run on this platform yet: the local socket needs a named pipe transport")]
+    #[error("latchd does not run on this platform yet: it has no local socket transport")]
     Unsupported,
 }
 
@@ -112,7 +114,7 @@ pub struct Daemon {
     engine: Arc<Engine>,
     socket_path: PathBuf,
     stop: watch::Sender<bool>,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     in_flight: Arc<server::InFlight>,
     server: Option<JoinHandle<()>>,
     dispatcher: JoinHandle<()>,
@@ -141,7 +143,7 @@ impl Daemon {
     ///
     /// Must be called inside a Tokio runtime.
     pub async fn start_with_presence(settings: Settings, presence: Arc<dyn Presence>) -> Result<Daemon, StartError> {
-        if cfg!(not(unix)) {
+        if cfg!(not(any(unix, windows))) {
             return Err(StartError::Unsupported);
         }
         let home = settings.home.clone();
@@ -227,7 +229,7 @@ impl Daemon {
         let engine = Engine::new(settings, log, store, identity, presence, link, scrub, state, stop.clone());
         let dispatcher = tokio::spawn(engine.clone().run(incoming, stopped.clone()));
 
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             let listener = server::bind(&socket_path)
                 .map_err(|source| StartError::Socket { path: socket_path.clone(), source })?;
@@ -235,14 +237,14 @@ impl Daemon {
             let server = tokio::spawn(server::serve(listener, engine.clone(), in_flight.clone(), stopped));
             Ok(Daemon { engine, socket_path, stop, in_flight, server: Some(server), dispatcher, link_task })
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = stopped;
             Ok(Daemon { engine, socket_path, stop, server: None, dispatcher, link_task })
         }
     }
 
-    /// The path of the local socket.
+    /// The path of the local socket. On Windows, the file that names the pipe.
     pub fn socket_path(&self) -> &Path {
         &self.socket_path
     }
@@ -267,7 +269,7 @@ impl Daemon {
         engine.log.info("daemon.stopping", &[]);
         engine.end_all();
         // Let the requests in progress write their answers.
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         let _ = tokio::time::timeout(DRAIN_LIMIT, self.in_flight.wait_idle()).await;
         let _ = self.stop.send(true);
         if let Some(server) = self.server.take() {

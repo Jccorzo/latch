@@ -19,9 +19,27 @@ Schemas: `schemas/local-request.json`, `schemas/local-response.json`.
 - The directory has mode `0700` and the socket mode `0600`.
 - The daemon checks the peer's user identifier on every connection and serves
   only its own user.
-- On Windows the transport is to be a named pipe. That is not implemented:
-  `latch-client` returns "not supported" there
-  ([open-items.md](open-items.md#n-17-the-local-transport-on-windows)).
+- On Windows the transport is a named pipe in byte mode, with the same
+  framing. `$LATCH_HOME\latchd.sock` is then a text file that holds the pipe's
+  name. The daemon makes a new name at every start:
+  `\\.\pipe\latchd-` and 1 to 64 random ASCII letters and digits. It creates
+  the first instance with `FILE_FLAG_FIRST_PIPE_INSTANCE`, and only then
+  writes the file, replacing an old one in a single step. It removes the file
+  when it stops.
+- The pipe is owned by the daemon's user, its access rules grant access to
+  that user alone, and it is created with `PIPE_REJECT_REMOTE_CLIENTS`. This
+  takes the place of the mode and of the peer check. The home directory is
+  open only to the user, `SYSTEM` and the administrators.
+- A Windows client reads the name from the file and MUST refuse a name of
+  another form. After opening the pipe, and before sending anything, it MUST
+  check that the pipe's owner is its own user, and it opens the pipe with
+  `SECURITY_IDENTIFICATION` at most, so that the other end cannot act in its
+  name. When the file is missing, or names a pipe that does not exist (a
+  daemon that crashed leaves its file behind), the daemon is not running. On
+  `ERROR_PIPE_BUSY` the client reads the file and tries again until its
+  deadline.
+- A pipe cannot be closed in one direction. A Windows client keeps it open
+  until it has its answers; closing it cancels its requests.
 
 The permissions and the peer check are requirements on the daemon, stated in
 the protocol's module documentation. The daemon is not part of the crates this

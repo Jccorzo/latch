@@ -1185,7 +1185,10 @@ version = "0.0.1"
 dependencies = [
  "latch-proto",
  "serde_json",
+ "tempfile",
  "thiserror",
+ "tokio",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1288,6 +1291,7 @@ dependencies = [
  "tokio-tungstenite",
  "toml",
  "webpki-roots",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]

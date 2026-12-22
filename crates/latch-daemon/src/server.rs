@@ -14,7 +14,8 @@
 //!
 //! Only the user the daemon runs as may connect: the socket file has mode
 //! `0600`, its directory `0700`, and the peer's user is checked again on
-//! every connection.
+//! every connection. On Windows the socket is a named pipe whose access rules
+//! do this; see `server_windows.rs`.
 //!
 //! When a caller goes away, the requests it was waiting on are cancelled. A
 //! `gate` that is cancelled withdraws its event, so the phones stop showing
@@ -24,6 +25,7 @@
 //! gone" relies on the socket reporting a hang-up, which was checked on
 //! Linux only.
 
+#[cfg(unix)]
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -32,13 +34,20 @@ use std::time::Duration;
 use futures_util::FutureExt;
 use latch_proto::local::{LocalErrorCode, Outcome, Request, Response};
 use serde_json::json;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader, Interest};
-use tokio::net::unix::OwnedWriteHalf;
-use tokio::net::{UnixListener, UnixStream};
+#[cfg(unix)]
+use tokio::io::Interest;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+#[cfg(unix)]
+use tokio::net::{
+    unix::{OwnedReadHalf, OwnedWriteHalf as WriteHalf},
+    UnixListener as Listener, UnixStream as Stream,
+};
 use tokio::sync::{watch, Notify, Semaphore};
 use tokio::task::JoinSet;
 
 use crate::engine::Engine;
+#[cfg(windows)]
+pub(crate) use crate::server_windows::{bind, split, Listener, Stream, WriteHalf};
 
 /// How much of an oversized line is kept to find its `id`.
 const PREFIX_BYTES: usize = 256;
@@ -88,21 +97,39 @@ impl InFlight {
 /// Creates the socket. A file left at `path` by an earlier daemon is
 /// removed: the caller holds the home directory's lock, so no other daemon
 /// is using it.
-pub(crate) fn bind(path: &Path) -> std::io::Result<UnixListener> {
+#[cfg(unix)]
+pub(crate) fn bind(path: &Path) -> std::io::Result<Listener> {
     use std::os::unix::fs::PermissionsExt;
     match std::fs::remove_file(path) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
         _ => {}
     }
-    let listener = UnixListener::bind(path)?;
+    let listener = Listener::bind(path)?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok(listener)
+}
+
+#[cfg(unix)]
+fn split(stream: Stream) -> (OwnedReadHalf, WriteHalf) {
+    stream.into_split()
+}
+
+/// Whether the caller is the user the daemon runs as.
+#[cfg(unix)]
+fn is_own_user(stream: &Stream, engine: &Engine) -> bool {
+    stream.peer_cred().is_ok_and(|peer| peer.uid() == engine.store.owner_uid())
+}
+
+/// The pipe's access rules have refused every other user already.
+#[cfg(windows)]
+fn is_own_user(_: &Stream, _: &Engine) -> bool {
+    true
 }
 
 /// Accepts connections until `stop` becomes true, then ends every
 /// connection.
 pub(crate) async fn serve(
-    listener: UnixListener,
+    #[cfg_attr(unix, allow(unused_mut))] mut listener: Listener,
     engine: Arc<Engine>,
     in_flight: Arc<InFlight>,
     mut stop: watch::Receiver<bool>,
@@ -211,7 +238,7 @@ fn bad_request(message: impl Into<String>) -> Outcome {
     Outcome::Error { code: LocalErrorCode::BadRequest, message: message.into() }
 }
 
-async fn respond(writer: &tokio::sync::Mutex<OwnedWriteHalf>, id: String, outcome: Outcome) {
+async fn respond(writer: &tokio::sync::Mutex<WriteHalf>, id: String, outcome: Outcome) {
     let mut line = serde_json::to_vec(&Response { id, outcome }).expect("responses serialise");
     line.push(b'\n');
     let mut writer = writer.lock().await;
@@ -221,7 +248,8 @@ async fn respond(writer: &tokio::sync::Mutex<OwnedWriteHalf>, id: String, outcom
 
 /// Whether the caller has closed the connection altogether, not only its
 /// sending side.
-async fn peer_gone(writer: &tokio::sync::Mutex<OwnedWriteHalf>) -> bool {
+#[cfg(unix)]
+async fn peer_gone(writer: &tokio::sync::Mutex<WriteHalf>) -> bool {
     let writer = writer.lock().await;
     // A caller that is there but not reading is not "writable" either; that
     // is not the same as gone, so do not wait for it.
@@ -232,12 +260,18 @@ async fn peer_gone(writer: &tokio::sync::Mutex<OwnedWriteHalf>) -> bool {
     }
 }
 
-async fn connection(stream: UnixStream, engine: Arc<Engine>, in_flight: Arc<InFlight>) {
-    match stream.peer_cred() {
-        Ok(peer) if peer.uid() == engine.store.owner_uid() => {}
-        _ => return engine.log.warn("socket.peer_refused", &[]),
+/// A pipe has no closing of one side, and this is asked only once reading has
+/// ended.
+#[cfg(windows)]
+async fn peer_gone(_: &tokio::sync::Mutex<WriteHalf>) -> bool {
+    true
+}
+
+async fn connection(stream: Stream, engine: Arc<Engine>, in_flight: Arc<InFlight>) {
+    if !is_own_user(&stream, &engine) {
+        return engine.log.warn("socket.peer_refused", &[]);
     }
-    let (read, write) = stream.into_split();
+    let (read, write) = split(stream);
     let writer = Arc::new(tokio::sync::Mutex::new(write));
     let max = engine.settings.max_request_bytes;
     let mut lines = LineReader::new(read, max);
