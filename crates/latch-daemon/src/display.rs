@@ -30,8 +30,11 @@ pub const MAX_ARG_STRING_CHARS: usize = 2000;
 /// Largest arguments shown, as JSON bytes. Larger ones are replaced by a
 /// short description.
 pub const MAX_ARGS_BYTES: usize = 16 * 1024;
-/// Largest inline diff shown, in bytes. A larger one is left out.
-pub const MAX_HUNK_BYTES: usize = 12 * 1024;
+/// Largest inline diff shown, in bytes: the protocol's limit. A larger one
+/// is left out, and the summary says so.
+pub const MAX_HUNK_BYTES: usize = latch_proto::event::INLINE_PATCH_MAX_BYTES;
+/// Most nested repositories named in a diff summary.
+pub const MAX_NESTED_REPOSITORIES: usize = 32;
 /// Longest notice text, tool name, directory or agent field shown.
 pub const MAX_TEXT_CHARS: usize = 2000;
 /// Longest short field (names, identifiers) shown, in characters.
@@ -213,23 +216,51 @@ pub fn show_name(text: &str) -> String {
 /// The counts are kept. Inline hunks are scrubbed, and left out when they
 /// are not text, cannot be scrubbed, or are too large. A blob reference is
 /// always left out: only the daemon can store a blob on the relay, so a
-/// reference made by an adapter points at nothing.
+/// reference made by an adapter points at nothing. When a patch was there
+/// and is not sent, the summary says `patch_omitted`. Secrets replaced here
+/// are added to the adapter's own count, and the names of nested
+/// repositories are scrubbed like any other text.
 pub fn show_diff(diff: &DiffSummary, options: Option<&Options>) -> DiffSummary {
+    let mut counter = Counter { options, altered: false, redactions: 0 };
     let hunks = diff.inline_hunks.as_ref().and_then(|hunks| {
         let HunkEncoding::Plain = hunks.encoding;
         let text = std::str::from_utf8(&hunks.data).ok()?;
-        let mut counter = Counter { options, altered: false, redactions: 0 };
+        let before = counter.redactions;
         let scrubbed = counter.scrub(text).ok()?;
-        (scrubbed.len() <= MAX_HUNK_BYTES)
-            .then(|| InlineHunks { encoding: HunkEncoding::Plain, data: scrubbed.into_bytes() })
+        if scrubbed.len() > MAX_HUNK_BYTES {
+            // Markers in a patch that is not sent hide nothing.
+            counter.redactions = before;
+            return None;
+        }
+        Some(InlineHunks { encoding: HunkEncoding::Plain, data: scrubbed.into_bytes() })
     });
+    // A name that cannot be checked for secrets is not sent.
+    let nested: Vec<String> = diff
+        .nested_repositories
+        .iter()
+        .take(MAX_NESTED_REPOSITORIES)
+        .filter_map(|name| counter.scrub(name).ok())
+        .map(|name| show_name(&name))
+        .collect();
+    let had_patch = diff.inline_hunks.is_some() || diff.external_blob.is_some();
+    let secrets_hidden = diff.secrets_hidden.saturating_add(counter.redactions as u32);
     DiffSummary {
         files_changed: diff.files_changed,
         insertions: diff.insertions,
         deletions: diff.deletions,
+        patch_omitted: diff.patch_omitted || (had_patch && hunks.is_none()),
         inline_hunks: hunks,
         external_blob: None,
+        secrets_hidden,
+        hidden_by_repository_rules: diff.hidden_by_repository_rules.min(secrets_hidden),
+        nested_repositories: nested,
     }
+}
+
+/// True when the summary shows less than the real diff, or shows it with
+/// secrets replaced.
+pub fn diff_is_redacted(diff: &DiffSummary) -> bool {
+    diff.secrets_hidden > 0 || diff.patch_omitted
 }
 
 /// The plaintext of the envelope that carries `event`.
@@ -240,8 +271,9 @@ pub fn event_plaintext(event: &Event) -> Vec<u8> {
 /// Makes an event fit in one envelope, leaving out what is least needed
 /// first: the inline diff, then the arguments, then most of the command.
 /// Returns the plaintext to seal, or `None` when the event cannot be made to
-/// fit in `max_bytes` (which is at most the envelope's own limit). Sets
-/// `capabilities.can_edit_args` to false when anything was left out.
+/// fit in `max_bytes` (which is at most the envelope's own limit). When
+/// anything was left out, sets `capabilities.can_edit_args` to false and
+/// marks the event, and the parts that changed, as redacted.
 pub fn fit_event(event: &mut Event, max_bytes: usize) -> Option<Vec<u8>> {
     let max_bytes = max_bytes.min(MAX_PAYLOAD);
     let plaintext = event_plaintext(event);
@@ -249,10 +281,14 @@ pub fn fit_event(event: &mut Event, max_bytes: usize) -> Option<Vec<u8>> {
         return Some(plaintext);
     }
     event.capabilities.can_edit_args = false;
+    event.redacted = true;
     if let Some(diff) = event.diff_summary.as_mut() {
-        diff.inline_hunks = None;
+        if diff.inline_hunks.take().is_some() {
+            diff.patch_omitted = true;
+        }
     }
     if let Some(action) = event.action.as_mut() {
+        action.redacted = true;
         if let Some(args) = action.args.take() {
             let bytes = serde_json::to_vec(&args).map(|b| b.len()).unwrap_or(0);
             action.args = Some(serde_json::json!({
@@ -383,10 +419,23 @@ mod tests {
             deletions: 1,
             inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: hunk.into_bytes() }),
             external_blob: Some(blob),
+            // What an adapter that scrubbed on its own would report.
+            secrets_hidden: 3,
+            hidden_by_repository_rules: 9,
+            nested_repositories: vec!["vendor/sdk".into(), format!("DB_PASSWORD={secret}"), "x".repeat(5000)],
+            patch_omitted: false,
         };
         let shown = show_diff(&diff, Some(&options()));
         assert_eq!((shown.files_changed, shown.insertions, shown.deletions), (2, 1, 1));
         assert_eq!(shown.external_blob, None);
+        // One secret in the patch and one in a name, added to the adapter's
+        // three. No more can come from repository rules than were hidden.
+        assert_eq!((shown.secrets_hidden, shown.hidden_by_repository_rules), (5, 5));
+        assert!(!shown.patch_omitted);
+        assert!(diff_is_redacted(&shown));
+        assert_eq!(shown.nested_repositories[0], "vendor/sdk");
+        assert!(!shown.nested_repositories[1].contains(&secret));
+        assert!(shown.nested_repositories[2].chars().count() < 400);
         let text = String::from_utf8(shown.inline_hunks.unwrap().data).unwrap();
         assert!(text.starts_with("@@ -1,1 +1,1 @@\n-DB_PASSWORD="), "{text}");
         assert!(!text.contains(&secret));
@@ -395,12 +444,21 @@ mod tests {
             inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: vec![0xff, 0xfe, 0x00] }),
             ..diff.clone()
         };
-        assert_eq!(show_diff(&binary, Some(&options())).inline_hunks, None);
+        let shown = show_diff(&binary, Some(&options()));
+        assert_eq!(shown.inline_hunks, None);
+        // The reader is told that there was a patch.
+        assert!(shown.patch_omitted);
         let large = DiffSummary {
             inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: vec![b'+'; MAX_HUNK_BYTES + 1] }),
             ..diff
         };
-        assert_eq!(show_diff(&large, Some(&options())).inline_hunks, None);
+        let shown = show_diff(&large, Some(&options()));
+        assert_eq!(shown.inline_hunks, None);
+        assert!(shown.patch_omitted && diff_is_redacted(&shown));
+        // Counts alone are not a redaction.
+        let counts = DiffSummary { files_changed: 1, ..DiffSummary::default() };
+        assert_eq!(show_diff(&counts, Some(&options())), counts);
+        assert!(!diff_is_redacted(&counts));
     }
 
     fn event(command: String, args: Value) -> Event {
@@ -417,6 +475,7 @@ mod tests {
                 cwd: None,
                 risk_level: RiskLevel::Medium,
                 risk_reasons: vec![],
+                redacted: false,
             }),
             diff_summary: None,
             loop_info: None,
@@ -429,6 +488,8 @@ mod tests {
                 issued_at_unix_ms: 1,
                 expires_at_unix_ms: 2,
             },
+            attention: None,
+            redacted: false,
         }
     }
 
@@ -446,14 +507,14 @@ mod tests {
         // Control characters take six bytes each in JSON, so text within the
         // character limits can still be too large for an envelope.
         let command = "\u{1}".repeat(MAX_COMMAND_CHARS);
-        let mut large =
-            event(command, json!({"a": "\u{1}".repeat(2000), "b": "\u{1}".repeat(2000), "c": "\u{1}".repeat(2000)}));
+        let long = || "\u{1}".repeat(2000);
+        let mut large = event(command, json!({"a": long(), "b": long(), "c": long(), "d": long()}));
         large.diff_summary = Some(DiffSummary {
             files_changed: 1,
             insertions: 1,
             deletions: 0,
             inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: vec![b'+'; MAX_HUNK_BYTES] }),
-            external_blob: None,
+            ..DiffSummary::default()
         });
         assert!(event_plaintext(&large).len() > MAX_PAYLOAD);
         let plaintext = fit_event(&mut large, MAX_PAYLOAD).unwrap();
@@ -461,7 +522,10 @@ mod tests {
         assert!(!large.capabilities.can_edit_args);
         assert_eq!(large.diff_summary.as_ref().unwrap().inline_hunks, None);
         assert_eq!(large.diff_summary.as_ref().unwrap().files_changed, 1);
+        // The event says that it shows less than the real thing.
+        assert!(large.redacted && large.diff_summary.as_ref().unwrap().patch_omitted);
         let action = large.action.as_ref().unwrap();
+        assert!(action.redacted);
         assert_eq!(action.args.as_ref().unwrap()["latch_note"], "The arguments are too large to show.");
         assert!(action.command.as_ref().unwrap().contains("more bytes not shown"));
         // The digest still names the real action.

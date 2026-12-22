@@ -187,6 +187,7 @@ pub struct Gate {
     pub bypass_mode: bool,
     pub max_wait_ms: Option<u64>,
     pub cwd: Option<String>,
+    pub diff: Option<latch_proto::event::DiffSummary>,
 }
 
 impl Gate {
@@ -198,6 +199,7 @@ impl Gate {
             bypass_mode: false,
             max_wait_ms: None,
             cwd: None,
+            diff: None,
         }
     }
 
@@ -231,10 +233,12 @@ impl Gate {
                 worktree: None,
                 launched_by: None,
                 bypass_mode: self.bypass_mode,
+                agent_id: None,
+                agent_type: None,
             },
             action: self.action(),
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false },
-            diff: None,
+            diff: self.diff.clone(),
             max_wait_ms: self.max_wait_ms,
         }
     }

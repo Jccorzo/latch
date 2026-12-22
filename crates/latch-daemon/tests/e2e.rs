@@ -144,6 +144,7 @@ async fn the_phone_decides_and_the_hook_gets_the_answer() {
     assert!(!action.risk_reasons.is_empty());
     assert_eq!(event.agent.as_ref().unwrap().harness, "claude-code");
     assert!(event.capabilities.can_edit_args, "nothing was hidden, so editing is offered");
+    assert!(!event.redacted && !action.redacted, "nothing was hidden, so nothing says so");
     let pending = world.status().await.pending;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].event_id, event.event_id);
@@ -548,8 +549,11 @@ async fn secrets_in_a_command_do_not_leave_the_workstation() {
     assert_eq!(action.command.as_deref(), Some("DB_PASSWORD=[REDACTED:password] ./scripts/zebra-migrate.sh --apply"));
     assert_eq!(action.args.as_ref().unwrap()["env"]["MODE"], "full");
     assert_ne!(action.args.as_ref().unwrap()["env"]["API_TOKEN"], json!(secret));
-    // The phone was not shown the real arguments, so it may not edit them.
+    // The phone was not shown the real arguments, so it may not edit them,
+    // and the event says that what it shows is not what runs.
     assert!(!event.capabilities.can_edit_args);
+    assert!(event.redacted && action.redacted);
+    assert_ne!(event.integrity.action_sha256, Some(action.digest()));
     // The digest is over the real action, so the approval is for what runs.
     assert_eq!(event.integrity.action_sha256, Some(latch_daemon::core::action_digest(&request.action())));
     let status = world.status().await;
@@ -668,7 +672,76 @@ fn agent() -> AgentInfo {
         worktree: None,
         launched_by: None,
         bypass_mode: false,
+        agent_id: None,
+        agent_type: None,
     }
+}
+
+/// The diff an adapter sends with a gate reaches the phone within the
+/// protocol's inline limit, with what was hidden or left out named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_diff_says_what_the_phone_does_not_see() {
+    use latch_proto::event::{DiffSummary, HunkEncoding, InlineHunks, INLINE_PATCH_MAX_BYTES};
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let secret = fake_secret();
+    let hunks = |text: String| Some(InlineHunks { encoding: HunkEncoding::Plain, data: text.into_bytes() });
+
+    // A small patch with a secret: sent, scrubbed and counted.
+    let mut request = Gate::bash(MEDIUM);
+    request.diff = Some(DiffSummary {
+        files_changed: 1,
+        insertions: 1,
+        deletions: 1,
+        inline_hunks: hunks(format!("@@ -1 +1 @@\n-API_TOKEN=old\n+API_TOKEN={secret}\n")),
+        nested_repositories: vec!["vendor/payments-sdk".into()],
+        ..DiffSummary::default()
+    });
+    let gate = world.gate(request);
+    let event = phone.next_event().await;
+    let diff = event.diff_summary.as_ref().unwrap();
+    let patch = String::from_utf8(diff.inline_hunks.as_ref().unwrap().data.clone()).unwrap();
+    assert!(patch.contains("[REDACTED") && !patch.contains(&secret), "{patch}");
+    assert!(diff.secrets_hidden >= 1 && !diff.patch_omitted);
+    assert_eq!(diff.nested_repositories, ["vendor/payments-sdk"]);
+    // The action itself was not changed; the event as a whole was.
+    assert!(event.redacted && !event.action.as_ref().unwrap().redacted);
+    phone.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Deny, DecidedBy::Phone));
+
+    // One byte over the inline limit: the counts are sent, the patch is
+    // not, and the summary says so.
+    let mut request = Gate::bash(MEDIUM);
+    request.diff = Some(DiffSummary {
+        files_changed: 3,
+        insertions: 40,
+        deletions: 2,
+        inline_hunks: hunks("+".repeat(INLINE_PATCH_MAX_BYTES + 1)),
+        ..DiffSummary::default()
+    });
+    let gate = world.gate(request);
+    let event = phone.next_event().await;
+    let diff = event.diff_summary.as_ref().unwrap();
+    assert_eq!((diff.files_changed, diff.insertions, diff.deletions), (3, 40, 2));
+    assert!(diff.inline_hunks.is_none() && diff.patch_omitted && event.redacted);
+    phone.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Deny, DecidedBy::Phone));
+
+    // Exactly the limit is sent whole.
+    let mut request = Gate::bash(MEDIUM);
+    request.diff = Some(DiffSummary {
+        files_changed: 1,
+        inline_hunks: hunks("+".repeat(INLINE_PATCH_MAX_BYTES)),
+        ..DiffSummary::default()
+    });
+    let gate = world.gate(request);
+    let event = phone.next_event().await;
+    let diff = event.diff_summary.as_ref().unwrap();
+    assert_eq!(diff.inline_hunks.as_ref().unwrap().data.len(), INLINE_PATCH_MAX_BYTES);
+    assert!(!diff.patch_omitted && !event.redacted);
+    phone.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Deny, DecidedBy::Phone));
+    world.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -692,14 +765,21 @@ async fn notices_reach_the_phone_and_accept_no_decision() {
     assert!(!serde_json::to_string(&event).unwrap().contains(&secret));
     assert!(event.accepted_decisions().is_empty());
     assert_eq!(event.action, None);
+    // The phone is told that the text is not the text the harness gave.
+    assert!(event.redacted);
 
+    // "The agent needs you" has its own event type, and names the
+    // sub-agent that raised it.
     let notice = Notice::Attention { message: "Waiting for your input.".into() };
-    assert_eq!(world.call(Operation::Notify { agent: agent(), notice }).await, Outcome::Ok);
+    let sub_agent = AgentInfo { agent_id: Some("agent_7".into()), agent_type: Some("reviewer".into()), ..agent() };
+    assert_eq!(world.call(Operation::Notify { agent: sub_agent, notice }).await, Outcome::Ok);
     let event = phone.next_event().await;
-    assert_eq!(event.event_type, EventType::RunComplete);
-    let summary = event.run_summary.as_ref().unwrap();
-    assert_eq!(summary.outcome, "needs_attention");
-    assert_eq!(summary.message.as_deref(), Some("Waiting for your input."));
+    assert_eq!(event.event_type, EventType::Attention);
+    assert_eq!(event.attention.as_ref().unwrap().message, "Waiting for your input.");
+    assert_eq!(event.run_summary, None);
+    assert!(event.accepted_decisions().is_empty() && !event.redacted);
+    let from = event.agent.as_ref().unwrap();
+    assert_eq!((from.agent_id.as_deref(), from.agent_type.as_deref()), (Some("agent_7"), Some("reviewer")));
 
     let info = latch_proto::event::LoopInfo {
         kind: latch_proto::event::LoopKind::Repeat,

@@ -53,7 +53,8 @@ use latch_crypto::session::Session;
 use latch_policy::{Config as PolicyConfig, Context, General, GrantStore, Policy, PolicyDecision};
 use latch_proto::decision::PatternGrant;
 use latch_proto::event::{
-    Action, AgentInfo, Capabilities, DiffSummary, Event, EventType, Integrity, RiskLevel, RunSummary, WorkstationRef,
+    Action, AgentInfo, Attention, Capabilities, DiffSummary, Event, EventType, Integrity, RiskLevel, RunSummary,
+    WorkstationRef,
 };
 use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX};
 use latch_proto::local::{
@@ -1030,6 +1031,7 @@ impl Engine {
         let expires_at = now + if notice_only { NOTICE_LIFETIME_MS } else { wait.as_millis() as u64 };
 
         let event_id = new_id(EVENT_PREFIX);
+        let redacted = shown.altered || prepared.diff.as_ref().is_some_and(display::diff_is_redacted);
         let mut event = Event {
             schema_version: latch_proto::SCHEMA_VERSION.to_owned(),
             event_id: event_id.clone(),
@@ -1043,6 +1045,8 @@ impl Engine {
                 cwd: shown.cwd,
                 risk_level,
                 risk_reasons,
+                // The phone is told when it does not see the real action.
+                redacted: shown.altered,
             }),
             diff_summary: prepared.diff,
             loop_info: None,
@@ -1060,6 +1064,8 @@ impl Engine {
                 issued_at_unix_ms: now,
                 expires_at_unix_ms: expires_at,
             },
+            attention: None,
+            redacted,
         };
         let Some(plaintext) = display::fit_event(&mut event, payload_limit(devices.len())) else {
             return local(DecidedBy::Offline, "the request is too large to send");
@@ -1217,26 +1223,30 @@ impl Engine {
             return dropped("the push quota is used up");
         }
         let options = Some(&*self.scrub);
-        let text = |text: &str| display::show_text(text, options, display::MAX_TEXT_CHARS);
-        // The notice types are the ones the event schema has. It has none
-        // for "the harness wants attention", so that one is sent as a run
-        // summary with its own outcome word.
+        // Each notice has its own event type. `redacted` says whether the
+        // text the phone gets is the text the harness gave.
+        let mut redacted = false;
+        let mut text = |original: &str| {
+            let shown = display::show_text(original, options, display::MAX_TEXT_CHARS)?;
+            redacted |= shown != original;
+            Ok::<_, display::ShowError>(shown)
+        };
+        let (mut run_summary, mut loop_info, mut attention) = (None, None, None);
         let built = match notice {
-            Notice::RunComplete { summary } => summary.message.as_deref().map(text).transpose().map(|message| {
-                let summary = RunSummary { outcome: display::show_name(&summary.outcome), message, ..summary };
-                (EventType::RunComplete, Some(summary), None, Urgency::Low)
+            Notice::RunComplete { summary } => summary.message.as_deref().map(&mut text).transpose().map(|message| {
+                run_summary = Some(RunSummary { outcome: display::show_name(&summary.outcome), message, ..summary });
+                (EventType::RunComplete, Urgency::Low)
             }),
             Notice::Attention { message } => text(&message).map(|message| {
-                let summary =
-                    RunSummary { outcome: "needs_attention".into(), message: Some(message), duration_ms: None };
-                (EventType::RunComplete, Some(summary), None, Urgency::Normal)
+                attention = Some(Attention { message });
+                (EventType::Attention, Urgency::Normal)
             }),
             Notice::LoopDetected { info } => text(&info.detail).map(|detail| {
-                let info = latch_proto::event::LoopInfo { detail, ..info };
-                (EventType::LoopDetected, None, Some(info), Urgency::High)
+                loop_info = Some(latch_proto::event::LoopInfo { detail, ..info });
+                (EventType::LoopDetected, Urgency::High)
             }),
         };
-        let Ok((event_type, run_summary, loop_info, urgency)) = built else {
+        let Ok((event_type, urgency)) = built else {
             return dropped("the text could not be checked for secrets");
         };
         let event_id = new_id(EVENT_PREFIX);
@@ -1260,6 +1270,8 @@ impl Engine {
                 issued_at_unix_ms: now,
                 expires_at_unix_ms: expires_at,
             },
+            attention,
+            redacted,
         };
         let Some(plaintext) = display::fit_event(&mut event, payload_limit(devices.len())) else {
             return dropped("the notice is too large to send");
@@ -1737,6 +1749,8 @@ fn shown_agent(agent: &AgentInfo) -> AgentInfo {
         worktree: agent.worktree.as_deref().map(display::show_name),
         launched_by: agent.launched_by.as_deref().map(display::show_name),
         bypass_mode: agent.bypass_mode,
+        agent_id: agent.agent_id.as_deref().map(display::show_name),
+        agent_type: agent.agent_type.as_deref().map(display::show_name),
     }
 }
 

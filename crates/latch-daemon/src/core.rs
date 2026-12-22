@@ -51,6 +51,7 @@ pub fn action_digest(action: &ActionInput) -> [u8; 32] {
         cwd: action.cwd.clone(),
         risk_level: RiskLevel::Low,
         risk_reasons: Vec::new(),
+        redacted: false,
     }
     .digest()
 }
@@ -551,6 +552,8 @@ mod tests {
                 worktree: None,
                 launched_by: None,
                 bypass_mode: bypass,
+                agent_id: None,
+                agent_type: None,
             }),
             action: Some(Action {
                 tool: action.tool.clone(),
@@ -559,6 +562,7 @@ mod tests {
                 cwd: action.cwd.clone(),
                 risk_level: risk,
                 risk_reasons: vec![],
+                redacted: false,
             }),
             diff_summary: None,
             loop_info: None,
@@ -571,6 +575,8 @@ mod tests {
                 issued_at_unix_ms: T0,
                 expires_at_unix_ms: EXPIRES,
             },
+            attention: None,
+            redacted: false,
         };
         Pending {
             event,
