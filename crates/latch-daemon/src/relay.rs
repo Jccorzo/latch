@@ -1,0 +1,514 @@
+//! The one outbound connection to the relay.
+//!
+//! A single task owns the WebSocket. It connects, answers the relay's
+//! challenge, and then passes frames both ways until the connection ends.
+//! After that it waits (longer after each failure, up to a cap, with a random
+//! part so that many workstations do not come back at the same instant) and
+//! connects again.
+//!
+//! This module knows nothing about events or devices. It reports what happens
+//! as [`LinkEvent`]s on a bounded channel, in order, and takes frames to send
+//! through [`Link::send`]. What must survive a lost connection is kept by the
+//! caller, who sends it again when it sees [`LinkEvent::Connected`]: frames
+//! still queued here when a connection ends are dropped.
+//!
+//! To verify: TLS connections are built the same way as in the conformance
+//! suite (rustls with the aws-lc-rs provider and the public web roots), but
+//! no test in this crate makes one; the tests use a relay on this machine
+//! over plain HTTP.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use latch_proto::relay::{hello_signing_input, Quota, RelayDevice, RelayFrame, WorkstationFrame};
+use serde_json::json;
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
+use tokio::sync::{mpsc, watch};
+use tokio::time::Instant;
+use tokio_rustls::rustls;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::WebSocketStream;
+
+use crate::config::RelayUrl;
+use crate::log::Logger;
+
+/// Frames waiting to be written to the relay.
+const OUT_QUEUE: usize = 256;
+/// Largest frame we send. The relay closes the connection for a message
+/// above 1 MiB.
+pub const MAX_FRAME_BYTES: usize = 1_000_000;
+/// Largest frame we read.
+const MAX_READ_BYTES: usize = 2 * 1024 * 1024;
+
+trait Io: AsyncRead + AsyncWrite + Send + Unpin {}
+impl<T: AsyncRead + AsyncWrite + Send + Unpin> Io for T {}
+type Socket = WebSocketStream<Box<dyn Io>>;
+
+/// What the relay said when it accepted the login.
+#[derive(Debug, Clone)]
+pub struct Welcome {
+    /// Name of the plan.
+    pub tier: String,
+    /// Push quota.
+    pub quota: Quota,
+    /// The devices the relay knows for this workstation.
+    pub devices: Vec<RelayDevice>,
+}
+
+/// Something that happened on the connection.
+#[derive(Debug)]
+pub enum LinkEvent {
+    /// Logged in. Sent before any frame of the new connection.
+    Connected(Welcome),
+    /// A frame from the relay.
+    Frame(RelayFrame),
+    /// An `error` frame that could not be read in full, for example one with
+    /// an error code this version does not know. It still refuses whatever
+    /// `reference` names.
+    UnreadableError {
+        /// The identifier the error refers to, when it had one.
+        reference: Option<String>,
+    },
+    /// The connection ended. Sent only after `Connected`.
+    Disconnected,
+}
+
+/// Why a frame was not taken for sending.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SendError {
+    /// There is no connection to the relay right now.
+    #[error("the relay is not connected")]
+    NotConnected,
+    /// The queue of frames to send is full.
+    #[error("too many frames are waiting for the relay")]
+    Busy,
+    /// The frame is larger than the relay accepts.
+    #[error("the frame is too large for the relay")]
+    TooLarge,
+}
+
+/// Signs a message with the workstation's identity key.
+pub type Signer = Box<dyn Fn(&[u8]) -> [u8; 64] + Send + Sync>;
+
+/// What the task needs to connect and log in.
+pub struct LinkConfig {
+    /// The relay.
+    pub url: RelayUrl,
+    /// Our workstation identifier.
+    pub workstation_id: String,
+    /// Our Ed25519 public identity key.
+    pub identity_key: [u8; 32],
+    /// Signs the login with the identity key.
+    pub sign: Signer,
+    /// TLS settings, built once by [`tls_config`].
+    pub tls: Arc<rustls::ClientConfig>,
+    /// Limit for each step of connecting and logging in.
+    pub connect_timeout: Duration,
+    /// First wait before reconnecting.
+    pub reconnect_min: Duration,
+    /// Longest wait before reconnecting.
+    pub reconnect_max: Duration,
+    /// How often a `ping` is sent.
+    pub ping_interval: Duration,
+    /// How long the relay may stay silent after a `ping`.
+    pub pong_timeout: Duration,
+}
+
+/// The sending side of the connection. Cheap to clone.
+#[derive(Clone)]
+pub struct Link {
+    connected: Arc<AtomicBool>,
+    out: mpsc::Sender<String>,
+}
+
+impl Link {
+    /// A link with no relay behind it: never connected.
+    pub fn none() -> Link {
+        let (out, _) = mpsc::channel(1);
+        Link { connected: Arc::new(AtomicBool::new(false)), out }
+    }
+
+    /// Whether we are logged in to the relay right now.
+    pub fn is_connected(&self) -> bool {
+        self.connected.load(Ordering::SeqCst)
+    }
+
+    /// Queues a frame for the relay. Never waits.
+    pub fn send(&self, frame: &WorkstationFrame) -> Result<(), SendError> {
+        if !self.is_connected() {
+            return Err(SendError::NotConnected);
+        }
+        let text = serde_json::to_string(frame).expect("frames serialise");
+        if text.len() > MAX_FRAME_BYTES {
+            return Err(SendError::TooLarge);
+        }
+        self.out.try_send(text).map_err(|e| match e {
+            mpsc::error::TrySendError::Full(_) => SendError::Busy,
+            mpsc::error::TrySendError::Closed(_) => SendError::NotConnected,
+        })
+    }
+}
+
+/// Builds the TLS settings: rustls with the aws-lc-rs provider, the public
+/// web roots, and the certificates in `extra_roots_pem` when given.
+pub fn tls_config(extra_roots_pem: Option<&[u8]>) -> Result<Arc<rustls::ClientConfig>, String> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::CertificateDer;
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(pem) = extra_roots_pem {
+        let mut added = 0;
+        for cert in CertificateDer::pem_slice_iter(pem) {
+            let cert = cert.map_err(|e| format!("cannot read the extra certificates: {e}"))?;
+            roots.add(cert).map_err(|e| format!("cannot use an extra certificate: {e}"))?;
+            added += 1;
+        }
+        if added == 0 {
+            return Err("the extra certificate file holds no certificate".to_owned());
+        }
+    }
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| format!("cannot set up TLS: {e}"))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
+/// How long to wait before connection attempt number `failures + 1`.
+///
+/// The wait doubles with each failure from `min` up to `max`. `random` picks
+/// a point between half of that and all of it.
+pub fn backoff_delay(failures: u32, min: Duration, max: Duration, random: u64) -> Duration {
+    let min_ms = (min.as_millis() as u64).max(1);
+    let max_ms = (max.as_millis() as u64).max(min_ms);
+    let full = min_ms.saturating_mul(1u64.checked_shl(failures).unwrap_or(u64::MAX)).min(max_ms);
+    let half = full / 2;
+    Duration::from_millis(half + random % (full - half + 1))
+}
+
+/// Returns when the stop signal is set, or its sender is gone.
+pub(crate) async fn wait_stop(stop: &mut watch::Receiver<bool>) {
+    let _ = stop.wait_for(|stop| *stop).await;
+}
+
+fn random_u64() -> u64 {
+    u64::from_le_bytes(latch_crypto::keys::random_bytes::<8>())
+}
+
+/// Starts the connection task. `events` receives what happens, in order.
+/// Setting `stop` to true makes the task send what is queued, close the
+/// connection and end.
+pub fn spawn(
+    config: LinkConfig,
+    events: mpsc::Sender<LinkEvent>,
+    log: Logger,
+    stop: watch::Receiver<bool>,
+) -> (Link, tokio::task::JoinHandle<()>) {
+    let (out, queue) = mpsc::channel(OUT_QUEUE);
+    let connected = Arc::new(AtomicBool::new(false));
+    let link = Link { connected: connected.clone(), out };
+    let task = Task { config, events, log, stop, queue, connected };
+    (link, tokio::spawn(task.run()))
+}
+
+struct Task {
+    config: LinkConfig,
+    events: mpsc::Sender<LinkEvent>,
+    log: Logger,
+    stop: watch::Receiver<bool>,
+    queue: mpsc::Receiver<String>,
+    connected: Arc<AtomicBool>,
+}
+
+/// How one connection ended.
+enum End {
+    /// We were asked to stop.
+    Stopped,
+    /// The connection failed or was closed. The text is for the log.
+    Lost(String),
+}
+
+impl Task {
+    async fn run(mut self) {
+        let mut failures: u32 = 0;
+        loop {
+            if *self.stop.borrow() {
+                return;
+            }
+            let mut logged_in = false;
+            let end = self.serve(&mut logged_in).await;
+            self.connected.store(false, Ordering::SeqCst);
+            // Whatever was queued for the connection that ended is dropped.
+            // The caller sends what matters again after the next login.
+            while self.queue.try_recv().is_ok() {}
+            if logged_in {
+                failures = 0;
+                if self.events.send(LinkEvent::Disconnected).await.is_err() {
+                    return;
+                }
+            }
+            let reason = match end {
+                End::Stopped => return,
+                End::Lost(reason) => reason,
+            };
+            let delay = backoff_delay(failures, self.config.reconnect_min, self.config.reconnect_max, random_u64());
+            failures = failures.saturating_add(1);
+            self.log.warn(
+                "relay.disconnected",
+                &[("reason", json!(reason)), ("retry_in_ms", json!(delay.as_millis() as u64))],
+            );
+            tokio::select! {
+                _ = tokio::time::sleep(delay) => {}
+                () = crate::relay::wait_stop(&mut self.stop) => return,
+            }
+        }
+    }
+
+    async fn connect(&self) -> Result<Socket, String> {
+        let url = &self.config.url;
+        let limit = self.config.connect_timeout;
+        let tcp = tokio::time::timeout(limit, TcpStream::connect((url.host(), url.port())))
+            .await
+            .map_err(|_| "timed out connecting".to_owned())?
+            .map_err(|e| format!("cannot connect: {e}"))?;
+        let _ = tcp.set_nodelay(true);
+        let stream: Box<dyn Io> = if url.tls() {
+            let name = rustls::pki_types::ServerName::try_from(url.host().to_owned())
+                .map_err(|_| "the relay host is not a TLS name".to_owned())?;
+            let connector = tokio_rustls::TlsConnector::from(self.config.tls.clone());
+            let stream = tokio::time::timeout(limit, connector.connect(name, tcp))
+                .await
+                .map_err(|_| "timed out in the TLS handshake".to_owned())?
+                .map_err(|e| format!("TLS handshake failed: {e}"))?;
+            Box::new(stream)
+        } else {
+            Box::new(tcp)
+        };
+        // The `Host` header the library sends is the authority of this URL.
+        // It is the same text that `signing_host` returns, and the relay
+        // checks the login signature against the header.
+        let mut ws = WebSocketConfig::default();
+        ws.max_message_size = Some(MAX_READ_BYTES);
+        ws.max_frame_size = Some(MAX_READ_BYTES);
+        let handshake = tokio_tungstenite::client_async_with_config(url.websocket_url(), stream, Some(ws));
+        let (socket, _response) = tokio::time::timeout(limit, handshake)
+            .await
+            .map_err(|_| "timed out in the WebSocket handshake".to_owned())?
+            .map_err(|e| format!("WebSocket handshake failed: {e}"))?;
+        Ok(socket)
+    }
+
+    /// Reads the next text frame, skipping WebSocket control messages.
+    async fn read_text(socket: &mut Socket) -> Result<String, String> {
+        loop {
+            match socket.next().await {
+                None => return Err("the relay closed the connection".to_owned()),
+                Some(Err(e)) => return Err(format!("read failed: {e}")),
+                Some(Ok(Message::Text(text))) => return Ok(text.as_str().to_owned()),
+                Some(Ok(Message::Close(_))) => return Err("the relay closed the connection".to_owned()),
+                Some(Ok(Message::Binary(_))) => return Err("the relay sent a binary message".to_owned()),
+                Some(Ok(_)) => {}
+            }
+        }
+    }
+
+    async fn login(&self, socket: &mut Socket) -> Result<Welcome, String> {
+        let limit = self.config.connect_timeout;
+        let text = tokio::time::timeout(limit, Self::read_text(socket))
+            .await
+            .map_err(|_| "no challenge from the relay".to_owned())??;
+        let nonce = match serde_json::from_str::<RelayFrame>(&text) {
+            Ok(RelayFrame::Challenge { nonce, protocol_versions }) => {
+                if !protocol_versions.contains(&latch_proto::PROTOCOL_VERSION) {
+                    return Err("the relay does not speak this protocol version".to_owned());
+                }
+                nonce
+            }
+            _ => return Err("the relay did not start with a challenge".to_owned()),
+        };
+        let input = hello_signing_input(&nonce, &self.config.url.signing_host(), &self.config.workstation_id);
+        let hello = WorkstationFrame::Hello {
+            protocol_version: latch_proto::PROTOCOL_VERSION,
+            workstation_id: self.config.workstation_id.clone(),
+            identity_key: self.config.identity_key.to_vec(),
+            signature: (self.config.sign)(&input).to_vec(),
+            client: Some(format!("latchd/{}", env!("CARGO_PKG_VERSION"))),
+        };
+        let hello = serde_json::to_string(&hello).expect("frames serialise");
+        tokio::time::timeout(limit, socket.send(Message::text(hello)))
+            .await
+            .map_err(|_| "timed out sending the login".to_owned())?
+            .map_err(|e| format!("cannot send the login: {e}"))?;
+        let text = tokio::time::timeout(limit, Self::read_text(socket))
+            .await
+            .map_err(|_| "no answer to the login".to_owned())??;
+        match serde_json::from_str::<RelayFrame>(&text) {
+            Ok(RelayFrame::HelloAck { tier, quota, devices, .. }) => Ok(Welcome { tier, quota, devices }),
+            Ok(RelayFrame::Error { code, .. }) => Err(format!("the relay refused the login: {code:?}")),
+            _ => Err("the relay did not answer the login with hello_ack".to_owned()),
+        }
+    }
+
+    async fn serve(&mut self, logged_in: &mut bool) -> End {
+        let mut stop = self.stop.clone();
+        let write_limit = self.config.connect_timeout;
+        let mut socket = tokio::select! {
+            socket = self.connect() => match socket {
+                Ok(socket) => socket,
+                Err(reason) => return End::Lost(reason),
+            },
+            () = crate::relay::wait_stop(&mut stop) => return End::Stopped,
+        };
+        let welcome = tokio::select! {
+            welcome = self.login(&mut socket) => match welcome {
+                Ok(welcome) => welcome,
+                Err(reason) => return End::Lost(reason),
+            },
+            () = crate::relay::wait_stop(&mut stop) => return End::Stopped,
+        };
+        self.log.info("relay.connected", &[("tier", json!(welcome.tier)), ("devices", json!(welcome.devices.len()))]);
+        *logged_in = true;
+        self.connected.store(true, Ordering::SeqCst);
+        if self.events.send(LinkEvent::Connected(welcome)).await.is_err() {
+            return End::Stopped;
+        }
+
+        let mut last_heard = Instant::now();
+        let mut ping = tokio::time::interval_at(Instant::now() + self.config.ping_interval, self.config.ping_interval);
+        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                incoming = Self::read_text(&mut socket) => {
+                    let text = match incoming {
+                        Ok(text) => text,
+                        Err(reason) => return End::Lost(reason),
+                    };
+                    last_heard = Instant::now();
+                    let event = match serde_json::from_str::<RelayFrame>(&text) {
+                        Ok(RelayFrame::Pong { .. }) => continue,
+                        Ok(frame) => LinkEvent::Frame(frame),
+                        Err(_) => match unreadable(&text) {
+                            Some(event) => event,
+                            None => {
+                                self.log.warn("relay.frame_ignored", &[("bytes", json!(text.len()))]);
+                                continue;
+                            }
+                        },
+                    };
+                    if self.events.send(event).await.is_err() {
+                        return End::Stopped;
+                    }
+                }
+                outgoing = self.queue.recv() => {
+                    let Some(text) = outgoing else { return End::Stopped };
+                    if let Err(reason) = write(&mut socket, text, write_limit).await {
+                        return End::Lost(reason);
+                    }
+                }
+                _ = ping.tick() => {
+                    if last_heard.elapsed() > self.config.ping_interval + self.config.pong_timeout {
+                        return End::Lost("the relay stopped answering".to_owned());
+                    }
+                    let frame = WorkstationFrame::Ping { t: latch_proto::ids::unix_ms() };
+                    let text = serde_json::to_string(&frame).expect("frames serialise");
+                    if let Err(reason) = write(&mut socket, text, write_limit).await {
+                        return End::Lost(reason);
+                    }
+                }
+                () = crate::relay::wait_stop(&mut stop) => {
+                    // Send what is queued, then say goodbye. Bounded, so that
+                    // a dead relay cannot hold up the shutdown.
+                    let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                        while let Ok(text) = self.queue.try_recv() {
+                            if socket.send(Message::text(text)).await.is_err() {
+                                return;
+                            }
+                        }
+                        let _ = socket.close(None).await;
+                    })
+                    .await;
+                    return End::Stopped;
+                }
+            }
+        }
+    }
+}
+
+/// Writes one frame. A relay that stops reading must not hold the task: the
+/// write has a time limit, and running into it ends the connection.
+async fn write(socket: &mut Socket, text: String, limit: Duration) -> Result<(), String> {
+    match tokio::time::timeout(limit, socket.send(Message::text(text))).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(format!("write failed: {e}")),
+        Err(_) => Err("the relay stopped reading".to_owned()),
+    }
+}
+
+/// Reads what can be read of an `error` frame that does not parse as a
+/// whole. Anything else that does not parse gives `None` and is ignored: a
+/// newer relay may send frame types this version does not know.
+fn unreadable(text: &str) -> Option<LinkEvent> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if value.get("type")?.as_str()? != "error" {
+        return None;
+    }
+    let reference = value.get("reference").and_then(|r| r.as_str()).map(str::to_owned);
+    Some(LinkEvent::UnreadableError { reference })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_wait_doubles_up_to_the_cap_and_is_never_under_half() {
+        let min = Duration::from_millis(500);
+        let max = Duration::from_secs(60);
+        let full: Vec<u128> = (0..10).map(|n| backoff_delay(n, min, max, 0).as_millis() * 2).collect();
+        assert_eq!(full, [500, 1000, 2000, 4000, 8000, 16000, 32000, 60000, 60000, 60000]);
+        for failures in [0, 1, 5, 31, 32, 64, u32::MAX] {
+            for random in [0, 1, 7, 12345, u64::MAX] {
+                let delay = backoff_delay(failures, min, max, random);
+                let cap = min.saturating_mul(1u32.checked_shl(failures).unwrap_or(u32::MAX)).min(max);
+                assert!(delay <= cap, "{failures} {random}: {delay:?}");
+                assert!(delay >= cap / 2, "{failures} {random}: {delay:?}");
+            }
+        }
+        // The random part spreads the waits.
+        assert_ne!(backoff_delay(3, min, max, 1), backoff_delay(3, min, max, 2));
+        // Odd settings do not panic.
+        assert_eq!(backoff_delay(0, Duration::ZERO, Duration::ZERO, 9), Duration::from_millis(1));
+    }
+
+    #[test]
+    fn an_error_with_an_unknown_code_still_names_what_it_refuses() {
+        let text = r#"{"type":"error","code":"payment_required","message":"x","reference":"evt_1"}"#;
+        assert!(serde_json::from_str::<RelayFrame>(text).is_err());
+        match unreadable(text) {
+            Some(LinkEvent::UnreadableError { reference }) => assert_eq!(reference.as_deref(), Some("evt_1")),
+            other => panic!("{other:?}"),
+        }
+        assert!(unreadable(r#"{"type":"something.new","reference":"evt_1"}"#).is_none());
+        assert!(unreadable("not json").is_none());
+    }
+
+    #[test]
+    fn a_link_without_a_relay_refuses_frames() {
+        let link = Link::none();
+        assert!(!link.is_connected());
+        assert_eq!(link.send(&WorkstationFrame::Ping { t: 1 }), Err(SendError::NotConnected));
+    }
+
+    #[test]
+    fn tls_settings_take_extra_roots_and_refuse_files_without_one() {
+        assert!(tls_config(None).is_ok());
+        assert!(tls_config(Some(b"not a certificate")).is_err());
+    }
+}

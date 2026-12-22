@@ -1050,6 +1050,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "latch-daemon"
+version = "0.0.1"
+dependencies = [
+ "fs4",
+ "futures-util",
+ "latch-adapters",
+ "latch-client",
+ "latch-crypto",
+ "latch-dev-relay",
+ "latch-policy",
+ "latch-proto",
+ "latch-scrub",
+ "latch-testphone",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "toml",
+ "webpki-roots",
+]
+
+[[package]]
 name = "latch-dev-relay"
 version = "0.0.1"
 dependencies = [

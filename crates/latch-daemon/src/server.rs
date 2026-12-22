@@ -1,0 +1,385 @@
+//! The local socket: one JSON object per line in, one per line out.
+//!
+//! Each connection gets a task. Each request on a connection gets a task of
+//! its own, so a `gate` that waits for a phone does not hold up a `status`
+//! sent after it; answers carry the request's `id` and may come in any
+//! order. A panic while handling one request is answered with an `internal`
+//! error and touches nothing else.
+//!
+//! Limits, all of them fixed at start: the number of connections, the number
+//! of requests in progress on one connection, and the size of one request
+//! line. A line over the limit is read to its end and thrown away, and the
+//! request is answered with `bad_request`. Callers treat any error as "no
+//! decision", so an oversized request fails open.
+//!
+//! Only the user the daemon runs as may connect: the socket file has mode
+//! `0600`, its directory `0700`, and the peer's user is checked again on
+//! every connection.
+//!
+//! When a caller goes away, the requests it was waiting on are cancelled. A
+//! `gate` that is cancelled withdraws its event, so the phones stop showing
+//! it. A caller that only closes its sending side still gets its answers.
+//!
+//! To verify: telling "the peer closed its sending side" from "the peer is
+//! gone" relies on the socket reporting a hang-up, which was checked on
+//! Linux only.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use futures_util::FutureExt;
+use latch_proto::local::{LocalErrorCode, Outcome, Request, Response};
+use serde_json::json;
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader, Interest};
+use tokio::net::unix::OwnedWriteHalf;
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::{watch, Notify, Semaphore};
+use tokio::task::JoinSet;
+
+use crate::engine::Engine;
+
+/// How much of an oversized line is kept to find its `id`.
+const PREFIX_BYTES: usize = 256;
+/// How long writing one answer may take.
+const WRITE_LIMIT: Duration = Duration::from_secs(5);
+/// How often a connection that stopped sending is checked for being gone.
+const GONE_CHECK: Duration = Duration::from_millis(100);
+
+/// Counts requests in progress, so that stopping can wait for their answers.
+#[derive(Default)]
+pub(crate) struct InFlight {
+    count: AtomicUsize,
+    idle: Notify,
+}
+
+struct Entered(Arc<InFlight>);
+
+impl Drop for Entered {
+    fn drop(&mut self) {
+        if self.0.count.fetch_sub(1, Ordering::SeqCst) == 1 {
+            self.0.idle.notify_waiters();
+        }
+    }
+}
+
+impl InFlight {
+    fn enter(self: &Arc<Self>) -> Entered {
+        self.count.fetch_add(1, Ordering::SeqCst);
+        Entered(self.clone())
+    }
+
+    /// Returns once no request is in progress.
+    pub(crate) async fn wait_idle(&self) {
+        loop {
+            let idle = self.idle.notified();
+            tokio::pin!(idle);
+            // Listen first, then look, so that a change in between is seen.
+            idle.as_mut().enable();
+            if self.count.load(Ordering::SeqCst) == 0 {
+                return;
+            }
+            idle.await;
+        }
+    }
+}
+
+/// Creates the socket. A file left at `path` by an earlier daemon is
+/// removed: the caller holds the home directory's lock, so no other daemon
+/// is using it.
+pub(crate) fn bind(path: &Path) -> std::io::Result<UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let listener = UnixListener::bind(path)?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
+}
+
+/// Accepts connections until `stop` becomes true. Returning drops every
+/// connection.
+pub(crate) async fn serve(
+    listener: UnixListener,
+    engine: Arc<Engine>,
+    in_flight: Arc<InFlight>,
+    mut stop: watch::Receiver<bool>,
+) {
+    let room = Arc::new(Semaphore::new(engine.settings.max_connections));
+    let mut connections = JoinSet::new();
+    loop {
+        tokio::select! {
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => match room.clone().try_acquire_owned() {
+                    Ok(permit) => {
+                        let (engine, in_flight) = (engine.clone(), in_flight.clone());
+                        connections.spawn(async move {
+                            connection(stream, engine, in_flight).await;
+                            drop(permit);
+                        });
+                    }
+                    Err(_) => engine.log.warn("socket.too_many_connections", &[]),
+                },
+                Err(e) => {
+                    engine.log.warn("socket.accept_failed", &[("error", json!(e.to_string()))]);
+                    // Out of file descriptors, most likely. Do not spin.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            },
+            Some(_) = connections.join_next(), if !connections.is_empty() => {}
+            () = crate::relay::wait_stop(&mut stop) => return,
+        }
+    }
+}
+
+/// One line from a caller.
+#[derive(Debug, PartialEq, Eq)]
+enum Line {
+    /// A whole line, without its newline.
+    Full(Vec<u8>),
+    /// A line over the limit. Only its first bytes were kept.
+    TooLong(Vec<u8>),
+    /// The caller will send nothing more.
+    Eof,
+}
+
+/// Reads lines with a size limit. The memory used is bounded by the limit,
+/// whatever the caller sends.
+struct LineReader<R> {
+    reader: BufReader<R>,
+    line: Vec<u8>,
+    too_long: bool,
+    max: usize,
+}
+
+impl<R: AsyncRead + Unpin> LineReader<R> {
+    fn new(reader: R, max: usize) -> Self {
+        LineReader { reader: BufReader::with_capacity(64 * 1024, reader), line: Vec::new(), too_long: false, max }
+    }
+
+    async fn next(&mut self) -> std::io::Result<Line> {
+        loop {
+            let chunk = self.reader.fill_buf().await?;
+            if chunk.is_empty() {
+                // A last line without a newline still counts.
+                if self.line.is_empty() && !self.too_long {
+                    return Ok(Line::Eof);
+                }
+                return Ok(self.take());
+            }
+            let newline = chunk.iter().position(|b| *b == b'\n');
+            let body = newline.unwrap_or(chunk.len());
+            if !self.too_long && self.line.len() + body > self.max {
+                self.too_long = true;
+                self.line.truncate(PREFIX_BYTES);
+            }
+            let room = if self.too_long { PREFIX_BYTES.saturating_sub(self.line.len()) } else { body };
+            self.line.extend_from_slice(&chunk[..body.min(room)]);
+            self.reader.consume(newline.map_or(body, |at| at + 1));
+            if newline.is_some() {
+                return Ok(self.take());
+            }
+        }
+    }
+
+    fn take(&mut self) -> Line {
+        let line = std::mem::take(&mut self.line);
+        if std::mem::take(&mut self.too_long) {
+            Line::TooLong(line)
+        } else {
+            Line::Full(line)
+        }
+    }
+}
+
+/// Finds the `id` at the start of a request line that could not be read as
+/// a whole: `{"id":"7",...`. Callers put the `id` first; one that does not
+/// gets its error without an `id`.
+fn id_from_prefix(prefix: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(prefix);
+    let rest = text.trim_start().strip_prefix('{')?.trim_start().strip_prefix("\"id\"")?;
+    let rest = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+    let (id, _) = rest.split_once('"')?;
+    (!id.contains('\\') && id.len() <= 128).then(|| id.to_owned())
+}
+
+fn bad_request(message: impl Into<String>) -> Outcome {
+    Outcome::Error { code: LocalErrorCode::BadRequest, message: message.into() }
+}
+
+async fn respond(writer: &tokio::sync::Mutex<OwnedWriteHalf>, id: String, outcome: Outcome) {
+    let mut line = serde_json::to_vec(&Response { id, outcome }).expect("responses serialise");
+    line.push(b'\n');
+    let mut writer = writer.lock().await;
+    // A caller that stopped reading must not hold the task for ever.
+    let _ = tokio::time::timeout(WRITE_LIMIT, writer.write_all(&line)).await;
+}
+
+/// Whether the caller has closed the connection altogether, not only its
+/// sending side.
+async fn peer_gone(writer: &tokio::sync::Mutex<OwnedWriteHalf>) -> bool {
+    let writer = writer.lock().await;
+    // A caller that is there but not reading is not "writable" either; that
+    // is not the same as gone, so do not wait for it.
+    match tokio::time::timeout(Duration::from_millis(20), writer.ready(Interest::WRITABLE)).await {
+        Ok(Ok(ready)) => ready.is_write_closed(),
+        Ok(Err(_)) => true,
+        Err(_) => false,
+    }
+}
+
+async fn connection(stream: UnixStream, engine: Arc<Engine>, in_flight: Arc<InFlight>) {
+    match stream.peer_cred() {
+        Ok(peer) if peer.uid() == engine.store.owner_uid() => {}
+        _ => return engine.log.warn("socket.peer_refused", &[]),
+    }
+    let (read, write) = stream.into_split();
+    let writer = Arc::new(tokio::sync::Mutex::new(write));
+    let max = engine.settings.max_request_bytes;
+    let mut lines = LineReader::new(read, max);
+    let room = Arc::new(Semaphore::new(engine.settings.max_requests_per_connection));
+    let mut requests = JoinSet::new();
+    loop {
+        let line = match lines.next().await {
+            Ok(Line::Eof) | Err(_) => break,
+            Ok(Line::TooLong(prefix)) => {
+                engine.log.warn("socket.request_too_large", &[("limit", json!(max))]);
+                let id = id_from_prefix(&prefix).unwrap_or_default();
+                respond(&writer, id, bad_request(format!("the request is larger than {max} bytes"))).await;
+                continue;
+            }
+            Ok(Line::Full(line)) => line,
+        };
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let request: Request = match serde_json::from_slice(&line) {
+            Ok(request) => request,
+            Err(e) => {
+                let id = serde_json::from_slice::<serde_json::Value>(&line)
+                    .ok()
+                    .and_then(|v| v.get("id").and_then(|id| id.as_str()).map(str::to_owned))
+                    .or_else(|| id_from_prefix(&line[..line.len().min(PREFIX_BYTES)]))
+                    .unwrap_or_default();
+                // The message goes back to the caller that sent the line. It
+                // is not logged: it can quote the request.
+                respond(&writer, id, bad_request(format!("the request could not be read: {e}"))).await;
+                continue;
+            }
+        };
+        drop(line);
+        while requests.try_join_next().is_some() {}
+        // Waiting here stops reading from a caller that has too many
+        // requests in progress.
+        let Ok(permit) = room.clone().acquire_owned().await else { break };
+        let (engine, writer, entered) = (engine.clone(), writer.clone(), in_flight.enter());
+        requests.spawn(async move {
+            let Request { id, operation } = request;
+            let handled = std::panic::AssertUnwindSafe(engine.handle(operation)).catch_unwind().await;
+            let outcome = handled.unwrap_or_else(|_| {
+                engine.log.error("request.panicked", &[]);
+                Outcome::Error { code: LocalErrorCode::Internal, message: "the daemon failed on this request".into() }
+            });
+            respond(&writer, id, outcome).await;
+            drop((permit, entered));
+        });
+    }
+    // The caller sends nothing more. It may still be waiting for answers.
+    while !requests.is_empty() {
+        tokio::select! {
+            _ = requests.join_next() => {}
+            _ = tokio::time::sleep(GONE_CHECK) => {
+                if peer_gone(&writer).await {
+                    break;
+                }
+            }
+        }
+    }
+    // Dropping `requests` cancels what is still in progress.
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gives out its bytes seven at a time, so that lines arrive in pieces.
+    struct Drip<'a>(&'a [u8]);
+
+    impl AsyncRead for Drip<'_> {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            let n = self.0.len().min(7).min(buf.remaining());
+            buf.put_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            std::task::Poll::Ready(Ok(()))
+        }
+    }
+
+    async fn lines(input: &[u8], max: usize) -> Vec<Line> {
+        let mut lines = LineReader::new(Drip(input), max);
+        let mut out = Vec::new();
+        loop {
+            match lines.next().await.unwrap() {
+                Line::Eof => return out,
+                line => out.push(line),
+            }
+        }
+    }
+
+    fn full(text: &str) -> Line {
+        Line::Full(text.as_bytes().to_vec())
+    }
+
+    #[tokio::test]
+    async fn lines_are_split_at_newlines() {
+        assert_eq!(lines(b"", 100).await, []);
+        assert_eq!(lines(b"one\ntwo\n\nlast", 100).await, [full("one"), full("two"), full(""), full("last")]);
+        assert_eq!(lines(b"exactly ten\n", 11).await, [full("exactly ten")]);
+    }
+
+    #[tokio::test]
+    async fn a_line_over_the_limit_is_dropped_and_the_next_one_is_read() {
+        let long = format!("{{\"id\":\"42\",\"op\":\"gate\",\"pad\":\"{}\"}}", "x".repeat(5000));
+        let input = format!("{long}\n{{\"id\":\"43\"}}\n{long}");
+        let got = lines(input.as_bytes(), 1000).await;
+        assert_eq!(got.len(), 3);
+        let Line::TooLong(prefix) = &got[0] else { panic!("{:?}", got[0]) };
+        assert_eq!(prefix.len(), PREFIX_BYTES);
+        assert_eq!(id_from_prefix(prefix).as_deref(), Some("42"));
+        assert_eq!(got[1], full("{\"id\":\"43\"}"));
+        assert!(matches!(&got[2], Line::TooLong(_)));
+    }
+
+    #[test]
+    fn the_id_is_found_only_where_it_is_plain() {
+        assert_eq!(id_from_prefix(br#"{"id":"7","op":"status"#).as_deref(), Some("7"));
+        assert_eq!(id_from_prefix(br#"  { "id" : "abc-1" , "op""#).as_deref(), Some("abc-1"));
+        assert_eq!(id_from_prefix(br#"{"op":"status","id":"7"}"#), None);
+        assert_eq!(id_from_prefix(br#"{"id":"a\"b","op""#), None);
+        assert_eq!(id_from_prefix(br#"{"id":7}"#), None);
+        assert_eq!(id_from_prefix(br#"{"id":"never closed"#), None);
+        assert_eq!(id_from_prefix(b""), None);
+    }
+
+    #[tokio::test]
+    async fn waiting_for_idle_returns_when_the_last_request_ends() {
+        let in_flight = Arc::new(InFlight::default());
+        in_flight.wait_idle().await;
+        let first = in_flight.enter();
+        let second = in_flight.enter();
+        let waiter = tokio::spawn({
+            let in_flight = in_flight.clone();
+            async move { in_flight.wait_idle().await }
+        });
+        drop(first);
+        tokio::task::yield_now().await;
+        assert!(!waiter.is_finished());
+        drop(second);
+        tokio::time::timeout(Duration::from_secs(5), waiter).await.unwrap().unwrap();
+    }
+}
