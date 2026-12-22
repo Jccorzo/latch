@@ -17,23 +17,30 @@ use latch_proto::local::{DecidedBy, Verdict};
 use latch_testphone::TestPhone;
 use serde_json::Value;
 
-/// Builds the `latch` program and returns its path. The test's own
-/// executable is in `<target>/<profile>/deps`, and cargo puts the program in
-/// `<target>/<profile>`.
+/// Builds the `latch` program and returns its path.
+///
+/// Cargo is asked where it put the program, because the layout of the target
+/// directory differs between cargo versions. The profile is taken from this
+/// test's own path so that a release test run builds a release program.
 fn latch_program() -> PathBuf {
-    let mut profile_dir = std::env::current_exe().unwrap();
-    profile_dir.pop();
-    profile_dir.pop();
+    let own = std::env::current_exe().unwrap();
+    let release = own.components().any(|part| part.as_os_str() == "release");
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let mut build = Command::new(cargo);
-    build.args(["build", "--quiet", "--locked", "-p", "latch-cli", "--bin", "latch"]);
+    build.args(["build", "--quiet", "--locked", "-p", "latch-cli", "--bin", "latch", "--message-format=json"]);
     build.current_dir(env!("CARGO_MANIFEST_DIR"));
-    if profile_dir.file_name().is_some_and(|name| name == "release") {
+    if release {
         build.arg("--release");
     }
     let built = build.output().expect("cargo runs");
     assert!(built.status.success(), "building latch failed:\n{}", String::from_utf8_lossy(&built.stderr));
-    let program = profile_dir.join("latch");
+    let program = String::from_utf8_lossy(&built.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .filter(|message| message["reason"] == "compiler-artifact" && message["target"]["name"] == "latch")
+        .filter_map(|message| message["executable"].as_str().map(PathBuf::from))
+        .next_back()
+        .expect("cargo names the latch program it built");
     assert!(program.exists(), "{} was not built", program.display());
     program
 }

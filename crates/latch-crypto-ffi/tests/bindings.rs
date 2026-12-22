@@ -55,12 +55,30 @@ const ERRORS: [&str; 20] = [
     "Internal",
 ];
 
-/// The library this test binary was built against. Cargo builds every crate
-/// type of the library in one step, so the shared library sits next to the
-/// test binary.
+/// The shared library of this crate. Cargo is asked where it is, because the
+/// layout of the target directory differs between cargo versions. The build
+/// is a no-op: the library was built for this test already.
 fn built_library() -> PathBuf {
-    let test_binary = std::env::current_exe().unwrap();
-    let library = test_binary.parent().unwrap().join(format!("{DLL_PREFIX}latch_crypto_ffi{DLL_SUFFIX}"));
+    let own = std::env::current_exe().unwrap();
+    let release = own.components().any(|part| part.as_os_str() == "release");
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut build = std::process::Command::new(cargo);
+    build.args(["build", "--quiet", "--locked", "-p", "latch-crypto-ffi", "--lib", "--message-format=json"]);
+    build.current_dir(env!("CARGO_MANIFEST_DIR"));
+    if release {
+        build.arg("--release");
+    }
+    let built = build.output().expect("cargo runs");
+    assert!(built.status.success(), "building the library failed:\n{}", String::from_utf8_lossy(&built.stderr));
+    let wanted = format!("{DLL_PREFIX}latch_crypto_ffi{DLL_SUFFIX}");
+    let library = String::from_utf8_lossy(&built.stdout)
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|message| message["reason"] == "compiler-artifact")
+        .flat_map(|message| message["filenames"].as_array().cloned().unwrap_or_default())
+        .filter_map(|name| name.as_str().map(PathBuf::from))
+        .find(|path| path.file_name().is_some_and(|name| name == wanted.as_str()))
+        .expect("cargo names the shared library it built");
     assert!(library.exists(), "{} is missing", library.display());
     library
 }
