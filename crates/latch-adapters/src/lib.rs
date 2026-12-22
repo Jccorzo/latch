@@ -25,11 +25,13 @@
 //!   JSON settings file safely.
 
 pub mod acp;
+pub(crate) mod bridge;
 pub mod claude;
 pub mod codex;
 pub mod copilot;
 pub mod crush;
 pub mod cursor;
+pub mod daemon;
 pub mod droid;
 pub mod failopen;
 pub mod gemini;

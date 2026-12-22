@@ -412,10 +412,13 @@ Not gated by the proxy, on purpose:
 
 Known limits:
 
-- When the front end answers first, the proxy cannot take its question back
-  from `latchd`: the local protocol has no way to withdraw a `gate`. The
-  phone keeps showing the approval until it is answered or times out, and
-  that late answer is used for nothing.
+- When the front end answers first, the proxy does not take its question
+  back from `latchd`. The phone keeps showing the approval until it is
+  answered or times out, and that late answer is used for nothing. The
+  local protocol has no operation to withdraw a `gate`; the ACP and MCP
+  bridges get the same effect by closing the connection the question is
+  on (`bridge::daemon::withdraw`), and this proxy could do the same. It
+  does not yet.
 - A current file change request says nothing about the change, so the phone
   is asked "apply a file change" with the reason only.
 - A current denial carries no text to the model. To steer, use the hooks.

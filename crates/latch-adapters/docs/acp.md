@@ -221,7 +221,7 @@ The editor still sees every tool call: the agent reports them with
 
 ### Withdrawing a question
 
-One function does this: `withdraw` in `src/acp/bridge/daemon.rs`. Today it
+One function does this: `withdraw` in `src/bridge/daemon.rs`. Today it
 closes the connection the `gate` is waiting on. The daemon withdraws the
 event of a `gate` whose caller went away (see the head of
 `latch-daemon/src/server.rs`), so the phone stops showing it. When the local
@@ -354,7 +354,7 @@ In Zed, following its documentation for custom agents (not tried):
   the adapter names the gate itself (a key chosen by the caller in `gate`),
   or "closing the connection withdraws the event" stays the documented way.
 - `latch_client::Client` has no way to give up a call from another thread.
-  With one, the socket code in `src/acp/bridge/daemon.rs` can go.
+  With one, the socket code in `src/bridge/daemon.rs` can go.
 
 ## To verify
 

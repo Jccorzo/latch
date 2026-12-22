@@ -28,11 +28,12 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use latch_client::Client;
-use latch_proto::event::{AgentInfo, Capabilities, DiffSummary, RunSummary};
-use latch_proto::local::{ActionInput, GateOutcome, Notice, Operation, Outcome, Verdict};
+use latch_proto::event::{AgentInfo, RunSummary};
+use latch_proto::local::{GateOutcome, Notice};
 use serde_json::Value;
 
+use crate::daemon::{ask, decision_summary, tell};
+pub use crate::daemon::{label, shorten, GateRequest, MAX_NOTICE_CHARS};
 use crate::failopen::{panic_message, run_with_deadline, Deadline, Guarded};
 use crate::hooklog::{default_log_path, HookLog};
 use crate::repo::repo_info;
@@ -108,16 +109,6 @@ pub const EXIT_OK: i32 = 0;
 /// Value of `adapter` on every event raised from a command hook.
 pub const ADAPTER: &str = "A1";
 
-/// Longest wait for the daemon's reply to `hello`.
-const HELLO_WAIT: Duration = Duration::from_secs(2);
-
-/// Time kept between the daemon's latest possible answer and the hook's own
-/// deadline, for the reply to travel and be printed.
-const REPLY_MARGIN: Duration = Duration::from_secs(2);
-
-/// Longest text sent in a notice, in characters. The daemon may cut further.
-pub const MAX_NOTICE_CHARS: usize = 2000;
-
 /// Where the hook finds the daemon and how long it may take. Each adapter
 /// has a function that builds one with limits that fit its harness.
 #[derive(Debug, Clone)]
@@ -165,19 +156,6 @@ impl HookEnv {
 fn below(timeout_secs: u64, margin_secs: u64) -> Duration {
     let timeout = Duration::from_secs(timeout_secs);
     timeout.saturating_sub(Duration::from_secs(margin_secs)).max(timeout * 4 / 5)
-}
-
-/// Everything in one `gate` request except the time limit.
-#[derive(Debug, Clone, PartialEq)]
-pub struct GateRequest {
-    /// Who is asking.
-    pub agent: AgentInfo,
-    /// What they want to do, with the tool under the name Latch policy uses.
-    pub action: ActionInput,
-    /// What this adapter can carry out for the action.
-    pub capabilities: Capabilities,
-    /// Size of the change, for file edits, when the adapter can count it.
-    pub diff: Option<DiffSummary>,
 }
 
 /// A tool call the harness is asking about.
@@ -331,16 +309,7 @@ fn gate(call: GateCall, env: &HookEnv, harness: &dyn Harness, log: &HookLog, dea
     let answer = run_with_deadline(deadline.remaining(), move || ask(&socket, client_name, request, deadline));
     match answer {
         Guarded::Done(Ok(outcome)) => {
-            let verdict = match outcome.verdict {
-                Verdict::Allow => "allow",
-                Verdict::Deny => "deny",
-                Verdict::Ask => "ask",
-            };
-            log.info(&format!(
-                "{event} {tool}: {verdict} (decided by {:?}) after {} ms",
-                outcome.decided_by,
-                asked.elapsed().as_millis()
-            ));
+            log.info(&format!("{event} {tool}: {}", decision_summary(&outcome, asked)));
             harness.render(&call, &outcome)
         }
         Guarded::Done(Err(problem)) => {
@@ -378,45 +347,6 @@ fn notify(
         Guarded::TimedOut => log.warn(&format!("{name}: not sent: latchd did not answer before the hook's deadline")),
         Guarded::Failed(problem) => log.error(&format!("{name}: not sent: {problem}")),
     }
-}
-
-/// Connects, greets, and asks the daemon about one action. The daemon is
-/// told to answer before `deadline`.
-fn ask(socket: &Path, client_name: &str, request: GateRequest, deadline: Deadline) -> Result<GateOutcome, String> {
-    // Connect first: when the daemon is not running, which is the common
-    // failure, nothing else is done.
-    let mut client = connect(socket, client_name, deadline)?;
-    let left = deadline.remaining();
-    let max_wait = left.saturating_sub(REPLY_MARGIN.min(left / 4));
-    if max_wait.is_zero() {
-        return Err("no time left to ask latchd".into());
-    }
-    let operation = Operation::Gate {
-        agent: request.agent,
-        action: request.action,
-        capabilities: request.capabilities,
-        diff: request.diff,
-        max_wait_ms: Some(max_wait.as_millis() as u64),
-    };
-    match client.call(operation, left).map_err(|e| e.to_string())? {
-        Outcome::Gate { outcome } => Ok(outcome),
-        Outcome::Error { code, message } => Err(format!("latchd answered with an error ({code:?}): {message}")),
-        _ => Err("latchd sent a reply of the wrong kind".into()),
-    }
-}
-
-/// Connects, greets, and reports something that needs no decision.
-fn tell(socket: &Path, client_name: &str, agent: AgentInfo, notice: Notice, deadline: Deadline) -> Result<(), String> {
-    let mut client = connect(socket, client_name, deadline)?;
-    match client.call(Operation::Notify { agent, notice }, deadline.remaining()).map_err(|e| e.to_string())? {
-        Outcome::Ok => Ok(()),
-        Outcome::Error { code, message } => Err(format!("latchd answered with an error ({code:?}): {message}")),
-        _ => Err("latchd sent a reply of the wrong kind".into()),
-    }
-}
-
-fn connect(socket: &Path, client_name: &str, deadline: Deadline) -> Result<Client, String> {
-    Client::connect_and_greet(socket, client_name, HELLO_WAIT.min(deadline.remaining())).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -520,38 +450,10 @@ pub fn line(value: &Value) -> String {
     serde_json::to_string(value).expect("hook output always serialises")
 }
 
-/// Cuts text to [`MAX_NOTICE_CHARS`] characters.
-pub fn shorten(text: &str) -> String {
-    match text.char_indices().nth(MAX_NOTICE_CHARS) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
-    }
-}
-
-/// A name from the input made safe for the log: letters, digits, `_`, `-`,
-/// `.`, `:` and `/` only, and at most 64 characters. Tool and event names
-/// fit; anything else is not worth writing down.
-pub fn label(name: &str) -> String {
-    let cleaned: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || "_-.:/".contains(*c)).take(64).collect();
-    if cleaned.is_empty() {
-        "(unnamed)".to_owned()
-    } else {
-        cleaned
-    }
-}
-
-/// The label a daemon decision carries in an `allow` reason.
-pub fn decided_by_label(decided_by: latch_proto::local::DecidedBy) -> &'static str {
-    use latch_proto::local::DecidedBy;
-    match decided_by {
-        DecidedBy::Policy => "policy",
-        DecidedBy::Phone => "phone",
-        DecidedBy::Local => "local",
-        DecidedBy::Present => "present",
-        DecidedBy::Timeout => "timeout",
-        DecidedBy::Offline => "offline",
-        DecidedBy::Quota => "quota",
-    }
+/// The label a daemon decision carries in an `allow` reason: the word the
+/// protocol itself uses, for example `phone`.
+pub fn decided_by_label(decided_by: latch_proto::local::DecidedBy) -> String {
+    crate::daemon::decided_by_word(decided_by)
 }
 
 /// The text shown for an allowed call, in harnesses that take a reason.

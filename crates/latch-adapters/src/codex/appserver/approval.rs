@@ -16,9 +16,9 @@ use super::protocol::{
     APPLY_PATCH_APPROVAL_V1, COMMAND_APPROVAL, EXEC_COMMAND_APPROVAL_V1, FILE_CHANGE_APPROVAL,
 };
 use crate::claude::deny_reason;
-use crate::codex::daemon::GateRequest;
 use crate::codex::hook_output::EDIT_NOT_APPLIED;
 use crate::codex::{HARNESS, RPC_ADAPTER};
+use crate::daemon::GateRequest;
 use crate::repo::repo_info;
 use crate::shellwords;
 

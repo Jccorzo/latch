@@ -24,7 +24,6 @@
 //! and the proxy has never seen a real approval request.
 
 pub mod appserver;
-mod daemon;
 mod detect;
 mod hook;
 mod hook_input;
@@ -32,7 +31,7 @@ mod hook_output;
 mod install;
 mod patch;
 
-pub use daemon::GateRequest;
+pub use crate::daemon::GateRequest;
 pub use detect::{detect, detect_in, query_version, version_from_output, DetectEnv, Detection};
 pub use hook::{run_hook, HookEnv, CLIENT_NAME, EXIT_OK};
 pub use hook_input::{Event, HookInput};

@@ -25,7 +25,6 @@
 //! and what could not be checked against a real editor or agent, are in
 //! `docs/acp.md` of this crate.
 
-pub(crate) mod bridge;
 pub mod permission;
 pub mod protocol;
 pub mod proxy;

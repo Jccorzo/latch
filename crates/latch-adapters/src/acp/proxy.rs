@@ -41,10 +41,6 @@ use latch_proto::local::Notice;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::bridge::child::run_child;
-use super::bridge::daemon::{ask, label, shorten, tell, verdict_word, withdraw, AskError, Question};
-use super::bridge::lines::{close, lock, pass_long_line, read_frame, write_line, writer, Frame, Writer};
-use super::bridge::rpc::{error_message_of, notification_line, params_of, result_line, result_of, Head, Id};
 use super::permission::{Answer, PermissionRequest, Session};
 use super::protocol::{
     self, CancelRequestParams, InitializeParams, InitializeResult, NewSessionResult, PromptResult, SessionParams,
@@ -52,7 +48,11 @@ use super::protocol::{
     SESSION_CLOSE, SESSION_LOAD, SESSION_NEW, SESSION_PROMPT, SESSION_RESUME, SESSION_UPDATE, STATE_UPDATE,
 };
 use super::{ADAPTER, DEFAULT_HARNESS};
-use crate::codex::GateRequest;
+use crate::bridge::child::run_child;
+use crate::bridge::daemon::{ask, withdraw, AskError, Question};
+use crate::bridge::lines::{close, lock, pass_long_line, read_frame, write_line, writer, Frame, Writer};
+use crate::bridge::rpc::{error_message_of, notification_line, params_of, result_line, result_of, Head, Id};
+use crate::daemon::{label, shorten, tell, verdict_word, GateRequest};
 use crate::failopen::{panic_message, Deadline};
 use crate::hooklog::{default_log_path, HookLog};
 use crate::repo::repo_info;
@@ -61,7 +61,7 @@ use crate::repo::repo_info;
 pub const CLIENT_NAME: &str = concat!("latch-acp-wrap/", env!("CARGO_PKG_VERSION"));
 
 /// Exit code of [`run_acp_wrap`] when the agent could not be started.
-pub const EXIT_NOT_STARTED: i32 = super::bridge::child::EXIT_NOT_STARTED;
+pub const EXIT_NOT_STARTED: i32 = crate::bridge::child::EXIT_NOT_STARTED;
 
 /// Answers by Latch that are remembered so the editor's late answer to the
 /// same request can be dropped.

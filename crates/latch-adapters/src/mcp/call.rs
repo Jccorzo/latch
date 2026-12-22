@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use super::protocol::{implementation_name, CallToolParams, ToolAnnotations, META_CLIENT_INFO, META_PROTOCOL_VERSION};
 use super::{ADAPTER, DEFAULT_HARNESS};
 use crate::claude::deny_reason;
-use crate::codex::GateRequest;
+use crate::daemon::GateRequest;
 
 /// The key under which the gate adds what it knows about the call to the
 /// arguments sent to the daemon.

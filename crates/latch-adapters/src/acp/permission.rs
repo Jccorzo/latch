@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 
 use super::protocol::{self, PermissionOption, RequestPermissionParams, TOOL_CALL_UPDATE};
 use super::{ADAPTER, DEFAULT_HARNESS};
-use crate::codex::GateRequest;
+use crate::daemon::GateRequest;
 use crate::repo::repo_info;
 use crate::shellwords;
 

@@ -28,12 +28,12 @@ use std::time::{Duration, Instant};
 use latch_proto::event::{AgentInfo, Capabilities, RunSummary};
 use latch_proto::local::{ActionInput, GateOutcome, Notice, Verdict};
 
-use super::daemon::{ask, label, shorten, tell, GateRequest};
 use super::hook_input::{Event, HookInput};
 use super::hook_output::{permission_request_output, pre_tool_use_output};
 use super::install::{GATE_HOOK_TIMEOUT_SECS, NOTIFY_HOOK_TIMEOUT_SECS};
 use super::patch::patch_summary;
 use super::{HARNESS, HOOK_ADAPTER};
+use crate::daemon::{ask, label, shorten, tell, GateRequest};
 use crate::failopen::{panic_message, run_with_deadline, Deadline, Guarded};
 use crate::hooklog::{default_log_path, HookLog};
 use crate::repo::repo_info;
