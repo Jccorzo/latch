@@ -1,0 +1,12 @@
+{
+  "session_id": "8c1d0c62-5b7e-4d53-9a43-2f7d1c0e6b11",
+  "transcript_path": "/work/home/.gemini/tmp/chats/session.json",
+  "cwd": "/work/project",
+  "hook_event_name": "BeforeTool",
+  "timestamp": "2026-12-22T10:15:30.000Z",
+  "tool_name": "write_file",
+  "tool_input": {
+    "file_path": "/work/project/src/config.ts",
+    "content": "export const retries = 3;\n"
+  }
+}

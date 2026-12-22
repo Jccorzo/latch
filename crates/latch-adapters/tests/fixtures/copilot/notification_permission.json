@@ -1,0 +1,9 @@
+{
+  "sessionId": "b0a7c7b2-2f5e-4c53-8a51-0d3a55e1f4c9",
+  "timestamp": 1798000000000,
+  "cwd": "/work/project",
+  "hook_event_name": "Notification",
+  "message": "Copilot needs your permission to run a command",
+  "title": "Permission needed",
+  "notification_type": "permission_prompt"
+}

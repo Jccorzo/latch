@@ -1,0 +1,12 @@
+{
+  "event": "PreToolUse",
+  "session_id": "20261222_3",
+  "matcher_context": "write",
+  "tool_call_id": "call_a2",
+  "tool_name": "write",
+  "tool_input": {
+    "path": "/work/project/notes.md",
+    "content": "# Notes\n"
+  },
+  "working_dir": "/work/project"
+}

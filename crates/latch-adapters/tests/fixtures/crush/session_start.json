@@ -1,0 +1,7 @@
+{
+  "event": "SessionStart",
+  "hook_event_name": "SessionStart",
+  "session_id": "313909e",
+  "cwd": "/work/project",
+  "source": "startup"
+}

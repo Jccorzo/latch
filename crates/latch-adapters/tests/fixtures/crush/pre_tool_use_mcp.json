@@ -1,0 +1,11 @@
+{
+  "event": "PreToolUse",
+  "hook_event_name": "PreToolUse",
+  "session_id": "313909e",
+  "cwd": "/work/project",
+  "tool_name": "mcp__github__create_issue",
+  "tool_input": {
+    "title": "Flaky test in the parser"
+  },
+  "tool_use_id": "call_03"
+}

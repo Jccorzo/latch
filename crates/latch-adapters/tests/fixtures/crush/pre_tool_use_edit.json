@@ -1,0 +1,13 @@
+{
+  "event": "PreToolUse",
+  "hook_event_name": "PreToolUse",
+  "session_id": "313909e",
+  "cwd": "/work/project",
+  "tool_name": "edit",
+  "tool_input": {
+    "file_path": "/work/project/main.go",
+    "old_string": "retries := 3",
+    "new_string": "retries := 5"
+  },
+  "tool_use_id": "call_02"
+}

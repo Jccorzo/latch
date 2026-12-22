@@ -1,0 +1,14 @@
+{
+  "conversation_id": "abc-123",
+  "generation_id": "gen-456",
+  "model": "example-model",
+  "hook_event_name": "stop",
+  "cursor_version": "2.0.43",
+  "workspace_roots": [
+    "/work/project"
+  ],
+  "user_email": "user@example.com",
+  "transcript_path": "/work/home/.cursor/transcripts/abc.json",
+  "status": "completed",
+  "loop_count": 0
+}
