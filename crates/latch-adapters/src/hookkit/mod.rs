@@ -459,6 +459,24 @@ pub fn run_complete(outcome: &str, message: Option<String>) -> Notice {
     }
 }
 
+/// A `run_complete` notice for a sub-agent that finished: `Subagent <name>
+/// finished: <its last words>`, with the name and the words left out when
+/// the harness does not give them. The Claude Code and Codex adapters use
+/// the same wording.
+pub fn subagent_complete(name: Option<&str>, last_words: Option<&str>) -> Notice {
+    let name = name.map(str::trim).filter(|name| !name.is_empty());
+    let last_words = last_words.map(str::trim).filter(|words| !words.is_empty());
+    let mut message = match name {
+        Some(name) => format!("Subagent {name} finished"),
+        None => "Subagent finished".to_owned(),
+    };
+    if let Some(words) = last_words {
+        message.push_str(": ");
+        message.push_str(words);
+    }
+    run_complete("completed", Some(message))
+}
+
 /// An `attention` notice.
 pub fn attention(message: &str) -> Notice {
     Notice::Attention { message: shorten(message) }

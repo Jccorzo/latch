@@ -29,7 +29,7 @@ pub const GATE_HOOK_TIMEOUT_SECS: u64 = 600;
 pub const NOTIFY_HOOK_TIMEOUT_SECS: u64 = 10;
 
 /// The events Latch installs a hook for.
-pub const HOOK_EVENTS: &[&str] = &["PreToolUse", "Notification", "Stop"];
+pub const HOOK_EVENTS: &[&str] = &["PreToolUse", "Notification", "Stop", "SubagentStop"];
 
 /// Droid's tool names and the names Latch policy uses for them. Tools not
 /// listed (`Read`, `Edit`, `Grep`, `Glob`, `WebSearch`, `Task`) already have
@@ -54,6 +54,7 @@ pub const SPEC: Spec = Spec {
         EventSpec { name: "PreToolUse", timeout: GATE_HOOK_TIMEOUT_SECS, matcher: None },
         EventSpec { name: "Notification", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
         EventSpec { name: "Stop", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
+        EventSpec { name: "SubagentStop", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
     ],
     entry_fields: &[("type", "command")],
     root_fields: &[],
@@ -161,6 +162,9 @@ impl Harness for Droid {
             }
             // The input has no text for a finished turn.
             "Stop" => Decoded::Notify { event, agent, notice: hookkit::run_complete("completed", None) },
+            // A sub-droid (a Task tool call) finished. The input has the
+            // same fields as `Stop`: no name and no text.
+            "SubagentStop" => Decoded::Notify { event, agent, notice: hookkit::subagent_complete(None, None) },
             "Notification" => match hookkit::text(&input.message) {
                 Some(message) => Decoded::Notify { event, agent, notice: hookkit::attention(&message) },
                 None => Decoded::Ignore { event: None },

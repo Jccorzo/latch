@@ -67,9 +67,10 @@ fn a_new_settings_file_gets_exactly_these_hooks() {
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
         format!(
-            "{{\n  \"hooks\": {{\n    \"PermissionRequest\": {},\n    \"PreToolUse\": {},\n    \"Stop\": {},\n    \"Notification\": {}\n  }}\n}}\n",
+            "{{\n  \"hooks\": {{\n    \"PermissionRequest\": {},\n    \"PreToolUse\": {},\n    \"Stop\": {},\n    \"SubagentStop\": {},\n    \"Notification\": {}\n  }}\n}}\n",
             entry(600),
             entry(600),
+            entry(10),
             entry(10),
             entry(10)
         )
@@ -282,6 +283,29 @@ mod hook {
         let (result, operations) = exchange(&fixture("notification_permission.json"), kit::allow());
         result.assert_silent();
         assert_eq!(attention(&operations), "Qwen Code needs your permission to use run_shell_command");
+    }
+
+    #[test]
+    fn a_finished_subagent_is_reported_with_its_type_and_last_words() {
+        let (result, operations) = exchange(&fixture("subagent_stop.json"), kit::allow());
+        result.assert_silent();
+        assert_eq!(
+            run_complete(&operations),
+            (
+                "completed".to_owned(),
+                Some("Subagent Explorer finished: The retry logic lives in src/queue/retry.ts.".to_owned())
+            )
+        );
+        // The report belongs to the session the subagent ran in.
+        let [Operation::Notify { agent, .. }] = operations.as_slice() else { panic!("{operations:?}") };
+        assert_eq!(agent.session_id, "3f0e8a55-93c1-4a55-8d0c-6f6f3e0f1a02");
+
+        let mut bare = fixture("subagent_stop.json");
+        bare.as_object_mut().unwrap().remove("last_assistant_message");
+        bare["agent_type"] = json!("  ");
+        let (result, operations) = exchange(&bare, kit::allow());
+        result.assert_silent();
+        assert_eq!(run_complete(&operations), ("completed".to_owned(), Some("Subagent finished".to_owned())));
     }
 
     #[test]

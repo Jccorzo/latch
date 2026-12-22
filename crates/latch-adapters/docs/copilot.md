@@ -37,6 +37,8 @@ Both were read on 2026-12-22.
 | **A `preToolUse` command that fails (crash, command not found, any non-zero exit code) denies the tool call**, even when it printed `allow`. A hook that times out does not |
 | A hook cannot approve a request to leave the sandbox |
 | `Stop` input: `hook_event_name`, `session_id`, `timestamp`, `cwd`, `transcript_path`, `stop_reason`, `stop_hook_active`. No text of the answer |
+| `subagentStop` / `SubagentStop` "fires when a subagent completes normally, before returning results to the parent". Claude-Code-style input: `hook_event_name: "SubagentStop"`, `session_id`, `timestamp`, `cwd`, `transcript_path`, `agent_id`, `agent_type`, `agent_name`, optional `agent_display_name`, `last_assistant_message`, `stop_reason` (always `end_turn`). In Copilot CLI's own spelling the text is `response`. The built-in `general-purpose` agent does not send it |
+| A command hook has `bash` ("shell command for Unix"), `powershell` ("shell command for Windows"), `command` (used for both when the other two are missing) or `exec` (a program started without a shell, Copilot CLI only) |
 | `notification` input: `sessionId`, `timestamp`, `cwd`, `hook_event_name: "Notification"`, `message`, `title`, `notification_type` (`shell_completed`, `shell_detached_completed`, `agent_completed`, `agent_idle`, `permission_prompt`, `elicitation_dialog`). It cannot decide anything |
 | A `permissionRequest` event also exists and answers `{behavior, message, interrupt}`; its input is not documented |
 
@@ -45,8 +47,8 @@ Both were read on 2026-12-22.
 - **Latch writes its own file, `~/.copilot/hooks/latch.json`.** Copilot CLI
   reads every file in that directory, so no file of the user's is edited.
   Uninstalling removes the file.
-- **Events are written as `PreToolUse` and `Stop`**, the Claude Code
-  spelling, plus `notification`. That spelling puts the event name in the
+- **Events are written as `PreToolUse`, `Stop` and `SubagentStop`**, the
+  Claude Code spelling, plus `notification`. That spelling puts the event name in the
   input, which the hook needs to tell a call that is about to run from one
   that has run, and it gives Claude Code's tool names, which are the names
   Latch policy uses.
@@ -65,13 +67,22 @@ Both were read on 2026-12-22.
   is reported as "needs attention" for `permission_prompt`,
   `elicitation_dialog` and `agent_idle`; the other types are about finished
   background work and are not passed on.
+- **`SubagentStop`** is reported as a finished run with the text
+  `Subagent <name> finished: <last message>`. The name is
+  `agent_display_name` when the input has one, else `agent_name`. Nothing
+  arrives for the built-in `general-purpose` agent, because Copilot CLI
+  sends no such event for it.
 - Capabilities: block, steer, edit arguments. Not cancel.
 - Timeouts written: `timeoutSec` 600 for `PreToolUse`, 10 for the others.
 - The input does not say whether autopilot or "allow all" is on, so
   `bypass_mode` is never set.
 
-The file uses the `bash` key. On Windows Copilot CLI uses `powershell`
-instead; nothing is written for it yet.
+The file uses the `bash` key. On Windows Copilot CLI reads `powershell`
+instead, so an install on Windows writes both: `bash` as everywhere, and
+`powershell` as `& '<path of latch.exe>' hook copilot; exit 0`. The path
+is in single quotes, where PowerShell expands nothing, and `; exit 0`
+does what `|| true` does for `bash`. An install on another system leaves a
+`powershell` value that is already there alone.
 
 ## Tool names
 
@@ -107,10 +118,16 @@ name with care.
 5. Whether `tool_input` arrives as an object or as a string holding JSON. A
    third party saw a string in an older version; the adapter reads both.
 6. That `|| true` behaves as intended in the shell Copilot CLI uses for the
-   `bash` key, and what to write for `powershell`.
+   `bash` key. For `powershell`: nothing was run on Windows. The line
+   follows PowerShell's documented quoting. Not known: which PowerShell
+   Copilot CLI starts and how, whether the hook input on standard input
+   reaches a program started with `&`, and whether `; exit 0` gives exit
+   code 0 when `latch.exe` is missing.
 7. Whether an organisation's managed settings (`allowManagedHooksOnly`) stop
    user-level hooks. If so, `latch init` cannot help and should say so.
-8. Whether a call inside a sub-agent reaches `PreToolUse`.
+8. Whether a call inside a sub-agent reaches `PreToolUse`, and that
+   `SubagentStop` written in a file in `~/.copilot/hooks/` gets the input
+   described above.
 9. The Copilot cloud agent is out of scope: it runs on GitHub's machines.
 
 ## Sample payloads

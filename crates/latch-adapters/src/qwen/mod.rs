@@ -31,7 +31,7 @@ pub const GATE_HOOK_TIMEOUT_SECS: u64 = 600;
 pub const NOTIFY_HOOK_TIMEOUT_SECS: u64 = 10;
 
 /// The events Latch installs a hook for.
-pub const HOOK_EVENTS: &[&str] = &["PermissionRequest", "PreToolUse", "Stop", "Notification"];
+pub const HOOK_EVENTS: &[&str] = &["PermissionRequest", "PreToolUse", "Stop", "SubagentStop", "Notification"];
 
 /// Qwen Code's tool names and the names Latch policy uses for them.
 pub const TOOL_NAMES: &[(&str, &str)] = &[
@@ -79,6 +79,7 @@ pub const SPEC: Spec = Spec {
         EventSpec { name: "PermissionRequest", timeout: GATE_HOOK_TIMEOUT_SECS, matcher: None },
         EventSpec { name: "PreToolUse", timeout: GATE_HOOK_TIMEOUT_SECS, matcher: None },
         EventSpec { name: "Stop", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
+        EventSpec { name: "SubagentStop", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
         EventSpec { name: "Notification", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
     ],
     entry_fields: &[("type", "command"), ("name", "latch")],
@@ -108,9 +109,13 @@ pub struct HookInput {
     pub tool_name: Option<String>,
     #[serde(default)]
     pub tool_input: Option<Value>,
-    /// `Stop`: the model's final text.
+    /// `Stop` and `SubagentStop`: the final text of the model or of the
+    /// subagent.
     #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub last_assistant_message: Option<String>,
+    /// `SubagentStop`: the kind of subagent, for example `Explorer`.
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    pub agent_type: Option<String>,
     /// `Notification`: `permission_prompt`, `idle_prompt` or `auth_success`.
     #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub notification_type: Option<String>,
@@ -214,6 +219,14 @@ impl Harness for Qwen {
                 event,
                 agent,
                 notice: hookkit::run_complete("completed", hookkit::text(&input.last_assistant_message)),
+            },
+            "SubagentStop" => Decoded::Notify {
+                event,
+                agent,
+                notice: hookkit::subagent_complete(
+                    input.agent_type.as_deref(),
+                    input.last_assistant_message.as_deref(),
+                ),
             },
             "Notification" => {
                 let quiet = input.notification_type.as_deref().is_some_and(|kind| QUIET_NOTIFICATIONS.contains(&kind));

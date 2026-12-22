@@ -52,6 +52,9 @@ Treat every shape here as an assumption until item 1 under
   could not be applied; these hooks cannot change what runs.
 - **`stop`** is reported as a finished run: `completed`, or `cancelled` for
   status `aborted`, or `failed` for status `error`.
+- **A sub-agent that finishes is not reported.** The third-party notes name
+  no event for it. Cursor's own documentation was not read, so whether such
+  an event exists is not known; see To verify.
 - File edits are not gated. The notes name a `preToolUse` event that may
   cover them, but its input was not available.
 - The input carries the user's email address. The adapter does not read that
@@ -92,6 +95,8 @@ two hooks this adapter installs.
    agents.
 8. Whether the fields `user_message` and `agent_message` are spelled this way
    in every version; an older spelling in camel case is remembered.
+9. Whether Cursor has an event for a sub-agent that finishes. If it has, it
+   should be reported the way the other adapters report it.
 
 ## Sample payloads
 

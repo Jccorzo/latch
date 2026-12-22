@@ -73,6 +73,13 @@ fn latchs_own_file_gets_exactly_these_hooks_and_is_removed_again() {
         "timeoutSec": 10
       }
     ],
+    "SubagentStop": [
+      {
+        "type": "command",
+        "bash": "/opt/latch/bin/latch hook copilot || true",
+        "timeoutSec": 10
+      }
+    ],
     "notification": [
       {
         "type": "command",
@@ -345,9 +352,34 @@ mod hook {
     }
 
     #[test]
+    fn a_finished_subagent_is_reported_with_its_name_and_last_words() {
+        let (result, operations) = exchange(&fixture("subagent_stop.json"), kit::allow());
+        result.assert_silent();
+        assert_eq!(
+            run_complete(&operations),
+            ("completed".to_owned(), Some("Subagent explore finished: Found three call sites.".to_owned()))
+        );
+        // The name shown to the user is preferred when there is one.
+        let mut named = fixture("subagent_stop.json");
+        named["agent_display_name"] = json!("Explore agent");
+        let (_, operations) = exchange(&named, kit::allow());
+        assert_eq!(
+            run_complete(&operations).1.as_deref(),
+            Some("Subagent Explore agent finished: Found three call sites.")
+        );
+        // Copilot CLI's own spelling of the same input.
+        let camel = json!({
+            "hook_event_name": "subagentStop", "sessionId": "s-1", "cwd": "/work/project",
+            "agentName": "task", "response": "Done."
+        });
+        let (result, operations) = exchange(&camel, kit::allow());
+        result.assert_silent();
+        assert_eq!(run_complete(&operations).1.as_deref(), Some("Subagent task finished: Done."));
+    }
+
+    #[test]
     fn other_events_and_questions_to_the_user_do_nothing() {
         silent_and_unsent(&fixture("notification_shell_completed.json"));
-        silent_and_unsent(&fixture("subagent_stop.json"));
         silent_and_unsent(&fixture("pre_tool_use_ask_user.json"));
         silent_and_unsent(&json!({"hook_event_name": "PreToolUse"}));
     }

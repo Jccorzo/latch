@@ -32,10 +32,10 @@ pub const GATE_HOOK_TIMEOUT_SECS: u64 = 600;
 /// The `timeoutSec` written for the hooks that only report.
 pub const NOTIFY_HOOK_TIMEOUT_SECS: u64 = 10;
 
-/// The events Latch installs a hook for. The first two are written in the
-/// spelling that makes Copilot CLI send Claude-Code-style input, with the
-/// event's name in it and Claude Code's tool names.
-pub const HOOK_EVENTS: &[&str] = &["PreToolUse", "Stop", "notification"];
+/// The events Latch installs a hook for. The first three are written in
+/// the spelling that makes Copilot CLI send Claude-Code-style input, with
+/// the event's name in it and Claude Code's tool names.
+pub const HOOK_EVENTS: &[&str] = &["PreToolUse", "Stop", "SubagentStop", "notification"];
 
 /// The name of Latch's own file in Copilot CLI's `hooks` directory.
 pub const HOOKS_FILE_NAME: &str = "latch.json";
@@ -81,6 +81,7 @@ pub const SPEC: Spec = Spec {
     events: &[
         EventSpec { name: "PreToolUse", timeout: GATE_HOOK_TIMEOUT_SECS, matcher: None },
         EventSpec { name: "Stop", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
+        EventSpec { name: "SubagentStop", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
         EventSpec { name: "notification", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
     ],
     entry_fields: &[("type", "command")],
@@ -111,6 +112,16 @@ pub struct HookInput {
     /// The arguments, as an object or as a string holding JSON.
     #[serde(default, alias = "toolArgs")]
     pub tool_input: Option<Value>,
+    /// `SubagentStop`: the subagent's name, for example `explore`.
+    #[serde(default, alias = "agentName", deserialize_with = "crate::lenient::lenient")]
+    pub agent_name: Option<String>,
+    /// `SubagentStop`: the name shown to the user, when there is one.
+    #[serde(default, alias = "agentDisplayName", deserialize_with = "crate::lenient::lenient")]
+    pub agent_display_name: Option<String>,
+    /// `SubagentStop`: the subagent's final text. `response` in Copilot
+    /// CLI's own spelling of the input.
+    #[serde(default, alias = "response", deserialize_with = "crate::lenient::lenient")]
+    pub last_assistant_message: Option<String>,
     /// `notification`: for example `permission_prompt`.
     #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub notification_type: Option<String>,
@@ -182,6 +193,16 @@ impl Harness for Copilot {
             }
             // The input has no text for a finished turn.
             "Stop" | "agentStop" => Decoded::Notify { event, agent, notice: hookkit::run_complete("completed", None) },
+            // Copilot CLI does not send this for its built-in
+            // `general-purpose` agent.
+            "SubagentStop" | "subagentStop" => Decoded::Notify {
+                event,
+                agent,
+                notice: hookkit::subagent_complete(
+                    input.agent_display_name.as_deref().or(input.agent_name.as_deref()),
+                    input.last_assistant_message.as_deref(),
+                ),
+            },
             "Notification" | "notification" => {
                 let wanted =
                     input.notification_type.as_deref().is_some_and(|kind| ATTENTION_NOTIFICATIONS.contains(&kind));

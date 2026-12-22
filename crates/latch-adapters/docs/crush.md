@@ -55,6 +55,10 @@ The public repository `charmbracelet/crush` at commit
 - **`PermissionRequest`** is reported as "needs attention": it fires when
   Latch gave no answer and Crush is now waiting at the terminal.
   **`TurnEnd`** is reported as a finished run with the last message.
+- **A sub-agent that finishes is not reported: Crush has no such event.**
+  Its turn events (`TurnStart`, `Interrupt`, `TurnEnd`, `StopFailure`) fire
+  only for the top-level agent. A sub-agent's tool calls do reach
+  `PreToolUse` and are gated like any other.
 - Capabilities: block, steer, edit arguments. Not cancel (`halt` exists, but
   the daemon has no verdict that asks for it).
 - The hook always exits with 0, and the entry has no `on_error`, so a hook
