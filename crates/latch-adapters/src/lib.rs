@@ -43,3 +43,4 @@ pub mod qwen;
 pub mod repo;
 pub mod settings_file;
 pub mod shellwords;
+pub mod system;

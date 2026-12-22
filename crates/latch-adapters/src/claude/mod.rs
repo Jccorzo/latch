@@ -20,7 +20,10 @@ mod input;
 mod install;
 mod output;
 
-pub use detect::{detect, detect_in, query_version, version_from_output, DetectEnv, Detection};
+pub use detect::{
+    detect, detect_in, detect_with_version, query_version, version_from_output, DetectEnv, Detection,
+    VERSION_QUERY_LIMIT,
+};
 pub use hook::{run_hook, GateOn, HookEnv, CLIENT_NAME, EXIT_OK};
 pub use input::{Event, HookInput};
 pub use install::{

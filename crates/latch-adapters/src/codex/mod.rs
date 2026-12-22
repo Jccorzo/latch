@@ -30,7 +30,7 @@ mod install;
 mod patch;
 
 pub use daemon::GateRequest;
-pub use detect::{detect, detect_in, version_from_output, DetectEnv, Detection};
+pub use detect::{detect, detect_in, query_version, version_from_output, DetectEnv, Detection};
 pub use hook::{run_hook, HookEnv, CLIENT_NAME, EXIT_OK};
 pub use hook_input::{Event, HookInput};
 pub use hook_output::{permission_request_output, pre_tool_use_output, EDIT_NOT_APPLIED};

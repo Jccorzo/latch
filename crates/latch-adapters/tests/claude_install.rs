@@ -3,7 +3,9 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 
 use common::Scratch;
 use latch_adapters::claude::{
@@ -666,4 +668,105 @@ fn the_version_can_be_asked_from_the_program_with_a_time_limit() {
     let started = Instant::now();
     assert_eq!(query_version(&slow, Duration::from_millis(200)), None);
     assert!(started.elapsed() < Duration::from_secs(5), "waited {:?}", started.elapsed());
+}
+
+/// A `claude` that prints `version` the way Claude Code 2.1.355 does, after
+/// a warning on standard error, and adds a line to `calls` each time it is
+/// started.
+#[cfg(unix)]
+fn counting_claude(scratch: &Scratch, relative: &str, version: &str) -> PathBuf {
+    let calls = scratch.path.join("calls");
+    let script = format!(
+        "#!/bin/sh\necho started >> '{}'\necho 'warning: 9.9.9 is not the version' >&2\necho '{version} (Claude Code)'\n",
+        calls.display()
+    );
+    executable(scratch, relative, &script)
+}
+
+#[cfg(unix)]
+fn calls(scratch: &Scratch) -> usize {
+    std::fs::read_to_string(scratch.path.join("calls")).unwrap_or_default().lines().count()
+}
+
+#[cfg(unix)]
+#[test]
+fn a_layout_that_hides_the_version_is_asked_once_and_the_answer_is_remembered() {
+    use latch_adapters::claude::detect_with_version;
+    use std::time::Duration;
+    // The layout of a real 2.1.355 install: `claude` on PATH is a link to
+    // `<dir>/bin/claude`, with no `versions` directory and no package file.
+    let scratch = Scratch::new();
+    let real = counting_claude(&scratch, "opt/claude-code/bin/claude", "2.1.355");
+    std::fs::create_dir_all(scratch.path.join("bin")).unwrap();
+    let launcher = scratch.path.join("bin/claude");
+    std::os::unix::fs::symlink(&real, &launcher).unwrap();
+    let env = DetectEnv { path: Some(scratch.path.join("bin").into_os_string()), home: None, config_dir: None };
+    let cache = scratch.path.join("latch-home/cache");
+    let limit = Duration::from_secs(10);
+
+    assert_eq!(detect_in(&env).version, None, "the file system alone does not say");
+    assert_eq!(calls(&scratch), 0, "and looking there starts nothing");
+
+    let found = detect_with_version(&env, Some(&cache), limit);
+    assert_eq!(found, Detection { binary: Some(launcher), config_dir: None, version: Some("2.1.355".into()) });
+    assert_eq!(calls(&scratch), 1);
+    // The hook asks on every event. The program is not started again.
+    for _ in 0..3 {
+        assert_eq!(detect_with_version(&env, Some(&cache), limit).version.as_deref(), Some("2.1.355"));
+    }
+    assert_eq!(calls(&scratch), 1);
+
+    // An update replaces the program: it is asked again.
+    counting_claude(&scratch, "opt/claude-code/bin/claude", "2.1.3560");
+    assert_eq!(detect_with_version(&env, Some(&cache), limit).version.as_deref(), Some("2.1.3560"));
+    assert_eq!(calls(&scratch), 2);
+
+    // Without a place to remember, it is asked every time.
+    assert_eq!(detect_with_version(&env, None, limit).version.as_deref(), Some("2.1.3560"));
+    assert_eq!(detect_with_version(&env, None, limit).version.as_deref(), Some("2.1.3560"));
+    assert_eq!(calls(&scratch), 4);
+    // A cache directory that cannot be made is the same.
+    scratch.write("a-file", "");
+    let impossible = scratch.path.join("a-file/cache");
+    assert_eq!(detect_with_version(&env, Some(&impossible), limit).version.as_deref(), Some("2.1.3560"));
+    assert_eq!(calls(&scratch), 5);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_that_gives_no_version_is_not_asked_on_every_call() {
+    use latch_adapters::claude::detect_with_version;
+    use std::time::{Duration, Instant};
+    let scratch = Scratch::new();
+    let calls_file = scratch.path.join("calls");
+    let script = format!("#!/bin/sh\necho started >> '{}'\nexec sleep 30\n", calls_file.display());
+    executable(&scratch, "bin/claude", &script);
+    let env = DetectEnv { path: Some(scratch.path.join("bin").into_os_string()), home: None, config_dir: None };
+    let cache = scratch.path.join("cache");
+
+    let started = Instant::now();
+    let found = detect_with_version(&env, Some(&cache), Duration::from_millis(300));
+    assert!(found.installed() && found.version.is_none());
+    assert!(started.elapsed() < Duration::from_secs(5), "waited {:?}", started.elapsed());
+    assert_eq!(calls(&scratch), 1);
+
+    let started = Instant::now();
+    assert_eq!(detect_with_version(&env, Some(&cache), Duration::from_millis(300)).version, None);
+    assert_eq!(calls(&scratch), 1, "the slow program was started again");
+    assert!(started.elapsed() < Duration::from_millis(250), "waited {:?}", started.elapsed());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_version_found_in_the_layout_is_never_asked_for() {
+    use latch_adapters::claude::detect_with_version;
+    let scratch = Scratch::new();
+    let real = counting_claude(&scratch, "share/claude/versions/2.1.89", "9.9.9");
+    std::fs::create_dir_all(scratch.path.join("bin")).unwrap();
+    std::os::unix::fs::symlink(&real, scratch.path.join("bin/claude")).unwrap();
+    let env = DetectEnv { path: Some(scratch.path.join("bin").into_os_string()), home: None, config_dir: None };
+    let found = detect_with_version(&env, Some(&scratch.path.join("cache")), std::time::Duration::from_secs(10));
+    assert_eq!(found.version.as_deref(), Some("2.1.89"));
+    assert_eq!(calls(&scratch), 0);
+    assert!(!scratch.path.join("cache").exists());
 }

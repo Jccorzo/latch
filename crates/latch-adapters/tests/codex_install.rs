@@ -266,3 +266,34 @@ fn detect_finds_an_executable_named_codex_on_the_path() {
     assert!(found.installed());
     assert_eq!(found.config_dir, None);
 }
+
+#[cfg(unix)]
+#[test]
+fn the_version_is_read_from_standard_output_only() {
+    use latch_adapters::codex::query_version;
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+    let scratch = Scratch::new();
+    let program = |name: &str, script: &str| {
+        let path = scratch.write(&format!("{name}/codex"), script);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path
+    };
+    // What Codex 0.179.0 does when its home directory is in a temporary
+    // directory: a warning on standard error first, then the version.
+    let warns = program(
+        "warns",
+        "#!/bin/sh\necho 'WARNING: proceeding, even though we could not update PATH: 1.2.3 x' >&2\necho 'codex-cli 0.179.0'\n",
+    );
+    assert_eq!(query_version(&warns, Duration::from_secs(10)).as_deref(), Some("0.179.0"));
+
+    // A version on standard error alone is not an answer.
+    let only_stderr = program("stderr", "#!/bin/sh\necho 'codex-cli 0.179.0' >&2\n");
+    assert_eq!(query_version(&only_stderr, Duration::from_secs(10)), None);
+    assert_eq!(query_version(&scratch.path.join("missing/codex"), Duration::from_secs(10)), None);
+
+    let slow = program("slow", "#!/bin/sh\nexec sleep 30\n");
+    let started = Instant::now();
+    assert_eq!(query_version(&slow, Duration::from_millis(200)), None);
+    assert!(started.elapsed() < Duration::from_secs(5), "waited {:?}", started.elapsed());
+}
