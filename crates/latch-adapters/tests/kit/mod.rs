@@ -237,6 +237,36 @@ macro_rules! fail_open_suite {
             }
 
             #[test]
+            fn an_odd_value_in_a_field_that_only_describes_the_call_does_not_stop_the_gate() {
+                // The fields that say which event and which call this is.
+                const CALL: [&str; 7] =
+                    ["hook_event_name", "event", "tool_name", "toolName", "command", "tool_input", "toolArgs"];
+                let sample: serde_json::Value = serde_json::from_slice(&gated()).unwrap();
+                let mut tried = 0;
+                for (key, value) in sample.as_object().unwrap() {
+                    if CALL.contains(&key.as_str()) {
+                        continue;
+                    }
+                    // A value of another type than the harness documents.
+                    let odd = if value.is_number() { serde_json::json!("7") } else { serde_json::json!(-7) };
+                    for odd in [odd, serde_json::Value::Null] {
+                        let mut input = sample.clone();
+                        input[key] = odd;
+                        let home = Scratch::new();
+                        let daemon = FakeDaemon::answering(&home.path, kit::allow());
+                        assert_eq!(run(kit::bytes(&input), &env_in(&home.path)).code, 0);
+                        let seen = daemon.operations();
+                        assert!(
+                            matches!(seen.as_slice(), [Operation::Gate { .. }]),
+                            "with an odd {key}, the daemon was sent {seen:?}"
+                        );
+                        tried += 1;
+                    }
+                }
+                assert!(tried >= 4, "the sample has too few fields to say anything: {tried}");
+            }
+
+            #[test]
             fn every_fixture_is_silent_without_a_daemon() {
                 let home = Scratch::new();
                 for name in kit::fixture_names($harness_name) {

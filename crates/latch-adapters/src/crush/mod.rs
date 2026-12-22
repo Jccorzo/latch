@@ -87,21 +87,21 @@ pub const PROGRAM: Program = Program {
 pub struct HookInput {
     /// For example `PreToolUse`. Crush sends the name twice, under this key
     /// and under `event`; one of the two must be there.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub hook_event_name: Option<String>,
     /// The same name, under Crush's own key.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub event: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub session_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
     #[serde(default)]
     pub tool_input: Option<Value>,
     /// `TurnEnd`: the model's text for the turn.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub last_assistant_message: Option<String>,
 }
 

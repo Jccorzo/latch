@@ -238,6 +238,25 @@ fn a_denied_call_is_answered_with_an_error_result_and_never_reaches_the_server()
 }
 
 #[test]
+fn a_call_with_odd_metadata_is_still_sent_for_a_decision() {
+    // `_meta` only describes the request. Whatever it holds, the call is
+    // one the gate can read and must ask about.
+    for meta in [json!("trace-1"), json!(7), json!(["a"]), json!(null)] {
+        let scratch = Scratch::new();
+        let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Policy, None));
+        let mut rig = start(env_in(&scratch.path));
+        handshake(&mut rig);
+        let mut call = fixture("mcp", "tools_call_delete.json");
+        call["params"]["_meta"] = meta.clone();
+        rig.client_says(&line(&call));
+        let answer = parsed(&rig.client_hears());
+        assert_eq!(answer["result"]["isError"], json!(true), "{meta}: {answer}");
+        rig.nothing_more_for_server();
+        assert_eq!(tool_of(&operations(&daemon, 1)[0]), "mcp__ExampleServer__delete_file", "{meta}");
+    }
+}
+
+#[test]
 fn words_from_the_user_reach_the_model_as_the_error_text() {
     let scratch = Scratch::new();
     let steer = outcome(Verdict::Deny, DecidedBy::Phone, Some("delete the copy in /tmp instead"));

@@ -50,7 +50,7 @@ pub struct CallToolParams {
     pub arguments: Option<Map<String, Value>>,
     /// Request metadata. Since revision 2026-07-28 it carries the protocol
     /// revision and the client's description.
-    #[serde(default, rename = "_meta")]
+    #[serde(default, rename = "_meta", deserialize_with = "crate::lenient::lenient")]
     pub meta: Option<Map<String, Value>>,
 }
 

@@ -96,25 +96,25 @@ pub const PROGRAM: Program = Program { names: &["qwen"], config_dir: &[".qwen"],
 pub struct HookInput {
     /// For example `PermissionRequest`.
     pub hook_event_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub session_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
     /// `default`, `plan`, `auto_edit`, `auto` or `yolo`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub permission_mode: Option<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
     #[serde(default)]
     pub tool_input: Option<Value>,
     /// `Stop`: the model's final text.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub last_assistant_message: Option<String>,
     /// `Notification`: `permission_prompt`, `idle_prompt` or `auth_success`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub notification_type: Option<String>,
     /// `Notification`: the text shown to the user.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub message: Option<String>,
 }
 

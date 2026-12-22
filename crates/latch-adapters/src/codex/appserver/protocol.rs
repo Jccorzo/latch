@@ -90,9 +90,9 @@ pub struct Incoming {
 #[serde(rename_all = "camelCase")]
 pub struct CommandApprovalParams {
     pub thread_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub turn_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub item_id: Option<String>,
     /// `command` when missing; also `writeStdin` and `humanCommand`.
     #[serde(default)]
@@ -100,10 +100,10 @@ pub struct CommandApprovalParams {
     /// The command line.
     #[serde(default)]
     pub command: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
     /// Why Codex asks, for example a request for network access.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub reason: Option<String>,
 }
 
@@ -113,11 +113,11 @@ pub struct CommandApprovalParams {
 #[serde(rename_all = "camelCase")]
 pub struct FileChangeApprovalParams {
     pub thread_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub turn_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub item_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub reason: Option<String>,
     /// A directory Codex asks to write under for the rest of the session.
     #[serde(default)]
@@ -129,14 +129,14 @@ pub struct FileChangeApprovalParams {
 #[serde(rename_all = "camelCase")]
 pub struct ExecCommandApprovalParams {
     pub conversation_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub call_id: Option<String>,
     /// The program and its arguments.
     #[serde(default)]
     pub command: Vec<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub reason: Option<String>,
 }
 
@@ -145,14 +145,14 @@ pub struct ExecCommandApprovalParams {
 #[serde(rename_all = "camelCase")]
 pub struct ApplyPatchApprovalParams {
     pub conversation_id: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub call_id: Option<String>,
     /// Path to change. Each change is `{"type": "add", "content"}`,
     /// `{"type": "delete", "content"}` or `{"type": "update", "unified_diff",
     /// "move_path"}`.
     #[serde(default)]
     pub file_changes: serde_json::Map<String, Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub reason: Option<String>,
     #[serde(default)]
     pub grant_root: Option<String>,
@@ -176,7 +176,7 @@ pub struct Turn {
     /// JSON because the adapter reads nothing else from it.
     #[serde(default)]
     pub error: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub duration_ms: Option<u64>,
 }
 
@@ -199,7 +199,7 @@ pub struct InitializeParams {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct ClientInfo {
     pub name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub version: Option<String>,
 }
 

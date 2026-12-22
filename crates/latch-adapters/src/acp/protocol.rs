@@ -76,14 +76,14 @@ pub struct RequestPermissionParams {
     #[serde(default)]
     pub subject: Option<Map<String, Value>>,
     /// Version 2: text for the prompt, written by the agent.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub title: Option<String>,
     /// Version 2: more text for the prompt, written by the agent.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub description: Option<String>,
     /// The choices. Entries that are not understood are skipped by
     /// [`RequestPermissionParams::options`].
-    #[serde(default, rename = "options")]
+    #[serde(default, rename = "options", deserialize_with = "crate::lenient::lenient")]
     pub raw_options: Vec<Value>,
 }
 
@@ -100,7 +100,7 @@ pub struct Implementation {
     /// The implementation's name, as it calls itself.
     pub name: String,
     /// Its version.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub version: Option<String>,
 }
 
@@ -109,10 +109,10 @@ pub struct Implementation {
 #[serde(rename_all = "camelCase")]
 pub struct InitializeParams {
     /// The editor, in version 1.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub client_info: Option<Implementation>,
     /// The editor, in version 2.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub info: Option<Implementation>,
 }
 
@@ -121,13 +121,13 @@ pub struct InitializeParams {
 #[serde(rename_all = "camelCase")]
 pub struct InitializeResult {
     /// The version both sides will speak: a whole number.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub protocol_version: Option<u64>,
     /// The agent, in version 1.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub agent_info: Option<Implementation>,
     /// The agent, in version 2.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub info: Option<Implementation>,
 }
 
@@ -136,10 +136,10 @@ pub struct InitializeResult {
 #[serde(rename_all = "camelCase")]
 pub struct SessionParams {
     /// The session, when the request names one.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub session_id: Option<String>,
     /// The directory the session works in.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
 }
 
@@ -185,10 +185,10 @@ pub struct StateUpdate {
     /// What kind of update this is. Only [`STATE_UPDATE`] is read.
     pub session_update: String,
     /// `running`, `requires_action`, `idle`, `unknown`, or a later addition.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub state: Option<String>,
     /// With `idle`: why the work ended. The version 1 reasons, or `error`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub stop_reason: Option<String>,
 }
 

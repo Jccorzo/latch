@@ -769,6 +769,46 @@ fn a_protocol_version_from_the_future_makes_the_proxy_a_plain_pipe() {
     assert!(daemon.operations().is_empty());
 }
 
+#[test]
+fn an_odd_value_beside_the_protocol_version_does_not_hide_it() {
+    // The agent's own description is not needed for anything. If it cannot
+    // be read, the version next to it must still be.
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Policy, None));
+    let mut env = env_in(&scratch.path);
+    env.early_answer_window = WAIT;
+    let mut rig = start(env);
+
+    rig.client_says(&acp("initialize.json"));
+    rig.server_hears();
+    let mut response = fixture("acp", "initialize_response.json");
+    response["result"]["protocolVersion"] = json!(3);
+    response["result"]["agentInfo"] = json!({"name": 7, "version": ["1"]});
+    rig.server_says(&line(&response));
+    rig.client_hears();
+    let request = acp("request_permission_execute.json");
+    rig.server_says(&request);
+    assert_eq!(text(&rig.client_hears()), text(&request));
+    rig.nothing_more_for_server();
+    assert!(daemon.operations().is_empty());
+}
+
+#[test]
+fn an_odd_title_does_not_stop_a_permission_request_from_being_sent() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Phone, None));
+    let mut rig = start(env_in(&scratch.path));
+    handshake(&mut rig, &scratch.path);
+    let mut request = fixture("acp", "request_permission_execute.json");
+    request["params"]["title"] = json!(12);
+    request["params"]["description"] = json!({"text": "x"});
+    rig.server_says(&line(&request));
+    rig.client_hears();
+    let answer = parsed(&rig.server_hears());
+    assert_eq!(answer["result"]["outcome"]["outcome"], "selected", "{answer}");
+    assert_eq!(daemon.operations().len(), 1);
+}
+
 // ---------------------------------------------------------------------------
 // The end of a turn
 // ---------------------------------------------------------------------------

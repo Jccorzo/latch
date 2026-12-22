@@ -101,9 +101,9 @@ pub struct HookInput {
     /// configured under their Claude-Code-style names, and for
     /// `notification`.
     pub hook_event_name: String,
-    #[serde(default, alias = "sessionId")]
+    #[serde(default, alias = "sessionId", deserialize_with = "crate::lenient::lenient")]
     pub session_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
     #[serde(default, alias = "toolName")]
     pub tool_name: Option<String>,
@@ -111,10 +111,10 @@ pub struct HookInput {
     #[serde(default, alias = "toolArgs")]
     pub tool_input: Option<Value>,
     /// `notification`: for example `permission_prompt`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub notification_type: Option<String>,
     /// `notification`: the text shown to the user.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub message: Option<String>,
 }
 

@@ -474,6 +474,73 @@ fn a_failed_or_interrupted_turn_is_reported_as_such() {
     assert_eq!(daemon.operations().len(), 2);
 }
 
+/// A fixture with changes, as one line.
+fn changed(name: &str, change: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut value: Value = serde_json::from_slice(&fixture_line(name)).unwrap();
+    change(&mut value);
+    let mut line = serde_json::to_vec(&value).unwrap();
+    line.push(b'\n');
+    line
+}
+
+#[test]
+fn a_turn_whose_duration_does_not_fit_is_still_reported() {
+    // Codex's schema gives `durationMs` as a signed 64-bit integer or null.
+    // A value the adapter cannot use must not cost the whole notice.
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Ask, DecidedBy::Present, None));
+    let mut rig = Rig::start(env_in(&scratch.path));
+    let odd = [json!(-1), json!(i64::MIN), json!(1.5), json!("60250"), json!(null), json!({"ms": 3})];
+    for (index, duration) in odd.into_iter().enumerate() {
+        let line = changed("turn_completed.json", |turn| turn["params"]["turn"]["durationMs"] = duration.clone());
+        rig.server_says(&line);
+        assert_eq!(rig.client_hears(), line);
+        let seen = operations(&daemon, index + 1);
+        let Some(Operation::Notify { notice, .. }) = seen.last() else { panic!("{duration}: expected notify") };
+        assert_eq!(
+            notice,
+            &Notice::RunComplete {
+                summary: RunSummary { outcome: "completed".into(), message: None, duration_ms: None }
+            },
+            "{duration}"
+        );
+    }
+}
+
+#[test]
+fn an_odd_value_beside_the_command_does_not_stop_the_approval_from_being_sent() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Phone, None));
+    let mut rig = Rig::start(env_in(&scratch.path));
+    let line = changed("command_approval.json", |request| {
+        let params = &mut request["params"];
+        params["turnId"] = json!(12);
+        params["itemId"] = json!({"id": "call_1"});
+        params["reason"] = json!(["network"]);
+        params["cwd"] = json!(false);
+    });
+    rig.server_says(&line);
+    assert_eq!(rig.client_hears(), line);
+    assert_eq!(parsed(&rig.server_hears()), json!({"id": 41, "result": {"decision": "accept"}}));
+    let seen = operations(&daemon, 1);
+    let Operation::Gate { agent, action, .. } = &seen[0] else { panic!("expected gate, got {seen:?}") };
+    assert_eq!(agent.session_id, THREAD);
+    assert_eq!(action.command.as_deref(), Some("pnpm prisma migrate deploy"));
+    assert_eq!(action.args, Some(json!({"command": "pnpm prisma migrate deploy"})));
+    assert_eq!(action.cwd, None);
+
+    // The command itself is different: if it cannot be read there is nothing
+    // to show, and the request stays with the front end.
+    let line = changed("command_approval.json", |request| {
+        request["id"] = json!(42);
+        request["params"]["command"] = json!(["pnpm", "prisma"]);
+    });
+    rig.server_says(&line);
+    assert_eq!(rig.client_hears(), line);
+    rig.nothing_more_for_server();
+    assert_eq!(daemon.operations().len(), 1);
+}
+
 // ---------------------------------------------------------------------------
 // Failing open
 // ---------------------------------------------------------------------------

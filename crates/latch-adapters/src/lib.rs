@@ -36,6 +36,7 @@ pub mod gemini;
 pub mod goose;
 pub mod hookkit;
 pub mod hooklog;
+mod lenient;
 pub mod mcp;
 pub mod ordered_json;
 pub mod qwen;

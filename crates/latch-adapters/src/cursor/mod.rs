@@ -68,17 +68,17 @@ pub const PROGRAM: Program = Program { names: &["cursor-agent", "cursor"], confi
 pub struct HookInput {
     /// For example `beforeShellExecution`.
     pub hook_event_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub conversation_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cursor_version: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub workspace_roots: Vec<String>,
     /// `beforeShellExecution`: the command line. `beforeMCPExecution`: the
     /// command that starts the server, for a local server.
     #[serde(default)]
     pub command: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
     /// `beforeMCPExecution`: the tool's name on its server.
     #[serde(default)]
@@ -88,7 +88,7 @@ pub struct HookInput {
     #[serde(default)]
     pub tool_input: Option<Value>,
     /// `stop`: `completed`, `aborted` or `error`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub status: Option<String>,
 }
 
