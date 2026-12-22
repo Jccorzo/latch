@@ -188,8 +188,26 @@ fn pair_receive_and_approve() {
     assert_eq!(summary.expires_at_unix_ms, event.integrity.expires_at_unix_ms);
     assert_eq!(summary.resolves_event_id, None);
     assert_eq!(summary.blob, None);
+    assert!(!summary.redacted);
     assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), event, "the JSON is the whole event");
     assert_eq!(event_summary(json.clone()).unwrap(), summary);
+
+    // The summary says when the event shows a scrubbed form, whether the
+    // event or only its action carries the flag, and knows the notice that
+    // the agent needs its user.
+    let mut scrubbed = event.clone();
+    scrubbed.action.as_mut().unwrap().redacted = true;
+    assert!(event_summary(serde_json::to_string(&scrubbed).unwrap()).unwrap().redacted);
+    let mut scrubbed = event.clone();
+    scrubbed.redacted = true;
+    assert!(event_summary(serde_json::to_string(&scrubbed).unwrap()).unwrap().redacted);
+    let mut notice = event.clone();
+    notice.event_type = latch_proto::event::EventType::Attention;
+    notice.action = None;
+    notice.attention = Some(latch_proto::event::Attention { message: "Waiting for you.".into() });
+    let notice = event_summary(serde_json::to_string(&notice).unwrap()).unwrap();
+    assert_eq!(notice.event_type, EventType::Attention);
+    assert_eq!(notice.accepted_decisions, vec![]);
 
     // The user approves. The keystore signs; this library never sees the key.
     let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::DeviceUnlocked)).unwrap();
@@ -608,6 +626,10 @@ fn a_blob_is_checked_and_opened() {
             ciphertext_sha256: sealed.ciphertext_sha256,
             size: sealed.ciphertext.len() as u64,
         }),
+        hidden_by_repository_rules: 0,
+        nested_repositories: Vec::new(),
+        patch_omitted: false,
+        secrets_hidden: 0,
     });
     let (summary, json) = phone.open_event(&workstation.seal_event(&event));
     let blob = summary.blob.expect("the summary names the blob");

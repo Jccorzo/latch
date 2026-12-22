@@ -46,7 +46,7 @@ your app.
 - **Events cross as JSON text plus a typed summary.** `EventSummary` holds the
   fields the app's logic depends on (identifier, type, risk, the decisions the
   workstation will take, which of them need biometrics, whether the event can
-  only be acknowledged, expiry, the blob) as real types. Everything else (the command, the agent, the diff) is in the
+  only be acknowledged, whether it was scrubbed, expiry, the blob) as real types. Everything else (the command, the agent, the diff) is in the
   event's JSON, in the schema of `docs/protocol/07-events.md`. The JSON is
   written by the library from the event it checked, so it holds nothing the
   library did not read. This way the apps need no second hand-written model of
@@ -361,6 +361,18 @@ when (val message = opened.message) {
   is a notice. Show it as something to acknowledge, not as something to
   approve or deny. Its one accepted decision is `approve`, which then means
   "seen" and lets nothing run.
+- `summary.redacted` is true when the workstation scrubbed what the event
+  shows: a secret replaced by a marker, text cut, or a part left out. Say so
+  next to the event ("secrets hidden"). The hashes in the event are over the
+  real action and files, never over what is shown, so **do not compute a hash
+  from the event's JSON and compare it with `integrity.action_sha256`**. The
+  library copies the right values into the decision.
+- `EventType.attention` is a notice that the agent needs its user. It takes
+  no decision; the text is `attention.message` in the event's JSON. In the
+  same JSON, `diff_summary` may carry `secrets_hidden`,
+  `hidden_by_repository_rules`, `nested_repositories` and `patch_omitted`,
+  and `agent` may carry `agent_id` and `agent_type` for a sub-agent. All of
+  them are things to show; none changes what the library does.
 - To get the summary of a stored event again, call `eventSummary` with its
   JSON.
 

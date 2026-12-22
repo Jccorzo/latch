@@ -718,7 +718,7 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
         }
     }
     let who = compared.get();
-    assert_eq!(who, 5 * 2 * 4 * 10 * 2 * 2);
+    assert_eq!(who, 6 * 2 * 4 * 10 * 2 * 2);
 
     // Which fields a kind takes: every kind with every shape of the fields,
     // on events that accept the kind. At high risk without biometrics the

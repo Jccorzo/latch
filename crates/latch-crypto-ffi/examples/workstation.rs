@@ -52,6 +52,7 @@ impl Workstation {
             cwd: Some("/src/app".into()),
             risk_level: risk,
             risk_reasons: vec![],
+            redacted: false,
         };
         let now = unix_ms();
         Event {
@@ -72,6 +73,8 @@ impl Workstation {
             run_summary: None,
             resolves_event_id: None,
             capabilities: Capabilities { can_block, can_steer: true, can_edit_args: false, can_cancel: true },
+            attention: None,
+            redacted: false,
         }
     }
 

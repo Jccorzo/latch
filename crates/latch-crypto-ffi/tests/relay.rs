@@ -250,6 +250,10 @@ async fn the_phones_requests_work_against_the_reference_relay() {
             ciphertext_sha256: blob.ciphertext_sha256,
             size: blob.ciphertext.len() as u64,
         }),
+        hidden_by_repository_rules: 0,
+        nested_repositories: Vec::new(),
+        patch_omitted: false,
+        secrets_hidden: 0,
     });
     workstation.deliver(&phone.device_id, &review).await.unwrap();
     let queued = phone.poll(&net, seq).await;

@@ -29,6 +29,10 @@ pub enum EventType {
     RunComplete,
     /// An earlier event was decided elsewhere. Takes no decision.
     EventResolved,
+    /// The agent needs its user: it waits for input or has something to
+    /// say. Takes no decision. The text is `attention.message` in the
+    /// event's JSON.
+    Attention,
 }
 
 /// How risky the pending action is.
@@ -142,6 +146,12 @@ pub struct EventSummary {
     /// `UserPresence.Biometric`: the ones that let a high or critical action
     /// run. Empty at lower risk.
     pub biometric_decisions: Vec<DecisionKind>,
+    /// True when the workstation scrubbed what the event shows: a secret
+    /// replaced by a marker, long text cut, or a part left out. Say so next
+    /// to the event. The hashes in the event are over the real action and
+    /// files, never over what is shown: do not compute a hash from the
+    /// event's JSON and compare.
+    pub redacted: bool,
     /// When the workstation sent the event.
     pub issued_at_unix_ms: u64,
     /// After this time, by the workstation's clock, no decision is taken.
@@ -183,6 +193,7 @@ pub(crate) fn summarize(event: &Event) -> Result<EventSummary, &'static str> {
             ProtoEventType::LoopDetected => EventType::LoopDetected,
             ProtoEventType::RunComplete => EventType::RunComplete,
             ProtoEventType::EventResolved => EventType::EventResolved,
+            ProtoEventType::Attention => EventType::Attention,
         },
         workstation_id: event.workstation.id.clone(),
         workstation_label: event.workstation.label.clone(),
@@ -195,6 +206,7 @@ pub(crate) fn summarize(event: &Event) -> Result<EventSummary, &'static str> {
         accepted_decisions: accepted.into_iter().map(DecisionKind::from_proto).collect(),
         acknowledge_only: event.is_acknowledge_only(),
         biometric_decisions: biometric,
+        redacted: event.redacted || event.action.as_ref().is_some_and(|action| action.redacted),
         issued_at_unix_ms: event.integrity.issued_at_unix_ms,
         expires_at_unix_ms: event.integrity.expires_at_unix_ms,
         resolves_event_id: event.resolves_event_id.clone(),
