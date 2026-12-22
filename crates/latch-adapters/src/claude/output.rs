@@ -1,0 +1,228 @@
+//! What the hook prints for Claude Code to read.
+//!
+//! For `PreToolUse`, Claude Code reads one JSON object from standard output:
+//!
+//! ```json
+//! {"hookSpecificOutput": {"hookEventName": "PreToolUse",
+//!   "permissionDecision": "allow" | "deny",
+//!   "permissionDecisionReason": "...",
+//!   "updatedInput": { ... }}}
+//! ```
+//!
+//! Printing nothing and exiting with success means "no decision": Claude Code
+//! then handles the call as if no hook were installed.
+
+use latch_proto::local::{DecidedBy, GateOutcome, Verdict};
+use serde::Serialize;
+use serde_json::Value;
+
+/// Tools whose own approval prompt is skipped only when an `allow` also
+/// carries `updatedInput`. For these the original input is sent back.
+const ALLOW_NEEDS_INPUT: &[&str] = &["ExitPlanMode"];
+
+/// Shown to the model when the phone approved changed arguments that cannot
+/// be handed to Claude Code. Running the unchanged call would run something
+/// the user did not approve, so the call is denied instead.
+const EDIT_NOT_APPLIED: &str = "Latch: the user approved a changed version of this call, but the change could not \
+                                be applied, so the call was not run. Ask the user what to run instead.";
+
+#[derive(Serialize)]
+struct PreToolUseOutput {
+    #[serde(rename = "hookSpecificOutput")]
+    hook_specific_output: PreToolUseDecision,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreToolUseDecision {
+    hook_event_name: &'static str,
+    permission_decision: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permission_decision_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_input: Option<Value>,
+}
+
+/// Turns the daemon's answer into the line to print for a `PreToolUse` hook.
+/// `None` means print nothing, which leaves the decision to Claude Code.
+///
+/// `tool_name` and `tool_input` are the ones Claude Code sent.
+pub fn pre_tool_use_output(tool_name: &str, tool_input: Option<&Value>, outcome: &GateOutcome) -> Option<String> {
+    let decision = match outcome.verdict {
+        Verdict::Ask => return None,
+        Verdict::Deny => deny(deny_reason(outcome.decided_by, outcome.reason.as_deref())),
+        Verdict::Allow => {
+            let updated_input = match &outcome.edited_args {
+                // `updatedInput` replaces the whole input object.
+                Some(edited) if edited.is_object() => Some(edited.clone()),
+                Some(_) => return Some(to_line(deny(EDIT_NOT_APPLIED.to_owned()))),
+                None if ALLOW_NEEDS_INPUT.contains(&tool_name) => tool_input.filter(|v| v.is_object()).cloned(),
+                None => None,
+            };
+            PreToolUseDecision {
+                hook_event_name: "PreToolUse",
+                permission_decision: "allow",
+                // Claude Code writes an allow reason to its debug log only.
+                permission_decision_reason: Some(format!(
+                    "Latch: allowed (decided by: {})",
+                    decided_by_label(outcome.decided_by)
+                )),
+                updated_input,
+            }
+        }
+    };
+    Some(to_line(decision))
+}
+
+fn deny(reason: String) -> PreToolUseDecision {
+    PreToolUseDecision {
+        hook_event_name: "PreToolUse",
+        permission_decision: "deny",
+        permission_decision_reason: Some(reason),
+        updated_input: None,
+    }
+}
+
+fn to_line(decision: PreToolUseDecision) -> String {
+    serde_json::to_string(&PreToolUseOutput { hook_specific_output: decision }).expect("hook output always serialises")
+}
+
+/// The text Claude Code shows the model for a denied call. The model reads
+/// it as the reason the tool did not run, so it says who decided: words from
+/// the user are marked as the user's feedback, which is how steering text
+/// reaches the model.
+pub fn deny_reason(decided_by: DecidedBy, reason: Option<&str>) -> String {
+    let reason = reason.map(str::trim).filter(|r| !r.is_empty());
+    match (decided_by, reason) {
+        (DecidedBy::Phone | DecidedBy::Local, Some(reason)) => format!("User feedback via Latch: {reason}"),
+        (DecidedBy::Phone | DecidedBy::Local, None) => "The user denied this action via Latch.".to_owned(),
+        (DecidedBy::Policy, Some(reason)) => format!("Blocked by the user's Latch policy: {reason}"),
+        (DecidedBy::Policy, None) => "Blocked by the user's Latch policy.".to_owned(),
+        (DecidedBy::Timeout, Some(reason)) => format!("Latch: the user did not answer in time. {reason}"),
+        (DecidedBy::Timeout, None) => "Latch: the user did not answer in time, so this action was not approved. \
+                                       Stop here and summarise what you were about to do."
+            .to_owned(),
+        (_, Some(reason)) => format!("Denied by Latch: {reason}"),
+        (_, None) => "Denied by Latch.".to_owned(),
+    }
+}
+
+fn decided_by_label(decided_by: DecidedBy) -> &'static str {
+    match decided_by {
+        DecidedBy::Policy => "policy",
+        DecidedBy::Phone => "phone",
+        DecidedBy::Local => "local",
+        DecidedBy::Present => "present",
+        DecidedBy::Timeout => "timeout",
+        DecidedBy::Offline => "offline",
+        DecidedBy::Quota => "quota",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn outcome(verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>, edited: Option<Value>) -> GateOutcome {
+        GateOutcome { verdict, decided_by, reason: reason.map(str::to_owned), edited_args: edited, event_id: None }
+    }
+
+    #[test]
+    fn ask_prints_nothing() {
+        for decided_by in [DecidedBy::Present, DecidedBy::Timeout, DecidedBy::Offline, DecidedBy::Quota] {
+            let answer = outcome(Verdict::Ask, decided_by, Some("ignored"), Some(json!({"command": "ls"})));
+            assert_eq!(pre_tool_use_output("Bash", None, &answer), None);
+        }
+    }
+
+    #[test]
+    fn allow_is_one_json_line() {
+        let line = pre_tool_use_output("Bash", None, &outcome(Verdict::Allow, DecidedBy::Policy, None, None)).unwrap();
+        assert_eq!(
+            line,
+            r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow","permissionDecisionReason":"Latch: allowed (decided by: policy)"}}"#
+        );
+        assert!(!line.contains('\n'));
+    }
+
+    #[test]
+    fn deny_reasons_say_who_decided() {
+        use DecidedBy::*;
+        let cases = [
+            (Phone, Some("run it against staging"), "User feedback via Latch: run it against staging"),
+            (Local, Some("  not now  "), "User feedback via Latch: not now"),
+            (Phone, None, "The user denied this action via Latch."),
+            (Phone, Some("   "), "The user denied this action via Latch."),
+            (
+                Policy,
+                Some("rm -rf outside the repository"),
+                "Blocked by the user's Latch policy: rm -rf outside the repository",
+            ),
+            (Policy, None, "Blocked by the user's Latch policy."),
+            (Timeout, Some("Stop and summarise."), "Latch: the user did not answer in time. Stop and summarise."),
+            (Offline, Some("no relay"), "Denied by Latch: no relay"),
+            (Quota, None, "Denied by Latch."),
+        ];
+        for (decided_by, reason, expected) in cases {
+            assert_eq!(deny_reason(decided_by, reason), expected);
+        }
+        assert!(deny_reason(Timeout, None).starts_with("Latch: the user did not answer in time"));
+    }
+
+    #[test]
+    fn deny_escapes_the_reason_as_json() {
+        let answer = outcome(Verdict::Deny, DecidedBy::Phone, Some("say \"no\"\nthen stop"), None);
+        let line = pre_tool_use_output("Bash", None, &answer).unwrap();
+        assert!(!line.contains('\n'));
+        let parsed: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            parsed,
+            json!({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": "User feedback via Latch: say \"no\"\nthen stop"
+            }})
+        );
+    }
+
+    #[test]
+    fn edited_arguments_replace_the_input() {
+        let edited = json!({"command": "npm run lint", "timeout": 1000});
+        let answer = outcome(Verdict::Allow, DecidedBy::Phone, None, Some(edited.clone()));
+        let line = pre_tool_use_output("Bash", Some(&json!({"command": "npm test"})), &answer).unwrap();
+        let parsed: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(parsed["hookSpecificOutput"]["permissionDecision"], "allow");
+        assert_eq!(parsed["hookSpecificOutput"]["updatedInput"], edited);
+    }
+
+    #[test]
+    fn edited_arguments_that_are_not_an_object_deny_the_call() {
+        for edited in [json!("npm run lint"), json!(["a"]), json!(null), json!(3)] {
+            let answer = outcome(Verdict::Allow, DecidedBy::Phone, None, Some(edited));
+            let line = pre_tool_use_output("Bash", Some(&json!({"command": "npm test"})), &answer).unwrap();
+            let parsed: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(parsed["hookSpecificOutput"]["permissionDecision"], "deny");
+            assert_eq!(parsed["hookSpecificOutput"]["permissionDecisionReason"], EDIT_NOT_APPLIED);
+            assert!(parsed["hookSpecificOutput"].get("updatedInput").is_none());
+        }
+    }
+
+    #[test]
+    fn exit_plan_mode_gets_its_input_back_on_allow() {
+        let input = json!({"plan": "1. Extract the parser", "planFilePath": "/plans/p.md"});
+        let allow = outcome(Verdict::Allow, DecidedBy::Phone, None, None);
+        let parsed: Value =
+            serde_json::from_str(&pre_tool_use_output("ExitPlanMode", Some(&input), &allow).unwrap()).unwrap();
+        assert_eq!(parsed["hookSpecificOutput"]["updatedInput"], input);
+        // Other tools get no `updatedInput` unless the phone edited the call.
+        let parsed: Value = serde_json::from_str(&pre_tool_use_output("Bash", Some(&input), &allow).unwrap()).unwrap();
+        assert!(parsed["hookSpecificOutput"].get("updatedInput").is_none());
+        // A denial never carries one.
+        let deny = outcome(Verdict::Deny, DecidedBy::Phone, Some("split step 2"), None);
+        let parsed: Value =
+            serde_json::from_str(&pre_tool_use_output("ExitPlanMode", Some(&input), &deny).unwrap()).unwrap();
+        assert!(parsed["hookSpecificOutput"].get("updatedInput").is_none());
+    }
+}

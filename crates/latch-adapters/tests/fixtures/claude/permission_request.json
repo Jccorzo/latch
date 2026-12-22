@@ -1,0 +1,20 @@
+{
+  "session_id": "0b7f6c1e-3a52-4d0e-9f1b-6f2f4c8a9d10",
+  "transcript_path": "/home/dev/.claude/projects/-home-dev-src-orders-api/0b7f6c1e-3a52-4d0e-9f1b-6f2f4c8a9d10.jsonl",
+  "cwd": "/home/dev/src/orders-api",
+  "permission_mode": "default",
+  "hook_event_name": "PermissionRequest",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "rm -rf dist",
+    "description": "Remove the build output"
+  },
+  "permission_suggestions": [
+    {
+      "type": "addRules",
+      "rules": [{ "toolName": "Bash", "ruleContent": "rm -rf dist" }],
+      "behavior": "allow",
+      "destination": "localSettings"
+    }
+  ]
+}
