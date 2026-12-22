@@ -1,0 +1,123 @@
+# Prompts that latch-pty recognises.
+#
+# A user can add entries, or replace one by its name, in a file of the same
+# form. `latch-pty` reads the file it is given; the default is
+# ~/.latch/prompts.toml.
+#
+# name        Identifies the entry. An entry in the user's file with the same
+#             name replaces the one here.
+# programs    Names of the programs it is for. Left out: any program.
+# match       Regular expression, tried on the last lines of the screen, each
+#             without trailing spaces, joined by a newline.
+# lines       How many non-empty lines to look at. Default 1.
+# cursor      "end": the cursor must stand right behind the last line, as at a
+#             prompt that waits for typing. "any": it may be anywhere, for
+#             menus. Default "end".
+# kind        "approval": a yes or no question. "text": the program waits for
+#             a free message. "notice": neither; only worth telling the user.
+# answerable  Whether Latch may type an answer when the user turned that on.
+#             Default false.
+# approve, deny   What to type for each answer. Needed for an answerable approval.
+# submit      What to type after a message. Needed for an answerable text.
+# basis       Where the entry comes from:
+#               observed  seen on a real screen of the program
+#               strings   the text was found in the program's own files, but
+#                         the screen was not seen
+#               memory    written from general knowledge
+# enabled     false in the user's file turns an entry off.
+#
+# Only "observed" entries are answerable here. Typing an answer into a prompt
+# that nobody has looked at is how an agent gets a "yes" it was never given.
+
+# --- aider ---------------------------------------------------------------
+# From aider 0.86.2: its own prompt code was run in a pseudo-terminal, and
+# the answers below were typed into it. Anything that starts with "y" or "n"
+# is accepted after Enter. For questions about a group, "a" and "s" exist too
+# and are never typed.
+
+[[prompt]]
+name = "aider-confirm"
+programs = ["aider"]
+match = '''\(Y\)es/\(N\)o(?:/\(A\)ll)?(?:/\(S\)kip all)?(?:/\(D\)on't ask again)? \[(?:Yes|No)\]:$'''
+kind = "approval"
+answerable = true
+approve = "y\r"
+deny = "n\r"
+basis = "observed"
+
+[[prompt]]
+name = "aider-message"
+programs = ["aider"]
+match = '''^(?:[a-z-]+ ?)?(?:multi)?>$'''
+kind = "text"
+answerable = true
+submit = "\r"
+basis = "observed"
+
+# --- Claude Code, Codex, Gemini CLI --------------------------------------
+# These have hooks or a protocol, and Latch's adapters for them are the right
+# way. The entries are for when one is run in the wrapper anyway. The
+# questions are text from the programs (Claude Code 2.1.355, Codex 0.179.0,
+# Gemini CLI 0.74.1). That a numbered menu follows them is from memory.
+
+[[prompt]]
+name = "claude-permission"
+programs = ["claude"]
+match = '''(?s)(?:Do you want to|Would you like to proceed)[^?]*\?.*\bYes\b'''
+lines = 12
+cursor = "any"
+kind = "approval"
+basis = "strings"
+
+[[prompt]]
+name = "codex-permission"
+programs = ["codex"]
+match = '''(?s)Would you like to (?:run|make|grant|send)[^?]*\?.*\bYes\b'''
+lines = 16
+cursor = "any"
+kind = "approval"
+basis = "strings"
+
+[[prompt]]
+name = "gemini-permission"
+programs = ["gemini"]
+match = '''(?s)(?:Allow execution of|Apply this change).*\bAllow once\b'''
+lines = 16
+cursor = "any"
+kind = "approval"
+basis = "strings"
+
+# --- Any program ---------------------------------------------------------
+
+[[prompt]]
+name = "yes-no"
+match = '''(?i)[(\[]\s*y(?:es)?\s*/\s*n(?:o)?(?:\s*/.{1,40}?)?\s*[)\]]\s*[:?>]?$'''
+kind = "approval"
+basis = "memory"
+
+[[prompt]]
+name = "password"
+match = '''(?i)\b(?:password|passphrase)\b[^:]{0,100}:$'''
+kind = "notice"
+basis = "memory"
+
+[[prompt]]
+name = "press-a-key"
+match = '''(?i)\bpress\b.{0,20}\b(?:enter|return|any key)\b.{0,60}$'''
+kind = "notice"
+basis = "memory"
+
+[[prompt]]
+name = "question"
+match = '''(?i)\b(?:allow|proceed|continue|approve|confirm|overwrite|are you sure|do you want to|would you like to)\b[^?]{0,200}\?$'''
+kind = "approval"
+basis = "memory"
+
+# A menu with the cursor on "Yes" or "Allow".
+[[prompt]]
+name = "yes-menu"
+match = '''(?m)^[\s│┃|]*[❯›▸●>]\s*(?:\d\.\s*)?(?:Yes|Allow)\b'''
+lines = 10
+cursor = "any"
+kind = "approval"
+basis = "memory"
