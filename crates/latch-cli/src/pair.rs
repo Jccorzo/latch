@@ -46,17 +46,17 @@ pub fn pair_on(ui: &Ui, daemon: &mut Daemon, json: bool, accept_code: Option<Str
 
     let wait = until(expires_at).min(MAX_WAIT) + MARGIN;
     let expired = || Failure::new("expired", "the pairing link expired").hint("Run `latch pair` again.");
-    let (code, label) = match daemon.call(Operation::PairWait { slot_id: slot_id.clone() }, wait) {
-        Ok(Outcome::PairCode { code, device_label, .. }) => (code, device_label),
+    let (code, label, platform) = match daemon.call(Operation::PairWait { slot_id: slot_id.clone() }, wait) {
+        Ok(Outcome::PairCode { code, device_label, platform, .. }) => (code, device_label, wire_name(&platform)),
         Ok(_) => return Err(unexpected("the wait for a phone")),
         Err(failure) if failure.code == "expired" || failure.code == "daemon_timeout" => return Err(expired()),
         Err(failure) => return Err(failure),
     };
     if json {
-        ui.json(&json!({ "event": "code", "code": code, "device_label": label }));
+        ui.json(&json!({ "event": "code", "code": code, "device_label": label, "platform": platform }));
     } else {
         ui.line("");
-        ui.line(format!("A phone answered. It calls itself \"{}\".", safe_short(&label, 80)));
+        ui.line(format!("A phone answered. It calls itself \"{}\" (platform: {platform}).", safe_short(&label, 80)));
         ui.line(format!("Code: {}", ui.paint(Tone::Strong, &spaced(&code))));
     }
 

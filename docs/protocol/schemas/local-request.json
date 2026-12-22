@@ -31,6 +31,20 @@
           "description": "Adapter that produced the event: `A1` to `A7`, or `embed`.",
           "type": "string"
         },
+        "agent_id": {
+          "description": "The harness's identifier for the sub-agent that raised the event,\nwhen the event comes from a sub-agent and not from the main agent of\nthe session.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_type": {
+          "description": "What kind of sub-agent it is, in the harness's own words, such as\n`reviewer` or `explorer`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "bypass_mode": {
           "default": false,
           "description": "True when the harness runs with its own permission prompts disabled.",
@@ -109,6 +123,7 @@
           "type": "string"
         },
         "size": {
+          "description": "Size of the blob as stored, in bytes: nonce, ciphertext and tag. The\nsame number as `size` in `blob.request`, and what a download\nreturns. The patch inside is 40 bytes shorter. At most\n[`BLOB_MAX_BYTES`].",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -167,6 +182,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "hidden_by_repository_rules": {
+          "description": "How many of `secrets_hidden` were found by a rule that comes from the\nrepository itself, and not from the user's own configuration. A\nhostile repository could use such a rule to hide part of a change, so\na phone points these out. Zero when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "inline_hunks": {
           "anyOf": [
             {
@@ -181,6 +202,23 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "nested_repositories": {
+          "description": "Paths of submodules and other repositories inside the working tree,\nwith secrets replaced. Changes inside them are not part of this\ndiff, and the reader must be told so.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "patch_omitted": {
+          "description": "True when there is a patch and it is neither in `inline_hunks` nor in\n`external_blob`: it was too large, was not text, or could not be\nchecked for secrets. The counts still stand. The reader must be told\nthat there is more to see at the workstation.",
+          "type": "boolean"
+        },
+        "secrets_hidden": {
+          "description": "How many secrets the workstation replaced with markers in the patch\nand in its paths. Zero when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         }
       },
       "required": [
@@ -190,14 +228,34 @@
       ],
       "type": "object"
     },
-    "HunkEncoding": {
+    "GateMode": {
+      "description": "What the adapter wants from a `gate`.",
       "oneOf": [
+        {
+          "const": "decide",
+          "description": "A decision: policy, then a person if policy says so. The daemon may\nsend the request to a phone and wait for the answer.",
+          "type": "string"
+        },
+        {
+          "const": "observe_only",
+          "description": "Only what policy says. The action is scored, checked against policy\nand logged, but never sent to a phone, and the daemon never waits.",
+          "type": "string"
+        }
+      ]
+    },
+    "HunkEncoding": {
+      "anyOf": [
         {
           "const": "plain",
           "description": "UTF-8 unified diff.",
           "type": "string"
+        },
+        {
+          "description": "A value this version does not know, kept as it was read.",
+          "type": "string"
         }
-      ]
+      ],
+      "description": "How the bytes of an inline patch are to be read. An open enumeration: a\nphone that meets an encoding it does not know shows the diff summary\nwithout the patch."
     },
     "InlineHunks": {
       "properties": {
@@ -392,6 +450,10 @@
             "null"
           ]
         },
+        "mode": {
+          "$ref": "#/$defs/GateMode",
+          "description": "Whether a person may be asked. Left out, it is `decide`."
+        },
         "op": {
           "const": "gate",
           "type": "string"
@@ -406,10 +468,14 @@
       "type": "object"
     },
     {
-      "description": "Reports something that needs no decision.",
+      "description": "Reports something that needs no decision from the caller. The daemon\nanswers at once.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentInfo"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/Capabilities",
+          "description": "What the adapter can do later for this session if the phone\nanswers the notice: `can_steer` and `can_cancel` are read, and\nonly for a `loop_detected` notice. The answer comes back with\nthe session's next `gate`."
         },
         "notice": {
           "$ref": "#/$defs/Notice"
@@ -440,6 +506,15 @@
     },
     {
       "properties": {
+        "duration_ms": {
+          "description": "For `on` and `off`: how long the mode lasts, in milliseconds.\nAfter that the mode is `auto` again. Left out, the daemon's\nconfigured time is used. Not allowed with `auto`, and not zero.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "mode": {
           "$ref": "#/$defs/AwayMode"
         },
@@ -451,6 +526,23 @@
       "required": [
         "op",
         "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Takes back an event the daemon sent to the phones for the caller:\nthe harness got its answer some other way. The event ends on every\nphone, and a `gate` that still waits for it is answered `ask`.",
+      "properties": {
+        "event_id": {
+          "type": "string"
+        },
+        "op": {
+          "const": "withdraw",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "event_id"
       ],
       "type": "object"
     },

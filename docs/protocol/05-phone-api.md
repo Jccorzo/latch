@@ -64,7 +64,7 @@ A refused request is answered with a 4xx or 5xx status and this JSON body:
 
 | Field | Value |
 |:--|:--|
-| `code` | One of the error codes of the `error` frame ([02-relay.md](02-relay.md#errors)) |
+| `code` | One of the error codes of the `error` frame ([02-relay.md](02-relay.md#errors)). An open enumeration: a phone that does not know the code goes by the HTTP status, as when there is no body it can read |
 | `message` | Text for a developer's log. Not for parsing, and not for showing to a user |
 
 Reference type: `latch_proto::phone::ErrorBody`. The status for each code is
@@ -435,6 +435,13 @@ not matter to the reader.
 |:--|:--|:--|
 | `paired` | `workstation_id`, `workstation_label` | The first message of a session. Confirms that the workstation accepted the pairing |
 | `event` | `event` | An event ([07-events.md](07-events.md)) |
+| `decision_refused` | `event_id`, `reason` | The workstation read a decision from this device and did not accept it. `reason` is one of `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant` ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)) |
+
+The message types are an open enumeration
+([00-conventions.md](00-conventions.md#open-enumerations)). A phone that
+opens an envelope and finds a `type` it does not know ignores the message.
+It MUST keep the session state as it is after the opening: the sequence
+number is used.
 
 <!-- include: examples/phone/workstation-message-paired.json -->
 ```json
@@ -493,6 +500,17 @@ not matter to the reader.
 }
 ```
 
+A `decision_refused` message travels like `paired`: as an `event.send` with
+an event identifier of its own, which names no event the phone can answer.
+The phone reads `event_id` inside the message to know which decision was
+refused. A phone that receives one shows the reason next to the event and
+lets the user decide again if the event is still waiting.
+
+There is no message that says "this event is over". The relay's cleartext
+`resolved` list in the answer to the events request already says so, and an
+`EVENT_RESOLVED` event says so end to end
+([open-items.md](open-items.md#n-13-two-ways-to-clear-an-event)).
+
 How the workstation delivers the `paired` message, which has no event
 identifier of its own, is not fixed by the code
 ([open-items.md](open-items.md#n-9-delivery-of-the-paired-message)).
@@ -502,6 +520,12 @@ identifier of its own, is not fixed by the code
 | `type` | Fields | Meaning |
 |:--|:--|:--|
 | `decision` | `decision` | A signed decision ([04-decisions.md](04-decisions.md)) |
+
+The message types are an open enumeration here too: a workstation ignores a
+message whose `type` it does not know and notes the type in its log; the
+session has advanced. The **decision kind** inside a `decision` is closed: a
+`decision` message whose kind the workstation does not know is refused as a
+whole and never applied ([04-decisions.md](04-decisions.md#decision-kinds)).
 
 <!-- include: examples/phone/phone-message-decision.json -->
 ```json
@@ -555,16 +579,18 @@ blocks  largest payload  envelope bytes  base64url characters
      7             3579            3639                  4852
      8             4091            4151                  5535
 
-example message                         payload bytes  blocks  base64url characters
-paired                                            109       1                   756
-event (the approval request example)              910       2                  1439
-decision (the approve example)                    600       2                  1439
+example message                                            payload bytes  blocks  base64url characters
+paired                                                               109       1                   756
+event (the approval request example)                                 910       2                  1439
+decision (the approve example)                                       600       2                  1439
+event (that request with a 1024-byte inline diff)                   2405       5                  3487
 ```
 
 To verify: APNs and FCM limit a payload to about 4 kilobytes (4096 bytes for
 APNs, 4000 for an FCM data message, by their public documentation; not
-checked here). With the routing fields and the wrapper, an envelope of more
-than about five blocks will not fit. So:
+checked here, and the exact figure for each kind of push on each platform
+has to be confirmed by the relay). With the routing fields and the wrapper,
+an envelope of more than five blocks will not fit. So:
 
 - small events can travel in the push itself;
 - for anything larger the push is only a signal, and the phone fetches the
@@ -572,6 +598,34 @@ than about five blocks will not fit. So:
 - a diff shown inline in an event has to be small, and anything else goes into
   a blob. Note that inline hunks are base64 inside JSON inside a base64
   envelope, so each byte of diff costs about 1.8 bytes of push payload.
+
+**The inline diff limit comes from this table.** An event may carry at most
+`INLINE_PATCH_MAX_BYTES` = 1,024 bytes of patch inline
+([07-events.md](07-events.md#diff_summary)). The arithmetic, for the largest
+envelope that fits in a push:
+
+```text
+five blocks hold a payload of                              2555 bytes
+  1,024 bytes of patch as base64url, no padding            1366
+  the diff_summary object around it, with its counts       about 130
+  left for the rest of the message                         about 1060
+    (the approval request example takes                     910)
+
+five blocks as base64url in the push                       3487 characters
+  left under APNs' 4096                                     609
+  left under FCM's 4000                                     513
+    for the routing fields and the wrapper
+```
+
+The last row of the table above is that case, built from the real types: the
+approval request example with a 1,024-byte patch is 2,405 bytes and takes
+five blocks. `latch-vectors` has a test that fails if it stops fitting.
+
+This holds for an event of about the example's size. An event with a long
+command or large arguments and a full inline diff can still need a sixth
+block; it is then delivered by the fetch, like any other large event, and
+nothing breaks. The limit makes the common case fit; it is not a promise
+that every event with an inline diff fits.
 
 **A relay MUST NOT alter or truncate an envelope.** An envelope that does not
 fit is not sent in the push.

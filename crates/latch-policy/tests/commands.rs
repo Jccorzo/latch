@@ -373,7 +373,7 @@ fn every_command_has_the_expected_risk_and_reasons() {
         let shown = found.join(" ");
         expected.sort_unstable();
         found.sort_unstable();
-        if (found_level, &found) != (*level, &expected) {
+        if (found_level.clone(), &found) != (level.clone(), &expected) {
             wrong.push(format!("{command:?}\n  expected {level:?} {reasons}\n  found    {found_level:?} {shown}"));
         }
     }

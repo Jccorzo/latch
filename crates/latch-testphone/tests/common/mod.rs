@@ -262,6 +262,12 @@ impl Workstation {
         self.seal(&WorkstationMessage::Event { event: Box::new(event.clone()) })
     }
 
+    /// Tells the phone that its decision for an event was refused.
+    pub fn refuse(&mut self, event_id: &str, reason: latch_proto::phone::RefusalReason) {
+        let envelope = self.seal(&WorkstationMessage::DecisionRefused { event_id: event_id.to_owned(), reason });
+        self.relay.enqueue(&self.device_id(), "evt_refusal", envelope);
+    }
+
     pub fn send(&mut self, event: &Event) {
         let envelope = self.seal_event(event);
         self.relay.enqueue(&self.device_id(), &event.event_id, envelope);
@@ -275,7 +281,9 @@ impl Workstation {
             .map(|(event_id, device_id, envelope)| {
                 assert_eq!(device_id, self.device_id());
                 let plaintext = self.peer.as_mut().unwrap().session.open(&envelope).unwrap();
-                let PhoneMessage::Decision { decision } = serde_json::from_slice(&plaintext).unwrap();
+                let PhoneMessage::Decision { decision } = serde_json::from_slice(&plaintext).unwrap() else {
+                    panic!("the phone sent something that is not a decision")
+                };
                 assert_eq!(decision.decision.event_id, event_id);
                 *decision
             })
@@ -296,6 +304,7 @@ pub fn event(event_type: EventType, command: &str, risk: RiskLevel) -> Event {
         cwd: Some("/src/app".into()),
         risk_level: risk,
         risk_reasons: vec![],
+        redacted: false,
     });
     Event {
         schema_version: latch_proto::SCHEMA_VERSION.into(),
@@ -315,6 +324,8 @@ pub fn event(event_type: EventType, command: &str, risk: RiskLevel) -> Event {
         run_summary: None,
         resolves_event_id: None,
         capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true },
+        attention: None,
+        redacted: false,
     }
 }
 

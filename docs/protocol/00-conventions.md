@@ -8,12 +8,11 @@ Rules that every other file relies on.
 - Field names and enumeration values are exactly as shown, case included.
 - **Unknown fields.** A receiver MUST ignore object fields it does not know.
   The reference types do.
-- **Unknown enumeration values and message types.** A receiver refuses a
-  message that holds an enumeration value or a `type`, `op` or `result` it
-  does not know. The whole message fails to parse. A new value is therefore
-  an incompatible change and needs a new protocol version; the rule is in
-  [README.md](README.md#versioning), and a proposal to relax it is in
-  [open-items.md](open-items.md#r-7-unknown-enumeration-values).
+- **Unknown enumeration values and message types.** Some enumerations are
+  *open*: a receiver that meets a value it does not know keeps it and
+  carries on. The others are *closed*: a receiver refuses the whole message.
+  Which is which, and what a receiver does with an unknown value of each
+  open one, is in [Open enumerations](#open-enumerations).
 - **Optional fields.** On input, an optional field that is missing and one that
   is `null` mean the same. On output, the reference implementation leaves an
   absent optional field out, with two exceptions that it writes as `null`:
@@ -26,6 +25,58 @@ Rules that every other file relies on.
   milliseconds, in fields whose name ends in `_unix_ms`. They are 64-bit
   unsigned values; a JSON parser that reads numbers as 64-bit floats is exact
   up to 2^53, which is far beyond any real time.
+
+## Open enumerations
+
+An enumeration is a field whose values are listed in these files, or the
+`type` that tells objects apart. Since protocol version 1 the ones below are
+**open**. For an open enumeration:
+
+- A receiver MUST NOT fail on a value it does not know. It reads the rest of
+  the message as usual.
+- A receiver that writes the value again (to its own storage, to its user
+  interface, or to another party) writes it **unchanged**. The reference
+  types keep the text, or for an object the whole object, in a case named
+  `Unknown`.
+- An unknown value is a JSON string (for a `type`, a string in an object).
+  A number or `null` where the value belongs is a broken message, and is
+  refused.
+- A known `type` whose other fields cannot be read is a broken message too.
+  It is refused, and is not treated as unknown.
+- A sender MUST NOT send the text `Unknown` or invent values. It sends only
+  values of the version it implements.
+
+| Enumeration | Where | What a receiver does with a value it does not know |
+|:--|:--|:--|
+| Event type | `event.event_type` | Reads the event. It accepts **no decision** ([07-events.md](07-events.md#event-types)). A phone shows a generic notice: an event this version of the app cannot show |
+| Risk level | `event.action.risk_level` | Reads the event. The level is the **strictest case: above `CRITICAL`**, wherever levels are compared or acted on. A decision that lets the action run needs `user_presence` `biometric`; a phone shows the action as the most dangerous kind; a workstation that sorts or filters by level puts it last |
+| Hunk encoding | `diff_summary.inline_hunks.encoding` | Reads the event. A phone shows the diff summary and says that it cannot show the patch. A workstation that is handed such a patch by an adapter does not send it, because it cannot check it for secrets |
+| Device platform | `platform` in the device description, and in the local protocol | Pairing goes on. The platform is shown as its text, which MUST be an identifier ([Identifiers](#identifiers)); a description whose unknown platform is not one is refused as `pairing_payload` |
+| Error code | `code` in an `error` frame and in the body of a refused phone request | The request failed, and nothing is assumed about why. In an `error` frame, the workstation treats what `reference` names as refused, and not as "later". In the body of a refused phone request, the phone goes by the HTTP status of the answer, as when there is no body it can read |
+| Frame from the relay | `type` | The workstation ignores the frame, notes the type in its log and keeps the connection |
+| Frame from a workstation | `type` | The relay does not act on the frame and keeps the connection. It answers with an `error` frame of code `bad_request` and no `reference`, so that the sender learns of it |
+| Message to a phone | `type` of the plaintext of an envelope | The phone ignores the message. The envelope was opened, so the session has advanced |
+| Message to a workstation | `type` of the plaintext of an envelope | The workstation ignores the message and notes the type in its log. The session has advanced |
+
+These stay **closed**. A value the receiver does not know makes it refuse
+the message:
+
+| Enumeration | Why |
+|:--|:--|
+| Decision kind (`decision.decision`) | A workstation MUST NOT act on a decision it does not understand. A `decision` message with an unknown kind is refused as a whole; it is never read as an unknown message and never applied |
+| `user_presence`, a pattern grant's `scope`, the signature's `alg`, a refusal's `reason` | They are signed, or say how a signature is checked |
+| `kind` and `urgency` of a delivery, the Live Activity `status`, the push `service` and `environment` | Not opened in this version |
+| `op`, `result`, notice kinds and error codes of the local protocol | The local protocol never leaves one machine, and its parts are updated together |
+
+Nothing that is signed or hashed depends on the unknown case: a risk level
+is not part of the action digest, and the kind, the presence and the scope
+of a decision are closed.
+
+`vectors/unknown-values.json` has one text for each open enumeration that a
+receiver MUST read and write back unchanged, the order of the risk levels
+with an unknown one last, and a decision of an unknown kind that MUST be
+refused. The schemas describe an open enumeration as "one of these values,
+or any other string".
 
 ## Byte strings
 
@@ -166,13 +217,13 @@ refused.
 
 | Name | Value | Where it appears | What it covers |
 |:--|:--|:--|:--|
-| `PROTOCOL_VERSION` | `0` | `hello.protocol_version`, `challenge.protocol_versions` | Relay frames, envelopes, signing inputs |
+| `PROTOCOL_VERSION` | `1` | `hello.protocol_version`, `challenge.protocol_versions` | Relay frames, envelopes, signing inputs |
 | `SCHEMA_VERSION` | `"1.0"` | `event.schema_version` | Event and decision JSON bodies. Written by the workstation; no code checks it on receipt |
 | `PAIRING_LINK_VERSION` | `0` | Link parameter `v` | The pairing link. Any other value is refused |
 | Envelope version | `1` | Envelope byte 0 | Envelope layout. Any other value is refused |
 | Suite | `1` | Envelope byte 1 | The set of algorithms: Noise `Xpsk1` over X25519 for pairing, HMAC-SHA-256 ratchet, XChaCha20-Poly1305 envelopes. Any other value is refused |
-| `LOCAL_PROTOCOL_VERSION` | `0` | Local `hello` | The local socket protocol |
-| Session state version | `1` | `state_version` in a stored session | The stored form of a session |
+| `LOCAL_PROTOCOL_VERSION` | `1` | Local `hello` | The local socket protocol |
+| Session state version | `2` | `state_version` in a stored session | The stored form of a session |
 | `v0` in labels | — | The labels above | Changes together with any signing input or derivation |
 
 ## Algorithms

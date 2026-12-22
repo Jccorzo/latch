@@ -104,7 +104,7 @@ fun main(args: Array<String>) {
     check(DecisionKind.APPROVE in high.summary.biometricDecisions)
     check(DecisionKind.EDIT_ARGS !in high.summary.acceptedDecisions)
     check(eventSummary(high.eventJson) == high.summary)
-    expectError<LatchException.BiometricRequired>("a high-risk approval without biometrics") {
+    expectError<LatchException.PresenceRequired>("a high-risk approval without biometrics") {
         prepareDecision(state, high.eventJson, DecisionKind.APPROVE, DecisionOptions(UserPresence.DEVICE_UNLOCKED))
     }
     val approve = prepareDecision(state, high.eventJson, DecisionKind.APPROVE, DecisionOptions(UserPresence.BIOMETRIC))
@@ -153,21 +153,31 @@ fun main(args: Array<String>) {
     check(sessionInfo(state).generation == 5uL) { "generation is ${sessionInfo(state).generation}" }
 
     // An approval request whose agent cannot be held back: a notice. It takes
-    // one decision, which means "seen".
-    val third = openEnvelope(state, unhex(workstation.ask("notice LOW", "envelope")))
+    // one decision, which means "seen", and that needs no biometric check
+    // even at high risk.
+    val third = openEnvelope(state, unhex(workstation.ask("notice HIGH", "envelope")))
     state = third.newState
     val notice = third.message as IncomingMessage.Event
     check(notice.summary.acknowledgeOnly)
     check(notice.summary.acceptedDecisions == listOf(DecisionKind.APPROVE))
+    check(notice.summary.biometricDecisions.isEmpty())
     expectError<LatchException.DecisionNotAccepted>("a denial of a notice") {
         prepareDecision(state, notice.eventJson, DecisionKind.DENY, DecisionOptions(UserPresence.DEVICE_UNLOCKED))
     }
-    val seen = prepareDecision(state, notice.eventJson, DecisionKind.APPROVE, DecisionOptions(UserPresence.NOT_VERIFIED))
+    val seen = prepareDecision(state, notice.eventJson, DecisionKind.APPROVE, DecisionOptions(UserPresence.DEVICE_UNLOCKED))
     val sealedSeen =
         finishDecision(state, seen.prepared, sign("SHA256withECDSA", decisionKey, seen.signingInput), SignatureEncoding.DER)
     state = sealedSeen.newState
-    check(workstation.ask("decision ${hex(sealedSeen.request.body)}", "accepted") == "APPROVE none")
+    check(workstation.ask("decision ${hex(sealedSeen.request.body)}", "accepted") == "APPROVE device_unlocked")
     check(sessionInfo(state).generation == 7uL) { "generation is ${sessionInfo(state).generation}" }
+
+    // The workstation says it refused a decision.
+    val fourth = openEnvelope(state, unhex(workstation.ask("refuse", "envelope")))
+    state = fourth.newState
+    val refused = fourth.message as IncomingMessage.DecisionRefused
+    check(refused.eventId == notice.summary.eventId)
+    check(refused.reason == RefusalReason.PRESENCE_REQUIRED)
+    check(sessionInfo(state).generation == 8uL) { "generation is ${sessionInfo(state).generation}" }
 
     // A refusal from the relay, read from its body, and from the status alone.
     val body = """{"code":"not_found","message":"no such event"}""".toByteArray()

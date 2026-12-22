@@ -2,7 +2,9 @@
   "description": "Decision signing and the checks a workstation makes (docs/protocol/04-decisions.md).",
   "notes": [
     "The signature is ES256: ECDSA over P-256 with SHA-256 of the concatenation of signing_input_parts, encoded as ASN.1 DER.",
+    "A device has one decision key. It signs every decision, whatever the value of user_presence. user_presence is what the phone app says about itself; the signature does not prove it.",
     "Every vector is checked with device_id and decision_public_sec1_hex unless the entry gives its own.",
+    "unsigned_rejections are for the check a phone runs before it signs (latch_crypto::decision::check_unsigned). That check MUST also accept the body of every entry in vectors, and MUST give the same error as the full check for every entry in rejections whose error is not bad_signature.",
     "Signatures made by the software signer here are deterministic (RFC 6979). A platform keystore gives a different, equally valid signature each time; verify it, do not compare it.",
     "expected_error is the first check that fails, in the order given in the specification.",
     "All keys are fake test values."
@@ -43,6 +45,49 @@
       },
       "capabilities": {
         "can_block": true,
+        "can_steer": true,
+        "can_edit_args": true,
+        "can_cancel": true
+      },
+      "integrity": {
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "issued_at_unix_ms": 1800000000000,
+        "expires_at_unix_ms": 1800001800000
+      }
+    },
+    "approval_high_cannot_block": {
+      "schema_version": "1.0",
+      "event_id": "evt_00000000000000000000000004",
+      "event_type": "APPROVAL_REQUEST",
+      "workstation": {
+        "id": "wks_00000000000000000000000001",
+        "label": "Test laptop & café"
+      },
+      "agent": {
+        "adapter": "A1",
+        "harness": "example-harness",
+        "version": "1.2.3",
+        "session_id": "ses_example",
+        "repo_name": "billing-service",
+        "worktree": "feat/webhook-retry",
+        "bypass_mode": false
+      },
+      "action": {
+        "tool": "bash",
+        "command": "pnpm prisma migrate deploy",
+        "args": {
+          "background": false,
+          "timeout": 60
+        },
+        "cwd": "/src/billing-service",
+        "risk_level": "HIGH",
+        "risk_reasons": [
+          "database_migration"
+        ]
+      },
+      "capabilities": {
+        "can_block": false,
         "can_steer": true,
         "can_edit_args": true,
         "can_cancel": true
@@ -365,7 +410,7 @@
     },
     {
       "name": "approve_high_with_biometric",
-      "description": "A high-risk action is approved with biometric user presence.",
+      "description": "A high-risk action is approved with biometric user presence. The same key signs it as every other decision; user_presence is what the phone app says it checked.",
       "event": "approval_high",
       "signing_input_parts": [
         {
@@ -474,8 +519,118 @@
       "now_unix_ms": 1800000031500
     },
     {
-      "name": "deny_high_without_presence",
-      "description": "A denial needs no user presence, even for a high-risk action.",
+      "name": "approve_medium_with_biometric",
+      "description": "Biometric presence is allowed where it is not required.",
+      "event": "approval_medium",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f3030303030303030303030303030303030303030303030303032"
+        },
+        {
+          "field": "decision: length",
+          "hex": "00000007"
+        },
+        {
+          "field": "decision",
+          "hex": "415050524f5645"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "edited_args (canonical JSON): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "user_presence",
+          "hex": "62696f6d6574726963"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000001e6465765f303030303030303030303030303030303030303030303030303200000007415050524f5645ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
+      "signature_der_hex": "304502206daf85302181f81df60d069d68a9ee1d71a988d3b680ac6e8bf9b2f5a3094dea022100b5a0fe8134b9358fe4ed87ea80f5085894b7f4386efedcf34650825cfc5898b1",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "biometric",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIG2vhTAhgfgd9g0GnWip7h1xqYjTtoCsbov5svWjCU3qAiEAtaD-gTS5NY_k7YfqgPUIWJS39Dhu_tzzRlCCXPxYmLE"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
+      "name": "deny_high_without_biometric",
+      "description": "A denial needs an unlocked device and no biometric check, even for a high-risk action.",
       "event": "approval_high",
       "signing_input_parts": [
         {
@@ -556,15 +711,15 @@
         },
         {
           "field": "user_presence: length",
-          "hex": "00000004"
+          "hex": "0000000f"
         },
         {
           "field": "user_presence",
-          "hex": "6e6f6e65"
+          "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000001e6465765f30303030303030303030303030303030303030303030303030320000000444454e59ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf000000046e6f6e65",
-      "signature_der_hex": "3046022100fcbbb5d06b8ac85c16dbe1403f9ede8fbae35251320a37b6d16c7dc8d72adba0022100ef9030f237f71a85bdbfd6d680750450ad6b8807aed8c6a6facf2132d986bdcf",
+      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000001e6465765f30303030303030303030303030303030303030303030303030320000000444454e59ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3045022100b8e677760c1d7c46fbe5a172a19241bb295eaf20f9f1d7f0cf34915b0548803e02206a5aa014aa19afbd75bdc6ac1e51cf64832d1e450be6663e60ba44ef7dce7068",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
@@ -575,10 +730,10 @@
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
-        "user_presence": "none",
+        "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQD8u7XQa4rIXBbb4UA_nt6PuuNSUTIKN7bRbH3I1yrboAIhAO-QMPI39xqFvb_W1oB1BFCta4gHrtjGpvrPITLZhr3P"
+          "sig": "MEUCIQC45nd2DB18RvvloXKhkkG7KV6vIPnx1_DPNJFbBUiAPgIgalqgFKoZr711vcasHlHPZIMtHkUL5mY-YLpE733OcGg"
         }
       },
       "now_unix_ms": 1800000031500
@@ -937,7 +1092,7 @@
     },
     {
       "name": "diff_approve",
-      "description": "A diff review has no action, so action_sha256 is absent in the event and in the decision. An event without an action counts as low risk.",
+      "description": "A diff review has no action, so action_sha256 is absent in the event and in the decision. An event without a risk level counts as high risk for the presence rule, so approving it needs biometric.",
       "event": "diff_review",
       "signing_input_parts": [
         {
@@ -1014,15 +1169,15 @@
         },
         {
           "field": "user_presence: length",
-          "hex": "00000004"
+          "hex": "00000009"
         },
         {
           "field": "user_presence",
-          "hex": "6e6f6e65"
+          "hex": "62696f6d6574726963"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030360000001e776b735f30303030303030303030303030303030303030303030303030310000001e6465765f303030303030303030303030303030303030303030303030303200000007415050524f5645ffffffffffffffffffffffffffffffff000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf000000046e6f6e65",
-      "signature_der_hex": "304402206a2e405f517c6a26167b493955bbeed25c7afc3cb31c4123563dbfcf1e09f2e602202aa75922d7792e17f2c18de6121f9a0fb878a58637102d10a418e01d78f1ffe1",
+      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030360000001e776b735f30303030303030303030303030303030303030303030303030310000001e6465765f303030303030303030303030303030303030303030303030303200000007415050524f5645ffffffffffffffffffffffffffffffff000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
+      "signature_der_hex": "3046022100f67bcab7c69864f273c2fe1e66511bebecc6fd61d499b6e3ac7531312b0d5e200221009165975bcfae62612dcce093b81ae9e352b933c394c42c17e82e26a7ef9b58e1",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000006",
@@ -1033,10 +1188,116 @@
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
-        "user_presence": "none",
+        "user_presence": "biometric",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIGouQF9RfGomFntJOVW77tJcevw8sxxBI1Y9v88eCfLmAiAqp1ki13kuF_LBjeYSH5oPuHilhjcQLRCkGOAdePH_4Q"
+          "sig": "MEYCIQD2e8q3xphk8nPC_h5mURvr7Mb9YdSZtuOsdTExKw1eIAIhAJFll1vPrmJhLczgk7ga6eNSuTPDlMQsF-guJqfvm1jh"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
+      "name": "diff_revert",
+      "description": "REVERT always needs biometric.",
+      "event": "diff_review",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303036"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f3030303030303030303030303030303030303030303030303032"
+        },
+        {
+          "field": "decision: length",
+          "hex": "00000006"
+        },
+        {
+          "field": "decision",
+          "hex": "524556455254"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "edited_args (canonical JSON): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "action_sha256: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "user_presence",
+          "hex": "62696f6d6574726963"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030360000001e776b735f30303030303030303030303030303030303030303030303030310000001e6465765f303030303030303030303030303030303030303030303030303200000006524556455254ffffffffffffffffffffffffffffffff000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
+      "signature_der_hex": "3045022100b9a04798b0cff16e309f31214df7d1eef4b85644d5ed452b5f2e3b4a7812544b022023348bc75751a581919c10f3345edcacbe69f546006f0598a766beed3348e83e",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000006",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "REVERT",
+        "action_sha256": null,
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "biometric",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQC5oEeYsM_xbjCfMSFN99Hu9LhWRNXtRStfLjtKeBJUSwIgIzSLx1dRpYGRnBDzNF7crL5p9UYAbwWYp2a-7TNI6D4"
         }
       },
       "now_unix_ms": 1800000031500
@@ -1484,6 +1745,226 @@
       "now_unix_ms": 1800000031500
     },
     {
+      "name": "acknowledge_high_risk_without_biometric",
+      "description": "A notice about a high-risk action. Acknowledging lets nothing run, so it needs no biometric check, whatever the risk. An unlocked device is enough.",
+      "event": "approval_high_cannot_block",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f3030303030303030303030303030303030303030303030303032"
+        },
+        {
+          "field": "decision: length",
+          "hex": "00000007"
+        },
+        {
+          "field": "decision",
+          "hex": "415050524f5645"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "edited_args (canonical JSON): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000001e6465765f303030303030303030303030303030303030303030303030303200000007415050524f5645ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3045022100b1f8ce04a4c673a9f70dca935bf6b0a50dc274d1d4e4d4ac79993f188c1a7c2b022027555ead66d7a7a9b9b339e195bba7c45dabaab2a0293c580e5d839089268e22",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQCx-M4EpMZzqfcNypNb9rClDcJ00dTk1Kx5mT8YjBp8KwIgJ1VerWbXp6m5sznhlbunxF2rqrKgKTxYDl2DkIkmjiI"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
+      "name": "acknowledge_high_risk_with_biometric",
+      "description": "The same acknowledgement after a biometric check. Also accepted.",
+      "event": "approval_high_cannot_block",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f3030303030303030303030303030303030303030303030303032"
+        },
+        {
+          "field": "decision: length",
+          "hex": "00000007"
+        },
+        {
+          "field": "decision",
+          "hex": "415050524f5645"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "edited_args (canonical JSON): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "user_presence",
+          "hex": "62696f6d6574726963"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000001e6465765f303030303030303030303030303030303030303030303030303200000007415050524f5645ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
+      "signature_der_hex": "304502206daf85302181f81df60d069d68a9ee1d71a988d3b680ac6e8bf9b2f5a3094dea022100b5a0fe8134b9358fe4ed87ea80f5085894b7f4386efedcf34650825cfc5898b1",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "biometric",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIG2vhTAhgfgd9g0GnWip7h1xqYjTtoCsbov5svWjCU3qAiEAtaD-gTS5NY_k7YfqgPUIWJS39Dhu_tzzRlCCXPxYmLE"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
       "name": "approve_at_expiry",
       "description": "The same approval checked at exactly expires_at_unix_ms. The event expires only after that instant.",
       "event": "approval_medium",
@@ -1804,7 +2285,7 @@
     },
     {
       "name": "altered_user_presence",
-      "description": "user_presence was raised after signing.",
+      "description": "user_presence was raised from device_unlocked to biometric after signing. It is part of the signing input, so the signature no longer verifies.",
       "event": "approval_medium",
       "signed": {
         "event_id": "evt_00000000000000000000000004",
@@ -2237,7 +2718,7 @@
     },
     {
       "name": "high_risk_without_biometric",
-      "description": "A high-risk approval with user_presence device_unlocked.",
+      "description": "A high-risk approval with user_presence device_unlocked, correctly signed.",
       "event": "approval_high",
       "signed": {
         "event_id": "evt_00000000000000000000000004",
@@ -2252,6 +2733,102 @@
         "signature": {
           "alg": "ES256",
           "sig": "MEUCIQCx-M4EpMZzqfcNypNb9rClDcJ00dTk1Kx5mT8YjBp8KwIgJ1VerWbXp6m5sznhlbunxF2rqrKgKTxYDl2DkIkmjiI"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "presence_required"
+    },
+    {
+      "name": "decision_from_a_locked_device",
+      "description": "A denial of a medium-risk action with user_presence none. Every decision needs at least device_unlocked.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "DENY",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "none",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQD8u7XQa4rIXBbb4UA_nt6PuuNSUTIKN7bRbH3I1yrboAIhAO-QMPI39xqFvb_W1oB1BFCta4gHrtjGpvrPITLZhr3P"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "presence_required"
+    },
+    {
+      "name": "acknowledgement_from_a_locked_device",
+      "description": "An acknowledgement needs no biometric check, and still needs an unlocked device.",
+      "event": "approval_high_cannot_block",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "none",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQDmHzwamMYEz4awgsQTC0L3jcMQ_sAl2KzDtLTHNTc0vwIhAKqo8e_gXnnj81HLmaP9AVlBPEwfpg5GD8YJkYcpBkfw"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "presence_required"
+    },
+    {
+      "name": "revert_without_biometric",
+      "description": "REVERT needs biometric, whatever the event says about risk.",
+      "event": "diff_review",
+      "signed": {
+        "event_id": "evt_00000000000000000000000006",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "REVERT",
+        "action_sha256": null,
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQDHJjIS1i-h7imIS7Rg57A0UXVXwMPeWkoTo6XM3hylLQIhAIITHbRRipCZd4Ok5-pzOXTbytc9g5HkHjSwGpahvWpf"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "presence_required"
+    },
+    {
+      "name": "diff_approval_without_biometric",
+      "description": "A diff review has no risk level. That counts as high, so approving it needs biometric.",
+      "event": "diff_review",
+      "signed": {
+        "event_id": "evt_00000000000000000000000006",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE",
+        "action_sha256": null,
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIGAF3EusIoTspisgIHugDgByoZddaVMBvi2bBK3R7DIUAiB_nsxDTwQ509x6bgF7wVi8O-fCzkGWIe3A-p-JkOBLXQ"
         }
       },
       "device_id": "dev_00000000000000000000000002",
@@ -2978,6 +3555,88 @@
       "decision_key_hex": "1e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
       "now_unix_ms": 1800000031500,
       "expected_error": "bad_signature"
+    }
+  ],
+  "unsigned_rejections": [
+    {
+      "name": "edit_args_null",
+      "description": "EDIT_ARGS whose edited_args is JSON null. null is not arguments, and it does not survive a round trip: a reader takes it for an absent field.",
+      "event": "approval_medium",
+      "decision": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "EDIT_ARGS",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked"
+      },
+      "set_edited_args_to_null": true,
+      "device_id": "dev_00000000000000000000000002",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "incomplete"
+    },
+    {
+      "name": "approve_with_null_edited_args",
+      "description": "A plain APPROVE whose edited_args is JSON null. The field is present in memory, so it is an extra field.",
+      "event": "approval_medium",
+      "decision": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked"
+      },
+      "set_edited_args_to_null": true,
+      "device_id": "dev_00000000000000000000000002",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "unexpected_field"
+    },
+    {
+      "name": "high_risk_without_biometric",
+      "description": "The phone learns before asking for a signature that this approval needs a biometric check.",
+      "event": "approval_high",
+      "decision": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked"
+      },
+      "set_edited_args_to_null": false,
+      "device_id": "dev_00000000000000000000000002",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "presence_required"
+    },
+    {
+      "name": "other_device",
+      "description": "The decision names another device than the one about to send it.",
+      "event": "approval_medium",
+      "decision": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000009",
+        "decision": "APPROVE",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked"
+      },
+      "set_edited_args_to_null": false,
+      "device_id": "dev_00000000000000000000000002",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "wrong_target"
     }
   ]
 }

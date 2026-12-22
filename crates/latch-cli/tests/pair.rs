@@ -30,9 +30,12 @@ fn answering(operation: &Operation) -> Option<Reply> {
         Operation::PairStart { .. } => {
             Outcome::PairStarted { slot_id: "slot_1".into(), app_url: link(), expires_at_unix_ms: in_five_minutes() }
         }
-        Operation::PairWait { slot_id } => {
-            Outcome::PairCode { slot_id: slot_id.clone(), code: "386062".into(), device_label: "Test phone".into() }
-        }
+        Operation::PairWait { slot_id } => Outcome::PairCode {
+            slot_id: slot_id.clone(),
+            code: "386062".into(),
+            device_label: "Test phone".into(),
+            platform: latch_proto::pairing::DevicePlatform::Ios,
+        },
         Operation::PairConfirm { accept: true, .. } => Outcome::PairDone { device: device() },
         _ => return None,
     }))
@@ -68,7 +71,7 @@ Open this link on the phone:
 The link works once and expires in 5m. It holds a secret: do not share it.
 Waiting for the phone. Press Ctrl-C to stop.
 
-A phone answered. It calls itself \"Test phone\".
+A phone answered. It calls itself \"Test phone\" (platform: ios).
 Code: 386 062
 Does the phone show the same code? [y/n] Paired \"Test phone\" (ios), dev_1.
 ",
@@ -103,7 +106,7 @@ fn a_script_pairs_with_the_expected_code() {
         lines,
         [
             json!({ "event": "started", "slot_id": "slot_1", "app_url": link(), "expires_at_unix_ms": null }),
-            json!({ "event": "code", "code": "386062", "device_label": "Test phone" }),
+            json!({ "event": "code", "code": "386062", "device_label": "Test phone", "platform": "ios" }),
             json!({ "event": "paired", "device": device() }),
         ]
     );

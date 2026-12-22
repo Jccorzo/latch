@@ -65,7 +65,10 @@ impl ScriptedRelay {
                 let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else { continue };
                 let send = |frame: &RelayFrame| Message::text(serde_json::to_string(frame).unwrap());
                 let nonce = latch_crypto::keys::random_bytes::<32>().to_vec();
-                let challenge = RelayFrame::Challenge { nonce: nonce.clone(), protocol_versions: vec![0] };
+                let challenge = RelayFrame::Challenge {
+                    nonce: nonce.clone(),
+                    protocol_versions: vec![latch_proto::PROTOCOL_VERSION],
+                };
                 if socket.send(send(&challenge)).await.is_err() {
                     continue;
                 }

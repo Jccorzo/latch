@@ -95,6 +95,11 @@ pub(crate) const CASES: &[Case] = &[
         hello_unsupported_version
     ),
     case!("ws.hello_required_first", "Frames before hello are refused", hello_required_first),
+    case!(
+        "ws.unknown_frame_type",
+        "A frame of an unknown type is answered with bad_request and the connection stays",
+        unknown_frame_type
+    ),
     case!("pair.slot_lifecycle", "A slot lasts five minutes and is answered once", slot_lifecycle),
     case!("pair.pending_then_paired", "A device is pending until pair.accept", pending_then_paired),
     case!("pair.reject", "A rejected device is not paired", pair_reject),
@@ -272,6 +277,41 @@ async fn challenge_and_hello(context: Context) -> CaseResult {
     }
     socket.close().await;
     Ok(format!("challenge of {} bytes, hello_ack, pong", challenge.nonce.len()))
+}
+
+/// Frame types are an open enumeration: a newer workstation may send one
+/// this relay does not know. The relay must not act on it and must not
+/// drop the connection.
+async fn unknown_frame_type(context: Context) -> CaseResult {
+    let mut workstation = Workstation::connect(&context.net, &context.relay).await?;
+    let text = r#"{"type":"conformance.unknown_frame","note":"a frame type no version has","n":[1,2,3]}"#;
+    workstation.send_text(text.to_owned()).await?;
+    loop {
+        match workstation.recv().await? {
+            Received::Frame(RelayFrame::Error { code, reference, .. }) => {
+                ensure!(
+                    code == ErrorCode::BadRequest,
+                    "an unknown frame type was answered with {code:?}, not bad_request"
+                );
+                ensure!(reference.is_none(), "the error for an unknown frame type names {reference:?}");
+                break;
+            }
+            Received::Frame(RelayFrame::QuotaUpdate { .. }) => {}
+            Received::Closed => return Err("the relay closed the connection after a frame of an unknown type".into()),
+            other => return Err(format!("expected an error frame, got {other:?}").into()),
+        }
+    }
+    // The connection still works.
+    workstation.send(&WorkstationFrame::Ping { t: 99 }).await?;
+    loop {
+        match workstation.recv().await? {
+            Received::Frame(RelayFrame::Pong { t: 99 }) => break,
+            Received::Frame(RelayFrame::QuotaUpdate { .. }) => {}
+            other => return Err(format!("expected pong after an unknown frame type, got {other:?}").into()),
+        }
+    }
+    workstation.disconnect().await;
+    Ok("error bad_request, then pong".to_owned())
 }
 
 async fn hello_bad_signature(context: Context) -> CaseResult {
@@ -937,7 +977,7 @@ async fn request_blob(
                 })
             }
             RelayFrame::Error { code, reference, .. } if reference.as_deref() == Some(request.as_str()) => {
-                Some(Ok(Err(*code)))
+                Some(Ok(Err(code.clone())))
             }
             _ => None,
         })
@@ -1125,7 +1165,7 @@ async fn oversize_http_body(context: Context) -> CaseResult {
     workstation.frames_until_pong().await?;
     workstation.devices.insert(
         device.device_id,
-        crate::actors::PairedDevice { session: accepted.session, decision_key: accepted.device.decision_key },
+        crate::actors::PairedDevice { session: accepted.session, decision_key: accepted.device.decision_key.clone() },
     );
 
     // A correctly signed decision with a 4 MiB ciphertext.

@@ -12,38 +12,20 @@ files when the code defines it, and is then listed under
 - [Part 2: where the code differs from the design notes](#part-2-where-the-code-differs-from-the-design-notes) (D)
 - [Part 3: gaps found in the reference crates](#part-3-gaps-found-in-the-reference-crates) (G)
 - [Part 4: review](#part-4-review) (R)
+- [Planned](#planned): decided, and not built in this version
 - [Settled](#settled): items from the parts above that have been decided
 
-The three findings that most need a decision before anyone builds further:
+The finding that most needs a decision before anyone builds further:
 
-1. [R-8](#r-8-a-gap-of-more-than-256-messages-ends-a-session): more than 256
-   lost or undelivered envelopes in a row in one direction end a session for
-   good. A relay that drops expired events, or a workstation that keeps
-   sealing while over quota, will reach this.
-2. [R-5](#r-5-user_presence-is-self-reported): the biometric requirement for
-   high-risk approvals rests on a value the phone app reports about itself.
-3. [N-4](#n-4-events-are-not-signed-by-the-workstation) with
+1. [N-4](#n-4-events-are-not-signed-by-the-workstation) with
    [R-9](#r-9-no-recovery-after-a-key-is-copied): events are authenticated
    only by a symmetric key that the phone must be able to read while locked,
-   and there is no re-keying.
+   and a session cannot heal after its keys were copied (re-keying is
+   [planned](#planned), not built).
 
 ---
 
 ## Part 1: not settled in version 0
-
-### N-1. Periodic re-keying
-
-The envelope header has a 32-bit `epoch`. A session stores an epoch. Nothing
-changes it: it is 0 from pairing onward, and an envelope with another value is
-refused. There is no message, handshake or function that agrees a new root
-key.
-
-Not defined: what triggers a re-key, which keys take part (the workstation has
-no long-term agreement key; see D-2), how the two sides switch without losing
-messages in flight, and what happens to skipped keys from the old epoch.
-
-Effect today: the hash ratchet gives forward secrecy for delivered messages.
-It gives no recovery. See R-9.
 
 ### N-2. A kill command that is not tied to an event
 
@@ -54,6 +36,13 @@ an agent from the phone unless such an event happens to be pending.
 A stand-alone command needs a new `PhoneMessage` variant with its own signing
 input (a new label), a target (which agent session), replay protection that
 does not rely on an event being single-use, and a rule for user presence.
+
+What exists since local protocol version 1 is the path from such an event to
+the agent: an adapter that can cancel says so in `notify`, the phone's `KILL`
+or `PAUSE` on the `LOOP_DETECTED` event is kept by the daemon, and the
+session's next `gate` request is answered `deny` with `stop_run`
+([06-local.md](06-local.md#stopping-a-run)). It still needs a loop notice to
+start from, and it acts only when the agent next asks for a decision.
 
 ### N-3. Compression
 
@@ -101,11 +90,11 @@ not run next to a `latchd`.
   encryption if it is to be bound.
 - The upload is not defined: the method for `upload_url`, its headers, how the
   relay knows the uploader is the workstation that asked, and what it answers.
-- `size` in `BlobRef` has no stated meaning. The examples use the stored size.
 - A blob is not padded. Its stored size is the plaintext size plus 40, so the
   relay learns the exact size of every large diff.
-- Not defined: the largest blob, how long the relay keeps one, and whether a
-  blob is deleted when its event is resolved or expires.
+- Not defined: how long the relay keeps a blob, and whether a blob is
+  deleted when its event is resolved or expires. (The largest blob is now
+  defined: `BLOB_MAX_BYTES`.)
 - The download is now defined
   ([05-phone-api.md](05-phone-api.md#get-v1blobsblob_id)): a signed `GET` that
   answers the stored bytes. The upload is still open.
@@ -166,7 +155,7 @@ The types carry these values; nothing says what they are or bounds them:
   count;
 - the largest frame, envelope and number of deliveries in one `event.send`;
 - how long the relay keeps an undelivered event, and whether it may drop one
-  before or after `expires_at_unix_ms` (see R-8 before deciding);
+  before or after `expires_at_unix_ms`;
 - whether the relay keeps a `decision` for a workstation that is offline, and
   for how long;
 - whether frames are answered in order, what happens to frames sent before
@@ -240,9 +229,16 @@ the relay.
 ### N-20. Answers in the local protocol
 
 `latch_proto::local` defines requests and results as two independent lists.
-Which result answers which request is by name and by comment only. The answer
-to `pair.confirm` with `accept: false` is not stated, nor whether `hello`
-must come first, nor whether the pairing requests must share a connection.
+Which result answers which request is by name and by comment only. Not
+stated: whether `hello` must come first, and whether the pairing requests
+must share a connection. (The answer to `pair.confirm` with `accept: false`
+is now stated: `ok`.)
+
+`withdraw` names an event, and a `gate` that waits does not learn its event's
+identifier until it is answered. An adapter that wants to take back a waiting
+`gate` closes that request's connection, or finds the event in `status`. A
+reference chosen by the client in `gate`, which `withdraw` could name, would
+be simpler; it is not defined.
 
 ---
 
@@ -260,8 +256,8 @@ holding the notes is not misled.
 | D-4 | Contents of the QR code | Slot, the workstation's public keys, secret, relay host | Version, relay base URL, slot, workstation identifier, label, pairing public key, secret, identity public key, optional referrer |
 | D-5 | Compression | Every message is compressed before padding | No compression. A marker byte is reserved (N-3) |
 | D-6 | Inline diff | One field holding zstd-compressed, base64 hunks | `inline_hunks` with `encoding: plain` and base64url `data` |
-| D-7 | Re-keying | The root is re-established at least every 30 days and when the app comes to the foreground | No re-keying (N-1) |
-| D-8 | Skipped keys | Kept for a bounded time | Kept until used or pushed out by count (256). No time limit |
+| D-7 | Re-keying | The root is re-established at least every 30 days and when the app comes to the foreground | No re-keying, by decision ([Planned](#planned)) |
+| D-8 | Skipped keys | Kept for a bounded time | Kept until used or pushed out by count (256). No time limit. A receiver may jump up to 65536 numbers ahead |
 | D-9 | Kill | A message from phone to workstation in its own right | A decision kind for `LOOP_DETECTED` only (N-2) |
 | D-10 | Capabilities | `can_steer`, `can_edit_args`, `can_cancel` | Those three and `can_block` |
 | D-11 | Absent fields in JSON | Examples write `null` | Absent optional fields are left out, except the two hashes; `null` is accepted on input |
@@ -279,7 +275,7 @@ holding the notes is not misled.
 | D-23 | Slot lifetime | Five minutes | Whatever `pair.slot.expires_at_unix_ms` says (N-12) |
 | D-24 | Event lifetime | Thirty minutes | Whatever the workstation writes in `expires_at_unix_ms` |
 | D-25 | Push payload | A custom object with named fields | No type (N-7) |
-| D-26 | Inline diff budget | 3 kilobytes of hunks fit in a push | They do not; see R-11 |
+| D-26 | Inline diff budget | 3 kilobytes of hunks fit in a push | They do not. The limit is 1,024 bytes (`INLINE_PATCH_MAX_BYTES`); see the Settled table |
 
 ---
 
@@ -430,25 +426,15 @@ sent, and carry them as a string?
 
 ### R-4. What the decision check leaves open
 
-- **Steering needs no presence.** `STEER` and `REQUEST_CHANGES` put text from
-  the phone into an agent's context. That text is an instruction. They are
-  accepted with `user_presence: none` at any risk level, because only kinds
-  that "let the action run" need biometrics. A lock-screen tap cannot type
-  text, but the rule as coded does not depend on that.
-- **Events without an action are low risk.** `DIFF_REVIEW` and
-  `LOOP_DETECTED` carry no `action`, so approving any diff, or continuing any
-  flagged run, never needs biometrics.
+- **Steering needs no biometrics.** `STEER` and `REQUEST_CHANGES` put text
+  from the phone into an agent's context. That text is an instruction. They
+  are accepted with `user_presence: device_unlocked` at any risk level,
+  because only `REVERT` and the kinds that "let the action run" need
+  biometrics.
 - **Pattern grants outlive the check.** `APPROVE_PATTERN` on a high-risk event
   needs biometrics once and creates a rule that then approves matching actions
   with no one present, for up to eight hours. The lifetime is bounded now; the
   pattern's reach is not examined (N-14).
-- **A notice needs presence like an approval.** An `APPROVAL_REQUEST` whose
-  adapter cannot block accepts only `APPROVE`, as an acknowledgement
-  ([07-events.md](07-events.md#events-that-cannot-be-blocked)). The presence
-  rule does not know that: acknowledging a notice about a high-risk action
-  still needs `user_presence: biometric`. Should an acknowledgement be exempt,
-  or should it be its own decision kind in the next version? A separate kind
-  would be clearer and is an incompatible change (R-7).
 - **`decided_at_unix_ms` and `nonce` do nothing.** One is never compared; the
   other is only measured. Single use comes from the event being answered once
   and from the envelope's sequence number. Either give them a job (refuse a
@@ -461,21 +447,26 @@ sent, and carry them as a string?
 
 ### R-5. `user_presence` is self-reported
 
-High and critical approvals need `user_presence: biometric`. That value is a
-field the phone app fills in, signed by the one decision key the device has.
-The same key signs `none` decisions from a notification action, so the key
-itself cannot require a biometric check for every use.
+Decided: one key, one approval. A device has one decision key, and it signs
+every decision. A second, hardware-gated key for `biometric` decisions was
+considered and is not part of the protocol.
 
-So the workstation learns "the app says a biometric check happened", not "the
-hardware enforced one". Code running as the app, without the user, can claim
-`biometric`.
+So this is a known limit, not something a later version is expected to
+close on its own: `user_presence` is a field the phone app fills in. It is
+signed with the decision, so it cannot be changed afterwards, but the
+workstation learns "the app says a biometric check happened", not "a check
+was enforced". Code that runs as the app, without the user, can claim
+`biometric`. A reader of this specification must not take a `biometric`
+decision as proof that a person was present.
 
-A stronger design: two decision keys per device. One has no access control
-and may sign only low and medium decisions. The other is created with a
-biometric requirement in the Secure Enclave or keystore, so the hardware will
-not sign without a fresh check; the workstation accepts high and critical
-approvals only under that key. Then the level of presence is shown by *which
-key signed*, not by a field.
+What the rule still gives: one place that says what each decision needs
+(`latch_proto::event::required_presence`), applied the same way by the phone
+before it signs and by the workstation before it acts, and no decision at
+all from a locked phone.
+
+Not designed: attestation of the phone's key or of the app (App Attest and
+DeviceCheck on iOS, key attestation on Android), which is what it would take
+to say more.
 
 ### R-6. Signed requests can be repeated for five minutes
 
@@ -491,137 +482,29 @@ for one relay is valid at any relay that knows the same device and key.
 
 Questions: add the relay host and a per-device counter or nonce?
 
-### R-7. Unknown enumeration values
+### R-7. What is left of unknown values
 
-The reference types refuse any enumeration value, frame type, operation or
-result they do not know, and the whole message with it. So:
+Since protocol version 1 the enumerations a newer peer is most likely to
+extend are open: a receiver keeps a value it does not know and never fails
+on it ([00-conventions.md](00-conventions.md#open-enumerations)). Left open:
 
-- a relay that sends a new `error` code is unreadable to older workstations;
-- a new event type cannot be shown as "something new" by an older phone: the
-  message fails to parse and the session still advances;
-- a new `platform`, `kind`, `urgency` or `status` breaks older readers.
-
-**The rule for version 0 is written down**
-([README.md](README.md#versioning)): every new enumeration value, frame type,
-message type and error code is an incompatible change and needs a new
-`PROTOCOL_VERSION`. That makes `PROTOCOL_VERSION` do a lot of work, and there
-is no version exchange between phone and workstation at all.
-
-**Proposal for the next version.** Not decided, and not implemented:
-
-1. Give each *open* enumeration an "unknown" case that keeps the text it
-   read, in the manner of serde's `#[serde(other)]` or an untagged
-   `Unknown(String)` variant:
-   - `ErrorCode`: an unknown code is kept and treated as `internal` (the
-     request failed, do not assume why);
-   - `EventType`: an unknown type parses; the phone shows "an event this
-     version of the app cannot show" and the event accepts no decision;
-   - `DevicePlatform`, `PushService`, `LiveActivityStatus`, the local
-     protocol's notices and error codes: kept and shown as text or ignored;
-   - a relay frame with an unknown `type` is ignored by the workstation, and
-     logged; the same for an unknown message `type` inside an envelope, which
-     must still advance the session.
-2. Keep these enumerations *closed*, because guessing would be unsafe: an
-   unknown value still refuses the message.
-   - `DecisionKind`: a workstation must never act on a decision it does not
-     understand;
-   - `UserPresence`, `GrantScope`, `SignatureAlg`;
-   - `RiskLevel`: a phone that cannot tell how risky an action is must not
-     offer to approve it. Alternatively an unknown level could be read as
-     `CRITICAL`; that needs its own decision;
-   - `DeliveryKind` and `Urgency` as sent *by the workstation* to the relay.
-3. Say in each field table which kind an enumeration is.
-4. Sign nothing that depends on the unknown case: a value that is signed or
-   hashed (`risk_level` in the action digest, `decision`, `user_presence`,
-   `scope`) is always used as the exact text that was received.
-5. Add a version or feature exchange between phone and workstation (the
-   `paired` message is the natural place), so that a workstation knows which
-   event types a phone can show before it sends one.
-
-What this costs: every `match` on an open enumeration gains a case, the
-generated schemas change from `enum` to "any string, these are known", and
-the phone bindings must expose the unknown case. It should be done in one
-step, with the version bump, not piecemeal.
-
-### R-8. A gap of more than 256 messages ends a session
-
-A receiver refuses an envelope more than 256 positions ahead, and nothing
-resynchronises. Each `event.send` delivery uses one sequence number when it is
-sealed, whether or not it ever reaches the phone. So a session breaks for good
-(until the user pairs again) when more than 256 consecutive envelopes in one
-direction are never delivered. Ways to get there without any attacker:
-
-- the phone is off for a weekend while agents raise events, and the relay
-  discards the ones that expired;
-- the account is over quota, the relay refuses each `event.send`, and the
-  workstation has already advanced its chain for each;
-- events for a device are sealed while the relay connection is down and then
-  thrown away.
-
-And with one: the relay withholds 257 envelopes.
-
-What could be done, in rough order of cost:
-
-- the relay never drops an envelope without delivering it, expired or not
-  (expiry then only affects pushes), so the phone's chain can always catch up;
-- the workstation does not seal until it knows the relay will take the event,
-  or keeps a copy of the session from before sealing and goes back to it when
-  the relay refuses (the `Session` type can be cloned);
-- informational events are not sent to a device that is far behind;
-- a resynchronisation step, which needs a design.
-
-**Interim rule, in the specification now.**
-[03-envelope.md](03-envelope.md#a-message-that-was-sealed-and-not-sent) says:
-a sender must not consume a sequence number for a message it does not hand to
-the relay successfully. It tells senders to check before sealing, to resend
-the same bytes when there is no answer, and to go back to the earlier session
-state after a definite refusal. It is marked interim. The limit of 256 is
-unchanged and this item stays open.
-
-**What the `Session` type lacks for that rule.** `Session::seal` advances the
-sending chain in place, and the chain is one-way, so a seal cannot be undone
-from the session alone. Going back means keeping a copy of the *whole*
-session from before the seal (`Clone`, or `to_bytes`) and putting it back.
-That copy includes the receiving chain and the skipped keys. If the session
-opened an envelope between the seal and the restore, putting the copy back
-makes that envelope acceptable a second time, which breaks the replay
-guarantee. So today the rule can be followed only by a caller that keeps a
-session's `seal`, the wait for the relay's answer, and every `open` from
-overlapping. The type does not help with that and does not detect a mistake.
-
-Needed, in `latch_crypto::session`:
-
-```text
-/// Seals `payload` with the next sending key and does not advance.
-/// Calling it again before `commit_seal` uses the same sequence number.
-fn prepare_seal(&self, payload: &[u8]) -> Result<PreparedEnvelope, CryptoError>
-
-/// The envelope and the sequence number it used.
-struct PreparedEnvelope { envelope: Vec<u8>, seq: u64 }
-
-/// Advances the sending chain past `prepared`. Fails with `State`, and
-/// changes nothing, unless `prepared.seq` is the next sending number.
-fn commit_seal(&mut self, prepared: &PreparedEnvelope) -> Result<(), CryptoError>
-```
-
-`seal` stays as "prepare, then commit". With this, a sender commits when the
-relay answers that it took the envelope, the receiving half is never touched
-by a failed send, and two prepared envelopes for one number cannot both be
-committed. Open points before it is added: whether to commit when the relay's
-answer never came (the envelope may have arrived; committing and resending the
-same bytes is the safe choice), how a prepared envelope survives a restart
-(it has to be stored with the session, or the number is reused for another
-message and the receiver refuses one of the two as a replay), and how the
-phone bindings expose the two steps. This needs the owner's decision together
-with the limit itself.
-
-Until one of these is chosen, relay and daemon authors should treat "do not
-lose envelopes" as a requirement.
-
-Related: skipped keys have no time limit. A relay that withholds one envelope
-leaves its key on the device until 256 later skips push it out, which may be
-never. That key can still open the withheld envelope if the device is
-compromised later.
+- **No version or feature exchange between phone and workstation.** A
+  workstation cannot know which event types a phone can show before it sends
+  one. An older phone shows a generic notice and offers no decision, so the
+  workstation must not depend on an answer to a new type. The `paired`
+  message is the natural place for such an exchange.
+- **Enumerations that are still closed and could be opened:** the `kind` and
+  `urgency` of a delivery as the relay reads them, the Live Activity
+  `status`, the push `service` and `environment`, the reason of a refused
+  decision, and the notices and error codes of the local protocol. A new
+  value of any of them needs a new version.
+- **The unknown text is not limited.** Except for a device platform, which
+  must be an identifier, an unknown value is any string. An implementation
+  that shows one treats it as untrusted text.
+- **A relay that answers every unknown frame with `error`** lets a newer
+  workstation learn that a frame was not understood, but the `error` frame
+  has no `reference` then, so the workstation cannot tell which frame it
+  was when it sent several.
 
 ### R-9. No recovery after a key is copied
 
@@ -636,8 +519,14 @@ decision key). It lets them read every later event, and with relay access
 show false events (N-4) and send envelopes the workstation accepts as coming
 from the phone (which then fail the decision signature).
 
-Re-keying (N-1) with fresh key agreement would bound this. The only recovery
-today is to revoke the device and pair again.
+Re-keying with fresh key agreement would bound this. It is decided that this
+version has none ([Planned](#planned)); the only recovery is to revoke the
+device and pair again.
+
+Related: skipped keys have no time limit. A relay that withholds one envelope
+leaves its key on the device until 256 later skips push it out, which may be
+never. That key can still open the withheld envelope if the device is
+compromised later.
 
 ### R-10. Metadata the relay sees
 
@@ -655,18 +544,6 @@ Beyond what any relay must know to route:
 None of this is content. It is a fairly detailed activity record. Whether the
 sequence number and epoch need to be in clear at all (they could be encrypted
 under a header key, as in other ratchets) is worth asking.
-
-### R-11. Inline diffs barely fit in a push
-
-A push payload is about 4 kilobytes. An envelope is base64 in it, the event is
-JSON in the envelope, and inline hunks are base64 again in that JSON. Padding
-rounds up to 512 bytes. With the example approval event (about 900 bytes of
-JSON), roughly 1.2 kilobytes of raw diff is the most that still fits in five
-blocks; the design notes assumed 3 kilobytes. See the size table in
-[05-phone-api.md](05-phone-api.md#push-payloads).
-
-Either the push is treated as a signal and the phone always fetches, or the
-inline limit is set from this arithmetic, or the event encoding changes.
 
 ### R-12. Live Activity state is not authenticated
 
@@ -708,6 +585,25 @@ in [02-relay.md](02-relay.md); the daemon has to be written that way.
 
 ---
 
+## Planned
+
+Decided, and deliberately not built in this version. Nothing here is open.
+
+### Re-keying with an asymmetric ratchet
+
+This version has no re-keying. Forward secrecy comes from the hash ratchet.
+Recovery after a key was copied needs a new pairing, which creates new keys.
+The `epoch` field of the envelope header stays reserved and is always 0
+([03-envelope.md](03-envelope.md#epoch)).
+
+An asymmetric ratchet, in which the two sides agree fresh keys as they
+exchange messages, is planned for after the external review of the
+cryptography. It needs: a key agreement key on the workstation that outlives
+pairing (today its only X25519 key is used once, D-2), a rule for what
+happens to skipped keys of an earlier epoch, and a new protocol version.
+
+---
+
 ## Settled
 
 Items from the parts above that have been decided and are now in the code,
@@ -726,5 +622,19 @@ it is written.
 | N-11. Text of `Latch-Timestamp` | Plain decimal digits: no sign, no leading zero, no white space, at most 2^64 - 1. A relay refuses any other form with 401 | [05-phone-api.md](05-phone-api.md#request-signing) |
 | N-14 (part). Pattern grant limits | A grant lasts 1 to 28800 seconds (eight hours) and its pattern is not blank; otherwise the decision is refused with `invalid_grant`. The workstation does not shorten a grant | [04-decisions.md](04-decisions.md#pattern_grant) |
 | R-4 (part). Extra fields in a decision | Each of `steer_text`, `pattern_grant` and `edited_args` is required or refused for each kind; none is optional. A decision with a field its kind does not use is refused with `unexpected_field` | [04-decisions.md](04-decisions.md#fields-by-kind) |
-| R-7 (part). The rule for new enumeration values | Written down as it stands: any new enumeration value, frame type or error code is an incompatible change and needs a new `PROTOCOL_VERSION`. Relaxing it is a proposal under R-7 | [README.md](README.md#versioning) |
+| R-7. Unknown values | Event types, risk levels, hunk encodings, device platforms, error codes, the frame types in both directions and the message types in both directions are open: a receiver keeps a value it does not know, writes it back unchanged, and never fails on it. An unknown risk level counts as above `CRITICAL`; an event of an unknown type accepts no decision; an unknown frame or message is ignored; an unknown error code means "refused, reason not known". The decision kind stays closed. `web` is a device platform. What is left is the new R-7 above | [00-conventions.md](00-conventions.md#open-enumerations) |
+| N-1. Re-keying | Decided, not built: no re-keying in this version. Forward secrecy comes from the hash ratchet; recovery after a key compromise needs a new pairing; `epoch` is reserved and must be 0. An asymmetric ratchet is listed under [Planned](#planned) | [03-envelope.md](03-envelope.md#epoch) |
+| R-8. A long gap no longer ends a session | A receiver accepts an envelope up to 65536 numbers ahead (`MAX_GAP`) and keeps keys for the 256 highest skipped numbers (`MAX_SKIP_STORED`). An older skipped envelope fails with `too_old` and the session carries on. A jump costs at most about 66,000 HMAC computations | [03-envelope.md](03-envelope.md#sequence-numbers-late-messages-and-limits) |
+| R-8. Sealing without committing | `Session::prepare_seal` builds an envelope without changing the session; `Session::commit_seal` advances the chain and refuses an envelope that is not the next one (`not_next`). A sender commits only after the relay took the message and sends the same bytes again until then. `seal` is prepare and commit together | [03-envelope.md](03-envelope.md#when-to-commit) |
+| What presence each decision needs | One function, `latch_proto::event::required_presence(event, kind)`: at least `device_unlocked` for every decision, `biometric` for `REVERT` and for a kind that lets an action of risk `HIGH` or above run (no risk level counts as `HIGH`, an unknown level as above `CRITICAL`); an acknowledgement needs `device_unlocked` only. One decision key per device signs every decision; that presence is the app's own claim stays a known limit, R-5 above | [04-decisions.md](04-decisions.md#user_presence) |
+| R-4 (part). Acknowledging a notice | The `APPROVE` of an acknowledge-only event never needs `biometric`, whatever the risk (`Event::requires_biometric`) | [07-events.md](07-events.md#events-that-cannot-be-blocked) |
+| R-4 (part). `edited_args: null` | Refused by the check: `incomplete` on `EDIT_ARGS`, `unexpected_field` elsewhere. It does not survive a round trip through JSON | [04-decisions.md](04-decisions.md#fields-by-kind) |
+| A check without the signature | `decision::check_unsigned(event, decision, device_id, now)` runs every rule but the signature; `check` is built on it, and the phone binding uses it before asking for a signature | [04-decisions.md](04-decisions.md#the-check-without-the-signature) |
+| The phone learns that its decision was refused | `WorkstationMessage::DecisionRefused { event_id, reason }`, with `reason` one of the ten check names. No `resolved` message was added: the relay's `resolved` list and `EVENT_RESOLVED` already say that an event is over (N-13) | [04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused) |
 | Identifiers (was "nothing checks their shape") | One rule for every identifier: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, not `.` or `..`. Exported as `latch_proto::ids::is_valid_id` and applied by the link parser, the workstation, the reference relay and the test phone | [00-conventions.md](00-conventions.md#identifiers) |
+| R-11. Inline diffs barely fit in a push | The inline limit is set from the arithmetic: `INLINE_PATCH_MAX_BYTES` = 1,024, so the example approval request with a full inline diff takes five blocks (3,487 characters in a push). The platform limits themselves are still marked "To verify" | [05-phone-api.md](05-phone-api.md#push-payloads) |
+| N-6 (part). Blob size | `BLOB_MAX_BYTES` = 5,000,000, and `BlobRef.size` is the stored size (nonce, ciphertext, tag). Upload, lifetime and associated data are still open in N-6 | [07-events.md](07-events.md#diff_summary) |
+| What the phone is shown | `Event.redacted` and `Action.redacted` say that the phone sees a scrubbed form. `integrity.action_sha256` covers the real action, and a phone never compares it with what it displays | [07-events.md](07-events.md#what-the-phone-is-shown) |
+| Diff summary additions | `secrets_hidden`, `hidden_by_repository_rules`, `nested_repositories` and `patch_omitted`, all optional | [07-events.md](07-events.md#diff_summary) |
+| A notice for "the agent needs you" | `EventType::ATTENTION` with an `attention { message }` object; it accepts no decision. `agent` gains optional `agent_id` and `agent_type` for sub-agents | [07-events.md](07-events.md#attention) |
+| Local protocol version 1 | `away` takes `duration_ms` and the daemon ends the mode; `withdraw` takes back an event; `gate` has `mode` (`decide` or `observe_only`) and its answer has `stop_run` and the causes `cannot_block`, `no_device` and `withdrawn`; `notify` takes `capabilities`, so that a loop notice can be answered with `KILL`, `PAUSE` or `STEER`; `status` reports why and since when the relay is down, why the user counts as away and until when, the quota and a configuration problem; `pair.code` carries the platform; `pair.confirm` with `accept: false` answers `ok`; a refused pairing has the error `pairing_refused` | [06-local.md](06-local.md) |

@@ -52,6 +52,12 @@ A signed decision is one flat JSON object: the decision's fields and a
 
 ### Decision kinds
 
+The decision kinds are a **closed** enumeration, and stay one
+([00-conventions.md](00-conventions.md#open-enumerations)): a workstation
+MUST refuse a decision whose kind it does not know. It does not read it as
+an unknown message, does not apply it, and the event keeps waiting.
+`vectors/unknown-values.json` has such a decision.
+
 | `decision` | Meaning | Lets the action run | Needs |
 |:--|:--|:--|:--|
 | `APPROVE` | Approve | yes | |
@@ -114,6 +120,13 @@ longest pattern grant: 28800 seconds
 - **Refused** means the field is absent from the JSON, or `null`. A field
   that is present with any other value is refused, an empty string and an
   empty object included.
+- **`edited_args` is never JSON `null`.** In JSON, `"edited_args": null` and
+  no field at all read as the same thing, so a `null` cannot be told from
+  "absent" after one round trip, while the signing input of the two differs.
+  A phone MUST NOT build a decision whose `edited_args` is `null`. The check
+  refuses one that is built in memory: as `incomplete` on `EDIT_ARGS`, as
+  `unexpected_field` on any other kind. `false`, `0`, `""`, `[]` and `{}` are
+  values like any other.
 - A `DENY` carries no text. A denial with a message for the agent is a
   `STEER`.
 
@@ -130,13 +143,44 @@ send `steer_text: ""` or an empty `pattern_grant` object as a placeholder.
 
 | Value | Meaning |
 |:--|:--|
-| `none` | Decided from a notification action, without unlocking |
+| `none` | Decided from a notification action, without unlocking. **Never accepted** |
 | `device_unlocked` | The device was unlocked |
 | `biometric` | Face, fingerprint or device passcode was checked for this decision |
 
-The value is what the phone app reports about itself. It is covered by the
-signature, so the relay cannot change it, but the workstation cannot verify it
-beyond that ([open-items.md](open-items.md#r-5-user_presence-is-self-reported)).
+The values are ordered: `none`, then `device_unlocked`, then `biometric`. A
+decision is accepted when its value is at least the one its event and kind
+need.
+
+**What each decision needs.** One function says it,
+`latch_proto::event::required_presence(event, kind)`. The workstation's check
+and the phone bindings both call it, so the rule is written once:
+
+| Decision | Needs at least |
+|:--|:--|
+| The `APPROVE` of an acknowledge-only event ([07-events.md](07-events.md#events-that-cannot-be-blocked)), whatever the risk | `device_unlocked` |
+| `REVERT` | `biometric` |
+| A kind that lets the action run (`APPROVE`, `APPROVE_PATTERN`, `EDIT_ARGS`, `CONTINUE`) when the risk level is `HIGH` or above | `biometric` |
+| Every other decision | `device_unlocked` |
+
+The rows are read from the top; the first that fits applies. For this rule:
+
+- an event with **no risk level** (it has no `action`: a diff review, a loop
+  notice) counts as `HIGH`. So approving a diff and letting a looping run go
+  on need `biometric`;
+- a risk level this version does not know counts as above `CRITICAL`
+  ([00-conventions.md](00-conventions.md#open-enumerations)).
+
+No decision is accepted with `none`: a phone cannot answer from a
+notification while it is locked. A denial needs `device_unlocked` and never
+more, even for a critical action.
+
+**One key, one approval.** A device has one decision key, and it signs every
+decision whatever the value of `user_presence`. The value is what the phone
+app reports about itself. It is covered by the signature, so the relay cannot
+change it and nobody can raise it afterwards, but the workstation cannot
+verify it beyond that: nothing in the protocol proves that a fingerprint or a
+face was checked. This is a known limit
+([open-items.md](open-items.md#r-5-user_presence-is-self-reported)).
 
 ### `pattern_grant`
 
@@ -330,6 +374,8 @@ the Secure Enclave or the Android keystore and is not exportable. Its public
 half reaches the workstation once, encrypted, in the pairing handshake payload
 ([01-pairing.md](01-pairing.md#the-payload-the-device-description)).
 
+A device has one decision key. It signs every decision.
+
 **Encoding:** the uncompressed SEC1 point, 65 bytes: `04`, then the X
 coordinate, then the Y coordinate, each 32 bytes big-endian. In JSON it is
 base64url without padding (87 characters). Pairing accepts only this length.
@@ -344,7 +390,7 @@ session for the workstation, and posts it to the relay
 
 Two layers protect it. The envelope shows that the message came from the
 paired phone's session and hides it from the relay. The signature shows that
-the phone's hardware-held decision key approved these exact fields.
+the holder of the phone's decision key approved these exact fields.
 
 ## Checks before a decision is accepted
 
@@ -363,8 +409,8 @@ the first that fails:
 | 4 | `decision.pre_image_tree_sha256` equals the event's `integrity.pre_image_tree_sha256`, in the same way | `files_changed` |
 | 5 | `now <= integrity.expires_at_unix_ms`. The event is still valid at exactly its expiry time | `expired` |
 | 6 | The decision's kind is one this event accepts: allowed for the event type and not removed by the adapter's capabilities ([07-events.md](07-events.md#accepted-decisions)) | `not_accepted` |
-| 7 | If the event's risk level is `HIGH` or `CRITICAL` **and** the kind lets the action run (`APPROVE`, `APPROVE_PATTERN`, `EDIT_ARGS`, `CONTINUE`), then `user_presence` is `biometric`. An event without an action counts as `LOW` | `presence_required` |
-| 8 | The nonce is at least 16 bytes, **and** the kind has what it needs: non-blank `steer_text` for `STEER` and `REQUEST_CHANGES` (text that is empty or only white space is blank), a `pattern_grant` for `APPROVE_PATTERN`, `edited_args` for `EDIT_ARGS` | `incomplete` |
+| 7 | `user_presence` is at least what `required_presence(event, kind)` gives ([above](#user_presence)): `device_unlocked` for every decision, and `biometric` for `REVERT` and for a kind that lets an action of risk `HIGH` or above run, where an event without a risk level counts as `HIGH` | `presence_required` |
+| 8 | The nonce is at least 16 bytes, **and** the kind has what it needs: non-blank `steer_text` for `STEER` and `REQUEST_CHANGES` (text that is empty or only white space is blank), a `pattern_grant` for `APPROVE_PATTERN`, `edited_args` that is not `null` for `EDIT_ARGS` | `incomplete` |
 | 9 | The decision carries no field its kind does not use: no `steer_text` unless the kind is `STEER` or `REQUEST_CHANGES`, no `pattern_grant` unless it is `APPROVE_PATTERN`, no `edited_args` unless it is `EDIT_ARGS` ([Fields by kind](#fields-by-kind)) | `unexpected_field` |
 | 10 | A `pattern_grant` has a pattern that is not blank and a `ttl_seconds` from 1 to 28800 | `invalid_grant` |
 
@@ -372,7 +418,55 @@ Checks 9 and 10 come last, so a decision with an extra field and a bad
 signature is reported as `bad_signature`, and one that lacks its own field and
 carries another is reported as `incomplete`.
 
-Denying needs no user presence, even for a critical action.
+Check 7 is the presence rule. It compares a value the phone app wrote with
+what the event needs; check 2 shows only that the value was signed with the
+rest of the decision.
+
+**Acknowledging a notice needs no biometrics, whatever the risk.** An
+acknowledge-only event ([07-events.md](07-events.md#events-that-cannot-be-blocked))
+describes an action that nothing holds back. Its one accepted decision,
+`APPROVE`, means "seen" and lets nothing run, so it needs `device_unlocked`
+like a denial.
+
+### The check without the signature
+
+`latch_crypto::decision::check_unsigned(event, decision, device_id, now)`
+runs checks 1 and 3 to 10, in that order, on a decision that has no signature
+yet. `check` is built on it: target, then signature, then `check_unsigned`.
+
+A phone runs `check_unsigned` before it asks its hardware to sign, so that a
+decision the workstation would refuse is refused before the user is asked for
+a fingerprint. A workstation never accepts a decision on `check_unsigned`
+alone.
+
+### Telling the phone that a decision was refused
+
+When `check` refuses a decision, or the action the workstation holds no
+longer matches the event, the workstation sends the device that made the
+decision a `decision_refused` message
+([05-phone-api.md](05-phone-api.md#messages-inside-envelopes)):
+
+<!-- include: examples/phone/workstation-message-decision-refused.json -->
+```json
+{
+  "type": "decision_refused",
+  "event_id": "evt_00000000000000000000000004",
+  "reason": "presence_required"
+}
+```
+
+`reason` is one of the ten error names in the table above
+(`latch_proto::phone::RefusalReason`). There is no free text. The event is
+still waiting unless something else ended it, and the phone may send another
+decision.
+
+The message goes to that one device, sealed with its session, as an
+`event.send` of kind `background` with an event identifier of its own. The
+workstation sends none when it could not open the envelope or read a decision
+in it (it then does not know what to answer), and none when the decision was
+for an event that is no longer waiting: the phone learns that an event is
+over from the relay's `resolved` list
+([05-phone-api.md](05-phone-api.md#get-v1deviceevents)).
 
 ### Two checks the caller must make
 
@@ -417,6 +511,14 @@ These are listed for review in
 - at least one decision refused by each of the ten checks, among them a
   field altered after signing, a signature by another key, a signature in
   the 64-byte form, each kind of extra field, a grant that is one second too
-  long, and decisions for an event whose adapter cannot block.
+  long, and decisions for an event whose adapter cannot block;
+- the presence rule: a high-risk approval, a `REVERT` and the approval of a
+  diff review without `biometric`, a denial and an acknowledgement sent with
+  `none`, and `user_presence` raised after signing;
+- an acknowledgement of a high-risk notice without biometrics, which is
+  accepted;
+- `edited_args` that is JSON `null`, checked on the unsigned decision
+  (`unsigned_rejections`), since it cannot be written to a file as a signed
+  decision and read back.
 
 Each refused entry names the first check that fails.

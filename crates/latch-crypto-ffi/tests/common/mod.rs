@@ -149,6 +149,7 @@ impl Workstation {
             cwd: Some("/src/app".into()),
             risk_level: risk,
             risk_reasons: vec![],
+            redacted: false,
         };
         let now = unix_ms();
         Event {
@@ -169,6 +170,8 @@ impl Workstation {
             run_summary: None,
             resolves_event_id: None,
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true },
+            attention: None,
+            redacted: false,
         }
     }
 
@@ -177,7 +180,9 @@ impl Workstation {
     pub fn open_decision(&mut self, request_body: &[u8]) -> SignedDecision {
         let request: DecisionRequest = serde_json::from_slice(request_body).unwrap();
         let plaintext = self.session.open(&request.ciphertext).unwrap();
-        let PhoneMessage::Decision { decision } = serde_json::from_slice(&plaintext).unwrap();
+        let PhoneMessage::Decision { decision } = serde_json::from_slice(&plaintext).unwrap() else {
+            panic!("not a decision")
+        };
         *decision
     }
 

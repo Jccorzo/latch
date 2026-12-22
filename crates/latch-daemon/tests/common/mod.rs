@@ -15,6 +15,7 @@ use latch_dev_relay::{Relay, RelayHandle};
 use latch_proto::decision::{DecisionKind, SignedDecision};
 use latch_proto::event::{AgentInfo, Capabilities, Event};
 use latch_proto::local::{ActionInput, DaemonStatus, GateOutcome, Operation, Outcome};
+use latch_proto::phone::RefusalReason;
 use latch_testphone::{DecideOptions, Item, TestPhone};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -104,7 +105,7 @@ impl World {
         let (phone, phone_code) =
             blocking(move || TestPhone::pair(&app_url, &dir, &phone_label).expect("the phone answers the link")).await;
         match conn.call(Operation::PairWait { slot_id: slot_id.clone() }).await {
-            Outcome::PairCode { slot_id: answered, code, device_label } => {
+            Outcome::PairCode { slot_id: answered, code, device_label, .. } => {
                 assert_eq!(answered, slot_id);
                 assert_eq!(code, phone_code, "both sides must show the same code");
                 assert_eq!(device_label, label);
@@ -186,6 +187,7 @@ pub struct Gate {
     pub bypass_mode: bool,
     pub max_wait_ms: Option<u64>,
     pub cwd: Option<String>,
+    pub diff: Option<latch_proto::event::DiffSummary>,
 }
 
 impl Gate {
@@ -197,6 +199,7 @@ impl Gate {
             bypass_mode: false,
             max_wait_ms: None,
             cwd: None,
+            diff: None,
         }
     }
 
@@ -230,11 +233,14 @@ impl Gate {
                 worktree: None,
                 launched_by: None,
                 bypass_mode: self.bypass_mode,
+                agent_id: None,
+                agent_type: None,
             },
             action: self.action(),
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false },
-            diff: None,
+            diff: self.diff.clone(),
             max_wait_ms: self.max_wait_ms,
+            mode: Default::default(),
         }
     }
 }
@@ -330,6 +336,24 @@ impl Phone {
     pub async fn wait_resolved(&self, event_id: &str) {
         let event_id = event_id.to_owned();
         self.wait_for(move |item| matches!(item, Item::Resolved(id) if *id == event_id)).await;
+    }
+
+    /// Waits until the workstation tells the phone that it refused the
+    /// phone's decision for an event, and returns the reason.
+    pub async fn wait_refused(&self, event_id: &str) -> RefusalReason {
+        let event_id = event_id.to_owned();
+        let found =
+            self.wait_for(move |item| matches!(item, Item::DecisionRefused { event_id: id, .. } if *id == event_id));
+        match found.await {
+            Item::DecisionRefused { reason, .. } => reason,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// Sends `plaintext`, sealed, where a decision for `event_id` goes.
+    pub async fn send_plaintext(&self, event_id: &str, plaintext: Vec<u8>) -> latch_testphone::Result<()> {
+        let event_id = event_id.to_owned();
+        self.with(move |phone| phone.send_plaintext(&event_id, &plaintext)).await
     }
 
     pub async fn decide(

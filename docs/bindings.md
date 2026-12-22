@@ -45,7 +45,7 @@ your app.
 - **Events cross as JSON text plus a typed summary.** `EventSummary` holds the
   fields the app's logic depends on (identifier, type, risk, the decisions the
   workstation will take, which of them need biometrics, whether the event can
-  only be acknowledged, expiry, the blob) as real types. Everything else (the command, the agent, the diff) is in the
+  only be acknowledged, whether it was scrubbed, expiry, the blob) as real types. Everything else (the command, the agent, the diff) is in the
   event's JSON, in the schema of `docs/protocol/07-events.md`. The JSON is
   written by the library from the event it checked, so it holds nothing the
   library did not read. This way the apps need no second hand-written model of
@@ -94,10 +94,11 @@ If a call fails, the session has not moved. Keep the state you have.
 every sealed decision. Of two states of the same session, the higher number is
 the newer one. Use it to refuse a stale write.
 
-**Seal last.** Sealing uses up a number of the session at once, and a
-workstation gives up on a session when more than 256 numbers in a row never
-arrive (`docs/protocol/03-envelope.md`, "A message that was sealed and not
-sent"). So call `finishDecision` only when the decision is about to be sent:
+**Seal last.** `finishDecision` seals and commits in one step: it uses up a
+number of the session at once, and the workstation has to step over every
+number that never arrives (`docs/protocol/03-envelope.md`, "When to commit";
+this library follows point 6 there). So call `finishDecision` only when the
+decision is about to be sent:
 not while the phone is offline, and not for an event that has expired.
 `prepareDecision` checks the expiry and everything else that can be checked
 without the signature; the app checks that it can reach the relay.
@@ -108,7 +109,7 @@ A phone has three keys for one pairing.
 
 | Key | Algorithm | Made by | Kept in | Used for |
 |:--|:--|:--|:--|:--|
-| Decision key | ECDSA P-256 | the hardware keystore | Secure Enclave (iOS), StrongBox or the TEE keystore (Android). It never leaves. | Signing decisions |
+| Decision key | ECDSA P-256 | the hardware keystore | Secure Enclave (iOS), StrongBox or the TEE keystore (Android). It never leaves. | Signing every decision |
 | Auth key | Ed25519 | `createDeviceKeys` | the app's secure storage | Signing requests to the relay |
 | Agreement key | X25519 | `createDeviceKeys` | the app's secure storage | The pairing handshake |
 
@@ -116,6 +117,11 @@ A phone has three keys for one pairing.
 secrets. Treat them as opaque. Make one set per pairing: the device identifier
 names one pairing of this phone with one workstation, and the relay knows the
 auth key under that identifier.
+
+One key signs every decision, whatever its user presence: one key, one
+approval. `UserPresence` is the app's own statement of what it checked. It is
+part of what is signed, so it cannot be changed afterwards, and nothing
+proves it: see "User presence" in `docs/protocol/04-decisions.md`.
 
 The decision public key is given to `respondToPairing` in one of two forms:
 
@@ -156,18 +162,33 @@ phone would reuse message keys and accept old envelopes again. A state copied
 to a second phone would let that phone read events. After a restore or a move
 to a new phone, pair again.
 
-**What needs biometric protection.** Only the decision key. Set its access
-policy in the keystore (`SecAccessControl` on iOS, `setUserAuthenticationRequired`
-on Android); the library cannot see or enforce it. The session state and the
-auth key must not need biometrics, or a locked phone could not show
-notifications.
+**What needs biometric protection.** The session state and the auth key must
+not need biometrics, or a locked phone could not show notifications. The
+access policy of the decision key is the app's choice, set in the keystore
+(`SecAccessControl` on iOS, `setUserAuthenticationRequired` on Android); the
+library cannot see or enforce it. The one key signs every decision, so a
+policy that asks for biometrics on every use would ask for them on a denial
+too. An app that wants a denial to need only an unlocked device makes the key
+usable while the device is unlocked, and runs the biometric check itself
+(`LAContext` on iOS, `BiometricPrompt` on Android) before it prepares a
+decision that says `biometric`.
 
-**Open point for the apps.** The protocol has one decision key per device and
-three levels of `UserPresence`. A hardware key that asks for biometrics on
-every use cannot sign a `notVerified` or `deviceUnlocked` decision from a
-notification action. The app has to choose a key policy that fits the
-decisions it wants to allow from the lock screen. The workstation only
-requires `biometric` for decisions that let a high or critical action run.
+**Which decisions need which presence.** The rule is one function,
+`latch_proto::event::required_presence`, which the workstation's check and
+this library both call:
+
+- every decision needs `deviceUnlocked` or more. The workstation takes no
+  decision that says `notVerified`, so a decision cannot be made from a
+  notification while the phone is locked;
+- `revert`, and a decision that lets a high or critical action run, need
+  `biometric`. An event that names no risk level (a diff review, a loop
+  notice) counts as high risk here, and a risk level this version does not
+  know counts as above critical;
+- the acknowledgement of a notice (`acknowledgeOnly`) needs `deviceUnlocked`
+  only, whatever the risk.
+
+`summary.biometricDecisions` lists the decisions of an event that need
+`biometric`.
 
 **What the library wipes.** The Rust code wipes its own copies of keys and of
 the session when a call ends. It cannot wipe the bytes that cross the
@@ -211,11 +232,10 @@ the app's own code.
 // Sketch, not compiled.
 let info = try parsePairingLink(link: scanned)     // show info.workstationLabel, info.relayUrl
 let keys = try createDeviceKeys()
-let publicKey = enclaveKey.publicKey.x963Representation      // 65 bytes
 let pairing = try respondToPairing(
     link: scanned,
     keys: keys,
-    decisionPublicKey: publicKey,
+    decisionPublicKey: decisionKey.publicKey.x963Representation,      // 65 bytes
     device: DeviceInfo(label: UIDevice.current.name, platform: .ios, appVersion: "1.0"),
     push: PushRegistration(service: .apns, token: apnsToken, environment: .production))
 
@@ -305,10 +325,26 @@ state = opened.newState                       // store it before the next line
 when (val message = opened.message) {
     is IncomingMessage.Paired -> markPaired(message.workstationId, message.workstationLabel)
     is IncomingMessage.Event -> show(message.summary, message.eventJson)
+    is IncomingMessage.DecisionRefused -> showRefused(message.eventId, message.reason)
     is IncomingMessage.Unsupported -> log(message.reason)
 }
 ```
 
+- **Values this version does not know.** A newer workstation or relay may
+  send what this version of the bindings has no name for. Nothing fails:
+  - `EventSummary.eventType` can be `unknown`. Show "an event this version
+    of the app cannot show". `acceptedDecisions` is empty for it, so offer
+    no decision.
+  - `EventSummary.riskLevel` can be `unknown`. It counts as **above
+    critical**: show the action as the most dangerous kind. Every decision
+    that lets it run is in `biometricDecisions`.
+  - A message of an unknown type arrives as `IncomingMessage.unsupported`.
+    Store `newState` and ignore the message.
+  - An inline patch whose `encoding` in the event JSON is not `plain`
+    cannot be shown: show the summary without the patch.
+  - A relay error code this version does not know is not passed on:
+    `parseErrorResponse` goes by the HTTP status then, as when the answer
+    has no body it can read.
 - An envelope in a push payload is base64url text. `decodeBase64url` turns it
   into the bytes `openEnvelope` takes.
 - `QueuedEnvelope.seq` is the relay's counter, for `afterSeq`. It is not
@@ -321,11 +357,31 @@ when (val message = opened.message) {
   version, an event that names another workstation, or an identifier that
   breaks the protocol's rule for identifiers. The session has moved, so the
   new state must be stored.
+- `decisionRefused` means the workstation refused a decision this phone
+  sent: the event still waits. Show the event as unanswered again and tell
+  the user why (`RefusalReason`; the values are those of
+  `docs/protocol/04-decisions.md`). Without it the user would believe the
+  decision counted. It is sent only to the phone whose decision was refused,
+  and only while the event is still waiting; a decision that came too late
+  for an event another device already answered gets no such message, because
+  the relay's `resolved` list covers that.
 - `summary.acknowledgeOnly` is true for an approval request whose agent
   cannot be held back. The action does not wait for an answer, so the event
   is a notice. Show it as something to acknowledge, not as something to
   approve or deny. Its one accepted decision is `approve`, which then means
   "seen" and lets nothing run.
+- `summary.redacted` is true when the workstation scrubbed what the event
+  shows: a secret replaced by a marker, text cut, or a part left out. Say so
+  next to the event ("secrets hidden"). The hashes in the event are over the
+  real action and files, never over what is shown, so **do not compute a hash
+  from the event's JSON and compare it with `integrity.action_sha256`**. The
+  library copies the right values into the decision.
+- `EventType.attention` is a notice that the agent needs its user. It takes
+  no decision; the text is `attention.message` in the event's JSON. In the
+  same JSON, `diff_summary` may carry `secrets_hidden`,
+  `hidden_by_repository_rules`, `nested_repositories` and `patch_omitted`,
+  and `agent` may carry `agent_id` and `agent_type` for a sub-agent. All of
+  them are things to show; none changes what the library does.
 - To get the summary of a stored event again, call `eventSummary` with its
   JSON.
 
@@ -337,8 +393,9 @@ let options = DecisionOptions(userPresence: .biometric)
 let prepared = try prepareDecision(
     state: try loadState(), eventJson: eventJson, kind: .approve, options: options)
 
-// The Secure Enclave signs. This is where the user sees Face ID.
-let signature = try enclaveKey.signature(for: prepared.signingInput).derRepresentation
+// The app has checked Face ID before this line, because it says `.biometric`.
+// The Secure Enclave signs.
+let signature = try decisionKey.signature(for: prepared.signingInput).derRepresentation
 
 let request: RelayRequest = try sessionLock.withLock {
     let sealed = try finishDecision(
@@ -364,16 +421,18 @@ http.send(signRequest(keys.authKey, deviceId, relayUrl, sealed.request))
 ```
 
 - Offer only the decisions in `summary.acceptedDecisions`. Those also listed
-  in `summary.biometricDecisions` must carry `UserPresence.biometric`. On a
-  high or critical event that is `acknowledgeOnly`, that list holds `approve`
-  too: the workstation's rule does not tell an acknowledgement from an
-  approval.
+  in `summary.biometricDecisions` must carry `UserPresence.biometric`; every
+  other one must carry `deviceUnlocked` or more. On an event that is
+  `acknowledgeOnly` that list is empty, whatever the risk: acknowledging lets
+  nothing run.
 - `prepareDecision` refuses what the workstation would refuse, before the
   user is asked for a fingerprint or face: a decision the event does not take,
   a missing field, a field the kind does not take, a grant outside its limits,
-  a missing biometric level, an expired event.
+  a user presence that is too weak, an expired event. It runs the protocol's own
+  check without the signature (`latch_crypto::decision::check_unsigned`), not
+  a copy of the rules.
 - `UserPresence` is the app's own statement of what it checked. Report what
-  happened. The library cannot check it.
+  happened. The library cannot check it, and neither can the workstation.
 - `finishDecision` runs the workstation's own check on the decision, with the
   signature, against the decision public key given at pairing. A wrong
   signature is `InvalidSignature`; nothing is sealed and the state is
@@ -431,7 +490,8 @@ The condition matters. The earlier state also holds the receiving side of the
 session as it was before the seal. If an envelope was opened since, going back
 would undo that opening, and the same envelope would be accepted a second
 time. Leaving the state costs one number of the session; the workstation
-tolerates a gap. The library cannot check the condition for the app, because
+steps over a gap of up to 65536 numbers, so taking a seal back is a courtesy
+and never a need. The library cannot check the condition for the app, because
 it keeps nothing between calls.
 
 So the app keeps two things from before each `finishDecision` until the relay
@@ -587,10 +647,10 @@ Names are as Swift and Kotlin spell them.
 | `parseEventsResponse` | waiting envelopes in order, resolved events, whether paired | `InvalidArgument` |
 | `parseErrorResponse` | the code of a refused request, the relay's log text, and what to do with a sealed envelope | none in normal use |
 | `decodeBase64url` | bytes | `InvalidArgument` |
-| `openEnvelope` | **new state**, and the message | `InvalidState`, `MalformedEnvelope`, `WrongSession`, `AuthenticationFailed`, `Replay`, `TooFarAhead`, `TooLarge` |
+| `openEnvelope` | **new state**, and the message: the pairing confirmation, an event, a refused decision, or something this version cannot use | `InvalidState`, `MalformedEnvelope`, `WrongSession`, `AuthenticationFailed`, `Replay`, `TooOld`, `TooFarAhead`, `TooLarge` |
 | `eventSummary` | the summary of stored event JSON | `InvalidArgument` |
-| `prepareDecision` | the bytes to sign, and the prepared decision | `InvalidState`, `InvalidArgument`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `BiometricRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant` |
-| `finishDecision` | **new state**, the envelope, the decision request | `InvalidState`, `InvalidArgument`, `InvalidSignature`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `BiometricRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `TooLarge` |
+| `prepareDecision` | the bytes to sign, and the prepared decision | `InvalidState`, `InvalidArgument`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant` |
+| `finishDecision` | **new state**, the envelope, the decision request | `InvalidState`, `InvalidArgument`, `InvalidSignature`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `TooLarge` |
 | `maxGrantTtlSeconds` | the longest lifetime of a pattern grant, 28800 | none |
 | `openBlob` | the decrypted diff | `InvalidArgument`, `BlobMismatch`, `InvalidKey`, `MalformedEnvelope`, `AuthenticationFailed` |
 | `sessionInfo` | device and workstation identifiers, decision public key, generation | `InvalidState` |
@@ -608,21 +668,22 @@ the current one.
 |:--|:--|:--|
 | `InvalidPairingLink` | Not a Latch pairing link, a version this library does not read, or a link that breaks a rule of the protocol: the relay URL, an identifier, a key | Ask the user to scan again. Do not contact the relay the link names |
 | `InvalidKey` | A key has the wrong length or is not a valid key of its kind | A bug in the app, or damaged storage |
-| `InvalidState` | The session state is damaged, was written by another version, or is not a phone's state | Pair again |
+| `InvalidState` | The session state is damaged, was written by another version (the session inside a state of protocol version 0 is not read), or is not a phone's state | Pair again |
 | `InvalidArgument` | Another argument is malformed: event JSON, edited arguments, a relay URL, an identifier, a prepared decision, a response body | A bug in the app, or a relay that answers wrongly |
 | `PairingFailed` | The handshake could not be built. The device label and app version together must stay under about 3 KB | Shorten the label |
 | `MalformedEnvelope` | The envelope is too short or of a version this library does not read | Drop the envelope |
 | `WrongSession` | The envelope travels the other way, or the event or prepared decision belongs to another session | Use the state of the right session |
 | `AuthenticationFailed` | The envelope or blob was changed, or was made with another key | Drop it |
-| `Replay` | The envelope was opened before, or is older than the session remembers | Drop it. Normal when the app and its extension both fetch |
-| `TooFarAhead` | More than 256 envelopes before this one never arrived | The session cannot catch up. Pair again |
+| `Replay` | The envelope was opened before | Drop it. Normal when the app and its extension both fetch |
+| `TooOld` | The envelope is older than the keys the session keeps: more than 256 later envelopes were skipped after it, or it was opened long ago | Drop it. Its content is lost; the session works as before |
+| `TooFarAhead` | More than 65536 envelopes before this one never arrived | Drop it. If every new envelope fails this way, the session cannot catch up: pair again |
 | `TooLarge` | The message does not fit in one envelope, which holds 64 KB | Shorten the text |
 | `EventExpired` | The event's time to answer is over | Tell the user |
 | `DecisionNotAccepted` | The event does not take this kind of decision | Offer only `acceptedDecisions` |
 | `DecisionIncomplete` | `steer` and `requestChanges` need text that is not blank, `approvePattern` needs a grant, `editArgs` needs arguments | Ask the user for the missing part |
 | `DecisionUnexpectedField` | The decision carries steer text, a grant or edited arguments, and its kind does not take that field. An empty text counts | A bug in the app: leave the field out |
 | `InvalidGrant` | The pattern grant has a blank pattern, or a lifetime of zero or of more than `maxGrantTtlSeconds()` | Ask the user for a pattern, or a shorter time |
-| `BiometricRequired` | The decision would let a high or critical action run and does not carry `biometric` | Ask for biometrics, then prepare again |
+| `PresenceRequired` | The decision's user presence is too weak: `notVerified` for any decision, or less than `biometric` for one of `biometricDecisions` | Unlock, or ask for biometrics, then prepare again |
 | `InvalidSignature` | The signature is not in the stated encoding, or was not made by the decision key given at pairing over `signingInput` | Check the key and the encoding. If the hardware key was replaced, pair again |
 | `BlobMismatch` | The downloaded bytes are not the blob the event names | Download again |
 | `Internal` | A bug in the library | Report it |
@@ -775,7 +836,9 @@ The rules:
    After `1.0` such a change is a new major version.
 4. The session state has its own format version inside the blob. A later
    binding either reads an older state or answers `InvalidState`, and then
-   the user pairs again. It never guesses.
+   the user pairs again. It never guesses. A state starts with `LPS1`; the
+   session inside it has its own version, 2 since protocol version 1, and a
+   session of protocol version 0 is not read.
 5. A phone and a workstation must be on the same protocol version. The
    pairing link and every envelope carry a version, and a link or envelope of
    another version is refused (`InvalidPairingLink`, `MalformedEnvelope`).
@@ -789,7 +852,8 @@ Run on Linux, x86-64:
   exported functions, with a P-256 key that the library never sees as the
   hardware keystore: pairing, the pairing confirmation, an event, a decision
   signed outside and accepted by the workstation's check, wrong signatures
-  refused before sealing, the state stored and reloaded, a seal taken back,
+  refused before sealing, a refused decision read from its message, the
+  state stored and reloaded, a seal taken back,
   every error, and a table that compares `prepareDecision` with the
   workstation's check for every kind of decision and every shape of its
   fields.
@@ -807,17 +871,23 @@ Run on Linux, x86-64:
 - Swift and Kotlin sources generate from the built library, and name every
   function and error; the lists the test holds are the whole surface, and
   this guide names each entry (`tests/bindings.rs`).
-- The Kotlin source compiles with `kotlinc` 2.2.21, and
-  `scripts/smoke/kotlin/Smoke.kt` runs on a desktop JVM (OpenJDK 21) with JNA
-  5.17.0 against the example workstation: pairing with a JCA P-256 key given
-  as X.509, a DER signature, a raw signature, typed errors, a refusal read
-  from an error body, an event that can only be acknowledged, a signed
-  request.
+- Before protocol version 1, the Kotlin source compiled with `kotlinc`
+  2.2.21, and `scripts/smoke/kotlin/Smoke.kt` ran on a desktop JVM (OpenJDK
+  21) with JNA 5.17.0 against the example workstation: pairing with a JCA
+  P-256 key given as X.509, a DER signature, a raw signature, typed errors,
+  a refusal read from an error body, an event that can only be acknowledged,
+  a signed request.
 - The static library builds for `aarch64-apple-ios`, `aarch64-apple-ios-sim`
   and `x86_64-apple-ios`; the crate type-checks for the four Android targets.
 
 Not run:
 
+- **The Kotlin smoke test since protocol version 1.** `Smoke.kt` and
+  `main.swift` were changed for the refused-decision message, the
+  `PresenceRequired` error and the rule that every decision needs an
+  unlocked device. No Kotlin or Swift
+  compiler was available for that change, so neither file has been compiled
+  since. Run `scripts/check-bindings.sh`.
 - **Swift.** No Swift compiler was available. The generated Swift source and
   `scripts/smoke/swift/main.swift` have not been compiled. Run
   `scripts/check-bindings.sh` on a Mac to do both.

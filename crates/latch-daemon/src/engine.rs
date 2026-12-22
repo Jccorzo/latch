@@ -53,14 +53,15 @@ use latch_crypto::session::Session;
 use latch_policy::{Config as PolicyConfig, Context, General, GrantStore, Policy, PolicyDecision};
 use latch_proto::decision::PatternGrant;
 use latch_proto::event::{
-    Action, AgentInfo, Capabilities, DiffSummary, Event, EventType, Integrity, RiskLevel, RunSummary, WorkstationRef,
+    Action, AgentInfo, Attention, Capabilities, DiffSummary, Event, EventType, Integrity, RiskLevel, RunSummary,
+    WorkstationRef,
 };
 use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX};
 use latch_proto::local::{
-    ActionInput, AwayMode, DaemonStatus, DecidedBy, GateOutcome, LocalErrorCode, Notice, Operation, Outcome, Verdict,
-    LOCAL_PROTOCOL_VERSION,
+    ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, GateMode, GateOutcome, LocalErrorCode, Notice,
+    Operation, Outcome, QuotaStatus, Verdict, LOCAL_PROTOCOL_VERSION,
 };
-use latch_proto::phone::{PhoneMessage, WorkstationMessage};
+use latch_proto::phone::{PhoneMessage, RefusalReason, WorkstationMessage};
 use latch_proto::relay::{Delivery, DeliveryKind, ErrorCode, Quota, RelayFrame, Urgency, WorkstationFrame};
 use latch_scrub::Options as ScrubOptions;
 use serde_json::json;
@@ -69,7 +70,7 @@ use tokio::time::Instant;
 
 use crate::config::Settings;
 use crate::core::{
-    action_digest, no_decision, timeout_outcome, Core, Ending, LocalRefusal, OnTimeout, Pending, Resolution,
+    action_digest, no_decision, timeout_outcome, Core, Directive, Ending, LocalRefusal, OnTimeout, Pending, Resolution,
 };
 use crate::display::{self, Shown};
 use crate::log::Logger;
@@ -224,6 +225,12 @@ pub(crate) struct State {
     grant_records: Vec<GrantRecord>,
     pub(crate) slots: HashMap<String, Slot>,
     pub(crate) slot_requests: HashMap<String, oneshot::Sender<SlotAnswer>>,
+    /// What a phone asked for a session when it answered a loop notice,
+    /// by harness and session, with the time it stops counting.
+    directives: HashMap<(String, String), (Directive, u64)>,
+    /// The repository policy file of the last request whose policy files
+    /// could not be read. `status` reads it again to say what is wrong.
+    troubled_repo_file: Option<PathBuf>,
 }
 
 impl State {
@@ -264,7 +271,28 @@ impl State {
             grant_records: kept,
             slots: HashMap::new(),
             slot_requests: HashMap::new(),
+            directives: HashMap::new(),
+            troubled_repo_file: None,
         }
+    }
+
+    /// Takes what a phone asked for this session, if it still counts.
+    fn take_directive(&mut self, harness: &str, session_id: &str, now_unix_ms: u64) -> Option<Directive> {
+        self.directives.retain(|_, (_, until)| now_unix_ms < *until);
+        self.directives.remove(&(harness.to_owned(), session_id.to_owned())).map(|(directive, _)| directive)
+    }
+
+    fn keep_directive(&mut self, directive: Directive, now_unix_ms: u64) {
+        self.directives.retain(|_, (_, until)| now_unix_ms < *until);
+        let key = (directive.harness.clone(), directive.session_id.clone());
+        // A full table means something is wrong; the oldest wish goes.
+        if self.directives.len() >= MAX_DIRECTIVES && !self.directives.contains_key(&key) {
+            let oldest = self.directives.iter().min_by_key(|(_, (_, until))| *until).map(|(key, _)| key.clone());
+            if let Some(oldest) = oldest {
+                self.directives.remove(&oldest);
+            }
+        }
+        self.directives.insert(key, (directive, now_unix_ms.saturating_add(DIRECTIVE_LIFETIME_MS)));
     }
 
     fn quota_used_up(&self, now_unix_ms: u64) -> bool {
@@ -322,6 +350,14 @@ pub(crate) struct Engine {
     stop: watch::Sender<bool>,
 }
 
+/// How long an answer to a loop notice waits for the session's next
+/// request. After that it is dropped: the run has most likely ended.
+const DIRECTIVE_LIFETIME_MS: u64 = 60 * 60 * 1000;
+/// Most sessions for which such an answer is kept.
+const MAX_DIRECTIVES: usize = 64;
+/// Longest text of a configuration problem in `status`.
+const MAX_PROBLEM_CHARS: usize = 300;
+
 /// What a request was judged to be, before anything is sent.
 struct Prepared {
     decision: PolicyDecision,
@@ -334,6 +370,8 @@ struct Prepared {
     /// policy files could not be read.
     ignored_settings: usize,
     locked_down: bool,
+    /// The repository's policy file, when the request came from one.
+    repo_file: Option<PathBuf>,
 }
 
 /// Withdraws a waiting event when the request that waits on it goes away,
@@ -400,11 +438,12 @@ fn wait_plan(max_wait_ms: Option<u64>, general: &General) -> (Duration, OnTimeou
     }
 }
 
-fn urgency_for(risk: RiskLevel) -> Urgency {
+fn urgency_for(risk: &RiskLevel) -> Urgency {
     match risk {
         RiskLevel::Low | RiskLevel::Medium => Urgency::Normal,
         RiskLevel::High => Urgency::High,
-        RiskLevel::Critical => Urgency::Critical,
+        // A level this version does not know counts as above critical.
+        RiskLevel::Critical | RiskLevel::Unknown(_) => Urgency::Critical,
     }
 }
 
@@ -625,7 +664,7 @@ impl Engine {
     /// write to disk when they changed.
     fn settle(&self, resolution: Resolution) -> Option<Vec<GrantRecord>> {
         let now = unix_ms();
-        let Resolution { event_id, outcome, ending, grant, .. } = resolution;
+        let Resolution { event_id, outcome, ending, grant, directive, .. } = resolution;
         let mut changed = None;
         let mut bad_grant = None;
         let (waiter, tell_relay) = {
@@ -651,6 +690,9 @@ impl Engine {
                 }
                 None => false,
             };
+            if let Some(directive) = directive {
+                state.keep_directive(directive, now);
+            }
             if let Some((grant, context)) = grant {
                 match self.add_grant(&mut state, &grant, context, now) {
                     Ok(records) => changed = Some(records),
@@ -744,15 +786,26 @@ impl Engine {
                     local_protocol_version: LOCAL_PROTOCOL_VERSION,
                 }
             }
-            Operation::Gate { agent, action, capabilities, diff, max_wait_ms } => {
-                Outcome::Gate { outcome: self.gate(agent, action, capabilities, diff, max_wait_ms).await }
+            Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode } => {
+                Outcome::Gate { outcome: self.gate(agent, action, capabilities, diff, max_wait_ms, mode).await }
             }
-            Operation::Notify { agent, notice } => {
-                self.notify(agent, notice).await;
+            Operation::Notify { agent, notice, capabilities } => {
+                self.notify(agent, notice, capabilities).await;
                 Outcome::Ok
             }
-            Operation::Status => Outcome::Status { status: Box::new(self.status()) },
-            Operation::Away { mode } => self.away(mode).await,
+            Operation::Status => Outcome::Status { status: Box::new(self.status().await) },
+            Operation::Away { mode, duration_ms } => self.away(mode, duration_ms).await,
+            Operation::Withdraw { event_id } => {
+                let taken_back = self.state().core.take_back(&event_id);
+                match taken_back {
+                    Some(resolution) => {
+                        self.log.info("gate.withdrawn", &[("event_id", json!(event_id))]);
+                        self.finish(resolution).await;
+                        Outcome::Ok
+                    }
+                    None => error(LocalErrorCode::NotFound, "no such event is waiting"),
+                }
+            }
             Operation::Resolve { event_id, allow, reason } => {
                 let resolved = self.state().core.resolve_local(event_id.as_deref(), allow, reason, unix_ms());
                 match resolved {
@@ -793,30 +846,72 @@ impl Engine {
         state.away.whereabouts(now, &*self.presence, self.settings.headless)
     }
 
-    fn status(&self) -> DaemonStatus {
+    async fn status(&self) -> DaemonStatus {
         let now = unix_ms();
+        // The policy files are read again: the user's own, so that a
+        // mistake in it shows here before the next request trips over it,
+        // and the repository file that the last request could not use.
+        let user_file = self.settings.home.join("config.toml");
+        let repo_file = self.state().troubled_repo_file.clone();
+        let problem = tokio::task::spawn_blocking(move || {
+            PolicyConfig::load(Some(&user_file), repo_file.as_deref()).err().map(|e| e.to_string())
+        })
+        .await
+        .unwrap_or(None);
         let devices = self.device_summaries();
         let state = self.state();
+        let mode = state.away.mode(now);
+        let whereabouts = self.whereabouts(&state, now);
+        let away_reason = match (mode, whereabouts) {
+            (AwayMode::On, _) => AwayReason::ManualOn,
+            (AwayMode::Off, _) => AwayReason::ManualOff,
+            (AwayMode::Auto, _) if self.settings.headless => AwayReason::Headless,
+            (AwayMode::Auto, Whereabouts::Away) => AwayReason::Idle,
+            (AwayMode::Auto, _) => AwayReason::Active,
+        };
+        let down = if self.link.is_connected() { None } else { self.link.down() };
+        let problem = problem.map(|problem| {
+            let text = format!("{problem}. Until this is fixed, every action is asked about");
+            text.chars().filter(|c| !c.is_control()).take(MAX_PROBLEM_CHARS).collect::<String>()
+        });
         DaemonStatus {
             daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
             workstation_id: self.identity.workstation_id.clone(),
             relay: self.settings.relay.as_ref().map(|r| r.base_url()).unwrap_or_default(),
-            relay_connected: self.link.is_connected(),
-            away_mode: state.away.mode(now),
-            away: self.whereabouts(&state, now) == Whereabouts::Away,
+            relay_connected: down.is_none(),
+            relay_disconnect_reason: down.map(|(reason, _)| reason),
+            relay_disconnected_since_unix_ms: down.map(|(_, since)| since),
+            away_mode: mode,
+            away: whereabouts == Whereabouts::Away,
+            away_reason,
+            away_until_unix_ms: state.away.until(now),
+            quota: state.quota.as_ref().map(|quota| QuotaStatus {
+                used: quota.pushes_used,
+                limit: quota.pushes_limit,
+                resets_at_unix_ms: quota.period_ends_unix_ms,
+            }),
+            config_problem: problem,
             devices,
             pending: state.core.summaries(),
         }
     }
 
-    async fn away(&self, mode: AwayMode) -> Outcome {
+    async fn away(&self, mode: AwayMode, duration_ms: Option<u64>) -> Outcome {
+        match (mode, duration_ms) {
+            (AwayMode::Auto, Some(_)) => {
+                return error(LocalErrorCode::BadRequest, "`duration_ms` has no meaning with mode `auto`");
+            }
+            (_, Some(0)) => return error(LocalErrorCode::BadRequest, "`duration_ms` must be more than zero"),
+            _ => {}
+        }
         let now = unix_ms();
-        let saved = {
+        let lasts_ms = duration_ms.unwrap_or(self.settings.away_override.as_millis() as u64);
+        let (saved, until) = {
             let mut state = self.state();
-            state.away.set(mode, now, self.settings.away_override.as_millis() as u64);
-            state.saved(now)
+            state.away.set(mode, now, lasts_ms);
+            (state.saved(now), state.away.until(now))
         };
-        self.log.info("away.set", &[("mode", json!(mode))]);
+        self.log.info("away.set", &[("mode", json!(mode)), ("until_unix_ms", json!(until))]);
         // The mode is in force even when it could not be written: it then
         // lasts until the daemon stops.
         self.save("state", move |store| store.save_state(&saved)).await;
@@ -910,7 +1005,7 @@ impl Engine {
                 }),
             };
             let diff = diff.as_ref().map(|d| display::show_diff(d, options));
-            Prepared { decision, policy, context, general, shown, diff, ignored_settings, locked_down }
+            Prepared { decision, policy, context, general, shown, diff, ignored_settings, locked_down, repo_file }
         });
         match tokio::time::timeout(limit, task).await {
             Ok(Ok(prepared)) => Some(prepared),
@@ -932,10 +1027,29 @@ impl Engine {
         capabilities: Capabilities,
         diff: Option<DiffSummary>,
         max_wait_ms: Option<u64>,
+        mode: GateMode,
     ) -> GateOutcome {
         let started = Instant::now();
         let now = unix_ms();
         let bypass = agent.bypass_mode;
+        let observe_only = mode == GateMode::ObserveOnly;
+        // What the phone asked for this session when it answered a loop
+        // notice comes first: a run that was stopped runs nothing more. A
+        // caller that only observes cannot carry it out, so it is kept.
+        if !observe_only {
+            let directive = self.state().take_directive(&agent.harness, &agent.session_id, now);
+            if let Some(directive) = directive {
+                self.log.info(
+                    "gate.directive",
+                    &[("harness", json!(agent.harness)), ("stop_run", json!(directive.stop_run))],
+                );
+                return GateOutcome {
+                    reason: directive.reason,
+                    stop_run: directive.stop_run,
+                    ..GateOutcome::new(Verdict::Deny, DecidedBy::Phone)
+                };
+            }
+        }
         // The caller's limit also covers the time spent before anything is
         // sent.
         let prepare_limit =
@@ -952,13 +1066,9 @@ impl Engine {
                 ],
             );
         }
-        let by_policy = |verdict, reason| GateOutcome {
-            verdict,
-            decided_by: DecidedBy::Policy,
-            reason,
-            edited_args: None,
-            event_id: None,
-        };
+        // Remembered so that `status` can say what is wrong with it.
+        self.state().troubled_repo_file = prepared.locked_down.then(|| prepared.repo_file.clone()).flatten();
+        let by_policy = |verdict, reason| GateOutcome { reason, ..GateOutcome::new(verdict, DecidedBy::Policy) };
         let (risk_level, risk_reasons) = match prepared.decision {
             PolicyDecision::Allow { .. } => {
                 self.log.info("gate.policy", &[("verdict", json!("allow")), ("harness", json!(agent.harness))]);
@@ -970,6 +1080,21 @@ impl Engine {
             }
             PolicyDecision::Ask { risk_level, risk_reasons } => (risk_level, risk_reasons),
         };
+        if observe_only {
+            // The caller asked what policy says and nothing more. Nobody is
+            // asked, nothing is sent, and the bypass rule does not apply:
+            // the answer is a report, not a release.
+            self.log.info(
+                "gate.observed",
+                &[
+                    ("verdict", json!("ask")),
+                    ("harness", json!(agent.harness)),
+                    ("risk_level", json!(risk_level)),
+                    ("reasons", json!(risk_reasons)),
+                ],
+            );
+            return by_policy(Verdict::Ask, None);
+        }
 
         // Policy says a person must decide. Can a phone be asked?
         let local = |cause: DecidedBy, why: &str| {
@@ -995,7 +1120,7 @@ impl Engine {
             Whereabouts::Present | Whereabouts::Away => {}
         }
         if paired == 0 {
-            return local(DecidedBy::Offline, "no phone is paired");
+            return local(DecidedBy::NoDevice, "no phone is paired");
         }
         if !self.link.is_connected() {
             return local(DecidedBy::Offline, "the relay cannot be reached");
@@ -1030,6 +1155,7 @@ impl Engine {
         let expires_at = now + if notice_only { NOTICE_LIFETIME_MS } else { wait.as_millis() as u64 };
 
         let event_id = new_id(EVENT_PREFIX);
+        let redacted = shown.altered || prepared.diff.as_ref().is_some_and(display::diff_is_redacted);
         let mut event = Event {
             schema_version: latch_proto::SCHEMA_VERSION.to_owned(),
             event_id: event_id.clone(),
@@ -1041,8 +1167,10 @@ impl Engine {
                 command: shown.command,
                 args: shown.args,
                 cwd: shown.cwd,
-                risk_level,
+                risk_level: risk_level.clone(),
                 risk_reasons,
+                // The phone is told when it does not see the real action.
+                redacted: shown.altered,
             }),
             diff_summary: prepared.diff,
             loop_info: None,
@@ -1060,6 +1188,8 @@ impl Engine {
                 issued_at_unix_ms: now,
                 expires_at_unix_ms: expires_at,
             },
+            attention: None,
+            redacted,
         };
         let Some(plaintext) = display::fit_event(&mut event, payload_limit(devices.len())) else {
             return local(DecidedBy::Offline, "the request is too large to send");
@@ -1068,7 +1198,7 @@ impl Engine {
         let sending = Sending {
             event_id: event_id.clone(),
             kind: DeliveryKind::Alert,
-            urgency: urgency_for(risk_level),
+            urgency: urgency_for(&risk_level),
             expires_at_unix_ms: expires_at,
             plaintext,
             devices: devices.clone(),
@@ -1104,7 +1234,7 @@ impl Engine {
                 }
             }
             let why = "the adapter cannot hold this action, so the phone was only told about it";
-            return no_decision(DecidedBy::Policy, bypass, Some(event_id), why);
+            return no_decision(DecidedBy::CannotBlock, bypass, Some(event_id), why);
         }
 
         let (answer, mut answered) = oneshot::channel();
@@ -1195,7 +1325,7 @@ impl Engine {
 
     /// Sends a notice to the phones. Nothing waits for an answer, and a
     /// notice that cannot be sent now is dropped.
-    async fn notify(self: &Arc<Self>, agent: AgentInfo, notice: Notice) {
+    async fn notify(self: &Arc<Self>, agent: AgentInfo, notice: Notice, capabilities: Capabilities) {
         let now = unix_ms();
         let kind = match &notice {
             Notice::RunComplete { .. } => "run_complete",
@@ -1217,27 +1347,45 @@ impl Engine {
             return dropped("the push quota is used up");
         }
         let options = Some(&*self.scrub);
-        let text = |text: &str| display::show_text(text, options, display::MAX_TEXT_CHARS);
-        // The notice types are the ones the event schema has. It has none
-        // for "the harness wants attention", so that one is sent as a run
-        // summary with its own outcome word.
+        // Each notice has its own event type. `redacted` says whether the
+        // text the phone gets is the text the harness gave.
+        let mut redacted = false;
+        let mut text = |original: &str| {
+            let shown = display::show_text(original, options, display::MAX_TEXT_CHARS)?;
+            redacted |= shown != original;
+            Ok::<_, display::ShowError>(shown)
+        };
+        let (mut run_summary, mut loop_info, mut attention) = (None, None, None);
         let built = match notice {
-            Notice::RunComplete { summary } => summary.message.as_deref().map(text).transpose().map(|message| {
-                let summary = RunSummary { outcome: display::show_name(&summary.outcome), message, ..summary };
-                (EventType::RunComplete, Some(summary), None, Urgency::Low)
+            Notice::RunComplete { summary } => summary.message.as_deref().map(&mut text).transpose().map(|message| {
+                run_summary = Some(RunSummary { outcome: display::show_name(&summary.outcome), message, ..summary });
+                (EventType::RunComplete, Urgency::Low)
             }),
             Notice::Attention { message } => text(&message).map(|message| {
-                let summary =
-                    RunSummary { outcome: "needs_attention".into(), message: Some(message), duration_ms: None };
-                (EventType::RunComplete, Some(summary), None, Urgency::Normal)
+                attention = Some(Attention { message });
+                (EventType::Attention, Urgency::Normal)
             }),
             Notice::LoopDetected { info } => text(&info.detail).map(|detail| {
-                let info = latch_proto::event::LoopInfo { detail, ..info };
-                (EventType::LoopDetected, None, Some(info), Urgency::High)
+                loop_info = Some(latch_proto::event::LoopInfo { detail, ..info });
+                (EventType::LoopDetected, Urgency::High)
             }),
         };
-        let Ok((event_type, run_summary, loop_info, urgency)) = built else {
+        let Ok((event_type, urgency)) = built else {
             return dropped("the text could not be checked for secrets");
+        };
+        // Nobody waits for the answer to a notice. A loop notice can still
+        // be answered when the adapter says what it can do later: the
+        // answer is kept and carried out at the session's next request.
+        // The other notices accept no decision, whatever the adapter says.
+        let is_loop = event_type == EventType::LoopDetected;
+        let notice_capabilities = if is_loop {
+            Capabilities {
+                can_steer: capabilities.can_steer,
+                can_cancel: capabilities.can_cancel,
+                ..Default::default()
+            }
+        } else {
+            Capabilities::default()
         };
         let event_id = new_id(EVENT_PREFIX);
         let expires_at = now + NOTICE_LIFETIME_MS;
@@ -1252,19 +1400,44 @@ impl Engine {
             loop_info,
             run_summary,
             resolves_event_id: None,
-            // A notice has no caller that could carry out a decision.
-            capabilities: Capabilities::default(),
+            capabilities: notice_capabilities,
             integrity: Integrity {
                 action_sha256: None,
                 pre_image_tree_sha256: None,
                 issued_at_unix_ms: now,
                 expires_at_unix_ms: expires_at,
             },
+            attention,
+            redacted,
         };
         let Some(plaintext) = display::fit_event(&mut event, payload_limit(devices.len())) else {
             return dropped("the notice is too large to send");
         };
         let count = devices.len();
+        if is_loop {
+            // A loop notice waits for a decision, like a request that
+            // cannot be blocked: it is registered, and nobody waits on it.
+            let pending = Pending {
+                event,
+                held_action: None,
+                devices: devices.iter().map(|d| d.record.device_id.clone()).collect(),
+                context: Context {
+                    working_directory: agent.worktree.clone(),
+                    repository_root: None,
+                    home: None,
+                    session_id: agent.session_id.clone(),
+                    harness: agent.harness.clone(),
+                    bypass_mode: agent.bypass_mode,
+                    deleted_lines: None,
+                    now_unix_ms: now,
+                },
+                has_waiter: false,
+                on_timeout: OnTimeout::CallerLimit,
+            };
+            if !self.state().core.register(pending) {
+                return dropped("too many requests are waiting");
+            }
+        }
         let sending = Sending {
             event_id: event_id.clone(),
             kind: DeliveryKind::Alert,
@@ -1273,14 +1446,19 @@ impl Engine {
             plaintext,
             devices,
             first: None,
-            only_while_pending: false,
+            only_while_pending: is_loop,
         };
         match self.send_event(sending).await {
             Ok(()) => self.log.info(
                 "notice.sent",
                 &[("event_id", json!(event_id)), ("kind", json!(kind)), ("devices", json!(count))],
             ),
-            Err(why) => dropped(why),
+            Err(why) => {
+                if let Some(resolution) = self.withdraw(&event_id, DecidedBy::Offline, "the notice was not sent") {
+                    self.finish(resolution).await;
+                }
+                dropped(why)
+            }
         }
     }
 
@@ -1470,6 +1648,12 @@ impl Engine {
                 | RelayFrame::Challenge { .. }
                 | RelayFrame::HelloAck { .. }
                 | RelayFrame::Pong { .. } => {}
+                // A newer relay may send frame types this version does not
+                // know. They are noted and change nothing.
+                RelayFrame::Unknown(frame) => {
+                    let name = display::show_name(frame.type_name());
+                    self.log.info("relay.unknown_frame", &[("type", json!(name))]);
+                }
             },
         }
     }
@@ -1556,6 +1740,15 @@ impl Engine {
         };
         let signed = match serde_json::from_slice::<PhoneMessage>(&plaintext) {
             Ok(PhoneMessage::Decision { decision }) => *decision,
+            // A newer phone may send message types this version does not
+            // know. The envelope was opened, so the session moved on;
+            // nothing else is done with it.
+            Ok(PhoneMessage::Unknown(message)) => {
+                let name = display::show_name(message.type_name());
+                return self.log.warn("message.unknown", &[("device_id", json!(device_id)), ("type", json!(name))]);
+            }
+            // This includes a decision of a kind this version does not
+            // know: it is never acted on.
             Err(_) => return self.log.warn("decision.malformed", &ids),
         };
         // The identifier on the frame is the relay's word. The one inside
@@ -1576,22 +1769,53 @@ impl Engine {
         match result {
             Ok(resolution) => self.finish(resolution).await,
             // The event keeps waiting. A later valid decision can answer it.
-            Err(refusal) => self.log.warn(
-                "decision.refused",
-                &[
-                    ("event_id", json!(event_id)),
-                    ("frame_event_id", json!(frame_event_id)),
-                    ("device_id", json!(device_id)),
-                    ("kind", json!(signed.decision.decision.as_wire())),
-                    ("why", json!(refusal.to_string())),
-                ],
-            ),
+            Err(refusal) => {
+                self.log.warn(
+                    "decision.refused",
+                    &[
+                        ("event_id", json!(event_id)),
+                        ("frame_event_id", json!(frame_event_id)),
+                        ("device_id", json!(device_id)),
+                        ("kind", json!(signed.decision.decision.as_wire())),
+                        ("why", json!(refusal.to_string())),
+                    ],
+                );
+                if let Some(reason) = refusal.reason() {
+                    self.send_refusal(&device, &event_id, reason).await;
+                }
+            }
+        }
+    }
+
+    /// Tells the device whose decision was refused why, so that its user is
+    /// not left thinking the decision counted. Best effort: when it cannot
+    /// be sent, the phone still sees the event waiting.
+    async fn send_refusal(&self, device: &Arc<Device>, event_id: &str, reason: RefusalReason) {
+        let message = WorkstationMessage::DecisionRefused { event_id: event_id.to_owned(), reason };
+        let plaintext = serde_json::to_vec(&message).expect("the message serialises");
+        // Like `Paired`, this goes as an event with an identifier that names
+        // nothing else.
+        let sending = Sending {
+            event_id: new_id(EVENT_PREFIX),
+            kind: DeliveryKind::Background,
+            urgency: Urgency::Low,
+            expires_at_unix_ms: unix_ms() + NOTICE_LIFETIME_MS,
+            plaintext,
+            devices: vec![device.clone()],
+            first: None,
+            only_while_pending: false,
+        };
+        if let Err(why) = self.send_now(sending).await {
+            self.log.warn(
+                "decision.refusal_not_sent",
+                &[("event_id", json!(event_id)), ("device_id", json!(device.record.device_id)), ("why", json!(why))],
+            );
         }
     }
 
     /// The relay refused something. `reference` says what.
     async fn on_refusal(&self, reference: Option<String>, code: Option<ErrorCode>) {
-        let code_name = code.map(|c| json!(c)).unwrap_or(json!("unknown"));
+        let code_name = code.as_ref().map(|c| json!(c)).unwrap_or(json!("unknown"));
         let Some(reference) = reference else {
             return self.log.warn("relay.error", &[("code", code_name)]);
         };
@@ -1706,6 +1930,8 @@ fn shown_agent(agent: &AgentInfo) -> AgentInfo {
         worktree: agent.worktree.as_deref().map(display::show_name),
         launched_by: agent.launched_by.as_deref().map(display::show_name),
         bypass_mode: agent.bypass_mode,
+        agent_id: agent.agent_id.as_deref().map(display::show_name),
+        agent_type: agent.agent_type.as_deref().map(display::show_name),
     }
 }
 

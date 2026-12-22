@@ -152,8 +152,8 @@ mod daemon {
 
     use latch_proto::event::RiskLevel;
     use latch_proto::local::{
-        AwayMode, DaemonStatus, DeviceSummary, LocalErrorCode, Operation, Outcome, PendingSummary, Request, Response,
-        LOCAL_PROTOCOL_VERSION,
+        AwayMode, AwayReason, DaemonStatus, DeviceSummary, LocalErrorCode, Operation, Outcome, PendingSummary, Request,
+        Response, LOCAL_PROTOCOL_VERSION,
     };
     use latch_proto::pairing::DevicePlatform;
 
@@ -300,6 +300,8 @@ mod daemon {
             command: Some(command.into()),
             risk_level: RiskLevel::High,
             expires_at_unix_ms: now + 1_830_000,
+            repository: None,
+            cwd: None,
         }
     }
 
@@ -309,8 +311,14 @@ mod daemon {
             workstation_id: "wks_1".into(),
             relay: "https://relay.example".into(),
             relay_connected: true,
+            relay_disconnect_reason: None,
+            relay_disconnected_since_unix_ms: None,
             away_mode: AwayMode::Auto,
             away: false,
+            away_reason: AwayReason::Active,
+            away_until_unix_ms: None,
+            quota: None,
+            config_problem: None,
             devices,
             pending,
         }

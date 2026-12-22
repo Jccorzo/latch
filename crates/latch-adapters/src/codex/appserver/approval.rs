@@ -164,6 +164,8 @@ impl ApprovalRequest {
                 launched_by: session.launched_by.clone(),
                 // The request does not say which approval policy is in force.
                 bypass_mode: false,
+                agent_id: None,
+                agent_type: None,
             },
             action: ActionInput { tool: tool.into(), command, args: Some(Value::Object(args)), cwd },
             capabilities: self.capabilities(),
@@ -241,6 +243,7 @@ mod tests {
             reason: reason.map(str::to_owned),
             edited_args: edited,
             event_id: None,
+            stop_run: false,
         }
     }
 

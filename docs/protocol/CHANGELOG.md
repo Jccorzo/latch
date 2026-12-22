@@ -1,0 +1,86 @@
+# Changes to the protocol
+
+This file lists the changes that are not backward compatible, by version. A
+change that only adds an optional field is listed too, marked "compatible",
+so that one list says what a version holds.
+
+The version numbers are defined in
+[00-conventions.md](00-conventions.md#version-numbers), and the rule for
+when one changes in [README.md](README.md#versioning).
+
+## Protocol version 1
+
+`PROTOCOL_VERSION` goes from 0 to 1. It covers relay frames, envelopes and
+signing inputs. A relay lists the versions it accepts in `challenge`; a
+workstation of version 1 does not log in to a relay that accepts only 0.
+
+No signing input and no key derivation changed. The labels keep their `v0`
+(`latch/v0/...`): a signature or a digest made by version 0 over the same
+fields is the same bytes in version 1.
+
+Not compatible:
+
+| Change | Before | Now |
+|:--|:--|:--|
+| A long gap in a session | More than 256 undelivered envelopes in one direction made every later envelope unreadable for good | A receiver accepts an envelope up to 65,536 numbers ahead (`MAX_GAP`) and keeps keys for the 256 highest skipped numbers (`MAX_SKIP_STORED`). An older skipped envelope fails with `too_old`, and the session carries on ([03-envelope.md](03-envelope.md#sequence-numbers-late-messages-and-limits)) |
+| Stored session state | `state_version` 1 | `state_version` 2, with `recv_floor`. A stored state of version 1 is refused: pair again |
+| `edited_args: null` in a decision | Accepted | Refused: `incomplete` on `EDIT_ARGS`, `unexpected_field` elsewhere |
+| The `APPROVE` of an event that cannot be blocked | Needed `biometric` for `HIGH` and `CRITICAL` | Never needs `biometric`: it acknowledges a notice. It needs `device_unlocked`, like every decision |
+| The user presence a decision needs | `biometric` for a kind that lets a `HIGH` or `CRITICAL` action run; nothing else was asked, and an event without an action counted as `LOW` | One rule, `latch_proto::event::required_presence`: every decision needs at least `device_unlocked` (`none` is never accepted, also for a denial); `REVERT` needs `biometric`; a kind that lets the action run needs `biometric` at `HIGH` or above, and **an event with no risk level counts as `HIGH`**, so `APPROVE` of a diff review and `CONTINUE` of a loop notice need `biometric` ([04-decisions.md](04-decisions.md#user_presence)) |
+| A new message to the phone, `decision_refused` | A phone was not told that its decision was refused | `{"type":"decision_refused","event_id":…,"reason":…}` ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)). A phone of version 0 cannot read it |
+| A new event type, `ATTENTION` | "The agent needs you" was sent as `RUN_COMPLETE` with the outcome `needs_attention` | Its own type, with `attention.message`. Accepts no decision |
+| Inline patch limit | Not stated; the reference workstation sent up to 3 KiB | `INLINE_PATCH_MAX_BYTES` = 1,024 bytes before base64. `BLOB_MAX_BYTES` = 5,000,000, and `external_blob.size` is the stored size |
+| Open enumerations | A value the receiver did not know made it refuse the whole message | Event types, risk levels, hunk encodings, device platforms, error codes, frame types and message types are open: a receiver keeps the value and never fails on it ([00-conventions.md](00-conventions.md#open-enumerations)). An unknown risk level counts as above `CRITICAL`. The decision kind stays closed |
+| A new device platform, `web` | `ios`, `android`, `test` | Also `web` |
+
+Compatible (a field that may be left out):
+
+| Change | Meaning |
+|:--|:--|
+| `event.redacted`, `action.redacted` | The phone is shown a scrubbed form. `integrity.action_sha256` covers the real action, so a phone never compares it with what it displays |
+| `diff_summary.secrets_hidden`, `hidden_by_repository_rules`, `nested_repositories`, `patch_omitted` | What the diff the phone sees leaves out |
+| `agent.agent_id`, `agent.agent_type` | Name a sub-agent |
+| `event.attention` | The text of an `ATTENTION` event |
+
+New in the reference crates, with no change on the wire: `Session::prepare_seal`
+and `Session::commit_seal` (seal without committing, so that a sender
+commits only after the relay took the message), and
+`decision::check_unsigned` (every rule of the decision check except the
+signature).
+
+Not changed: a device has one decision key (`decision_key`), and it signs
+every decision. `user_presence` stays the phone app's own statement
+([open-items.md](open-items.md#r-5-user_presence-is-self-reported)).
+
+## Local protocol version 1
+
+`LOCAL_PROTOCOL_VERSION` goes from 0 to 1. This is the protocol between
+`latchd` and the programs on the same machine ([06-local.md](06-local.md)).
+A daemon of one version does not serve a client of the other: `hello` is
+answered with `unsupported_version`. The daemon, the command line and the
+adapters are built from one source tree and are updated together.
+
+Not compatible:
+
+| Change | Before | Now |
+|:--|:--|:--|
+| A new request, `withdraw` | An adapter could take back a waiting request only by closing its connection | `{"op":"withdraw","event_id":…}` ends the event on the phones; a `gate` that waits for it is answered `ask` with `decided_by: "withdrawn"` |
+| New values of `decided_by` | A request from an adapter that cannot block was answered with `policy`; with no device paired, `offline` | `cannot_block` and `no_device`. Also `withdrawn`. A client that matches on `decided_by` has to know them |
+| A new error code, `pairing_refused` | A pairing the daemon or the relay refused was `bad_request` or `relay_unavailable` | `pairing_refused` |
+| `pair.code` carries `platform` | `slot_id`, `code`, `device_label` | Also `platform`, required |
+| `status` carries `away_reason` | — | Required. Also the optional `away_until_unix_ms`, `quota`, `relay_disconnect_reason`, `relay_disconnected_since_unix_ms` and `config_problem`, and `repository` and `cwd` in each pending event |
+| `attention` notices | Sent to the phone as a `RUN_COMPLETE` event with the outcome `needs_attention` | Sent as an `ATTENTION` event |
+| `loop_detected` notices | Sent with no capabilities and not kept: a decision for one was refused as unknown | Kept until answered or expired. `CONTINUE` is accepted; `STEER`, `PAUSE` and `KILL` when `notify` says the adapter can carry them out |
+
+Compatible (a field that may be left out, with the old behaviour when it is):
+
+| Change | Meaning |
+|:--|:--|
+| `away.duration_ms` | How long `on` or `off` lasts. Left out, the daemon's configured time, as before |
+| `gate.mode` | `observe_only`: judged by policy and logged, never sent to a phone. Left out, `decide`, as before |
+| `notify.capabilities` | What the adapter can do later if the phone answers a loop notice. Left out, nothing |
+| `gate` answer: `stop_run` | The user asked for the whole run to stop. Left out, `false` |
+| `agent.agent_id`, `agent.agent_type` | Name a sub-agent |
+| `diff` in `gate` | The new optional fields of a diff summary ([07-events.md](07-events.md#diff_summary)). An inline patch over 1,024 bytes is no longer sent to the phone; the summary then says `patch_omitted` |
+
+Stated, and not changed: `pair.confirm` with `accept: false` answers `ok`.

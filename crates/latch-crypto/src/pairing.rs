@@ -20,7 +20,7 @@
 
 use hkdf::Hkdf;
 use latch_proto::encoding::put_field;
-use latch_proto::pairing::{DeviceDescription, PairingLink};
+use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use sha2::Sha256;
 use zeroize::Zeroize;
 
@@ -161,9 +161,12 @@ impl PairingOffer {
     ///
     /// - `device_id` passes `latch_proto::ids::is_valid_id`, or the error is
     ///   [`CryptoError::PairingPayload`];
+    /// - a `platform` this version does not know is accepted and kept, if
+    ///   its text passes `latch_proto::ids::is_valid_id`; if not, the error
+    ///   is [`CryptoError::PairingPayload`];
     /// - `decision_key` passes [`crate::decision::validate_decision_key`] and
     ///   `auth_key` passes [`crate::keys::validate_auth_key`], or the error
-    ///   is [`CryptoError::DeviceKey`].
+    ///   is [`CryptoError::DeviceKey`], which names the field.
     ///
     /// A second call on the same offer does not compile:
     ///
@@ -192,6 +195,13 @@ impl PairingOffer {
         let device: DeviceDescription = serde_json::from_slice(&payload).map_err(|_| CryptoError::PairingPayload)?;
         if !latch_proto::ids::is_valid_id(&device.device_id) {
             return Err(CryptoError::PairingPayload);
+        }
+        // A platform this version does not know is kept and shown, so its
+        // text must be plain.
+        if let DevicePlatform::Unknown(text) = &device.platform {
+            if !latch_proto::ids::is_valid_id(text) {
+                return Err(CryptoError::PairingPayload);
+            }
         }
         crate::decision::validate_decision_key(&device.decision_key)
             .map_err(|_| CryptoError::DeviceKey("decision_key"))?;
@@ -240,9 +250,35 @@ pub fn respond_with_ephemeral(
     respond_inner(link, device, device_agreement_private, Some(ephemeral_private))
 }
 
+/// Sends `payload` as it is, in place of a device description. For test
+/// vectors only: it makes handshakes that are sound and carry a payload no
+/// phone should send, such as a description with a field missing. The
+/// returned session uses `device_id`.
+#[doc(hidden)]
+pub fn respond_with_raw_payload(
+    link: &PairingLink,
+    payload: &[u8],
+    device_id: &str,
+    device_agreement_private: &[u8; 32],
+    ephemeral_private: &[u8; 32],
+) -> Result<PairingResponse, CryptoError> {
+    respond_raw(link, payload, device_id, device_agreement_private, Some(ephemeral_private))
+}
+
 fn respond_inner(
     link: &PairingLink,
     device: &DeviceDescription,
+    device_agreement_private: &[u8; 32],
+    ephemeral_private: Option<&[u8; 32]>,
+) -> Result<PairingResponse, CryptoError> {
+    let payload = serde_json::to_vec(device).map_err(|_| CryptoError::PairingPayload)?;
+    respond_raw(link, &payload, &device.device_id, device_agreement_private, ephemeral_private)
+}
+
+fn respond_raw(
+    link: &PairingLink,
+    payload: &[u8],
+    device_id: &str,
     device_agreement_private: &[u8; 32],
     ephemeral_private: Option<&[u8; 32]>,
 ) -> Result<PairingResponse, CryptoError> {
@@ -258,9 +294,8 @@ fn respond_inner(
         builder = builder.fixed_ephemeral_key_for_testing_only(ephemeral);
     }
     let mut state = builder.build_initiator().map_err(|_| CryptoError::Handshake)?;
-    let payload = serde_json::to_vec(device).map_err(|_| CryptoError::PairingPayload)?;
     let mut message = vec![0u8; payload.len() + 256];
-    let len = state.write_message(&payload, &mut message).map_err(|_| CryptoError::Handshake)?;
+    let len = state.write_message(payload, &mut message).map_err(|_| CryptoError::Handshake)?;
     message.truncate(len);
     if message.len() > MAX_HANDSHAKE {
         return Err(CryptoError::Handshake);
@@ -269,7 +304,7 @@ fn respond_inner(
     let session = Session::new(
         Role::Phone,
         link.workstation_id.clone(),
-        device.device_id.clone(),
+        device_id.to_owned(),
         derived.workstation_to_phone,
         derived.phone_to_workstation,
     );
@@ -417,6 +452,19 @@ pub(crate) mod tests {
         assert!(accept_changed(|_| {}).is_ok());
         for bad_id in ["", "..", "dev/1", "dev 1", &"d".repeat(65)] {
             assert_eq!(accept_changed(|d| d.device_id = bad_id.into()).unwrap_err(), CryptoError::PairingPayload);
+        }
+    }
+
+    #[test]
+    fn a_platform_this_version_does_not_know_is_kept_if_its_text_is_plain() {
+        use latch_proto::pairing::DevicePlatform;
+        let unknown = DevicePlatform::Unknown("visionos".into());
+        let accepted = accept_changed(|d| d.platform = DevicePlatform::Unknown("visionos".into())).unwrap();
+        assert_eq!(accepted.device.platform, unknown);
+        assert_eq!(accept_changed(|d| d.platform = DevicePlatform::Web).unwrap().device.platform, DevicePlatform::Web);
+        for text in ["", "vision os", "watch\u{1b}[2J", "x\u{202e}", &"p".repeat(65)] {
+            let result = accept_changed(|d| d.platform = DevicePlatform::Unknown(text.to_owned()));
+            assert_eq!(result.unwrap_err(), CryptoError::PairingPayload, "{text:?}");
         }
     }
 

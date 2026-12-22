@@ -11,11 +11,16 @@ use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
 use common::{blocking, fake_secret, Conn, Gate, Proxy, World, STEP};
+use latch_daemon::config::FixedPresence;
 use latch_daemon::store::StoreError;
 use latch_daemon::{Daemon, StartError};
 use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence};
-use latch_proto::event::{AgentInfo, EventType, RiskLevel, RunSummary};
-use latch_proto::local::{AwayMode, DecidedBy, GateOutcome, LocalErrorCode, Notice, Operation, Outcome, Verdict};
+use latch_proto::event::{AgentInfo, Capabilities, EventType, RiskLevel, RunSummary};
+use latch_proto::local::{
+    AwayMode, AwayReason, DecidedBy, GateMode, GateOutcome, LocalErrorCode, Notice, Operation, Outcome,
+    RelayDisconnectReason, Verdict,
+};
+use latch_proto::phone::RefusalReason;
 use latch_testphone::{DecideOptions, Item};
 use serde_json::json;
 
@@ -54,13 +59,14 @@ async fn without_a_paired_device_the_answer_is_immediate() {
 
     // Nobody to ask: the harness asks the user itself.
     let medium = answer(world.gate(Gate::bash(MEDIUM))).await;
-    assert_eq!(verdict(&medium), (Verdict::Ask, DecidedBy::Offline));
+    assert_eq!(verdict(&medium), (Verdict::Ask, DecidedBy::NoDevice));
     assert_eq!(medium.reason, None);
 
     // Bypass mode: the harness would not ask, so the answer is deny.
     let bypass = answer(world.gate(Gate::bash(HIGH).bypass())).await;
-    assert_eq!(verdict(&bypass), (Verdict::Deny, DecidedBy::Offline));
+    assert_eq!(verdict(&bypass), (Verdict::Deny, DecidedBy::NoDevice));
     assert!(bypass.reason.as_deref().unwrap().contains("no phone is paired"), "{:?}", bypass.reason);
+    assert!(!bypass.stop_run);
 
     // In bypass mode, policy asks only from high risk up.
     let bypass_medium = answer(world.gate(Gate::bash(MEDIUM).bypass())).await;
@@ -77,8 +83,13 @@ async fn without_a_relay_the_daemon_still_answers() {
     let daemon = Daemon::start(common::settings(home.path(), None)).await.unwrap();
     let socket = daemon.socket_path().to_owned();
 
+    match common::call(&socket, Operation::Hello { client: "test".into(), local_protocol_version: 1 }).await {
+        Outcome::Hello { local_protocol_version: 1, daemon_version } => assert!(!daemon_version.is_empty()),
+        other => panic!("{other:?}"),
+    }
+    // A client of the version before is told which version this is.
     match common::call(&socket, Operation::Hello { client: "test".into(), local_protocol_version: 0 }).await {
-        Outcome::Hello { local_protocol_version: 0, daemon_version } => assert!(!daemon_version.is_empty()),
+        Outcome::Error { code: LocalErrorCode::UnsupportedVersion, message } => assert!(message.contains('1')),
         other => panic!("{other:?}"),
     }
     match common::call(&socket, Operation::Hello { client: "test".into(), local_protocol_version: 99 }).await {
@@ -143,6 +154,7 @@ async fn the_phone_decides_and_the_hook_gets_the_answer() {
     assert!(!action.risk_reasons.is_empty());
     assert_eq!(event.agent.as_ref().unwrap().harness, "claude-code");
     assert!(event.capabilities.can_edit_args, "nothing was hidden, so editing is offered");
+    assert!(!event.redacted && !action.redacted, "nothing was hidden, so nothing says so");
     let pending = world.status().await.pending;
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].event_id, event.event_id);
@@ -259,7 +271,15 @@ async fn a_high_risk_approval_without_biometric_is_refused() {
     phone.approve(&event).await;
     let refused = world.wait_for_log(&["decision.refused", &event.event_id]).await;
     assert!(refused.contains("biometric"), "{refused}");
+    // The phone is told, so its user does not think the approval counted.
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::PresenceRequired);
     // The event still waits, and the hook has no answer.
+    assert_eq!(world.status().await.pending.len(), 1);
+    assert!(!gate.is_finished());
+    // No decision is taken from a locked device, a denial included.
+    let locked = DecideOptions { presence: UserPresence::None, ..Default::default() };
+    phone.decide(&event, DecisionKind::Deny, locked).await.unwrap();
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::PresenceRequired);
     assert_eq!(world.status().await.pending.len(), 1);
     assert!(!gate.is_finished());
     // The same approval with biometric presence is accepted.
@@ -282,6 +302,7 @@ async fn a_decision_for_an_action_that_changed_is_refused() {
     phone.approve(&other).await;
     let refused = world.wait_for_log(&["decision.refused", &event.event_id]).await;
     assert!(refused.contains("the action changed"), "{refused}");
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::ActionChanged);
     assert_eq!(world.status().await.pending.len(), 1);
     assert!(!gate.is_finished());
     // Signed over the right action, the answer goes through.
@@ -363,7 +384,7 @@ async fn a_revoked_device_gets_nothing_more() {
     let outcome = answer(gate).await;
     assert_eq!(verdict(&outcome), (Verdict::Ask, DecidedBy::Offline));
     assert_eq!(outcome.event_id.as_deref(), Some(waiting.event_id.as_str()));
-    assert_eq!(verdict(&answer(world.gate(Gate::bash(MEDIUM))).await), (Verdict::Ask, DecidedBy::Offline));
+    assert_eq!(verdict(&answer(world.gate(Gate::bash(MEDIUM))).await), (Verdict::Ask, DecidedBy::NoDevice));
     match world.call(Operation::DevicesRevoke { device_id: kept.device_id.clone() }).await {
         Outcome::Error { code: LocalErrorCode::NotFound, .. } => {}
         other => panic!("{other:?}"),
@@ -389,8 +410,20 @@ async fn a_lost_relay_connection_does_not_lose_the_event_or_the_decision() {
     let event = phone.next_event().await;
 
     // The connection drops in the middle of the wait.
+    let cut_at = latch_proto::ids::unix_ms();
     proxy.cut_and_block();
     world.wait_connected(false).await;
+    // `status` says why there is no connection and since when. The time
+    // stays the same while the daemon keeps trying.
+    let down = world.status().await;
+    assert!(matches!(
+        down.relay_disconnect_reason,
+        Some(RelayDisconnectReason::Lost | RelayDisconnectReason::Unreachable)
+    ));
+    let since = down.relay_disconnected_since_unix_ms.unwrap();
+    assert!(since >= cut_at && since <= latch_proto::ids::unix_ms());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(world.status().await.relay_disconnected_since_unix_ms, Some(since));
     // While it is down, new requests are handed back at once...
     assert_eq!(verdict(&answer(world.gate(Gate::bash(MEDIUM))).await), (Verdict::Ask, DecidedBy::Offline));
     // ...and the one that was sent keeps waiting.
@@ -437,7 +470,7 @@ async fn a_restarted_daemon_carries_on_with_the_state_on_disk() {
     let event = phone.next_event().await;
     phone.approve(&event).await;
     assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
-    assert_eq!(world.call(Operation::Away { mode: AwayMode::On }).await, Outcome::Ok);
+    assert_eq!(world.call(Operation::Away { mode: AwayMode::On, duration_ms: None }).await, Outcome::Ok);
     // `Paired` and one event were sealed so far.
     assert_eq!(stored_send_seq(&world, &phone.device_id), 2);
 
@@ -537,8 +570,11 @@ async fn secrets_in_a_command_do_not_leave_the_workstation() {
     assert_eq!(action.command.as_deref(), Some("DB_PASSWORD=[REDACTED:password] ./scripts/zebra-migrate.sh --apply"));
     assert_eq!(action.args.as_ref().unwrap()["env"]["MODE"], "full");
     assert_ne!(action.args.as_ref().unwrap()["env"]["API_TOKEN"], json!(secret));
-    // The phone was not shown the real arguments, so it may not edit them.
+    // The phone was not shown the real arguments, so it may not edit them,
+    // and the event says that what it shows is not what runs.
     assert!(!event.capabilities.can_edit_args);
+    assert!(event.redacted && action.redacted);
+    assert_ne!(event.integrity.action_sha256, Some(action.digest()));
     // The digest is over the real action, so the approval is for what runs.
     assert_eq!(event.integrity.action_sha256, Some(latch_daemon::core::action_digest(&request.action())));
     let status = world.status().await;
@@ -595,7 +631,7 @@ async fn the_user_can_answer_on_the_workstation_and_switch_the_phone_off() {
 
     // `away off`: nothing goes to the phone.
     let pushes_before = pushes(&world);
-    assert_eq!(world.call(Operation::Away { mode: AwayMode::Off }).await, Outcome::Ok);
+    assert_eq!(world.call(Operation::Away { mode: AwayMode::Off, duration_ms: None }).await, Outcome::Ok);
     let status = world.status().await;
     assert_eq!((status.away_mode, status.away), (AwayMode::Off, false));
     assert_eq!(verdict(&answer(world.gate(Gate::bash(MEDIUM))).await), (Verdict::Ask, DecidedBy::Present));
@@ -605,7 +641,7 @@ async fn the_user_can_answer_on_the_workstation_and_switch_the_phone_off() {
     assert!(bypass.reason.is_some());
     assert_eq!(pushes(&world), pushes_before);
 
-    assert_eq!(world.call(Operation::Away { mode: AwayMode::Auto }).await, Outcome::Ok);
+    assert_eq!(world.call(Operation::Away { mode: AwayMode::Auto, duration_ms: None }).await, Outcome::Ok);
     let status = world.status().await;
     assert_eq!((status.away_mode, status.away), (AwayMode::Auto, true));
 
@@ -626,7 +662,10 @@ async fn a_user_at_the_keyboard_is_not_sent_a_push_unless_the_harness_cannot_ask
     assert_eq!(pushes(&world), pushes_before);
     // A notice is not sent either: the user sees the terminal.
     let notice = Notice::Attention { message: "Waiting for input.".into() };
-    assert_eq!(world.call(Operation::Notify { agent: agent(), notice }).await, Outcome::Ok);
+    assert_eq!(
+        world.call(Operation::Notify { agent: agent(), notice, capabilities: Default::default() }).await,
+        Outcome::Ok
+    );
     assert_eq!(pushes(&world), pushes_before);
 
     // In bypass mode the harness has no prompt, so the phone is asked even
@@ -637,7 +676,7 @@ async fn a_user_at_the_keyboard_is_not_sent_a_push_unless_the_harness_cannot_ask
     assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
 
     // `away on` overrides the detector.
-    assert_eq!(world.call(Operation::Away { mode: AwayMode::On }).await, Outcome::Ok);
+    assert_eq!(world.call(Operation::Away { mode: AwayMode::On, duration_ms: None }).await, Outcome::Ok);
     assert!(world.status().await.away);
     let gate = world.gate(Gate::bash(HIGH));
     let event = phone.next_event().await;
@@ -657,7 +696,76 @@ fn agent() -> AgentInfo {
         worktree: None,
         launched_by: None,
         bypass_mode: false,
+        agent_id: None,
+        agent_type: None,
     }
+}
+
+/// The diff an adapter sends with a gate reaches the phone within the
+/// protocol's inline limit, with what was hidden or left out named.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_diff_says_what_the_phone_does_not_see() {
+    use latch_proto::event::{DiffSummary, HunkEncoding, InlineHunks, INLINE_PATCH_MAX_BYTES};
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let secret = fake_secret();
+    let hunks = |text: String| Some(InlineHunks { encoding: HunkEncoding::Plain, data: text.into_bytes() });
+
+    // A small patch with a secret: sent, scrubbed and counted.
+    let mut request = Gate::bash(MEDIUM);
+    request.diff = Some(DiffSummary {
+        files_changed: 1,
+        insertions: 1,
+        deletions: 1,
+        inline_hunks: hunks(format!("@@ -1 +1 @@\n-API_TOKEN=old\n+API_TOKEN={secret}\n")),
+        nested_repositories: vec!["vendor/payments-sdk".into()],
+        ..DiffSummary::default()
+    });
+    let gate = world.gate(request);
+    let event = phone.next_event().await;
+    let diff = event.diff_summary.as_ref().unwrap();
+    let patch = String::from_utf8(diff.inline_hunks.as_ref().unwrap().data.clone()).unwrap();
+    assert!(patch.contains("[REDACTED") && !patch.contains(&secret), "{patch}");
+    assert!(diff.secrets_hidden >= 1 && !diff.patch_omitted);
+    assert_eq!(diff.nested_repositories, ["vendor/payments-sdk"]);
+    // The action itself was not changed; the event as a whole was.
+    assert!(event.redacted && !event.action.as_ref().unwrap().redacted);
+    phone.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Deny, DecidedBy::Phone));
+
+    // One byte over the inline limit: the counts are sent, the patch is
+    // not, and the summary says so.
+    let mut request = Gate::bash(MEDIUM);
+    request.diff = Some(DiffSummary {
+        files_changed: 3,
+        insertions: 40,
+        deletions: 2,
+        inline_hunks: hunks("+".repeat(INLINE_PATCH_MAX_BYTES + 1)),
+        ..DiffSummary::default()
+    });
+    let gate = world.gate(request);
+    let event = phone.next_event().await;
+    let diff = event.diff_summary.as_ref().unwrap();
+    assert_eq!((diff.files_changed, diff.insertions, diff.deletions), (3, 40, 2));
+    assert!(diff.inline_hunks.is_none() && diff.patch_omitted && event.redacted);
+    phone.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Deny, DecidedBy::Phone));
+
+    // Exactly the limit is sent whole.
+    let mut request = Gate::bash(MEDIUM);
+    request.diff = Some(DiffSummary {
+        files_changed: 1,
+        inline_hunks: hunks("+".repeat(INLINE_PATCH_MAX_BYTES)),
+        ..DiffSummary::default()
+    });
+    let gate = world.gate(request);
+    let event = phone.next_event().await;
+    let diff = event.diff_summary.as_ref().unwrap();
+    assert_eq!(diff.inline_hunks.as_ref().unwrap().data.len(), INLINE_PATCH_MAX_BYTES);
+    assert!(!diff.patch_omitted && !event.redacted);
+    phone.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Deny, DecidedBy::Phone));
+    world.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -672,7 +780,10 @@ async fn notices_reach_the_phone_and_accept_no_decision() {
         duration_ms: Some(1234),
     };
     let notice = Notice::RunComplete { summary };
-    assert_eq!(world.call(Operation::Notify { agent: agent(), notice }).await, Outcome::Ok);
+    assert_eq!(
+        world.call(Operation::Notify { agent: agent(), notice, capabilities: Default::default() }).await,
+        Outcome::Ok
+    );
     let event = phone.next_event().await;
     assert_eq!(event.event_type, EventType::RunComplete);
     let summary = event.run_summary.as_ref().unwrap();
@@ -681,14 +792,24 @@ async fn notices_reach_the_phone_and_accept_no_decision() {
     assert!(!serde_json::to_string(&event).unwrap().contains(&secret));
     assert!(event.accepted_decisions().is_empty());
     assert_eq!(event.action, None);
+    // The phone is told that the text is not the text the harness gave.
+    assert!(event.redacted);
 
+    // "The agent needs you" has its own event type, and names the
+    // sub-agent that raised it.
     let notice = Notice::Attention { message: "Waiting for your input.".into() };
-    assert_eq!(world.call(Operation::Notify { agent: agent(), notice }).await, Outcome::Ok);
+    let sub_agent = AgentInfo { agent_id: Some("agent_7".into()), agent_type: Some("reviewer".into()), ..agent() };
+    assert_eq!(
+        world.call(Operation::Notify { agent: sub_agent, notice, capabilities: Default::default() }).await,
+        Outcome::Ok
+    );
     let event = phone.next_event().await;
-    assert_eq!(event.event_type, EventType::RunComplete);
-    let summary = event.run_summary.as_ref().unwrap();
-    assert_eq!(summary.outcome, "needs_attention");
-    assert_eq!(summary.message.as_deref(), Some("Waiting for your input."));
+    assert_eq!(event.event_type, EventType::Attention);
+    assert_eq!(event.attention.as_ref().unwrap().message, "Waiting for your input.");
+    assert_eq!(event.run_summary, None);
+    assert!(event.accepted_decisions().is_empty() && !event.redacted);
+    let from = event.agent.as_ref().unwrap();
+    assert_eq!((from.agent_id.as_deref(), from.agent_type.as_deref()), (Some("agent_7"), Some("reviewer")));
 
     let info = latch_proto::event::LoopInfo {
         kind: latch_proto::event::LoopKind::Repeat,
@@ -696,7 +817,10 @@ async fn notices_reach_the_phone_and_accept_no_decision() {
         repeat_count: Some(5),
     };
     let notice = Notice::LoopDetected { info: info.clone() };
-    assert_eq!(world.call(Operation::Notify { agent: agent(), notice }).await, Outcome::Ok);
+    assert_eq!(
+        world.call(Operation::Notify { agent: agent(), notice, capabilities: Default::default() }).await,
+        Outcome::Ok
+    );
     let event = phone.next_event().await;
     assert_eq!(event.event_type, EventType::LoopDetected);
     assert_eq!(event.loop_info, Some(info));
@@ -725,7 +849,8 @@ async fn a_request_from_an_adapter_that_cannot_block_is_a_notice() {
         other => panic!("{other:?}"),
     };
     assert!(started.elapsed() < Duration::from_secs(5));
-    assert_eq!(verdict(&outcome), (Verdict::Ask, DecidedBy::Policy));
+    // The cause says why nobody was asked.
+    assert_eq!(verdict(&outcome), (Verdict::Ask, DecidedBy::CannotBlock));
     // The phone gets something to acknowledge, not a question.
     let event = phone.next_event().await;
     assert_eq!(outcome.event_id.as_deref(), Some(event.event_id.as_str()));
@@ -737,6 +862,20 @@ async fn a_request_from_an_adapter_that_cannot_block_is_a_notice() {
     phone.approve(&event).await;
     let ended = world.wait_for_log(&["event.ended", &event.event_id]).await;
     assert!(ended.contains("\"verdict\":\"ask\""), "{ended}");
+    phone.wait_resolved(&event.event_id).await;
+
+    // A notice about a high-risk action is acknowledged the same way, with
+    // no biometric check: acknowledging releases nothing.
+    let mut request = Gate::bash(HIGH).operation();
+    if let Operation::Gate { capabilities, .. } = &mut request {
+        capabilities.can_block = false;
+    }
+    assert!(matches!(world.call(request).await, Outcome::Gate { .. }));
+    let event = phone.next_event().await;
+    assert_eq!(event.risk_level(), RiskLevel::High);
+    assert!(event.is_acknowledge_only());
+    phone.approve(&event).await;
+    world.wait_for_log(&["event.ended", &event.event_id]).await;
     phone.wait_resolved(&event.event_id).await;
 
     world.stop().await;
@@ -775,9 +914,10 @@ async fn pairing_waits_for_the_phone_and_can_be_declined() {
     let (phone, phone_code) =
         blocking(move || latch_testphone::TestPhone::pair(&app_url, &dir, "Declined phone").unwrap()).await;
     match tokio::time::timeout(STEP, wait).await.unwrap().unwrap() {
-        Outcome::PairCode { code, device_label, .. } => {
+        Outcome::PairCode { code, device_label, platform, .. } => {
             assert_eq!(code, phone_code);
             assert_eq!(device_label, "Declined phone");
+            assert_eq!(platform, latch_proto::pairing::DevicePlatform::Test);
         }
         other => panic!("{other:?}"),
     }
@@ -797,8 +937,67 @@ async fn pairing_waits_for_the_phone_and_can_be_declined() {
         Outcome::Error { code: LocalErrorCode::NotFound, .. } => {}
         other => panic!("{other:?}"),
     }
-    assert_eq!(verdict(&answer(world.gate(Gate::bash(MEDIUM))).await), (Verdict::Ask, DecidedBy::Offline));
+    assert_eq!(verdict(&answer(world.gate(Gate::bash(MEDIUM))).await), (Verdict::Ask, DecidedBy::NoDevice));
 
+    world.stop().await;
+}
+
+/// The daemon refuses a pairing it cannot accept, with a code of its own.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pairing_the_daemon_refuses_has_its_own_error_code() {
+    let world = World::start().await;
+    let conn = Conn::open(&world.socket()).await;
+    let app_url = match conn.call(Operation::PairStart { referrer: None }).await {
+        Outcome::PairStarted { app_url, .. } => app_url,
+        other => panic!("{other:?}"),
+    };
+    let link = latch_proto::pairing::PairingLink::parse(&app_url).unwrap();
+    let slot_id = link.slot_id.clone();
+    let (waiting, waiting_slot) = (conn.clone(), slot_id.clone());
+    let wait = tokio::spawn(async move { waiting.call(Operation::PairWait { slot_id: waiting_slot }).await });
+
+    // Something answers the slot with bytes that are not a handshake: it
+    // does not know the pairing secret.
+    let relay = world.relay.local_addr;
+    let slot = slot_id.clone();
+    blocking(move || {
+        use std::io::Read;
+        let body = serde_json::to_vec(&latch_proto::phone::PairCompleteRequest {
+            device: latch_proto::relay::RelayDevice {
+                device_id: latch_proto::ids::new_id(latch_proto::ids::DEVICE_PREFIX),
+                auth_key: vec![9; 32],
+            },
+            handshake: vec![7; 200],
+            push: None,
+        })
+        .unwrap();
+        // The relay cannot judge the handshake, so it takes the answer; the
+        // workstation is the one that refuses it.
+        let mut http = std::net::TcpStream::connect(relay).unwrap();
+        let head = format!(
+            "POST /v1/pair/{slot}/complete HTTP/1.1\r\nHost: {relay}\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        http.write_all(head.as_bytes()).unwrap();
+        http.write_all(&body).unwrap();
+        let mut answer = String::new();
+        http.read_to_string(&mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 204"), "{answer}");
+    })
+    .await;
+    match tokio::time::timeout(STEP, wait).await.unwrap().unwrap() {
+        Outcome::Error { code: LocalErrorCode::PairingRefused, message } => {
+            assert!(message.contains("could not be read"), "{message}");
+        }
+        other => panic!("{other:?}"),
+    }
+    // Confirming it gives the same refusal, and nothing was paired.
+    match conn.call(Operation::PairConfirm { slot_id, accept: true }).await {
+        Outcome::Error { code: LocalErrorCode::PairingRefused, .. } => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(world.status().await.devices.is_empty());
     world.stop().await;
 }
 
@@ -870,6 +1069,336 @@ async fn a_used_up_quota_is_answered_without_asking_the_relay() {
     assert_eq!(verdict(&bypass), (Verdict::Deny, DecidedBy::Quota));
     assert_eq!(pushes(&world), pushes_before);
 
+    world.stop().await;
+}
+
+/// An adapter takes back a request the harness answered itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_adapter_can_withdraw_a_request() {
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+
+    // A request that waits: the phone is cleared, and the waiting call gets
+    // `ask`, also in bypass mode, because the adapter says it is settled.
+    for request in [Gate::bash(MEDIUM), Gate::bash(HIGH).bypass()] {
+        let gate = world.gate(request);
+        let event = phone.next_event().await;
+        let withdraw = Operation::Withdraw { event_id: event.event_id.clone() };
+        assert_eq!(world.call(withdraw.clone()).await, Outcome::Ok);
+        let outcome = answer(gate).await;
+        assert_eq!(verdict(&outcome), (Verdict::Ask, DecidedBy::Withdrawn));
+        assert_eq!(outcome.event_id.as_deref(), Some(event.event_id.as_str()));
+        phone.wait_resolved(&event.event_id).await;
+        assert!(world.status().await.pending.is_empty());
+        world.wait_for_log(&["gate.withdrawn", &event.event_id]).await;
+        // The relay no longer takes a decision for it.
+        assert!(phone.decide(&event, DecisionKind::Approve, biometric()).await.is_err());
+        // Taking it back twice is an error, and so is an unknown event.
+        for operation in [withdraw, Operation::Withdraw { event_id: "evt_unknown".into() }] {
+            match world.call(operation).await {
+                Outcome::Error { code: LocalErrorCode::NotFound, .. } => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+
+    // A notice from an adapter that cannot block: its answer names the
+    // event, and the adapter clears it when the harness has moved on.
+    let mut request = Gate::bash(MEDIUM).operation();
+    if let Operation::Gate { capabilities, .. } = &mut request {
+        capabilities.can_block = false;
+    }
+    let event_id = match world.call(request).await {
+        Outcome::Gate { outcome } => outcome.event_id.unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let event = phone.next_event().await;
+    assert_eq!(event.event_id, event_id);
+    assert_eq!(world.call(Operation::Withdraw { event_id: event_id.clone() }).await, Outcome::Ok);
+    phone.wait_resolved(&event_id).await;
+    world.stop().await;
+}
+
+/// An observe-only request is judged by policy and never reaches a phone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_observe_only_request_is_judged_and_never_sent() {
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let pushes_before = pushes(&world);
+    let observe = |gate: Gate| {
+        let mut request = gate.operation();
+        if let Operation::Gate { mode, .. } = &mut request {
+            *mode = GateMode::ObserveOnly;
+        }
+        request
+    };
+    let outcome_of = |outcome: Outcome| match outcome {
+        Outcome::Gate { outcome } => outcome,
+        other => panic!("{other:?}"),
+    };
+    let started = Instant::now();
+
+    let low = outcome_of(world.call(observe(Gate::bash(LOW))).await);
+    assert_eq!(verdict(&low), (Verdict::Allow, DecidedBy::Policy));
+    // Policy would ask a person. Nobody is asked, and the answer says so.
+    let high = outcome_of(world.call(observe(Gate::bash(HIGH))).await);
+    assert_eq!(verdict(&high), (Verdict::Ask, DecidedBy::Policy));
+    assert_eq!((high.event_id.clone(), high.reason.clone()), (None, None));
+    // In bypass mode too: the answer reports, it does not release.
+    let bypass = outcome_of(world.call(observe(Gate::bash(HIGH).bypass())).await);
+    assert_eq!(verdict(&bypass), (Verdict::Ask, DecidedBy::Policy));
+    // A deny rule still says deny.
+    std::fs::write(world.home.path().join("config.toml"), "[rules]\ndeny_bash_patterns = [\"zebra-tool\"]\n").unwrap();
+    let denied = outcome_of(world.call(observe(Gate::bash("zebra-tool --all"))).await);
+    assert_eq!(verdict(&denied), (Verdict::Deny, DecidedBy::Policy));
+
+    assert!(started.elapsed() < Duration::from_secs(5), "an observe-only request never waits");
+    assert_eq!(pushes(&world), pushes_before);
+    assert!(world.status().await.pending.is_empty());
+    assert!(phone.poll().await.unwrap().is_empty());
+    // It is logged with its score, and without the command.
+    let line = world.wait_for_log(&["gate.observed", "\"risk_level\":\"HIGH\""]).await;
+    assert!(!line.contains("zebra") && !line.contains(HIGH), "{line}");
+    world.stop().await;
+}
+
+/// The phone stops a run from a loop notice; the session's next request
+/// carries the answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_loop_notice_can_stop_or_steer_the_run() {
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let info = latch_proto::event::LoopInfo {
+        kind: latch_proto::event::LoopKind::Repeat,
+        detail: "The same command failed five times.".into(),
+        repeat_count: Some(5),
+    };
+    let notify = |capabilities: Capabilities| Operation::Notify {
+        agent: agent(),
+        notice: Notice::LoopDetected { info: info.clone() },
+        capabilities,
+    };
+    let able = Capabilities { can_steer: true, can_cancel: true, ..Capabilities::default() };
+
+    // The adapter says it can cancel and steer, so the phone is offered
+    // both. `can_block` means nothing for a notice.
+    assert_eq!(world.call(notify(Capabilities { can_block: true, ..able })).await, Outcome::Ok);
+    let event = phone.next_event().await;
+    assert_eq!(event.event_type, EventType::LoopDetected);
+    assert_eq!(
+        event.accepted_decisions(),
+        [DecisionKind::Pause, DecisionKind::Steer, DecisionKind::Kill, DecisionKind::Continue]
+    );
+    assert!(!event.capabilities.can_block);
+    // Nobody waits on it, so it is not listed as waiting.
+    assert!(world.status().await.pending.is_empty());
+    phone.decide(&event, DecisionKind::Kill, DecideOptions::default()).await.unwrap();
+    world.wait_for_log(&["event.ended", &event.event_id, "KILL"]).await;
+    phone.wait_resolved(&event.event_id).await;
+
+    // An observe-only request cannot carry the answer out, so it is kept.
+    let mut observe = Gate::bash(LOW).operation();
+    if let Operation::Gate { mode, .. } = &mut observe {
+        *mode = GateMode::ObserveOnly;
+    }
+    assert!(matches!(world.call(observe).await, Outcome::Gate { outcome } if outcome.verdict == Verdict::Allow));
+    // Another session is not touched.
+    let mut other = Gate::bash(LOW);
+    other.session_id = "session-2".into();
+    assert_eq!(verdict(&answer(world.gate(other)).await), (Verdict::Allow, DecidedBy::Policy));
+    // The session's next request is denied, whatever policy says about it,
+    // and tells the adapter to stop the run.
+    let stopped = answer(world.gate(Gate::bash(LOW))).await;
+    assert_eq!(verdict(&stopped), (Verdict::Deny, DecidedBy::Phone));
+    assert!(stopped.stop_run);
+    assert_eq!(stopped.reason.as_deref(), Some("The user stopped this run from their phone."));
+    // It is said once.
+    let after = answer(world.gate(Gate::bash(LOW))).await;
+    assert_eq!(verdict(&after), (Verdict::Allow, DecidedBy::Policy));
+    assert!(!after.stop_run);
+
+    // Steering: the text reaches the agent with the next request, and the
+    // run goes on.
+    assert_eq!(world.call(notify(able)).await, Outcome::Ok);
+    let event = phone.next_event().await;
+    let steer =
+        DecideOptions { steer_text: Some("Run the tests one file at a time.".into()), ..DecideOptions::default() };
+    phone.decide(&event, DecisionKind::Steer, steer).await.unwrap();
+    world.wait_for_log(&["event.ended", &event.event_id, "STEER"]).await;
+    let steered = answer(world.gate(Gate::bash(LOW))).await;
+    assert_eq!(verdict(&steered), (Verdict::Deny, DecidedBy::Phone));
+    assert_eq!(steered.reason.as_deref(), Some("Run the tests one file at a time."));
+    assert!(!steered.stop_run);
+
+    // `CONTINUE` leaves nothing behind.
+    assert_eq!(world.call(notify(able)).await, Outcome::Ok);
+    let event = phone.next_event().await;
+    // A loop notice names no risk level, which counts as high: letting the
+    // run go on needs a biometric check. With less it is refused.
+    phone.decide(&event, DecisionKind::Continue, DecideOptions::default()).await.unwrap();
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::PresenceRequired);
+    phone.decide(&event, DecisionKind::Continue, biometric()).await.unwrap();
+    world.wait_for_log(&["event.ended", &event.event_id, "CONTINUE"]).await;
+    assert_eq!(verdict(&answer(world.gate(Gate::bash(LOW))).await), (Verdict::Allow, DecidedBy::Policy));
+
+    // An adapter that can do nothing gets a notice that can only be
+    // waved on: a `KILL` for it is refused, and the phone is told.
+    assert_eq!(world.call(notify(Capabilities::default())).await, Outcome::Ok);
+    let event = phone.next_event().await;
+    assert_eq!(event.accepted_decisions(), [DecisionKind::Continue]);
+    phone.decide(&event, DecisionKind::Kill, DecideOptions::default()).await.unwrap();
+    assert_eq!(phone.wait_refused(&event.event_id).await, latch_proto::phone::RefusalReason::NotAccepted);
+    assert_eq!(verdict(&answer(world.gate(Gate::bash(LOW))).await), (Verdict::Allow, DecidedBy::Policy));
+    world.stop().await;
+}
+
+/// `away` with a duration ends by itself, and `status` says when.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn away_for_a_time_ends_in_the_daemon() {
+    let world = World::start_with(latch_dev_relay::Config::default(), |settings| {
+        settings.presence = FixedPresence::Present;
+    })
+    .await;
+    let phone = world.pair("Test phone").await;
+    let status = world.status().await;
+    assert_eq!((status.away, status.away_reason, status.away_until_unix_ms), (false, AwayReason::Active, None));
+
+    let before = latch_proto::ids::unix_ms();
+    let away = Operation::Away { mode: AwayMode::On, duration_ms: Some(1500) };
+    assert_eq!(world.call(away).await, Outcome::Ok);
+    let status = world.status().await;
+    assert_eq!((status.away_mode, status.away, status.away_reason), (AwayMode::On, true, AwayReason::ManualOn));
+    let until = status.away_until_unix_ms.unwrap();
+    assert!((before + 1500..=before + 6500).contains(&until), "{until} is not about {before} + 1500");
+    // While it lasts, a request goes to the phone though somebody is at
+    // the keyboard.
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = phone.next_event().await;
+    phone.approve(&event).await;
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+
+    // Nothing has to stay running for the mode to end.
+    tokio::time::sleep(Duration::from_millis(until.saturating_sub(latch_proto::ids::unix_ms()) + 50)).await;
+    let status = world.status().await;
+    assert_eq!((status.away_mode, status.away, status.away_reason), (AwayMode::Auto, false, AwayReason::Active));
+    assert_eq!(status.away_until_unix_ms, None);
+    assert_eq!(verdict(&answer(world.gate(Gate::bash(MEDIUM))).await), (Verdict::Ask, DecidedBy::Present));
+
+    // Without a duration the configured time is used.
+    assert_eq!(world.call(Operation::Away { mode: AwayMode::Off, duration_ms: None }).await, Outcome::Ok);
+    let status = world.status().await;
+    assert_eq!(status.away_reason, AwayReason::ManualOff);
+    assert!(status.away_until_unix_ms.unwrap() > latch_proto::ids::unix_ms() + 60_000);
+    // A duration means nothing with `auto`, and zero is no duration.
+    for (mode, duration_ms) in [(AwayMode::Auto, Some(1000)), (AwayMode::On, Some(0))] {
+        match world.call(Operation::Away { mode, duration_ms }).await {
+            Outcome::Error { code: LocalErrorCode::BadRequest, .. } => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(world.status().await.away_mode, AwayMode::Off, "a refused request changes nothing");
+    world.stop().await;
+}
+
+/// `status` says what is wrong: the relay, the quota, the policy file, and
+/// where a waiting request comes from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn status_reports_the_relay_the_quota_and_the_configuration() {
+    // No relay at all.
+    let home = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(common::settings(home.path(), None)).await.unwrap();
+    let status = match common::call(daemon.socket_path(), Operation::Status).await {
+        Outcome::Status { status } => status,
+        other => panic!("{other:?}"),
+    };
+    assert!(!status.relay_connected);
+    assert_eq!(status.relay_disconnect_reason, Some(RelayDisconnectReason::NotConfigured));
+    assert!(status.relay_disconnected_since_unix_ms.is_some());
+    assert_eq!((status.quota, status.config_problem.clone()), (None, None));
+    daemon.shutdown().await;
+
+    let relay = latch_dev_relay::Config { pushes_limit: Some(50), ..latch_dev_relay::Config::default() };
+    let world = World::start_with(relay, |_| {}).await;
+    let phone = world.pair("Test phone").await;
+    let status = world.status().await;
+    assert!(status.relay_connected);
+    assert_eq!((status.relay_disconnect_reason, status.relay_disconnected_since_unix_ms), (None, None));
+    let quota = status.quota.expect("the relay reported a quota at login");
+    assert_eq!(quota.limit, Some(50));
+    assert!(quota.used >= 1 && quota.resets_at_unix_ms > latch_proto::ids::unix_ms());
+
+    // A waiting request says where it comes from, in the shown form.
+    let secret = fake_secret();
+    let mut request = Gate::bash(MEDIUM);
+    request.cwd = Some(format!("/src/orders-api/API_TOKEN={secret}"));
+    let gate = world.gate(request);
+    let event = phone.next_event().await;
+    let status = world.status().await;
+    let pending = &status.pending[0];
+    assert_eq!(pending.repository.as_deref(), Some("orders-api"));
+    let cwd = pending.cwd.as_deref().unwrap();
+    assert!(cwd.starts_with("/src/orders-api/") && !cwd.contains(&secret), "{cwd}");
+    assert!(status.quota.unwrap().used > quota.used, "the push for the event is counted");
+    phone.approve(&event).await;
+    answer(gate).await;
+
+    // A policy file that cannot be read: `status` says so at once, and
+    // every action is asked about.
+    std::fs::write(world.home.path().join("config.toml"), "this is not a policy file").unwrap();
+    let problem = world.status().await.config_problem.expect("the broken file is reported");
+    assert!(problem.contains("config.toml") && problem.contains("every action is asked about"), "{problem}");
+    let gate = world.gate(Gate::bash(LOW));
+    let event = phone.next_event().await;
+    phone.approve(&event).await;
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    std::fs::remove_file(world.home.path().join("config.toml")).unwrap();
+    assert_eq!(world.status().await.config_problem, None);
+    world.stop().await;
+}
+
+/// A newer phone may send what this daemon does not know. A message of an
+/// unknown type is ignored; a decision of an unknown kind is never acted
+/// on. Either way the session moves on and the next decision counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_this_version_does_not_know_changes_nothing() {
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let gate = world.gate(Gate::bash(HIGH).max_wait(20_000));
+    let event = phone.next_event().await;
+
+    let unknown = serde_json::json!({"type": "stop_request", "session_id": "sess_42"});
+    phone.send_plaintext(&event.event_id, serde_json::to_vec(&unknown).unwrap()).await.unwrap();
+    world.wait_for_log(&["message.unknown", "stop_request"]).await;
+
+    // A decision of a kind this version does not have. Its form is that of
+    // a real one: with a known kind it is read, and refused only for its
+    // signature.
+    let integrity = serde_json::json!(event.integrity);
+    let mut forged = serde_json::json!({
+        "type": "decision",
+        "decision": {
+            "event_id": event.event_id,
+            "workstation_id": event.workstation.id,
+            "device_id": world.status().await.devices[0].device_id,
+            "decision": "APPROVE",
+            "action_sha256": integrity["action_sha256"],
+            "pre_image_tree_sha256": integrity["pre_image_tree_sha256"],
+            "decided_at_unix_ms": latch_proto::ids::unix_ms(),
+            "nonce": "oKGio6SlpqeoqaqrrK2urw",
+            "user_presence": "biometric",
+            "signature": {"alg": "ES256", "sig": "AAAA"},
+        },
+    });
+    phone.send_plaintext(&event.event_id, serde_json::to_vec(&forged).unwrap()).await.unwrap();
+    world.wait_for_log(&["decision.refused", &event.event_id]).await;
+    forged["decision"]["decision"] = "APPROVE_FOREVER".into();
+    phone.send_plaintext(&event.event_id, serde_json::to_vec(&forged).unwrap()).await.unwrap();
+    world.wait_for_log(&["decision.malformed", &event.event_id]).await;
+    assert_eq!(world.status().await.pending.len(), 1, "the request still waits");
+
+    // The session is in step: a real decision is read and applied.
+    phone.decide(&event, DecisionKind::Approve, biometric()).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
     world.stop().await;
 }
 

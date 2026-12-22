@@ -7,10 +7,27 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::decision::DecisionKind;
+use crate::decision::{DecisionKind, UserPresence};
 use crate::encoding::{canonical_json, put_field, put_opt_field};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+/// Largest patch, in bytes, that travels inside an event as `inline_hunks`.
+///
+/// The limit is set so that an approval event with an inline diff still fits
+/// in one push payload: 1024 bytes of patch are 1366 characters of base64url
+/// in the event's JSON, which keeps the envelope at five padding blocks or
+/// fewer. The arithmetic is in `docs/protocol/05-phone-api.md`. A larger
+/// patch goes into a blob.
+pub const INLINE_PATCH_MAX_BYTES: usize = 1024;
+
+/// Largest blob, in bytes as stored on the relay: nonce, ciphertext and tag.
+/// A patch whose sealed form is larger is not sent at all; the event then
+/// carries the counts and says that the patch was left out.
+pub const BLOB_MAX_BYTES: usize = 5_000_000;
+
+/// What an event is. An open enumeration: a type this version does not know
+/// is read as [`EventType::Unknown`]. Such an event accepts no decision, and
+/// a phone shows it as an event its version cannot show.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum EventType {
     /// A tool call needs a human decision.
@@ -23,44 +40,64 @@ pub enum EventType {
     RunComplete,
     /// An earlier event was decided elsewhere. Clears it on other devices.
     EventResolved,
+    /// The agent needs its user: it waits for input, or has something to
+    /// say. Informational; the text is in [`Event::attention`].
+    Attention,
+    /// A value this version does not know, kept as it was read.
+    #[serde(untagged)]
+    Unknown(String),
 }
 
 impl EventType {
     /// Every type, in the order of the specification's table.
-    pub const ALL: [EventType; 5] = [
+    pub const ALL: [EventType; 6] = [
         EventType::ApprovalRequest,
         EventType::DiffReview,
         EventType::LoopDetected,
         EventType::RunComplete,
         EventType::EventResolved,
+        EventType::Attention,
     ];
 
     /// Decisions the workstation accepts for this event type. An adapter's
     /// capabilities narrow the list further; see [`Event::accepted_decisions`].
-    pub fn accepted_decisions(self) -> &'static [DecisionKind] {
+    pub fn accepted_decisions(&self) -> &'static [DecisionKind] {
         use DecisionKind::*;
         match self {
             EventType::ApprovalRequest => &[Approve, ApprovePattern, Deny, Steer, EditArgs],
             EventType::DiffReview => &[Approve, RequestChanges, Revert],
             EventType::LoopDetected => &[Pause, Steer, Kill, Continue],
-            EventType::RunComplete | EventType::EventResolved => &[],
+            EventType::RunComplete | EventType::EventResolved | EventType::Attention => &[],
+            // Nobody may decide about something they could not be shown.
+            EventType::Unknown(_) => &[],
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+/// How risky an action is. An open enumeration: a level this version does
+/// not know is read as [`RiskLevel::Unknown`], and counts as **above
+/// `CRITICAL`** wherever levels are compared or acted on. The order of the
+/// cases below is that order; two unknown levels have no order that means
+/// anything.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RiskLevel {
     Low,
     Medium,
     High,
     Critical,
+    /// A level this version does not know, kept as it was read. Treated as
+    /// the strictest case: above `CRITICAL`.
+    #[serde(untagged)]
+    Unknown(String),
 }
 
 impl RiskLevel {
-    /// High and critical decisions must carry biometric user presence.
-    pub fn requires_biometric(self) -> bool {
-        self >= RiskLevel::High
+    /// True for `HIGH` and above. A decision that lets an action of such a
+    /// level run must carry biometric user presence: see
+    /// [`required_presence`], which is the rule.
+    pub fn requires_biometric(&self) -> bool {
+        *self >= RiskLevel::High
     }
 }
 
@@ -88,6 +125,15 @@ pub struct AgentInfo {
     /// True when the harness runs with its own permission prompts disabled.
     #[serde(default)]
     pub bypass_mode: bool,
+    /// The harness's identifier for the sub-agent that raised the event,
+    /// when the event comes from a sub-agent and not from the main agent of
+    /// the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    /// What kind of sub-agent it is, in the harness's own words, such as
+    /// `reviewer` or `explorer`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -103,6 +149,21 @@ pub struct Action {
     pub risk_level: RiskLevel,
     #[serde(default)]
     pub risk_reasons: Vec<String>,
+    /// True when `tool`, `command`, `args` or `cwd` here are not the ones
+    /// that will run: the workstation replaced secrets with markers, or cut
+    /// long text, before it sent the event. `integrity.action_sha256` is
+    /// always over the real action, so a phone must never compute a digest
+    /// from what it displays and compare the two.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub redacted: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 impl Action {
@@ -121,11 +182,17 @@ impl Action {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// How the bytes of an inline patch are to be read. An open enumeration: a
+/// phone that meets an encoding it does not know shows the diff summary
+/// without the patch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HunkEncoding {
     /// UTF-8 unified diff.
     Plain,
+    /// A value this version does not know, kept as it was read.
+    #[serde(untagged)]
+    Unknown(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -150,6 +217,10 @@ pub struct BlobRef {
     #[serde(with = "crate::encoding::hex32")]
     #[schemars(with = "String")]
     pub ciphertext_sha256: [u8; 32],
+    /// Size of the blob as stored, in bytes: nonce, ciphertext and tag. The
+    /// same number as `size` in `blob.request`, and what a download
+    /// returns. The patch inside is 40 bytes shorter. At most
+    /// [`BLOB_MAX_BYTES`].
     pub size: u64,
 }
 
@@ -162,6 +233,27 @@ pub struct DiffSummary {
     pub inline_hunks: Option<InlineHunks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_blob: Option<BlobRef>,
+    /// How many secrets the workstation replaced with markers in the patch
+    /// and in its paths. Zero when absent.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub secrets_hidden: u32,
+    /// How many of `secrets_hidden` were found by a rule that comes from the
+    /// repository itself, and not from the user's own configuration. A
+    /// hostile repository could use such a rule to hide part of a change, so
+    /// a phone points these out. Zero when absent.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub hidden_by_repository_rules: u32,
+    /// Paths of submodules and other repositories inside the working tree,
+    /// with secrets replaced. Changes inside them are not part of this
+    /// diff, and the reader must be told so.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nested_repositories: Vec<String>,
+    /// True when there is a patch and it is neither in `inline_hunks` nor in
+    /// `external_blob`: it was too large, was not text, or could not be
+    /// checked for secrets. The counts still stand. The reader must be told
+    /// that there is more to see at the workstation.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub patch_omitted: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -181,6 +273,14 @@ pub struct LoopInfo {
     pub detail: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repeat_count: Option<u32>,
+}
+
+/// What an `ATTENTION` event says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Attention {
+    /// The harness's own words, with secrets replaced: "waiting for your
+    /// input", for example.
+    pub message: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -241,18 +341,57 @@ pub struct Event {
     pub loop_info: Option<LoopInfo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_summary: Option<RunSummary>,
+    /// For `ATTENTION`: what the agent wants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<Attention>,
     /// For `EVENT_RESOLVED`: the event that was decided elsewhere.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolves_event_id: Option<String>,
     #[serde(default)]
     pub capabilities: Capabilities,
     pub integrity: Integrity,
+    /// True when the phone sees a scrubbed form of this event: somewhere in
+    /// it the workstation replaced a secret with a marker, cut long text, or
+    /// left a part out. For the action alone see [`Action::redacted`].
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub redacted: bool,
+}
+
+/// The least `user_presence` a decision of `kind` on `event` must carry.
+/// This is the one place the rule is written: the workstation's check and
+/// the phone bindings both call it.
+///
+/// - Every decision needs at least `device_unlocked`. A decision made from
+///   a locked device (`none`) is never accepted.
+/// - `REVERT` needs `biometric`.
+/// - A decision that lets the action run (`DecisionKind::allows_action`)
+///   needs `biometric` when the action's risk is `HIGH` or above. An event
+///   with no risk level (it has no action) counts as `HIGH` here, and a
+///   level this version does not know counts as above `CRITICAL`.
+/// - The `APPROVE` of an acknowledge-only event
+///   ([`Event::is_acknowledge_only`]) lets nothing run: it needs
+///   `device_unlocked` only, whatever the risk.
+///
+/// `user_presence` is the phone app's own statement. Nothing in the
+/// protocol proves that a fingerprint was checked.
+pub fn required_presence(event: &Event, kind: DecisionKind) -> UserPresence {
+    if event.is_acknowledge_only() {
+        return UserPresence::DeviceUnlocked;
+    }
+    let risk = event.action.as_ref().map_or(RiskLevel::High, |action| action.risk_level.clone());
+    if kind == DecisionKind::Revert || (kind.allows_action() && risk >= RiskLevel::High) {
+        UserPresence::Biometric
+    } else {
+        UserPresence::DeviceUnlocked
+    }
 }
 
 impl Event {
     /// Risk level of the pending action, or `Low` when the event has none.
+    /// For display and sorting; [`required_presence`] counts an event with
+    /// no risk level as `HIGH`.
     pub fn risk_level(&self) -> RiskLevel {
-        self.action.as_ref().map(|a| a.risk_level).unwrap_or(RiskLevel::Low)
+        self.action.as_ref().map(|a| a.risk_level.clone()).unwrap_or(RiskLevel::Low)
     }
 
     /// True for an `APPROVAL_REQUEST` whose adapter cannot stop the action
@@ -262,6 +401,12 @@ impl Event {
     /// it as something to acknowledge, not as something to approve or deny.
     pub fn is_acknowledge_only(&self) -> bool {
         self.event_type == EventType::ApprovalRequest && !self.capabilities.can_block
+    }
+
+    /// True when a decision of this kind on this event must carry
+    /// `user_presence: biometric`: [`required_presence`] says so.
+    pub fn requires_biometric(&self, kind: DecisionKind) -> bool {
+        required_presence(self, kind) == UserPresence::Biometric
     }
 
     /// Decisions the workstation will accept for this event: the list for the
@@ -302,6 +447,7 @@ mod tests {
             cwd: Some("/src/billing".into()),
             risk_level: RiskLevel::High,
             risk_reasons: vec!["database_migration".into()],
+            redacted: false,
         }
     }
 
@@ -311,7 +457,76 @@ mod tests {
         let mut b = action();
         b.risk_level = RiskLevel::Low;
         b.risk_reasons.clear();
+        // The flag says something about what is shown, not about what runs.
+        b.redacted = true;
         assert_eq!(a.digest(), b.digest());
+    }
+
+    #[test]
+    fn the_additions_of_version_1_are_absent_unless_set() {
+        // An event without any of them serialises as it did before, and an
+        // event written before they existed still reads.
+        let mut plain = event(EventType::ApprovalRequest, Capabilities::default());
+        plain.agent = Some(AgentInfo {
+            adapter: "A1".into(),
+            harness: "example".into(),
+            version: None,
+            session_id: "ses_1".into(),
+            repo_name: None,
+            worktree: None,
+            launched_by: None,
+            bypass_mode: false,
+            agent_id: None,
+            agent_type: None,
+        });
+        plain.diff_summary = Some(DiffSummary { files_changed: 1, ..DiffSummary::default() });
+        let text = serde_json::to_string(&plain).unwrap();
+        for name in [
+            "redacted",
+            "attention",
+            "agent_id",
+            "agent_type",
+            "secrets_hidden",
+            "hidden_by_repository_rules",
+            "nested_repositories",
+            "patch_omitted",
+        ] {
+            assert!(!text.contains(name), "{name} is written though it is not set: {text}");
+        }
+        assert_eq!(serde_json::from_str::<Event>(&text).unwrap(), plain);
+
+        let mut full = plain.clone();
+        full.redacted = true;
+        full.action.as_mut().unwrap().redacted = true;
+        full.attention = Some(Attention { message: "Waiting for you.".into() });
+        let agent = full.agent.as_mut().unwrap();
+        agent.agent_id = Some("agent_7".into());
+        agent.agent_type = Some("reviewer".into());
+        full.diff_summary = Some(DiffSummary {
+            files_changed: 1,
+            secrets_hidden: 2,
+            hidden_by_repository_rules: 1,
+            nested_repositories: vec!["vendor/sdk".into()],
+            patch_omitted: true,
+            ..DiffSummary::default()
+        });
+        let value = serde_json::to_value(&full).unwrap();
+        assert_eq!(value["redacted"], true);
+        assert_eq!(value["action"]["redacted"], true);
+        assert_eq!(value["attention"]["message"], "Waiting for you.");
+        assert_eq!(value["agent"]["agent_id"], "agent_7");
+        assert_eq!(value["agent"]["agent_type"], "reviewer");
+        assert_eq!(value["diff_summary"]["secrets_hidden"], 2);
+        assert_eq!(value["diff_summary"]["hidden_by_repository_rules"], 1);
+        assert_eq!(value["diff_summary"]["nested_repositories"][0], "vendor/sdk");
+        assert_eq!(value["diff_summary"]["patch_omitted"], true);
+        assert_eq!(serde_json::from_value::<Event>(value).unwrap(), full);
+    }
+
+    #[test]
+    fn the_limits_are_the_documented_ones() {
+        assert_eq!(INLINE_PATCH_MAX_BYTES, 1024);
+        assert_eq!(BLOB_MAX_BYTES, 5_000_000);
     }
 
     #[test]
@@ -355,6 +570,66 @@ mod tests {
             run_summary: None,
             resolves_event_id: None,
             capabilities,
+            attention: None,
+            redacted: false,
+        }
+    }
+
+    /// The whole rule of `required_presence`, one row per case.
+    #[test]
+    fn required_presence_is_unlocked_for_all_and_biometric_for_what_lets_risk_run() {
+        use DecisionKind::*;
+        use UserPresence::{Biometric, DeviceUnlocked};
+        let able = Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true };
+        let approval = |risk: RiskLevel| {
+            let mut event = event(EventType::ApprovalRequest, able);
+            event.action.as_mut().unwrap().risk_level = risk;
+            event
+        };
+
+        // Low and medium risk: an unlocked device for every kind.
+        for risk in [RiskLevel::Low, RiskLevel::Medium] {
+            for kind in [Approve, ApprovePattern, Deny, Steer, EditArgs] {
+                assert_eq!(required_presence(&approval(risk.clone()), kind), DeviceUnlocked, "{risk:?} {kind:?}");
+            }
+        }
+        // High, critical and a level this version does not know: biometric
+        // for the kinds that let the action run, and for no other.
+        for risk in [RiskLevel::High, RiskLevel::Critical, RiskLevel::Unknown("CATASTROPHIC".into())] {
+            let event = approval(risk.clone());
+            for kind in [Approve, ApprovePattern, EditArgs] {
+                assert_eq!(required_presence(&event, kind), Biometric, "{risk:?} {kind:?}");
+                assert!(event.requires_biometric(kind));
+            }
+            for kind in [Deny, Steer] {
+                assert_eq!(required_presence(&event, kind), DeviceUnlocked, "{risk:?} {kind:?}");
+                assert!(!event.requires_biometric(kind));
+            }
+        }
+        // No risk level counts as high.
+        let diff = event(EventType::DiffReview, able);
+        assert!(diff.action.is_none());
+        assert_eq!(required_presence(&diff, Approve), Biometric);
+        assert_eq!(required_presence(&diff, RequestChanges), DeviceUnlocked);
+        let looping = event(EventType::LoopDetected, able);
+        assert_eq!(required_presence(&looping, Continue), Biometric);
+        for kind in [Pause, Kill, Steer] {
+            assert_eq!(required_presence(&looping, kind), DeviceUnlocked, "{kind:?}");
+        }
+        // A revert always needs biometric, also when the event names a low
+        // risk.
+        assert_eq!(required_presence(&diff, Revert), Biometric);
+        assert_eq!(required_presence(&approval(RiskLevel::Low), Revert), Biometric);
+        // An acknowledgement lets nothing run.
+        let mut notice = approval(RiskLevel::Critical);
+        notice.capabilities.can_block = false;
+        assert!(notice.is_acknowledge_only());
+        assert_eq!(required_presence(&notice, Approve), DeviceUnlocked);
+        // Nothing is ever taken from a locked device.
+        for kind in DecisionKind::ALL {
+            for event in [approval(RiskLevel::Low), diff.clone(), looping.clone(), notice.clone()] {
+                assert!(required_presence(&event, kind) > UserPresence::None);
+            }
         }
     }
 
@@ -412,6 +687,8 @@ mod tests {
             );
             assert!(event(EventType::RunComplete, capabilities).accepted_decisions().is_empty());
             assert!(event(EventType::EventResolved, capabilities).accepted_decisions().is_empty());
+            let attention = event(EventType::Attention, capabilities);
+            assert!(attention.accepted_decisions().is_empty() && !attention.is_acknowledge_only());
         }
         let cannot_cancel = Capabilities { can_steer: true, ..Default::default() };
         assert_eq!(
@@ -423,6 +700,7 @@ mod tests {
     #[test]
     fn event_type_uses_wire_names() {
         assert_eq!(serde_json::to_string(&EventType::ApprovalRequest).unwrap(), "\"APPROVAL_REQUEST\"");
+        assert_eq!(serde_json::to_string(&EventType::Attention).unwrap(), "\"ATTENTION\"");
         assert_eq!(serde_json::to_string(&RiskLevel::Critical).unwrap(), "\"CRITICAL\"");
     }
 }

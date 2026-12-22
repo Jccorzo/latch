@@ -1,19 +1,27 @@
 {
   "$defs": {
     "ErrorCode": {
-      "description": "Why the relay refused something. Used in the `error` frame and in the\nbody of a refused phone request ([`crate::phone::ErrorBody`]).",
-      "enum": [
-        "bad_request",
-        "unauthorized",
-        "unsupported_version",
-        "not_found",
-        "expired",
-        "quota_exceeded",
-        "rate_limited",
-        "too_large",
-        "internal"
+      "anyOf": [
+        {
+          "enum": [
+            "bad_request",
+            "unauthorized",
+            "unsupported_version",
+            "not_found",
+            "expired",
+            "quota_exceeded",
+            "rate_limited",
+            "too_large",
+            "internal"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A value this version does not know, kept as it was read.",
+          "type": "string"
+        }
       ],
-      "type": "string"
+      "description": "Why the relay refused something. Used in the `error` frame and in the\nbody of a refused phone request ([`crate::phone::ErrorBody`]).\n\nAn open enumeration: a code this version does not know is read as\n[`ErrorCode::Unknown`]. The request failed, and nothing is assumed about\nwhy: a workstation treats what an `error` frame names as refused, and a\nphone goes by the HTTP status of the answer."
     },
     "Quota": {
       "properties": {
@@ -59,11 +67,37 @@
         "auth_key"
       ],
       "type": "object"
+    },
+    "UnknownRelayFrame": {
+      "description": "An object whose `type` this version does not know. A reader keeps or ignores it; it never fails on it.",
+      "properties": {
+        "type": {
+          "not": {
+            "enum": [
+              "challenge",
+              "hello_ack",
+              "pair.slot",
+              "pair.completed",
+              "event.accepted",
+              "decision",
+              "blob.ticket",
+              "quota.update",
+              "device.revoked",
+              "error",
+              "pong"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Frames the relay sends.",
-  "oneOf": [
+  "anyOf": [
     {
       "description": "First frame on every connection.",
       "properties": {
@@ -351,7 +385,12 @@
         "t"
       ],
       "type": "object"
+    },
+    {
+      "$ref": "#/$defs/UnknownRelayFrame",
+      "description": "A frame of a type this version does not know. A workstation ignores\nit, notes it in its log and keeps the connection."
     }
   ],
+  "description": "Frames the relay sends.",
   "title": "RelayFrame"
 }

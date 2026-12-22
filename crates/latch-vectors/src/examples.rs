@@ -5,10 +5,11 @@
 
 use latch_crypto::session::Role;
 use latch_proto::decision::{DecisionKind, SignedDecision, MAX_GRANT_TTL_SECONDS};
-use latch_proto::event::{Capabilities, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary};
+use latch_proto::event::{Capabilities, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary, INLINE_PATCH_MAX_BYTES};
 use latch_proto::local::{
-    ActionInput, AwayMode, DaemonStatus, DecidedBy, DeviceSummary, GateOutcome, LocalErrorCode, Notice, Operation,
-    Outcome, PendingSummary, Request, Response, Verdict, LOCAL_PROTOCOL_VERSION,
+    ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, DeviceSummary, GateMode, GateOutcome, LocalErrorCode,
+    Notice, Operation, Outcome, PendingSummary, QuotaStatus, RelayDisconnectReason, Request, Response, Verdict,
+    LOCAL_PROTOCOL_VERSION,
 };
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
@@ -61,6 +62,18 @@ pub fn decision_request_body(pairing: &PairingFile) -> String {
 /// A table of envelope sizes: for each number of padding blocks, the
 /// largest payload, the envelope length and its base64url length; then the
 /// same for the example messages of the pairing vector.
+/// How many padding blocks a payload of this length takes.
+pub fn blocks_for(payload_len: usize) -> usize {
+    (5 + payload_len).div_ceil(crate::manual::PAD_BLOCK)
+}
+
+/// The length of the message that carries the example approval request with
+/// the largest inline diff.
+pub fn largest_inline_diff_payload_len() -> usize {
+    let event = fixtures::approval_event_with_largest_inline_diff();
+    serde_json::to_vec(&WorkstationMessage::Event { event: Box::new(event) }).expect("an event serialises").len()
+}
+
 fn envelope_sizes(pairing: &PairingFile) -> String {
     let base64_len = |bytes: usize| (bytes * 4).div_ceil(3);
     let envelope_len = |blocks: usize| 15 + 24 + blocks * crate::manual::PAD_BLOCK + 16;
@@ -73,17 +86,25 @@ fn envelope_sizes(pairing: &PairingFile) -> String {
             base64_len(envelope)
         ));
     }
-    out.push_str("\nexample message                         payload bytes  blocks  base64url characters\n");
-    let names = ["paired", "event (the approval request example)", "decision (the approve example)"];
-    for (name, envelope) in names.iter().zip(&pairing.vectors[0].expected.envelopes) {
-        let blocks = (5 + envelope.payload.len()).div_ceil(crate::manual::PAD_BLOCK);
-        assert_eq!(envelope.envelope_hex.len() / 2, envelope_len(blocks));
+    out.push_str(
+        "\nexample message                                            payload bytes  blocks  base64url characters\n",
+    );
+    let mut row = |name: &str, payload_len: usize| {
+        let blocks = blocks_for(payload_len);
         out.push_str(&format!(
-            "{name:<38}  {:>13}  {blocks:>6}  {:>20}\n",
-            envelope.payload.len(),
+            "{name:<57}  {payload_len:>13}  {blocks:>6}  {:>20}\n",
             base64_len(envelope_len(blocks))
         ));
+    };
+    let names = ["paired", "event (the approval request example)", "decision (the approve example)"];
+    for (name, envelope) in names.iter().zip(&pairing.vectors[0].expected.envelopes) {
+        assert_eq!(envelope.envelope_hex.len() / 2, envelope_len(blocks_for(envelope.payload.len())));
+        row(name, envelope.payload.len());
     }
+    row(
+        &format!("event (that request with a {INLINE_PATCH_MAX_BYTES}-byte inline diff)"),
+        largest_inline_diff_payload_len(),
+    );
     out
 }
 
@@ -119,9 +140,11 @@ fn accepted_decisions() -> String {
         EventType::LoopDetected => fixtures::loop_event(),
         EventType::RunComplete => fixtures::run_complete_event(),
         EventType::EventResolved => fixtures::event_resolved_event(),
+        EventType::Attention => fixtures::attention_event(),
+        EventType::Unknown(name) => fixtures::unknown_event(&name),
     };
     let none = Capabilities::default();
-    let rows: [(EventType, &str, Capabilities); 11] = [
+    let rows: [(EventType, &str, Capabilities); 13] = [
         (EventType::ApprovalRequest, "none", none),
         (
             EventType::ApprovalRequest,
@@ -137,10 +160,12 @@ fn accepted_decisions() -> String {
         (EventType::LoopDetected, "all", fixtures::all_capabilities()),
         (EventType::RunComplete, "all", fixtures::all_capabilities()),
         (EventType::EventResolved, "all", fixtures::all_capabilities()),
+        (EventType::Attention, "all", fixtures::all_capabilities()),
+        (EventType::Unknown("(any unknown type)".into()), "all", fixtures::all_capabilities()),
     ];
     let mut out = String::from("event type        capabilities          accepted decisions\n");
     for (event_type, label, capabilities) in rows {
-        let mut event = event_of(event_type);
+        let mut event = event_of(event_type.clone());
         assert_eq!(event.event_type, event_type);
         event.capabilities = capabilities;
         let kinds: Vec<&str> = event.accepted_decisions().iter().map(|kind| kind.as_wire()).collect();
@@ -154,7 +179,7 @@ fn accepted_decisions() -> String {
 fn error_statuses() -> String {
     let mut out = String::from("code                 status\n");
     for code in ErrorCode::ALL {
-        out.push_str(&format!("{:<19}  {}\n", wire_name(&code), http_status(code)));
+        out.push_str(&format!("{:<19}  {}\n", wire_name(&code), http_status(&code)));
     }
     out
 }
@@ -410,6 +435,9 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     out.json("events/loop-detected.json", &fixtures::loop_event());
     out.json("events/run-complete.json", &fixtures::run_complete_event());
     out.json("events/event-resolved.json", &fixtures::event_resolved_event());
+    out.json("events/attention.json", &fixtures::attention_event());
+    out.json("events/approval-request-redacted.json", &fixtures::approval_event_redacted());
+    out.json("events/diff-review-omitted.json", &fixtures::diff_event_omitted());
     let full = src.digest.actions.iter().find(|a| a.name == "full").expect("digest vector exists");
     out.table("events/action-digest-input.txt", &full.digest_input_parts);
 
@@ -488,6 +516,13 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         &serde_json::from_str::<WorkstationMessage>(&envelopes[1].payload).expect("vector payload parses"),
     );
     out.json(
+        "phone/workstation-message-decision-refused.json",
+        &WorkstationMessage::DecisionRefused {
+            event_id: fixtures::event_id(),
+            reason: latch_proto::phone::RefusalReason::PresenceRequired,
+        },
+    );
+    out.json(
         "phone/phone-message-decision.json",
         &serde_json::from_str::<PhoneMessage>(&envelopes[2].payload).expect("vector payload parses"),
     );
@@ -509,6 +544,20 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         ),
     );
     out.line(
+        "local/request-gate-observe-only.json",
+        &request(
+            "2",
+            Operation::Gate {
+                agent: agent.clone(),
+                action: action_input.clone(),
+                capabilities: Capabilities::default(),
+                diff: None,
+                max_wait_ms: None,
+                mode: GateMode::ObserveOnly,
+            },
+        ),
+    );
+    out.line(
         "local/request-gate.json",
         &request(
             "2",
@@ -523,6 +572,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 },
                 diff: None,
                 max_wait_ms: Some(55_000),
+                mode: Default::default(),
             },
         ),
     );
@@ -535,6 +585,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 notice: Notice::RunComplete {
                     summary: RunSummary { outcome: "completed".into(), message: None, duration_ms: Some(184_000) },
                 },
+                capabilities: Default::default(),
             },
         ),
     );
@@ -551,15 +602,29 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                         repeat_count: None,
                     },
                 },
+                // This adapter can stop the run and pass text to the agent.
+                capabilities: Capabilities { can_steer: true, can_cancel: true, ..Capabilities::default() },
             },
         ),
     );
     out.line(
         "local/request-notify-attention.json",
-        &request("5", Operation::Notify { agent, notice: Notice::Attention { message: "Waiting for input.".into() } }),
+        &request(
+            "5",
+            Operation::Notify {
+                agent,
+                notice: Notice::Attention { message: "Waiting for input.".into() },
+                capabilities: Default::default(),
+            },
+        ),
     );
     out.line("local/request-status.json", &request("6", Operation::Status));
-    out.line("local/request-away.json", &request("7", Operation::Away { mode: AwayMode::Auto }));
+    out.line("local/request-away.json", &request("7", Operation::Away { mode: AwayMode::Auto, duration_ms: None }));
+    out.line(
+        "local/request-away-for.json",
+        &request("7", Operation::Away { mode: AwayMode::On, duration_ms: Some(7_200_000) }),
+    );
+    out.line("local/request-withdraw.json", &request("15", Operation::Withdraw { event_id: fixtures::event_id() }));
     out.line(
         "local/request-resolve.json",
         &request(
@@ -593,11 +658,8 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             "2",
             Outcome::Gate {
                 outcome: GateOutcome {
-                    verdict: Verdict::Allow,
-                    decided_by: DecidedBy::Phone,
-                    reason: None,
-                    edited_args: None,
                     event_id: Some(fixtures::event_id()),
+                    ..GateOutcome::new(Verdict::Allow, DecidedBy::Phone)
                 },
             },
         ),
@@ -608,11 +670,9 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             "2",
             Outcome::Gate {
                 outcome: GateOutcome {
-                    verdict: Verdict::Deny,
-                    decided_by: DecidedBy::Phone,
                     reason: Some("Make the column nullable and add a backfill script.".into()),
-                    edited_args: None,
                     event_id: Some(fixtures::event_id()),
+                    ..GateOutcome::new(Verdict::Deny, DecidedBy::Phone)
                 },
             },
         ),
@@ -623,14 +683,40 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             "2",
             Outcome::Gate {
                 outcome: GateOutcome {
-                    verdict: Verdict::Ask,
-                    decided_by: DecidedBy::Timeout,
-                    reason: None,
-                    edited_args: None,
                     event_id: Some(fixtures::event_id()),
+                    ..GateOutcome::new(Verdict::Ask, DecidedBy::Timeout)
                 },
             },
         ),
+    );
+    out.line(
+        "local/response-gate-stop-run.json",
+        &response(
+            "2",
+            Outcome::Gate {
+                outcome: GateOutcome {
+                    reason: Some("The user stopped this run from their phone.".into()),
+                    stop_run: true,
+                    ..GateOutcome::new(Verdict::Deny, DecidedBy::Phone)
+                },
+            },
+        ),
+    );
+    out.line(
+        "local/response-gate-cannot-block.json",
+        &response(
+            "2",
+            Outcome::Gate {
+                outcome: GateOutcome {
+                    event_id: Some(fixtures::event_id()),
+                    ..GateOutcome::new(Verdict::Ask, DecidedBy::CannotBlock)
+                },
+            },
+        ),
+    );
+    out.line(
+        "local/response-gate-observed.json",
+        &response("2", Outcome::Gate { outcome: GateOutcome::new(Verdict::Ask, DecidedBy::Policy) }),
     );
     out.line("local/response-ok.json", &response("7", Outcome::Ok));
     out.line(
@@ -643,8 +729,18 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                     workstation_id: fixtures::workstation_id(),
                     relay: fixtures::RELAY_URL.into(),
                     relay_connected: true,
-                    away_mode: AwayMode::Auto,
+                    relay_disconnect_reason: None,
+                    relay_disconnected_since_unix_ms: None,
+                    away_mode: AwayMode::On,
                     away: true,
+                    away_reason: AwayReason::ManualOn,
+                    away_until_unix_ms: Some(fixtures::ISSUED_AT + 7_200_000),
+                    quota: Some(QuotaStatus {
+                        used: 42,
+                        limit: Some(1000),
+                        resets_at_unix_ms: fixtures::ISSUED_AT + 86_400_000,
+                    }),
+                    config_problem: None,
                     devices: vec![device_summary()],
                     pending: vec![PendingSummary {
                         event_id: fixtures::event_id(),
@@ -653,7 +749,37 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                         command: action.command.clone(),
                         risk_level: RiskLevel::High,
                         expires_at_unix_ms: fixtures::EXPIRES_AT,
+                        repository: Some("billing-service".into()),
+                        cwd: action.cwd.clone(),
                     }],
+                }),
+            },
+        ),
+    );
+    out.line(
+        "local/response-status-trouble.json",
+        &response(
+            "6",
+            Outcome::Status {
+                status: Box::new(DaemonStatus {
+                    daemon_version: "0.0.1".into(),
+                    workstation_id: fixtures::workstation_id(),
+                    relay: fixtures::RELAY_URL.into(),
+                    relay_connected: false,
+                    relay_disconnect_reason: Some(RelayDisconnectReason::Unreachable),
+                    relay_disconnected_since_unix_ms: Some(fixtures::ISSUED_AT - 60_000),
+                    away_mode: AwayMode::Auto,
+                    away: false,
+                    away_reason: AwayReason::Active,
+                    away_until_unix_ms: None,
+                    quota: None,
+                    config_problem: Some(
+                        "config.toml, line 3, column 1: unknown key `ask_treshold`. Until this is fixed, every \
+                         action is asked about"
+                            .into(),
+                    ),
+                    devices: Vec::new(),
+                    pending: Vec::new(),
                 }),
             },
         ),
@@ -677,6 +803,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 slot_id: fixtures::slot_id(),
                 code: pairing.expected.code.clone(),
                 device_label: fixtures::DEVICE_LABEL.into(),
+                platform: DevicePlatform::Ios,
             },
         ),
     );
@@ -685,6 +812,16 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     out.line(
         "local/response-error.json",
         &response("13", Outcome::Error { code: LocalErrorCode::NotFound, message: "no such device".into() }),
+    );
+    out.line(
+        "local/response-error-pairing-refused.json",
+        &response(
+            "11",
+            Outcome::Error {
+                code: LocalErrorCode::PairingRefused,
+                message: "a device with this identifier is already paired".into(),
+            },
+        ),
     );
 
     out.0

@@ -39,12 +39,19 @@ pub enum LatchError {
     /// key. The session state is unchanged.
     #[error("the data could not be authenticated")]
     AuthenticationFailed,
-    /// This envelope was already opened, or is older than the session
-    /// remembers. Drop it. The session state is unchanged.
-    #[error("the envelope was already opened or is too old")]
+    /// This envelope was already opened. Drop it. The session state is
+    /// unchanged.
+    #[error("the envelope was already opened")]
     Replay,
-    /// The envelope is more than 256 messages ahead of the last one opened.
-    /// The session cannot catch up; the user has to pair again.
+    /// The envelope is older than the keys the session still keeps: it was
+    /// skipped and more than 256 later envelopes were skipped after it, or
+    /// it was opened long ago. It can never be opened. Drop it; the session
+    /// works as before.
+    #[error("the envelope is older than the keys the session keeps")]
+    TooOld,
+    /// The envelope is more than 65536 messages ahead of the last one
+    /// opened. If every new envelope fails this way the session cannot
+    /// catch up, and the user has to pair again.
     #[error("the envelope is too far ahead of the last one opened")]
     TooFarAhead,
     /// The message does not fit in one envelope.
@@ -70,10 +77,11 @@ pub enum LatchError {
     /// more than `max_grant_ttl_seconds()`.
     #[error("the pattern grant is blank or its lifetime is out of range")]
     InvalidGrant,
-    /// The event is high or critical risk and the decision would let the
-    /// action run, so it must carry `UserPresence.Biometric`.
-    #[error("this decision needs biometric confirmation")]
-    BiometricRequired,
+    /// The decision's user presence is weaker than this event and kind
+    /// need: `NotVerified` for any decision, or less than `Biometric` for
+    /// one of `EventSummary.biometric_decisions`.
+    #[error("this decision needs a stronger user presence")]
+    PresenceRequired,
     /// The signature is not in the stated encoding, or was not made by the
     /// decision key given at pairing over the signing input. Nothing was
     /// sealed and the session state is unchanged.
@@ -95,7 +103,11 @@ impl From<CryptoError> for LatchError {
             CryptoError::WrongSession => LatchError::WrongSession,
             CryptoError::Authentication => LatchError::AuthenticationFailed,
             CryptoError::Replay(_) => LatchError::Replay,
+            CryptoError::TooOld(_) => LatchError::TooOld,
             CryptoError::TooFarAhead => LatchError::TooFarAhead,
+            // Only `commit_seal` gives this, and this library commits the
+            // envelope it has just prepared.
+            CryptoError::NotNext => LatchError::Internal,
             CryptoError::TooLarge => LatchError::TooLarge,
             // `DeviceKey` is the workstation's refusal of a phone's key at
             // pairing. A phone refuses the same keys before it sends them.
@@ -134,6 +146,8 @@ mod tests {
             (WrongSession, LatchError::WrongSession),
             (Authentication, LatchError::AuthenticationFailed),
             (Replay(3), LatchError::Replay),
+            (TooOld(3), LatchError::TooOld),
+            (NotNext, LatchError::Internal),
             (TooFarAhead, LatchError::TooFarAhead),
             (TooLarge, LatchError::TooLarge),
             (Key, LatchError::InvalidKey),

@@ -24,7 +24,12 @@
       "key": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws",
       "ciphertext_sha256": "0c287d83667ec4adea22441298063ac39b32e437a2dc509fe4e79d1b86b9dd86",
       "size": 134
-    }
+    },
+    "secrets_hidden": 2,
+    "hidden_by_repository_rules": 1,
+    "nested_repositories": [
+      "vendor/payments-sdk"
+    ]
   },
   "capabilities": {
     "can_block": true,
@@ -37,5 +42,6 @@
     "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
     "issued_at_unix_ms": 1800000000000,
     "expires_at_unix_ms": 1800001800000
-  }
+  },
+  "redacted": true
 }

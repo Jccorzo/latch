@@ -126,9 +126,9 @@ do {
     _ = try prepareDecision(
         state: state, eventJson: highJson, kind: .approve, options: DecisionOptions(userPresence: .deviceUnlocked))
     check(false, "a high-risk approval without biometrics was prepared")
-} catch LatchError.BiometricRequired {
+} catch LatchError.PresenceRequired {
 } catch {
-    check(false, "expected BiometricRequired, got \(error)")
+    check(false, "expected PresenceRequired, got \(error)")
 }
 let approve = try prepareDecision(
     state: state, eventJson: highJson, kind: .approve, options: DecisionOptions(userPresence: .biometric))
@@ -187,8 +187,9 @@ check(workstation.ask("decision \(hex(sealedSteer.request.body))", "accepted") =
 check(try sessionInfo(state: state).generation == 5)
 
 // An approval request whose agent cannot be held back: a notice. It takes one
-// decision, which means "seen".
-let third = try openEnvelope(state: state, envelope: unhex(workstation.ask("notice LOW", "envelope")))
+// decision, which means "seen", and that needs no biometric check even at
+// high risk.
+let third = try openEnvelope(state: state, envelope: unhex(workstation.ask("notice HIGH", "envelope")))
 state = third.newState
 guard case let .event(noticeSummary, noticeJson) = third.message else {
     check(false, "expected an event")
@@ -196,13 +197,25 @@ guard case let .event(noticeSummary, noticeJson) = third.message else {
 }
 check(noticeSummary.acknowledgeOnly)
 check(noticeSummary.acceptedDecisions == [.approve])
+check(noticeSummary.biometricDecisions.isEmpty)
 let seen = try prepareDecision(
-    state: state, eventJson: noticeJson, kind: .approve, options: DecisionOptions(userPresence: .notVerified))
+    state: state, eventJson: noticeJson, kind: .approve, options: DecisionOptions(userPresence: .deviceUnlocked))
 let seenSignature = try decisionKey.signature(for: seen.signingInput).derRepresentation
 let sealedSeen = try finishDecision(state: state, prepared: seen.prepared, signature: seenSignature, encoding: .der)
 state = sealedSeen.newState
-check(workstation.ask("decision \(hex(sealedSeen.request.body))", "accepted") == "APPROVE none")
+check(workstation.ask("decision \(hex(sealedSeen.request.body))", "accepted") == "APPROVE device_unlocked")
 check(try sessionInfo(state: state).generation == 7)
+
+// The workstation says it refused a decision.
+let fourth = try openEnvelope(state: state, envelope: unhex(workstation.ask("refuse", "envelope")))
+state = fourth.newState
+guard case let .decisionRefused(refusedEventId, refusedReason) = fourth.message else {
+    check(false, "expected a refused decision")
+    exit(1)
+}
+check(refusedEventId == noticeSummary.eventId)
+check(refusedReason == .presenceRequired)
+check(try sessionInfo(state: state).generation == 8)
 
 // A refusal from the relay, read from its body, and from the status alone.
 let refusal = try parseErrorResponse(

@@ -5,7 +5,7 @@ use latch_crypto::pairing::{respond_with_ephemeral, PairingOffer};
 use latch_proto::decision::{DecisionKind, UserPresence};
 use latch_proto::encoding::b64_encode;
 use latch_proto::event::RiskLevel;
-use latch_proto::pairing::{DeviceDescription, PairingLink};
+use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{PhoneMessage, WorkstationMessage};
 use serde::{Deserialize, Serialize};
 
@@ -375,6 +375,19 @@ pub fn generate() -> PairingFile {
         change(&mut other);
         respond(&link, &other)
     };
+    let changed_payload = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut payload = serde_json::to_value(&base.device).expect("device serialises");
+        change(&mut payload);
+        latch_crypto::pairing::respond_with_raw_payload(
+            &link,
+            &serde_json::to_vec(&payload).expect("JSON serialises"),
+            &base.device.device_id,
+            &fixtures::PHONE_AGREEMENT_PRIVATE,
+            &fixtures::PHONE_EPHEMERAL_PRIVATE,
+        )
+        .expect("the phone side always produces a message")
+        .handshake
+    };
     let flipped = |index: usize| {
         let mut bad = good.clone();
         bad[index] ^= 0x01;
@@ -456,6 +469,23 @@ pub fn generate() -> PairingFile {
             "device_key: decision_key",
         ),
         reject(
+            "decision_key_missing",
+            "The device description has no decision_key field. The payload is then not a device description.",
+            changed_payload(&|payload| {
+                payload.as_object_mut().expect("the description is an object").remove("decision_key");
+            }),
+            "pairing_payload",
+        ),
+        reject(
+            "decision_key_and_auth_key_both_bad",
+            "Two faults. The decision key is checked first.",
+            changed_device(&|d| {
+                d.decision_key = vec![0; 65];
+                d.auth_key = vec![0; 32];
+            }),
+            "device_key: decision_key",
+        ),
+        reject(
             "auth_key_wrong_length",
             "The handshake is sound, but the device description's auth key is 31 bytes, not 32.",
             changed_device(&|d| d.auth_key.truncate(31)),
@@ -505,6 +535,13 @@ pub fn generate() -> PairingFile {
             "device_id_with_slash",
             "The device identifier holds a character outside `A-Z a-z 0-9 _ - .`.",
             changed_device(&|d| d.device_id = "dev_1/../dev_2".into()),
+            "pairing_payload",
+        ),
+        reject(
+            "platform_text_not_plain",
+            "The platform is one this version does not know, which is allowed, but its text holds a space and a \
+             control character. An unknown platform is shown to the user, so it must be an identifier.",
+            changed_device(&|d| d.platform = DevicePlatform::Unknown("vision os\u{1b}[2J".into())),
             "pairing_payload",
         ),
         reject(

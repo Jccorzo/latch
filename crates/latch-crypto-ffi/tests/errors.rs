@@ -224,26 +224,40 @@ fn envelope_errors() {
     // WrongSession: an envelope that travels the other way, here the
     // phone's own decision.
     let (_, json) = phone.open_event(&envelope);
-    let prepared = phone.prepare(&json, DecisionKind::Deny, options(UserPresence::NotVerified)).unwrap();
+    let prepared = phone.prepare(&json, DecisionKind::Deny, options(UserPresence::DeviceUnlocked)).unwrap();
     let sealed = phone.sign_and_finish(&prepared).unwrap();
     assert_eq!(open_envelope(phone.state.clone(), sealed.envelope).err(), Some(LatchError::WrongSession));
 
     // Replay: the envelope opened above.
     assert_eq!(open_envelope(phone.state.clone(), envelope).err(), Some(LatchError::Replay));
 
-    // TooFarAhead: 257 envelopes never arrived.
-    let mut last = Vec::new();
-    for _ in 0..258 {
-        last = workstation.seal_paired();
-    }
-    assert_eq!(open_envelope(phone.state.clone(), last).err(), Some(LatchError::TooFarAhead));
-    // 256 missing is the most the session takes.
+    // TooOld: 257 envelopes were skipped, and keys are kept for the last
+    // 256 of them only. The session carries on.
     let (mut workstation, phone) = pair();
-    let mut last = Vec::new();
-    for _ in 0..257 {
-        last = workstation.seal_paired();
-    }
-    assert!(open_envelope(phone.state.clone(), last).is_ok());
+    let sealed: Vec<Vec<u8>> = (0..259).map(|_| workstation.seal_paired()).collect();
+    let after_jump = open_envelope(phone.state.clone(), sealed[257].clone()).unwrap().new_state;
+    assert_eq!(open_envelope(after_jump.clone(), sealed[0].clone()).err(), Some(LatchError::TooOld));
+    assert!(open_envelope(after_jump.clone(), sealed[1].clone()).is_ok());
+    assert!(open_envelope(after_jump, sealed[258].clone()).is_ok());
+}
+
+/// A gap longer than 65536 envelopes is the one a session cannot step over.
+/// The header is not encrypted, so an envelope that claims to be that far
+/// ahead is made here by changing the sequence number of a real one.
+#[test]
+fn too_far_ahead() {
+    let (mut workstation, phone) = pair();
+    let envelope = workstation.seal_paired();
+    let claims = |seq: u64| {
+        let mut changed = envelope.clone();
+        changed[7..15].copy_from_slice(&seq.to_be_bytes());
+        open_envelope(phone.state.clone(), changed).err()
+    };
+    assert_eq!(claims(65_537), Some(LatchError::TooFarAhead));
+    // 65536 ahead is within reach: the session walks there and finds that
+    // the envelope is not what it claims.
+    assert_eq!(claims(65_536), Some(LatchError::AuthenticationFailed));
+    assert!(open_envelope(phone.state.clone(), envelope.clone()).is_ok());
 }
 
 #[test]
@@ -333,15 +347,18 @@ fn refused_decisions() {
     let edit = DecisionOptions { edited_args_json: Some("{}".into()), ..options(UserPresence::Biometric) };
     assert_eq!(prepare(DecisionKind::EditArgs, edit), Some(LatchError::DecisionNotAccepted));
 
-    // BiometricRequired: exactly the decisions the summary lists.
+    // PresenceRequired: biometric for exactly the decisions the summary lists.
     assert_eq!(summary.biometric_decisions, vec![DecisionKind::Approve, DecisionKind::ApprovePattern]);
     assert_eq!(
         prepare(DecisionKind::Approve, options(UserPresence::DeviceUnlocked)),
-        Some(LatchError::BiometricRequired)
+        Some(LatchError::PresenceRequired)
     );
-    assert_eq!(prepare(DecisionKind::Approve, options(UserPresence::NotVerified)), Some(LatchError::BiometricRequired));
+    assert_eq!(prepare(DecisionKind::Approve, options(UserPresence::NotVerified)), Some(LatchError::PresenceRequired));
     assert_eq!(prepare(DecisionKind::Approve, options(UserPresence::Biometric)), None);
-    assert_eq!(prepare(DecisionKind::Deny, options(UserPresence::NotVerified)), None);
+    // A decision that needs no biometric check still needs an unlocked
+    // device.
+    assert_eq!(prepare(DecisionKind::Deny, options(UserPresence::NotVerified)), Some(LatchError::PresenceRequired));
+    assert_eq!(prepare(DecisionKind::Deny, options(UserPresence::DeviceUnlocked)), None);
 
     // DecisionIncomplete.
     assert_eq!(
@@ -604,7 +621,7 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
         .map_err(|error| match error {
             DecisionError::Expired => LatchError::EventExpired,
             DecisionError::NotAccepted => LatchError::DecisionNotAccepted,
-            DecisionError::PresenceRequired => LatchError::BiometricRequired,
+            DecisionError::PresenceRequired => LatchError::PresenceRequired,
             DecisionError::Incomplete => LatchError::DecisionIncomplete,
             DecisionError::UnexpectedField => LatchError::DecisionUnexpectedField,
             DecisionError::InvalidGrant => LatchError::InvalidGrant,
@@ -638,14 +655,14 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
         Capabilities { can_block: false, ..all },
     ];
     for event_type in ProtoEventType::ALL {
-        for risk in risks {
+        for risk in &risks {
             // An expired event is refused whatever else holds, so that case
             // is tried with one set of capabilities only.
             for (caps, is_expired) in
                 [(all, true), (capabilities[0], false), (capabilities[1], false), (capabilities[2], false)]
             {
-                let mut event: Event = workstation.event(risk);
-                event.event_type = event_type;
+                let mut event: Event = workstation.event(risk.clone());
+                event.event_type = event_type.clone();
                 event.capabilities = caps;
                 if is_expired {
                     event.integrity.expires_at_unix_ms = now - 1_000;
@@ -660,7 +677,7 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
         }
     }
     let who = compared.get();
-    assert_eq!(who, 5 * 2 * 4 * 10 * 2 * 2);
+    assert_eq!(who, 6 * 2 * 4 * 10 * 2 * 2);
 
     // Which fields a kind takes: every kind with every shape of the fields,
     // on events that accept the kind. At high risk without biometrics the
@@ -668,7 +685,7 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
     for event_type in [ProtoEventType::ApprovalRequest, ProtoEventType::DiffReview, ProtoEventType::LoopDetected] {
         for (risk, presence) in [(ProtoRiskLevel::Medium, 1), (ProtoRiskLevel::High, 0)] {
             let mut event: Event = workstation.event(risk);
-            event.event_type = event_type;
+            event.event_type = event_type.clone();
             for kind in ProtoDecisionKind::ALL {
                 for fields in field_shapes() {
                     compare(&event, kind, presence, fields);

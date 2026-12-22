@@ -221,9 +221,10 @@ mod socket_tests {
             request
         });
         let mut client = Client::connect(&path).unwrap();
-        let outcome = client.call(Operation::Away { mode: AwayMode::On }, Duration::from_secs(5)).unwrap();
+        let outcome =
+            client.call(Operation::Away { mode: AwayMode::On, duration_ms: None }, Duration::from_secs(5)).unwrap();
         assert_eq!(outcome, Outcome::Ok);
-        assert_eq!(server.join().unwrap().operation, Operation::Away { mode: AwayMode::On });
+        assert_eq!(server.join().unwrap().operation, Operation::Away { mode: AwayMode::On, duration_ms: None });
     }
 
     #[test]

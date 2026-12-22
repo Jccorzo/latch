@@ -13,8 +13,8 @@ use crate::{DecideOptions, Error, Item, Result, TestPhone};
 const DEFAULT_TEXT: &str = "Denied by the test phone.";
 
 /// How often one decision is sent again. Each attempt uses up a sequence
-/// number, and the workstation stops accepting messages that are more than
-/// [`latch_crypto::session::MAX_SKIP`] ahead.
+/// number, which the workstation has to step over
+/// ([`latch_crypto::session::MAX_GAP`]).
 const MAX_RETRIES: u32 = 5;
 
 /// What to do with an event, in words that fit every event type.
@@ -41,8 +41,12 @@ impl Verb {
     /// `None` when the event takes no decision, or when `deny` has no way to
     /// be carried out.
     pub fn decision_for(self, event: &Event) -> Option<DecisionKind> {
-        let kind = match (self, event.event_type) {
-            (_, EventType::RunComplete | EventType::EventResolved) => return None,
+        let kind = match (self, &event.event_type) {
+            // An event of a type this version does not know takes no
+            // decision, like a notice.
+            (_, EventType::RunComplete | EventType::EventResolved | EventType::Attention | EventType::Unknown(_)) => {
+                return None
+            }
             (Verb::Approve, EventType::LoopDetected) => DecisionKind::Continue,
             (Verb::Approve, _) => DecisionKind::Approve,
             (Verb::Deny, EventType::ApprovalRequest) => DecisionKind::Deny,
@@ -97,8 +101,8 @@ impl Rule {
             && self.command_contains.as_ref().is_none_or(|text| {
                 action.and_then(|a| a.command.as_ref()).is_some_and(|command| command.contains(text.as_str()))
             })
-            && self.risk.is_none_or(|r| action.is_some_and(|a| a.risk_level == r))
-            && self.event_type.is_none_or(|t| event.event_type == t)
+            && self.risk.as_ref().is_none_or(|r| action.is_some_and(|a| a.risk_level == *r))
+            && self.event_type.as_ref().is_none_or(|t| event.event_type == *t)
     }
 }
 
@@ -214,9 +218,17 @@ pub fn run(
         match phone.poll() {
             Ok(poll) => {
                 for item in &poll.items {
-                    if let Item::Event(event) = item {
+                    match item {
                         // Sent again by the workstation: handle it again.
-                        skipped.remove(&event.event_id);
+                        Item::Event(event) => {
+                            skipped.remove(&event.event_id);
+                        }
+                        // The same policy would give the same answer and be
+                        // refused again, so the event is left alone.
+                        Item::DecisionRefused { event_id, .. } => {
+                            skipped.insert(event_id.clone());
+                        }
+                        _ => {}
                     }
                     report(Report::Item(item));
                 }

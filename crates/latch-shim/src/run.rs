@@ -82,6 +82,8 @@ fn check(session: &Session, dir: Option<&Path>, name: &OsStr, arguments: &[OsStr
         worktree: None,
         launched_by: Some("latch-shim".into()),
         bypass_mode: false,
+        agent_id: None,
+        agent_type: None,
     };
     let command = quote::command_line([name.as_bytes()].into_iter().chain(bytes));
     let action = ActionInput {
@@ -220,7 +222,14 @@ mod tests {
     use super::*;
 
     fn outcome(verdict: Verdict, decided_by: DecidedBy) -> Result<GateOutcome, String> {
-        Ok(GateOutcome { verdict, decided_by, reason: Some("a\x1b[2Jb".into()), edited_args: None, event_id: None })
+        Ok(GateOutcome {
+            verdict,
+            decided_by,
+            reason: Some("a\x1b[2Jb".into()),
+            edited_args: None,
+            event_id: None,
+            stop_run: false,
+        })
     }
 
     #[test]

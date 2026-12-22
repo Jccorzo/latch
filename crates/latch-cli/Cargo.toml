@@ -25,8 +25,6 @@ qrcodegen = "1.8"
 [target.'cfg(unix)'.dependencies]
 # Window size, dropping typed-ahead input, and the user id, without `unsafe`.
 rustix = { version = "1.1", features = ["termios", "process"] }
-# Ends `latch away --for` cleanly when it is interrupted.
-signal-hook = { version = "0.4", default-features = false }
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1.1", features = ["fs", "process", "pty", "termios"] }

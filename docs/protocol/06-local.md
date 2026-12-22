@@ -80,22 +80,24 @@ The first request on a connection.
 
 <!-- include: examples/local/request-hello.json -->
 ```json
-{"id":"1","op":"hello","client":"latch-hook/0.0.1","local_protocol_version":0}
+{"id":"1","op":"hello","client":"latch-hook/0.0.1","local_protocol_version":1}
 ```
 
 <!-- include: examples/local/response-hello.json -->
 ```json
-{"id":"1","result":"hello","daemon_version":"0.0.1","local_protocol_version":0}
+{"id":"1","result":"hello","daemon_version":"0.0.1","local_protocol_version":1}
 ```
 
 | Field | Value |
 |:--|:--|
 | `client` | Name and version of the caller. Informational |
-| `local_protocol_version` | The version the caller speaks. Now `0` |
+| `local_protocol_version` | The version the caller speaks. Now `1` |
 | `daemon_version` | Version of the daemon |
 
 A daemon that does not speak the caller's version answers with the error
-`unsupported_version`.
+`unsupported_version`. Version 1 is not compatible with version 0: a daemon
+of one does not serve a client of the other. What changed is listed in
+[CHANGELOG.md](CHANGELOG.md#local-protocol-version-1).
 
 ## `gate`
 
@@ -117,6 +119,7 @@ call.
 | `capabilities` | yes | What the adapter can carry out ([07-events.md](07-events.md#capabilities)). An adapter that waits for the verdict before it lets the action run MUST send `can_block: true`; with `false`, the phone can only acknowledge the action ([07-events.md](07-events.md#events-that-cannot-be-blocked)) |
 | `diff` | no | A diff summary to show with the request ([07-events.md](07-events.md#diff_summary)) |
 | `max_wait_ms` | no | The longest the caller can wait. The daemon answers `ask` before this passes, so the harness never hangs |
+| `mode` | no | `decide` (the default, and the value when the field is left out) or `observe_only`. See [Observe-only requests](#observe-only-requests) |
 
 The caller does not send a risk level. The daemon works it out and adds it to
 the event.
@@ -146,6 +149,7 @@ decided, or when the wait ends:
 | `outcome.reason` | no | Denial reason or steering text, for the agent |
 | `outcome.edited_args` | no | Replacement arguments, when the phone edited them |
 | `outcome.event_id` | no | The event raised for this request, if one was |
+| `outcome.stop_run` | default `false`; left out when `false` | `true` when the user asked for the whole run to stop, not only this action. Only with `deny`. See [Stopping a run](#stopping-a-run) |
 
 | `decided_by` | Meaning |
 |:--|:--|
@@ -154,16 +158,116 @@ decided, or when the wait ends:
 | `local` | The user decided on the workstation (`latch approve`, `latch deny`) |
 | `present` | The user is at the keyboard, so nothing was sent |
 | `timeout` | Nobody answered in time |
-| `offline` | The relay could not be reached, or no device is paired |
+| `offline` | The request could not be sent or was not taken: the relay cannot be reached or did not take it, the device it was sent to was revoked, the daemon is stopping, or the request could not be made safe to send |
 | `quota` | The account's push quota is used up |
+| `cannot_block` | The adapter sent `can_block: false`, so nobody was asked. The phone was told about the action; `event_id` names the notice |
+| `no_device` | No device is paired with this workstation |
+| `withdrawn` | The adapter took the request back with [`withdraw`](#withdraw) |
+
+`cannot_block` and `no_device` are new in version 1. Before, the first was
+reported as `policy` and the second as `offline`.
+
+In bypass mode (`agent.bypass_mode` is `true`: the harness runs with its own
+permission prompts switched off) the harness has no prompt to fall back on.
+There the daemon answers `deny`, not `ask`, whenever policy says a person
+must decide and nobody could be asked, with the same `decided_by` values.
+The one exception is `withdrawn`, which is always `ask`: the adapter itself
+says the question is settled.
 
 The rule for callers: **`ask` is always a safe answer.** A caller that cannot
 reach the daemon, or gets no answer in time, behaves as if it had received
 `ask` and lets the harness decide as it would without Latch.
 
+### Observe-only requests
+
+An adapter that only watches, and can change nothing about what the harness
+does, sends `mode: "observe_only"`:
+
+<!-- include: examples/local/request-gate-observe-only.json -->
+```json
+{"id":"2","op":"gate","agent":{"adapter":"A1","harness":"example-harness","version":"1.2.3","session_id":"ses_example","repo_name":"billing-service","worktree":"feat/webhook-retry","bypass_mode":false},"action":{"tool":"bash","command":"pnpm prisma migrate deploy","args":{"background":false,"timeout":60},"cwd":"/src/billing-service"},"capabilities":{"can_block":false,"can_steer":false,"can_edit_args":false,"can_cancel":false},"mode":"observe_only"}
+```
+
+The daemon scores the action, checks it against policy and writes it to its
+log, as for any request. It then answers at once:
+
+- it **never** sends the request to a phone, raises no event, and never
+  waits, whatever `max_wait_ms` says;
+- the verdict is what policy says: `allow`, `deny` with the rule's reason,
+  or `ask` when policy wants a person to decide. `decided_by` is `policy`
+  in all three cases, and there is no `event_id`;
+- the bypass-mode rule does not apply: the answer is a report, not a
+  release, so `ask` stays `ask`;
+- presence, pairing, the relay and the quota play no part.
+
+<!-- include: examples/local/response-gate-observed.json -->
+```json
+{"id":"2","result":"gate","outcome":{"verdict":"ask","decided_by":"policy"}}
+```
+
+An adapter that can hold the action back MUST NOT use this mode to skip the
+phone: the answer `ask` here means "nobody was asked".
+
+### Stopping a run
+
+`outcome.stop_run: true` tells the adapter that the user wants the whole run
+to end. It comes only with `deny`.
+
+<!-- include: examples/local/response-gate-stop-run.json -->
+```json
+{"id":"2","result":"gate","outcome":{"verdict":"deny","decided_by":"phone","reason":"The user stopped this run from their phone.","stop_run":true}}
+```
+
+- An adapter that can cancel its harness's run does so, and gives the agent
+  `reason` if the harness has a place for it.
+- An adapter that cannot cancel treats the answer as a plain `deny`. It
+  MUST NOT treat an answer it does not understand as `allow`.
+
+The daemon sets it when a phone answered a `loop_detected` notice of the
+same session with `KILL` or `PAUSE` ([`notify`](#notify)). Nobody waits on a
+notice, so the answer is kept and given to the **next `gate` request of that
+session** (same `agent.harness` and `agent.session_id`), before policy is
+looked at: that request is answered `deny`, `decided_by: "phone"`, with
+`stop_run: true` and no `event_id`. A `STEER` answer is given the same way,
+with the steering text as `reason` and `stop_run` left out. The answer is
+given once; the requests after it are judged as usual. It is dropped after
+one hour if the session sends no request. An observe-only request does not
+use it up.
+
+## `withdraw`
+
+Takes back an event the daemon raised for the caller, because the harness
+got its answer some other way: the user answered the harness's own prompt,
+or the action is no longer wanted.
+
+<!-- include: examples/local/request-withdraw.json -->
+```json
+{"id":"15","op":"withdraw","event_id":"evt_00000000000000000000000004"}
+```
+
+- The event ends. The daemon tells the relay (`event.resolved`), so every
+  phone clears it, and a decision that arrives later is not applied.
+- A `gate` request that is still waiting for this event is answered `ask`
+  with `decided_by: "withdrawn"`, also in bypass mode.
+- The answer to `withdraw` is `ok`, or the error `not_found` when no such
+  event is waiting (it was decided, has expired, or never existed).
+
+An adapter knows the `event_id` in these ways:
+
+- the answer to a `gate` with `can_block: false` carries it
+  (`decided_by: "cannot_block"`); this is the main use: the adapter clears
+  the notice when the harness has moved on;
+- `status` lists the events that requests are waiting on, with the
+  repository and working directory they come from.
+
+A `gate` that is waiting is also withdrawn when its connection closes, which
+needs no identifier. That stays the simplest way for an adapter that holds
+the connection open while it waits.
+
 ## `notify`
 
-Reports something that needs no decision.
+Reports something that needs no decision from the caller. The daemon answers
+at once.
 
 <!-- include: examples/local/request-notify-run-complete.json -->
 ```json
@@ -172,7 +276,7 @@ Reports something that needs no decision.
 
 <!-- include: examples/local/request-notify-loop-detected.json -->
 ```json
-{"id":"4","op":"notify","agent":{"adapter":"A1","harness":"example-harness","version":"1.2.3","session_id":"ses_example","repo_name":"billing-service","worktree":"feat/webhook-retry","bypass_mode":false},"notice":{"kind":"loop_detected","info":{"kind":"hang","detail":"No output for 10 minutes."}}}
+{"id":"4","op":"notify","agent":{"adapter":"A1","harness":"example-harness","version":"1.2.3","session_id":"ses_example","repo_name":"billing-service","worktree":"feat/webhook-retry","bypass_mode":false},"notice":{"kind":"loop_detected","info":{"kind":"hang","detail":"No output for 10 minutes."}},"capabilities":{"can_block":false,"can_steer":true,"can_edit_args":false,"can_cancel":true}}
 ```
 
 <!-- include: examples/local/request-notify-attention.json -->
@@ -186,7 +290,25 @@ Reports something that needs no decision.
 | `loop_detected` | `info` ([07-events.md](07-events.md#loop_info)) | The adapter saw a loop, a hang or a budget overrun |
 | `attention` | `message` | The harness is waiting for input or has something to say |
 
+| Field | Required | Value |
+|:--|:--|:--|
+| `agent` | yes | Who reports; as in `gate`. A sub-agent sets `agent_id` and `agent_type` |
+| `notice` | yes | One of the three above |
+| `capabilities` | no; all `false` when left out | What the adapter can do **later** for this session if the phone answers the notice. Only `can_steer` and `can_cancel` are read, and only for `loop_detected` |
+
 The answer is `ok`.
+
+Each notice becomes an event of its own type on the phone: `RUN_COMPLETE`,
+`LOOP_DETECTED` or `ATTENTION` ([07-events.md](07-events.md#event-types)).
+`RUN_COMPLETE` and `ATTENTION` accept no decision.
+
+A `LOOP_DETECTED` event can be answered. With no capabilities it accepts
+`CONTINUE` only. `can_steer` adds `STEER`; `can_cancel` adds `PAUSE` and
+`KILL`. The caller of `notify` has its answer already and is not told what
+the phone said. The daemon keeps a `KILL`, `PAUSE` or `STEER` and gives it
+to the session's next `gate` request ([Stopping a run](#stopping-a-run)).
+An adapter therefore claims a capability here only if it acts on
+`stop_run` and `reason` in `gate` answers.
 
 ## `status`
 
@@ -197,7 +319,7 @@ The answer is `ok`.
 
 <!-- include: examples/local/response-status.json -->
 ```json
-{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":true,"away_mode":"auto","away":true,"devices":[{"device_id":"dev_00000000000000000000000002","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}],"pending":[{"event_id":"evt_00000000000000000000000004","harness":"example-harness","tool":"bash","command":"pnpm prisma migrate deploy","risk_level":"HIGH","expires_at_unix_ms":1800001800000}]}}
+{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":true,"away_mode":"on","away":true,"away_reason":"manual_on","away_until_unix_ms":1800007200000,"quota":{"used":42,"limit":1000,"resets_at_unix_ms":1800086400000},"devices":[{"device_id":"dev_00000000000000000000000002","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}],"pending":[{"event_id":"evt_00000000000000000000000004","harness":"example-harness","tool":"bash","command":"pnpm prisma migrate deploy","risk_level":"HIGH","expires_at_unix_ms":1800001800000,"repository":"billing-service","cwd":"/src/billing-service"}]}}
 ```
 
 | Field | Value |
@@ -205,11 +327,40 @@ The answer is `ok`.
 | `daemon_version` | Version of the daemon |
 | `workstation_id` | This workstation |
 | `relay` | The relay's base URL |
-| `relay_connected` | Whether the WebSocket is up |
+| `relay_connected` | Whether the daemon is logged in to the relay |
+| `relay_disconnect_reason` | Why not. Absent when connected. See below |
+| `relay_disconnected_since_unix_ms` | Since when there has been no connection. It does not change while the daemon keeps trying. Absent when connected |
 | `away_mode` | `on`, `off` or `auto` |
 | `away` | Whether the daemon currently considers the user away |
+| `away_reason` | Why `away` has its value. See below |
+| `away_until_unix_ms` | When a mode of `on` or `off` ends and the mode is `auto` again. Absent in mode `auto` |
+| `quota` | The push quota as the relay last reported it: `used`, `limit` (absent when there is none) and `resets_at_unix_ms`. Absent until the relay has reported one |
+| `config_problem` | What is wrong with a policy file, in words for the user. While it lasts the daemon asks about every action. Absent when the files are fine |
 | `devices` | Paired devices: `device_id`, `label`, `platform`, `paired_at_unix_ms` |
-| `pending` | Events waiting for a decision: `event_id`, `harness`, `tool`, `command` (optional), `risk_level`, `expires_at_unix_ms` |
+| `pending` | Events that a `gate` request is waiting on: `event_id`, `harness`, `tool`, `command` (optional), `risk_level`, `expires_at_unix_ms`, `repository` (optional: the agent's `repo_name`) and `cwd` (optional: the action's working directory). `command` and `cwd` are in the form shown to the phone, with secrets replaced |
+
+| `relay_disconnect_reason` | Meaning |
+|:--|:--|
+| `not_configured` | No relay is configured |
+| `connecting` | The daemon has started and its first attempt is not over |
+| `unreachable` | The relay could not be reached: name lookup, connection, TLS or the WebSocket handshake failed or took too long |
+| `login_refused` | The relay answered and refused the login, or speaks no protocol version the daemon does |
+| `lost` | A connection that worked has ended. The daemon is trying again |
+
+| `away_reason` | `away` | Meaning |
+|:--|:--|:--|
+| `manual_on` | `true` | Mode `on` |
+| `manual_off` | `false` | Mode `off`: nothing goes to the phone |
+| `idle` | `true` | Mode `auto`: the keyboard and mouse are idle, the screen is locked, or their state is not known |
+| `active` | `false` | Mode `auto`: somebody is using the workstation |
+| `headless` | `true` | Mode `auto` on a machine set up as having no keyboard |
+
+A status with trouble in it:
+
+<!-- include: examples/local/response-status-trouble.json -->
+```json
+{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":false,"relay_disconnect_reason":"unreachable","relay_disconnected_since_unix_ms":1799999940000,"away_mode":"auto","away":false,"away_reason":"active","config_problem":"config.toml, line 3, column 1: unknown key `ask_treshold`. Until this is fixed, every action is asked about","devices":[],"pending":[]}}
+```
 
 ## `away`
 
@@ -221,7 +372,26 @@ Sets when events go to the phone.
 | `off` | Never send to the phone |
 | `auto` | Decide from keyboard and mouse idle time |
 
-The request is the first example of this file. The answer is `ok`.
+| Field | Required | Value |
+|:--|:--|:--|
+| `mode` | yes | One of the three |
+| `duration_ms` | no | For `on` and `off`: how long the mode lasts, in milliseconds, more than zero. Left out, the daemon's configured time is used |
+
+`on` and `off` always end: after `duration_ms`, or after the daemon's
+configured time, the mode is `auto` again. The daemon keeps the time, also
+across a restart; nothing has to stay running. `status` gives the end as
+`away_until_unix_ms`. Mode `auto` has no end.
+
+<!-- include: examples/local/request-away-for.json -->
+```json
+{"id":"7","op":"away","mode":"on","duration_ms":7200000}
+```
+
+The answer is `ok`. `duration_ms` together with `auto`, and a `duration_ms`
+of zero, are refused with `bad_request` and change nothing.
+
+Before version 1 there was no `duration_ms`, and a caller that wanted a mode
+for a set time had to stay running and set it back.
 
 ## `resolve`
 
@@ -269,12 +439,14 @@ link in its `latch://` form. The caller shows it as a QR code.
 
 <!-- include: examples/local/response-pair-code.json -->
 ```json
-{"id":"10","result":"pair.code","slot_id":"slot_00000000000000000000000003","code":"386062","device_label":"Test phone"}
+{"id":"10","result":"pair.code","slot_id":"slot_00000000000000000000000003","code":"386062","device_label":"Test phone","platform":"ios"}
 ```
 
-The caller shows `code` and `device_label` and asks the user whether the phone
-shows the same code. `device_label` comes from the decrypted handshake payload
-and is text chosen by the phone: show it as untrusted text.
+The caller shows `code`, `device_label` and `platform` and asks the user
+whether the phone shows the same code. `device_label` and `platform` (`ios`,
+`android`, `web`, `test`, or a text this version does not know) come from the
+decrypted handshake payload and are the phone's own words: show the label as untrusted text, and do not treat the
+platform as proven.
 
 `pair.confirm` reports the user's answer:
 
@@ -289,8 +461,29 @@ and is text chosen by the phone: show it as untrusted text.
 ```
 
 With `accept: true` the daemon stores the device, sends `pair.accept` to the
-relay and answers `pair.done`. The types do not say what the answer to
-`accept: false` is; `ok` is the natural one.
+relay and answers `pair.done`.
+
+With `accept: false` the daemon drops the pairing, tells the relay
+(`pair.reject`), stores nothing and answers **`ok`**. The slot is gone: a
+later request that names it gets `not_found`.
+
+When the daemon itself refuses a pairing, the answer to `pair.wait` or
+`pair.confirm` is the error `pairing_refused`:
+
+<!-- include: examples/local/response-error-pairing-refused.json -->
+```json
+{"id":"11","result":"error","code":"pairing_refused","message":"a device with this identifier is already paired"}
+```
+
+It is given when the phone's answer cannot be read or fails a check
+([01-pairing.md](01-pairing.md#what-the-workstation-checks-in-the-payload)),
+when the relay and the phone disagree about the device, when a device with
+the same identifier is already paired, when too many devices are paired
+(also from `pair.start`), and when the relay refuses the pairing. Nothing
+was paired; the user starts again with `pair.start`. Other failures keep
+their codes: `expired` for a link nobody answered in time, `relay_unavailable`
+when the relay cannot be reached or does not confirm, `bad_request` for a
+`pair.confirm` before any phone has answered.
 
 The module documentation says `pair.wait` waits for "the pairing started on
 this connection". Whether the three requests must share one connection is not
@@ -340,6 +533,7 @@ Asks the daemon to stop. The answer is `ok`.
 | `not_found` | The event, slot or device named does not exist |
 | `relay_unavailable` | The request needs the relay and it cannot be reached |
 | `expired` | The event or slot named is past its time |
+| `pairing_refused` | The daemon or the relay refused a pairing. Nothing was paired ([Pairing](#pairing)) |
 | `internal` | The daemon failed |
 
 `message` is for people and logs. The code defines the names; which request
@@ -355,10 +549,11 @@ and otherwise follows the names.
 | `notify` | `ok` |
 | `status` | `status` |
 | `away` | `ok` |
+| `withdraw` | `ok` |
 | `resolve` | `ok` |
 | `pair.start` | `pair.started` |
 | `pair.wait` | `pair.code` |
-| `pair.confirm` | `pair.done` |
+| `pair.confirm` | `pair.done`, or `ok` when `accept` is `false` |
 | `devices.list` | `devices` |
 | `devices.revoke` | `ok` |
 | `shutdown` | `ok` |

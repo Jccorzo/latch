@@ -98,8 +98,9 @@ pub enum Delivery {
     Inline(DiffSummary),
     /// Upload the ciphertext, then build the summary with [`PendingBlob::into_summary`].
     Blob(PendingBlob),
-    /// The patch is over [`MAX_PATCH_BYTES`]. The summary has the counts only,
-    /// and the reader must be told that there is more to see at the workstation.
+    /// The patch is over [`MAX_PATCH_BYTES`]. The summary has the counts only
+    /// and says `patch_omitted`, so that the reader is told that there is more
+    /// to see at the workstation.
     TooLarge(DiffSummary),
 }
 
@@ -178,7 +179,8 @@ impl Diff {
         &self.nested
     }
 
-    /// Counts for an event, without the patch.
+    /// Counts for an event, without the patch: files and lines, the secrets
+    /// that were hidden, and the nested repositories that were left out.
     pub fn counts(&self) -> DiffSummary {
         let sum = |count: fn(&FileChange) -> u32| self.files.iter().map(count).fold(0, u32::saturating_add);
         DiffSummary {
@@ -187,6 +189,10 @@ impl Diff {
             deletions: sum(|f| f.deletions),
             inline_hunks: None,
             external_blob: None,
+            secrets_hidden: self.secrets_hidden,
+            hidden_by_repository_rules: self.hidden_by_repository,
+            nested_repositories: self.nested.iter().map(|path| path.as_str().to_owned()).collect(),
+            patch_omitted: false,
         }
     }
 
@@ -195,7 +201,7 @@ impl Diff {
     pub fn delivery(&self) -> Delivery {
         let counts = self.counts();
         match self.patch() {
-            None => Delivery::TooLarge(counts),
+            None => Delivery::TooLarge(DiffSummary { patch_omitted: true, ..counts }),
             Some(patch) if patch.len() <= MAX_INLINE_BYTES => {
                 let hunks = InlineHunks { encoding: HunkEncoding::Plain, data: patch.into() };
                 Delivery::Inline(DiffSummary { inline_hunks: Some(hunks), ..counts })

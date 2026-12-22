@@ -1,7 +1,7 @@
 {
   "$defs": {
     "DevicePlatform": {
-      "oneOf": [
+      "anyOf": [
         {
           "enum": [
             "ios",
@@ -10,11 +10,21 @@
           "type": "string"
         },
         {
+          "const": "web",
+          "description": "A browser.",
+          "type": "string"
+        },
+        {
           "const": "test",
           "description": "The command-line test phone.",
           "type": "string"
+        },
+        {
+          "description": "A value this version does not know, kept as it was read.",
+          "type": "string"
         }
-      ]
+      ],
+      "description": "What kind of device paired. The device's own word, for display only. An\nopen enumeration: a platform this version does not know is kept and\nshown as its text."
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -31,7 +41,7 @@
       "type": "string"
     },
     "decision_key": {
-      "description": "P-256 public key that signs decisions: SEC1 uncompressed point, 65\nbytes, base64url.",
+      "description": "P-256 public key that signs every decision of this device: SEC1\nuncompressed point, 65 bytes, base64url.",
       "type": "string"
     },
     "device_id": {

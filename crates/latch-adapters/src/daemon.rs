@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use latch_client::Client;
 use latch_proto::event::{AgentInfo, Capabilities, DiffSummary};
-use latch_proto::local::{ActionInput, DecidedBy, GateOutcome, Notice, Operation, Outcome, Verdict};
+use latch_proto::local::{ActionInput, DecidedBy, GateMode, GateOutcome, Notice, Operation, Outcome, Verdict};
 
 use crate::failopen::Deadline;
 
@@ -64,7 +64,10 @@ pub fn tell(
     deadline: Deadline,
 ) -> Result<(), String> {
     let mut client = connect(socket, client_name, deadline)?;
-    match client.call(Operation::Notify { agent, notice }, deadline.remaining()).map_err(|e| e.to_string())? {
+    match client
+        .call(Operation::Notify { agent, notice, capabilities: Capabilities::default() }, deadline.remaining())
+        .map_err(|e| e.to_string())?
+    {
         Outcome::Ok => Ok(()),
         other => Err(unexpected(other)),
     }
@@ -88,6 +91,7 @@ pub(crate) fn gate_operation(request: GateRequest, deadline: Deadline) -> Result
         capabilities: request.capabilities,
         diff: request.diff,
         max_wait_ms: Some(max_wait.as_millis() as u64),
+        mode: GateMode::Decide,
     })
 }
 
@@ -207,6 +211,7 @@ mod tests {
             reason: Some("no".into()),
             edited_args: None,
             event_id: None,
+            stop_run: false,
         };
         assert_eq!(gate_outcome(Outcome::Gate { outcome: outcome.clone() }), Ok(outcome));
         assert_eq!(gate_outcome(Outcome::Ok), Err("latchd sent a reply of the wrong kind".to_owned()));

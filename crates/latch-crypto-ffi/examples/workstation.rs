@@ -14,6 +14,7 @@
 //! | `event <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request |
 //! | `notice <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request whose agent cannot be held back |
 //! | `decision <request body>` | `accepted <kind> <presence>` or `refused <why>` |
+//! | `refuse` | `envelope <bytes>`: tells the phone that its decision for the last event was refused for lack of a biometric check |
 //!
 //! Anything that goes wrong is answered with `error <why>`.
 
@@ -24,7 +25,7 @@ use latch_crypto::pairing::{AcceptedPairing, PairingOffer};
 use latch_proto::event::{Action, Capabilities, Event, EventType, Integrity, RiskLevel, WorkstationRef};
 use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
 use latch_proto::pairing::PairingLink;
-use latch_proto::phone::{DecisionRequest, PhoneMessage, WorkstationMessage};
+use latch_proto::phone::{DecisionRequest, PhoneMessage, RefusalReason, WorkstationMessage};
 
 struct Workstation {
     link: PairingLink,
@@ -50,6 +51,7 @@ impl Workstation {
             cwd: Some("/src/app".into()),
             risk_level: risk,
             risk_reasons: vec![],
+            redacted: false,
         };
         let now = unix_ms();
         Event {
@@ -70,6 +72,8 @@ impl Workstation {
             run_summary: None,
             resolves_event_id: None,
             capabilities: Capabilities { can_block, can_steer: true, can_edit_args: false, can_cancel: true },
+            attention: None,
+            redacted: false,
         }
     }
 
@@ -110,7 +114,10 @@ impl Workstation {
                 let event = self.event.as_ref().ok_or("no event was sent")?;
                 let plaintext = pairing.session.open(&request.ciphertext).map_err(|e| e.to_string())?;
                 let PhoneMessage::Decision { decision } =
-                    serde_json::from_slice(&plaintext).map_err(|e| e.to_string())?;
+                    serde_json::from_slice(&plaintext).map_err(|e| e.to_string())?
+                else {
+                    return Err("the phone sent a message of an unknown type".to_owned());
+                };
                 // The same check the daemon runs before it lets an action go.
                 match latch_crypto::decision::check(
                     event,
@@ -126,6 +133,10 @@ impl Workstation {
                     )),
                     Err(why) => Ok(format!("refused {why}")),
                 }
+            }
+            "refuse" => {
+                let event_id = self.event.as_ref().ok_or("no event was sent")?.event_id.clone();
+                self.seal(&WorkstationMessage::DecisionRefused { event_id, reason: RefusalReason::PresenceRequired })
             }
             _ => Err("unknown command".into()),
         }

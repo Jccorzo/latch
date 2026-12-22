@@ -2,10 +2,10 @@
 
 use latch_adapters::hooklog::format_utc;
 use latch_proto::event::RiskLevel;
-use latch_proto::local::{AwayMode, DeviceSummary, Operation, Outcome, PendingSummary};
+use latch_proto::local::{AwayReason, DeviceSummary, Operation, Outcome, PendingSummary, RelayDisconnectReason};
 use serde_json::json;
 
-use crate::daemon::{unexpected, until, Daemon, LOCAL_WAIT, RELAY_WAIT};
+use crate::daemon::{since_then, unexpected, until, Daemon, LOCAL_WAIT, RELAY_WAIT};
 use crate::duration;
 use crate::ui::{safe, safe_short, wire_name, Failure, Tone, Ui};
 
@@ -21,15 +21,40 @@ pub fn status(ui: &Ui, json: bool) -> Result<(), Failure> {
     let row = |name: &str, value: String| ui.line(format!("{name:<12} {value}"));
     row("Daemon", format!("{}, version {}", ui.paint(Tone::Good, "running"), safe(&status.daemon_version)));
     row("Workstation", safe(&status.workstation_id));
-    let connection =
-        if status.relay_connected { ui.paint(Tone::Good, "connected") } else { ui.paint(Tone::Bad, "not connected") };
-    row("Relay", format!("{} ({connection})", safe(&status.relay)));
-    let presence = match (status.away, status.away_mode) {
-        (true, _) => "requests go to the phone",
-        (false, AwayMode::Off) => "nothing goes to the phone",
-        (false, _) => "you are at the keyboard",
+    let connection = match (status.relay_connected, status.relay_disconnect_reason) {
+        (true, _) => ui.paint(Tone::Good, "connected"),
+        (false, reason) => {
+            let why = match reason {
+                Some(RelayDisconnectReason::NotConfigured) => ": no relay is configured",
+                Some(RelayDisconnectReason::Connecting) => ": still connecting",
+                Some(RelayDisconnectReason::Unreachable) => ": the relay cannot be reached",
+                Some(RelayDisconnectReason::LoginRefused) => ": the relay refused the login",
+                Some(RelayDisconnectReason::Lost) => ": the connection was lost",
+                None => "",
+            };
+            let since = match status.relay_disconnected_since_unix_ms {
+                Some(since) => format!(", for {}", duration::format(since_then(since))),
+                None => String::new(),
+            };
+            ui.paint(Tone::Bad, &format!("not connected{why}{since}"))
+        }
     };
-    row("Away mode", format!("{} ({presence})", wire_name(&status.away_mode)));
+    row("Relay", format!("{} ({connection})", safe(&status.relay)));
+    let presence = match status.away_reason {
+        AwayReason::ManualOn => "requests go to the phone",
+        AwayReason::ManualOff => "nothing goes to the phone",
+        AwayReason::Idle => "the keyboard is idle, so requests go to the phone",
+        AwayReason::Headless => "this machine has no keyboard, so requests go to the phone",
+        AwayReason::Active => "you are at the keyboard",
+    };
+    let ends = match status.away_until_unix_ms {
+        Some(ends) => format!(", back to auto in {}", duration::format(until(ends))),
+        None => String::new(),
+    };
+    row("Away mode", format!("{} ({presence}{ends})", wire_name(&status.away_mode)));
+    if let Some(problem) = &status.config_problem {
+        row("Config", ui.paint(Tone::Bad, &safe_short(problem, 400)));
+    }
     if status.devices.is_empty() {
         row("Devices", "none paired; run `latch pair`".into());
     } else {
@@ -47,7 +72,24 @@ pub fn status(ui: &Ui, json: bool) -> Result<(), Failure> {
         }
         ui.line("Decide with `latch approve <event>` or `latch deny <event>`.");
     }
-    row("Quota", "not reported by the daemon yet".into());
+    let quota = match status.quota {
+        None => "not reported by the relay yet".to_owned(),
+        Some(quota) => {
+            let resets = duration::format(until(quota.resets_at_unix_ms));
+            match quota.limit {
+                Some(limit) => {
+                    let text = format!("{} of {limit} pushes used, starts again in {resets}", quota.used);
+                    if quota.used >= limit {
+                        ui.paint(Tone::Bad, &text)
+                    } else {
+                        text
+                    }
+                }
+                None => format!("{} pushes used, no limit", quota.used),
+            }
+        }
+    };
+    row("Quota", quota);
     Ok(())
 }
 
@@ -138,13 +180,19 @@ fn device_line(device: &DeviceSummary) -> String {
 
 fn pending_line(ui: &Ui, event: &PendingSummary) -> String {
     let risk = wire_name(&event.risk_level);
-    let risk = match event.risk_level {
+    let risk = match &event.risk_level {
         RiskLevel::Low => risk,
         RiskLevel::Medium => ui.paint(Tone::Warn, &risk),
-        RiskLevel::High | RiskLevel::Critical => ui.paint(Tone::Bad, &risk),
+        RiskLevel::High | RiskLevel::Critical | RiskLevel::Unknown(_) => ui.paint(Tone::Bad, &risk),
+    };
+    // Where the request comes from: the repository when the adapter named
+    // one, else the working directory.
+    let place = match event.repository.as_deref().or(event.cwd.as_deref()) {
+        Some(place) => format!(" in {}", safe_short(place, 60)),
+        None => String::new(),
     };
     format!(
-        "{}  {risk}  {}  {}  (expires in {})",
+        "{}  {risk}  {}{place}  {}  (expires in {})",
         safe(&event.event_id),
         safe_short(&event.harness, 40),
         action(event, COMMAND_CHARS),

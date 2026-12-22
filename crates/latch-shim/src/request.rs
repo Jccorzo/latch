@@ -13,7 +13,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use latch_proto::event::{AgentInfo, Capabilities};
-use latch_proto::local::{ActionInput, GateOutcome, Operation, Outcome, Request, Response, LOCAL_PROTOCOL_VERSION};
+use latch_proto::local::{
+    ActionInput, GateMode, GateOutcome, Operation, Outcome, Request, Response, LOCAL_PROTOCOL_VERSION,
+};
 use rustix::net::{connect, socket, AddressFamily, SocketAddrUnix, SocketType};
 
 /// Longest a healthy daemon takes to answer something that needs no person.
@@ -173,14 +175,15 @@ pub enum Purpose {
 /// Builds a `gate`. This is the only place in this crate and in `latch-pty`
 /// that does, so that a new field of the operation needs one change.
 ///
-/// The protocol has no observe-only mode yet. Until it does, observing is a
-/// gate from a caller that cannot block. The daemon scores and logs it. When
-/// the policy would have asked and the user is away, the daemon also sends
-/// the phone a notice that can only be acknowledged.
+/// Observing is a gate in the protocol's observe-only mode: the daemon
+/// scores the command, checks it against policy and logs it, but never sends
+/// it to a phone and never waits.
 pub fn gate_operation(agent: AgentInfo, action: ActionInput, purpose: Purpose, wait: Duration) -> Operation {
-    let capabilities = match purpose {
-        Purpose::Decide { can_steer } => Capabilities { can_block: true, can_steer, ..Capabilities::default() },
-        Purpose::ObserveOnly => Capabilities::default(),
+    let (capabilities, mode) = match purpose {
+        Purpose::Decide { can_steer } => {
+            (Capabilities { can_block: true, can_steer, ..Capabilities::default() }, GateMode::Decide)
+        }
+        Purpose::ObserveOnly => (Capabilities::default(), GateMode::ObserveOnly),
     };
-    Operation::Gate { agent, action, capabilities, diff: None, max_wait_ms: Some(wait.as_millis() as u64) }
+    Operation::Gate { agent, action, capabilities, diff: None, max_wait_ms: Some(wait.as_millis() as u64), mode }
 }

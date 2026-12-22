@@ -58,9 +58,10 @@ impl Slot {
         Slot { offer: Some(offer), expires_at_unix_ms, stage: Stage::Waiting, changed: watch::channel(()).0 }
     }
 
-    /// Ends the attempt.
+    /// Ends the attempt because the daemon or the relay refused the
+    /// pairing.
     pub(crate) fn fail(&mut self, why: &'static str) {
-        self.fail_with(LocalErrorCode::BadRequest, why);
+        self.fail_with(LocalErrorCode::PairingRefused, why);
     }
 
     /// Ends the attempt, with the error code its caller gets.
@@ -129,7 +130,7 @@ impl Engine {
                 return error(LocalErrorCode::BadRequest, "too many pairing attempts are open; wait for one to expire");
             }
             if state.devices.len() >= MAX_DEVICES {
-                return error(LocalErrorCode::BadRequest, "too many devices are paired; revoke one first");
+                return error(LocalErrorCode::PairingRefused, "too many devices are paired; revoke one first");
             }
             state.slot_requests.insert(request_id.clone(), answer);
         }
@@ -218,6 +219,7 @@ impl Engine {
                         slot_id: slot_id.to_owned(),
                         code: accepted.code.clone(),
                         device_label: untrusted_label(&accepted.device.label),
+                        platform: accepted.device.platform.clone(),
                     };
                 }
                 Some(Stage::Failed(code, why)) => return error(*code, *why),
@@ -291,11 +293,11 @@ impl Engine {
             let mut state = self.state();
             if state.devices.contains_key(&device_id) {
                 drop(state);
-                return failed(LocalErrorCode::BadRequest, "a device with this identifier is already paired");
+                return failed(LocalErrorCode::PairingRefused, "a device with this identifier is already paired");
             }
             if state.devices.len() >= MAX_DEVICES {
                 drop(state);
-                return failed(LocalErrorCode::BadRequest, "too many devices are paired; revoke one first");
+                return failed(LocalErrorCode::PairingRefused, "too many devices are paired; revoke one first");
             }
             state.devices.insert(device_id.clone(), device.clone());
         }
@@ -311,11 +313,15 @@ impl Engine {
             slot_id: slot_id.to_owned(),
             device: RelayDevice { device_id: device_id.clone(), auth_key: described.auth_key },
         };
+        let mut refused_by_relay = false;
         let why = match self.send_paired(&device, accept_frame).await {
             Err(why) => Some(why),
             Ok((event_id, acked)) => match tokio::time::timeout(self.settings.relay_request_timeout, acked).await {
                 Ok(Ok(Ok(()))) => None,
-                Ok(Ok(Err(_))) => Some("the relay refused the pairing"),
+                Ok(Ok(Err(_))) => {
+                    refused_by_relay = true;
+                    Some("the relay refused the pairing")
+                }
                 Ok(Err(_)) | Err(_) => {
                     self.forget_sent(&event_id);
                     Some("the relay did not confirm the pairing in time")
@@ -326,7 +332,11 @@ impl Engine {
             self.undo_pairing(&device).await;
             self.state().slots.remove(slot_id);
             self.log.warn("pair.failed", &[("slot_id", json!(slot_id)), ("why", json!(why))]);
-            return error(LocalErrorCode::RelayUnavailable, why);
+            let code = match refused_by_relay {
+                true => LocalErrorCode::PairingRefused,
+                false => LocalErrorCode::RelayUnavailable,
+            };
+            return error(code, why);
         }
         {
             let mut state = self.state();

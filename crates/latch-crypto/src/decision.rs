@@ -2,8 +2,9 @@
 
 #[cfg(feature = "software-signer")]
 use latch_proto::decision::DecisionSignature;
-use latch_proto::decision::{Decision, SignatureAlg, SignedDecision, UserPresence};
-use latch_proto::event::Event;
+use latch_proto::decision::{Decision, SignatureAlg, SignedDecision};
+use latch_proto::event::{required_presence, Event};
+use latch_proto::phone::RefusalReason;
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{DerSignature, VerifyingKey};
 
@@ -24,7 +25,7 @@ pub fn validate_decision_key(decision_key: &[u8]) -> Result<(), CryptoError> {
 }
 
 /// Verifies the ES256 signature on a decision against a device's decision
-/// key (SEC1-encoded P-256 point).
+/// key, a 65-byte SEC1 point.
 pub fn verify_signature(signed: &SignedDecision, decision_key: &[u8]) -> Result<(), CryptoError> {
     let SignatureAlg::Es256 = signed.signature.alg;
     let key = VerifyingKey::from_sec1_bytes(decision_key).map_err(|_| CryptoError::Key)?;
@@ -47,7 +48,9 @@ pub enum DecisionError {
     Expired,
     #[error("this event does not accept that decision")]
     NotAccepted,
-    #[error("a high-risk approval needs biometric confirmation")]
+    /// The decision's `user_presence` is less than
+    /// `latch_proto::event::required_presence` asks for.
+    #[error("the decision needs a stronger user presence: an unlocked device, or a biometric check")]
     PresenceRequired,
     #[error("the decision is missing a required field")]
     Incomplete,
@@ -61,6 +64,82 @@ pub enum DecisionError {
     InvalidGrant,
 }
 
+impl DecisionError {
+    /// The value a workstation sends to the phone in a `decision_refused`
+    /// message.
+    pub fn reason(&self) -> RefusalReason {
+        match self {
+            DecisionError::WrongTarget => RefusalReason::WrongTarget,
+            DecisionError::BadSignature => RefusalReason::BadSignature,
+            DecisionError::ActionChanged => RefusalReason::ActionChanged,
+            DecisionError::FilesChanged => RefusalReason::FilesChanged,
+            DecisionError::Expired => RefusalReason::Expired,
+            DecisionError::NotAccepted => RefusalReason::NotAccepted,
+            DecisionError::PresenceRequired => RefusalReason::PresenceRequired,
+            DecisionError::Incomplete => RefusalReason::Incomplete,
+            DecisionError::UnexpectedField => RefusalReason::UnexpectedField,
+            DecisionError::InvalidGrant => RefusalReason::InvalidGrant,
+        }
+    }
+}
+
+fn check_target(event: &Event, d: &Decision, device_id: &str) -> Result<(), DecisionError> {
+    if d.event_id != event.event_id || d.workstation_id != event.workstation.id || d.device_id != device_id {
+        return Err(DecisionError::WrongTarget);
+    }
+    Ok(())
+}
+
+/// Every check of [`check`] except the signature, in the same order.
+///
+/// A phone runs this before it asks its hardware to sign, so that a decision
+/// the workstation would refuse is refused before the user is asked for a
+/// fingerprint. A workstation uses [`check`], never this alone: without the
+/// signature nothing here says who made the decision.
+///
+/// `device_id` is the device the decision came from, or is about to be sent
+/// by.
+pub fn check_unsigned(event: &Event, d: &Decision, device_id: &str, now_unix_ms: u64) -> Result<(), DecisionError> {
+    check_target(event, d, device_id)?;
+    if d.action_sha256 != event.integrity.action_sha256 {
+        return Err(DecisionError::ActionChanged);
+    }
+    if d.pre_image_tree_sha256 != event.integrity.pre_image_tree_sha256 {
+        return Err(DecisionError::FilesChanged);
+    }
+    if now_unix_ms > event.integrity.expires_at_unix_ms {
+        return Err(DecisionError::Expired);
+    }
+    if !event.accepted_decisions().contains(&d.decision) {
+        return Err(DecisionError::NotAccepted);
+    }
+    if d.user_presence < required_presence(event, d.decision) {
+        return Err(DecisionError::PresenceRequired);
+    }
+    let kind = d.decision;
+    // JSON `null` is not arguments. It also does not survive a round trip:
+    // a reader takes `"edited_args": null` for an absent field, and the
+    // signing input of the two differs.
+    let has_edited_args = d.edited_args.as_ref().is_some_and(|args| !args.is_null());
+    let complete = d.nonce.len() >= 16
+        && (!kind.takes_steer_text() || d.steer_text.as_deref().is_some_and(|t| !t.trim().is_empty()))
+        && (!kind.takes_pattern_grant() || d.pattern_grant.is_some())
+        && (!kind.takes_edited_args() || has_edited_args);
+    if !complete {
+        return Err(DecisionError::Incomplete);
+    }
+    let unexpected = (d.steer_text.is_some() && !kind.takes_steer_text())
+        || (d.pattern_grant.is_some() && !kind.takes_pattern_grant())
+        || (d.edited_args.is_some() && !kind.takes_edited_args());
+    if unexpected {
+        return Err(DecisionError::UnexpectedField);
+    }
+    if d.pattern_grant.as_ref().is_some_and(|grant| !grant.is_within_limits()) {
+        return Err(DecisionError::InvalidGrant);
+    }
+    Ok(())
+}
+
 /// Checks a decision against the event it answers.
 ///
 /// A decision is accepted only if every check passes:
@@ -70,11 +149,18 @@ pub enum DecisionError {
 /// 3. its hashes equal the ones in the event;
 /// 4. the event has not expired;
 /// 5. the event type and the adapter's capabilities accept the decision;
-/// 6. a decision that lets a high or critical action run carries biometric
-///    user presence;
-/// 7. it carries the fields its kind needs;
+/// 6. its `user_presence` is at least what
+///    `latch_proto::event::required_presence` asks for: `device_unlocked`
+///    for every decision, and `biometric` for `REVERT` and for a decision
+///    that lets a high or critical action run;
+/// 7. it carries the fields its kind needs (`edited_args` that is JSON
+///    `null` counts as missing);
 /// 8. it carries no field its kind does not use;
 /// 9. a pattern grant has a pattern and a lifetime of at most eight hours.
+///
+/// `user_presence` is the phone app's own statement. The signature proves
+/// that the holder of the decision key made it, and nothing proves that a
+/// fingerprint was really checked.
 ///
 /// Which kind takes which field is in `latch_proto::decision::DecisionKind`:
 /// `takes_steer_text`, `takes_pattern_grant` and `takes_edited_args`. A kind
@@ -92,55 +178,25 @@ pub fn check(
     now_unix_ms: u64,
 ) -> Result<(), DecisionError> {
     let d: &Decision = &signed.decision;
-    if d.event_id != event.event_id || d.workstation_id != event.workstation.id || d.device_id != device_id {
-        return Err(DecisionError::WrongTarget);
-    }
+    check_target(event, d, device_id)?;
     verify_signature(signed, decision_key).map_err(|_| DecisionError::BadSignature)?;
-    if d.action_sha256 != event.integrity.action_sha256 {
-        return Err(DecisionError::ActionChanged);
-    }
-    if d.pre_image_tree_sha256 != event.integrity.pre_image_tree_sha256 {
-        return Err(DecisionError::FilesChanged);
-    }
-    if now_unix_ms > event.integrity.expires_at_unix_ms {
-        return Err(DecisionError::Expired);
-    }
-    if !event.accepted_decisions().contains(&d.decision) {
-        return Err(DecisionError::NotAccepted);
-    }
-    if event.risk_level().requires_biometric()
-        && d.decision.allows_action()
-        && d.user_presence != UserPresence::Biometric
-    {
-        return Err(DecisionError::PresenceRequired);
-    }
-    let kind = d.decision;
-    let complete = d.nonce.len() >= 16
-        && (!kind.takes_steer_text() || d.steer_text.as_deref().is_some_and(|t| !t.trim().is_empty()))
-        && (!kind.takes_pattern_grant() || d.pattern_grant.is_some())
-        && (!kind.takes_edited_args() || d.edited_args.is_some());
-    if !complete {
-        return Err(DecisionError::Incomplete);
-    }
-    let unexpected = (d.steer_text.is_some() && !kind.takes_steer_text())
-        || (d.pattern_grant.is_some() && !kind.takes_pattern_grant())
-        || (d.edited_args.is_some() && !kind.takes_edited_args());
-    if unexpected {
-        return Err(DecisionError::UnexpectedField);
-    }
-    if d.pattern_grant.as_ref().is_some_and(|grant| !grant.is_within_limits()) {
-        return Err(DecisionError::InvalidGrant);
-    }
-    Ok(())
+    check_unsigned(event, d, device_id, now_unix_ms)
 }
 
-/// A P-256 decision key held in process memory.
+/// A P-256 signing key held in process memory.
 ///
-/// Real phones keep this key in the Secure Enclave or Android keystore and
-/// never export it. This type exists for tests and the command-line test
-/// phone.
+/// Real phones keep this key in the Secure Enclave or the Android keystore
+/// and never export it. This type exists for tests and
+/// the command-line test phone.
 #[cfg(feature = "software-signer")]
 pub struct SoftwareDecisionKey(p256::ecdsa::SigningKey);
+
+#[cfg(feature = "software-signer")]
+impl std::fmt::Debug for SoftwareDecisionKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SoftwareDecisionKey(..)")
+    }
+}
 
 #[cfg(feature = "software-signer")]
 impl SoftwareDecisionKey {
@@ -180,7 +236,7 @@ impl SoftwareDecisionKey {
 
 #[cfg(all(test, feature = "software-signer"))]
 mod tests {
-    use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, MAX_GRANT_TTL_SECONDS};
+    use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence, MAX_GRANT_TTL_SECONDS};
     use latch_proto::event::{Action, Capabilities, EventType, Integrity, RiskLevel, WorkstationRef};
 
     use super::*;
@@ -193,6 +249,7 @@ mod tests {
             cwd: Some("/src/app".into()),
             risk_level: risk,
             risk_reasons: vec![],
+            redacted: false,
         };
         Event {
             schema_version: latch_proto::SCHEMA_VERSION.into(),
@@ -212,6 +269,8 @@ mod tests {
             run_summary: None,
             resolves_event_id: None,
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: false, can_cancel: true },
+            attention: None,
+            redacted: false,
         }
     }
 
@@ -309,7 +368,7 @@ mod tests {
         assert_eq!(check(&event, &approve, "dev_1", &key.public_sec1(), 1_500), Err(DecisionError::PresenceRequired));
         let approve = key.sign(decision(&event, DecisionKind::Approve, UserPresence::Biometric));
         assert_eq!(check(&event, &approve, "dev_1", &key.public_sec1(), 1_500), Ok(()));
-        let deny = key.sign(decision(&event, DecisionKind::Deny, UserPresence::None));
+        let deny = key.sign(decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked));
         assert_eq!(check(&event, &deny, "dev_1", &key.public_sec1(), 1_500), Ok(()));
     }
 
@@ -360,7 +419,7 @@ mod tests {
 
     /// A decision of `kind` with exactly the field that kind needs.
     fn complete(event: &Event, kind: DecisionKind) -> Decision {
-        let mut d = decision(event, kind, UserPresence::DeviceUnlocked);
+        let mut d = decision(event, kind, required_presence(event, kind));
         if kind.takes_steer_text() {
             d.steer_text = Some("use a transaction".into());
         }
@@ -472,6 +531,160 @@ mod tests {
             let signed = key.sign(complete(&event, kind));
             assert_eq!(check(&event, &signed, "dev_1", &pk, 1_500), Err(DecisionError::NotAccepted), "{kind:?}");
         }
+    }
+
+    /// The presence a decision claims is part of what is signed: it cannot
+    /// be raised afterwards.
+    #[test]
+    fn the_claimed_presence_cannot_be_changed_after_signing() {
+        let key = SoftwareDecisionKey::generate();
+        let event = event(RiskLevel::High);
+        let mut upgraded = key.sign(decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked));
+        assert_eq!(check(&event, &upgraded, "dev_1", &key.public_sec1(), 1_500), Err(DecisionError::PresenceRequired));
+        upgraded.decision.user_presence = UserPresence::Biometric;
+        assert_eq!(check(&event, &upgraded, "dev_1", &key.public_sec1(), 1_500), Err(DecisionError::BadSignature));
+    }
+
+    /// The rule of `required_presence`, as the check applies it.
+    #[test]
+    fn every_decision_needs_an_unlocked_device_and_some_need_biometrics() {
+        let key = SoftwareDecisionKey::generate();
+        let public = key.public_sec1();
+        let answer = |event: &Event, d: Decision| check(event, &key.sign(d), "dev_1", &public, 1_500);
+
+        // No decision is taken from a locked device.
+        let medium = event(RiskLevel::Medium);
+        for kind in [DecisionKind::Approve, DecisionKind::Deny] {
+            assert_eq!(
+                answer(&medium, decision(&medium, kind, UserPresence::None)),
+                Err(DecisionError::PresenceRequired)
+            );
+            assert_eq!(answer(&medium, decision(&medium, kind, UserPresence::DeviceUnlocked)), Ok(()));
+            assert_eq!(answer(&medium, decision(&medium, kind, UserPresence::Biometric)), Ok(()));
+        }
+
+        // A level this version does not know counts as above critical.
+        for risk in [RiskLevel::High, RiskLevel::Critical, RiskLevel::Unknown("CATASTROPHIC".into())] {
+            let event = event(risk);
+            let unlocked = decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
+            assert_eq!(answer(&event, unlocked), Err(DecisionError::PresenceRequired));
+            assert_eq!(answer(&event, decision(&event, DecisionKind::Approve, UserPresence::Biometric)), Ok(()));
+            assert_eq!(answer(&event, decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked)), Ok(()));
+        }
+
+        // An event with no risk level counts as high: approving a diff and
+        // letting a loop go on need biometrics, and so does a revert.
+        let mut diff = event_for(DecisionKind::Revert);
+        diff.action = None;
+        for kind in [DecisionKind::Approve, DecisionKind::Revert] {
+            let unlocked = decision(&diff, kind, UserPresence::DeviceUnlocked);
+            assert_eq!(answer(&diff, unlocked), Err(DecisionError::PresenceRequired), "{kind:?}");
+            assert_eq!(answer(&diff, decision(&diff, kind, UserPresence::Biometric)), Ok(()), "{kind:?}");
+        }
+        let mut changes = decision(&diff, DecisionKind::RequestChanges, UserPresence::DeviceUnlocked);
+        changes.steer_text = Some("Keep the old name.".into());
+        assert_eq!(answer(&diff, changes), Ok(()));
+    }
+
+    #[test]
+    fn acknowledging_a_notice_needs_no_biometrics_whatever_the_risk() {
+        let key = SoftwareDecisionKey::generate();
+        let public = key.public_sec1();
+        for risk in [RiskLevel::High, RiskLevel::Critical] {
+            let mut event = event(risk.clone());
+            let approve = key.sign(decision(&event, DecisionKind::Approve, UserPresence::None));
+            assert_eq!(
+                check(&event, &approve, "dev_1", &public, 1_500),
+                Err(DecisionError::PresenceRequired),
+                "an action that waits"
+            );
+            assert!(event.requires_biometric(DecisionKind::Approve));
+
+            event.capabilities.can_block = false;
+            assert!(event.is_acknowledge_only() && !event.requires_biometric(DecisionKind::Approve));
+            for presence in [UserPresence::DeviceUnlocked, UserPresence::Biometric] {
+                let approve = key.sign(decision(&event, DecisionKind::Approve, presence));
+                assert_eq!(check(&event, &approve, "dev_1", &public, 1_500), Ok(()), "{risk:?} {presence:?}");
+            }
+            // Not from a locked device, like every decision.
+            let locked = key.sign(decision(&event, DecisionKind::Approve, UserPresence::None));
+            assert_eq!(check(&event, &locked, "dev_1", &public, 1_500), Err(DecisionError::PresenceRequired));
+        }
+    }
+
+    #[test]
+    fn edited_args_that_are_json_null_are_refused() {
+        let key = SoftwareDecisionKey::generate();
+        let public = key.public_sec1();
+        let event = event_for(DecisionKind::EditArgs);
+        let mut edit = complete(&event, DecisionKind::EditArgs);
+        edit.edited_args = Some(serde_json::Value::Null);
+        assert_eq!(check(&event, &key.sign(edit), "dev_1", &public, 1_500), Err(DecisionError::Incomplete));
+        for falsy in [serde_json::json!(false), serde_json::json!(0), serde_json::json!(""), serde_json::json!({})] {
+            let mut edit = complete(&event, DecisionKind::EditArgs);
+            edit.edited_args = Some(falsy);
+            assert_eq!(check(&event, &key.sign(edit), "dev_1", &public, 1_500), Ok(()));
+        }
+        let mut approve = complete(&event, DecisionKind::Approve);
+        approve.edited_args = Some(serde_json::Value::Null);
+        assert_eq!(check(&event, &key.sign(approve), "dev_1", &public, 1_500), Err(DecisionError::UnexpectedField));
+    }
+
+    /// `check_unsigned` gives the same answer as `check` for every decision
+    /// whose signature is good, so a phone that runs it first is refused
+    /// for the same reason the workstation would give.
+    #[test]
+    fn the_unsigned_check_agrees_with_the_full_check() {
+        let key = SoftwareDecisionKey::generate();
+        let public = key.public_sec1();
+        let mut cases: Vec<(Event, Decision, &str, u64)> = Vec::new();
+        for kind in DecisionKind::ALL {
+            let event = event_for(kind);
+            cases.push((event.clone(), complete(&event, kind), "dev_1", 1_500));
+            cases.push((event.clone(), decision(&event, kind, UserPresence::None), "dev_1", 1_500));
+            cases.push((event.clone(), complete(&event, kind), "dev_2", 1_500));
+            cases.push((event.clone(), complete(&event, kind), "dev_1", 2_001));
+            let mut extra = complete(&event, kind);
+            extra.steer_text = Some("text".into());
+            extra.edited_args = Some(serde_json::Value::Null);
+            cases.push((event.clone(), extra, "dev_1", 1_500));
+            let mut other_action = complete(&event, kind);
+            other_action.action_sha256 = Some([9; 32]);
+            cases.push((event.clone(), other_action, "dev_1", 1_500));
+            let mut other_files = complete(&event, kind);
+            other_files.pre_image_tree_sha256 = None;
+            cases.push((event.clone(), other_files, "dev_1", 1_500));
+            let mut high = event.clone();
+            high.action.as_mut().unwrap().risk_level = RiskLevel::High;
+            cases.push((high.clone(), complete(&high, kind), "dev_1", 1_500));
+            high.capabilities.can_block = false;
+            cases.push((high.clone(), complete(&high, kind), "dev_1", 1_500));
+            let mut bad_grant = complete(&event, kind);
+            bad_grant.pattern_grant = Some(grant(" ", 0));
+            cases.push((event, bad_grant, "dev_1", 1_500));
+        }
+        let mut refused = std::collections::BTreeSet::new();
+        for (event, d, device_id, now) in cases {
+            let unsigned = check_unsigned(&event, &d, device_id, now);
+            assert_eq!(check(&event, &key.sign(d), device_id, &public, now), unsigned);
+            if let Err(e) = unsigned {
+                refused.insert(e.reason().as_wire());
+            }
+        }
+        // Every reason but the signature came up.
+        let all: std::collections::BTreeSet<&str> =
+            RefusalReason::ALL.iter().filter(|r| **r != RefusalReason::BadSignature).map(|r| r.as_wire()).collect();
+        assert_eq!(refused, all);
+    }
+
+    #[test]
+    fn the_debug_form_of_a_key_does_not_show_it() {
+        let key = SoftwareDecisionKey::generate();
+        assert!(!format!("{key:?}").contains(&hex_of(&key.to_bytes())));
+    }
+
+    fn hex_of(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
 
     #[test]

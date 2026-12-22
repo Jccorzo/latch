@@ -1,0 +1,5 @@
+{
+  "type": "decision_refused",
+  "event_id": "evt_00000000000000000000000004",
+  "reason": "presence_required"
+}

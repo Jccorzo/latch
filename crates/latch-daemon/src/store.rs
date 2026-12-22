@@ -197,7 +197,7 @@ impl DeviceRecord {
         DeviceSummary {
             device_id: self.device_id.clone(),
             label: self.label.clone(),
-            platform: self.platform,
+            platform: self.platform.clone(),
             paired_at_unix_ms: self.paired_at_unix_ms,
         }
     }
@@ -538,8 +538,8 @@ impl Store {
         if record.device_id != expected_id || !valid_device_id(&record.device_id) {
             return Err("the device identifier does not match the file name".to_owned());
         }
-        if record.decision_key.len() != 65 || record.auth_key.len() != 32 {
-            return Err("a key has the wrong length".to_owned());
+        if record.auth_key.len() != 32 || latch_crypto::decision::validate_decision_key(&record.decision_key).is_err() {
+            return Err("a key cannot be used".to_owned());
         }
         let session = record.session().map_err(|e| format!("the session cannot be used ({e})"))?;
         Ok((record, session))

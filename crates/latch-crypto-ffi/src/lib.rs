@@ -43,7 +43,7 @@ pub use error::LatchError;
 pub use keys::{create_device_keys, DeviceKeys};
 pub use message::{
     event_summary, open_envelope, BlobSummary, DecisionKind, EventSummary, EventType, IncomingMessage, OpenedEnvelope,
-    RiskLevel,
+    RefusalReason, RiskLevel,
 };
 pub use pairing::{
     parse_pairing_link, respond_to_pairing, DeviceInfo, PairingLinkInfo, PairingResponse, Platform, PushEnvironment,

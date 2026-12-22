@@ -17,6 +17,10 @@
             "null"
           ]
         },
+        "redacted": {
+          "description": "True when `tool`, `command`, `args` or `cwd` here are not the ones\nthat will run: the workstation replaced secrets with markers, or cut\nlong text, before it sent the event. `integrity.action_sha256` is\nalways over the real action, so a phone must never compute a digest\nfrom what it displays and compare the two.",
+          "type": "boolean"
+        },
         "risk_level": {
           "$ref": "#/$defs/RiskLevel"
         },
@@ -42,6 +46,20 @@
         "adapter": {
           "description": "Adapter that produced the event: `A1` to `A7`, or `embed`.",
           "type": "string"
+        },
+        "agent_id": {
+          "description": "The harness's identifier for the sub-agent that raised the event,\nwhen the event comes from a sub-agent and not from the main agent of\nthe session.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_type": {
+          "description": "What kind of sub-agent it is, in the harness's own words, such as\n`reviewer` or `explorer`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "bypass_mode": {
           "default": false,
@@ -87,6 +105,19 @@
       ],
       "type": "object"
     },
+    "Attention": {
+      "description": "What an `ATTENTION` event says.",
+      "properties": {
+        "message": {
+          "description": "The harness's own words, with secrets replaced: \"waiting for your\ninput\", for example.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "type": "object"
+    },
     "BlobRef": {
       "description": "A diff too large for a push payload, stored encrypted on the relay.",
       "properties": {
@@ -102,6 +133,7 @@
           "type": "string"
         },
         "size": {
+          "description": "Size of the blob as stored, in bytes: nonce, ciphertext and tag. The\nsame number as `size` in `blob.request`, and what a download\nreturns. The patch inside is 40 bytes shorter. At most\n[`BLOB_MAX_BYTES`].",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -160,6 +192,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "hidden_by_repository_rules": {
+          "description": "How many of `secrets_hidden` were found by a rule that comes from the\nrepository itself, and not from the user's own configuration. A\nhostile repository could use such a rule to hide part of a change, so\na phone points these out. Zero when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "inline_hunks": {
           "anyOf": [
             {
@@ -171,6 +209,23 @@
           ]
         },
         "insertions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nested_repositories": {
+          "description": "Paths of submodules and other repositories inside the working tree,\nwith secrets replaced. Changes inside them are not part of this\ndiff, and the reader must be told so.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "patch_omitted": {
+          "description": "True when there is a patch and it is neither in `inline_hunks` nor in\n`external_blob`: it was too large, was not text, or could not be\nchecked for secrets. The counts still stand. The reader must be told\nthat there is more to see at the workstation.",
+          "type": "boolean"
+        },
+        "secrets_hidden": {
+          "description": "How many secrets the workstation replaced with markers in the patch\nand in its paths. Zero when absent.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -204,6 +259,17 @@
               "type": "null"
             }
           ]
+        },
+        "attention": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Attention"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For `ATTENTION`: what the agent wants."
         },
         "capabilities": {
           "$ref": "#/$defs/Capabilities",
@@ -243,6 +309,10 @@
             }
           ]
         },
+        "redacted": {
+          "description": "True when the phone sees a scrubbed form of this event: somewhere in\nit the workstation replaced a secret with a marker, cut long text, or\nleft a part out. For the action alone see [`Action::redacted`].",
+          "type": "boolean"
+        },
         "resolves_event_id": {
           "description": "For `EVENT_RESOLVED`: the event that was decided elsewhere.",
           "type": [
@@ -277,7 +347,7 @@
       "type": "object"
     },
     "EventType": {
-      "oneOf": [
+      "anyOf": [
         {
           "const": "APPROVAL_REQUEST",
           "description": "A tool call needs a human decision.",
@@ -302,17 +372,32 @@
           "const": "EVENT_RESOLVED",
           "description": "An earlier event was decided elsewhere. Clears it on other devices.",
           "type": "string"
+        },
+        {
+          "const": "ATTENTION",
+          "description": "The agent needs its user: it waits for input, or has something to\nsay. Informational; the text is in [`Event::attention`].",
+          "type": "string"
+        },
+        {
+          "description": "A value this version does not know, kept as it was read.",
+          "type": "string"
         }
-      ]
+      ],
+      "description": "What an event is. An open enumeration: a type this version does not know\nis read as [`EventType::Unknown`]. Such an event accepts no decision, and\na phone shows it as an event its version cannot show."
     },
     "HunkEncoding": {
-      "oneOf": [
+      "anyOf": [
         {
           "const": "plain",
           "description": "UTF-8 unified diff.",
           "type": "string"
+        },
+        {
+          "description": "A value this version does not know, kept as it was read.",
+          "type": "string"
         }
-      ]
+      ],
+      "description": "How the bytes of an inline patch are to be read. An open enumeration: a\nphone that meets an encoding it does not know shows the diff summary\nwithout the patch."
     },
     "InlineHunks": {
       "properties": {
@@ -407,14 +492,78 @@
         }
       ]
     },
+    "RefusalReason": {
+      "description": "Why a workstation did not accept a decision. One value for each check of\n`latch_crypto::decision::check`, in the order the checks run.",
+      "oneOf": [
+        {
+          "const": "wrong_target",
+          "description": "The decision names another event, workstation or device.",
+          "type": "string"
+        },
+        {
+          "const": "bad_signature",
+          "description": "The signature does not verify under the device's decision key.",
+          "type": "string"
+        },
+        {
+          "const": "action_changed",
+          "description": "`action_sha256` is not the event's, or the action the workstation\nholds is no longer the one the event described.",
+          "type": "string"
+        },
+        {
+          "const": "files_changed",
+          "description": "`pre_image_tree_sha256` is not the event's.",
+          "type": "string"
+        },
+        {
+          "const": "expired",
+          "description": "The event's time to answer was over when the decision arrived.",
+          "type": "string"
+        },
+        {
+          "const": "not_accepted",
+          "description": "The event does not accept this kind of decision.",
+          "type": "string"
+        },
+        {
+          "const": "presence_required",
+          "description": "The decision's `user_presence` is less than the event and the kind\nneed (`latch_proto::event::required_presence`).",
+          "type": "string"
+        },
+        {
+          "const": "incomplete",
+          "description": "A field the kind needs is missing.",
+          "type": "string"
+        },
+        {
+          "const": "unexpected_field",
+          "description": "A field the kind does not use is present.",
+          "type": "string"
+        },
+        {
+          "const": "invalid_grant",
+          "description": "The pattern grant is blank or its lifetime is out of range.",
+          "type": "string"
+        }
+      ]
+    },
     "RiskLevel": {
-      "enum": [
-        "LOW",
-        "MEDIUM",
-        "HIGH",
-        "CRITICAL"
+      "anyOf": [
+        {
+          "enum": [
+            "LOW",
+            "MEDIUM",
+            "HIGH",
+            "CRITICAL"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A level this version does not know, kept as it was read. Treated as\nthe strictest case: above `CRITICAL`.",
+          "type": "string"
+        }
       ],
-      "type": "string"
+      "description": "How risky an action is. An open enumeration: a level this version does\nnot know is read as [`RiskLevel::Unknown`], and counts as **above\n`CRITICAL`** wherever levels are compared or acted on. The order of the\ncases below is that order; two unknown levels have no order that means\nanything."
     },
     "RunSummary": {
       "properties": {
@@ -442,6 +591,25 @@
       ],
       "type": "object"
     },
+    "UnknownWorkstationMessage": {
+      "description": "An object whose `type` this version does not know. A reader keeps or ignores it; it never fails on it.",
+      "properties": {
+        "type": {
+          "not": {
+            "enum": [
+              "paired",
+              "event",
+              "decision_refused"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
     "WorkstationRef": {
       "properties": {
         "id": {
@@ -459,8 +627,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Plaintext of an envelope from workstation to phone.",
-  "oneOf": [
+  "anyOf": [
     {
       "description": "First message of a session. Confirms that pairing was accepted.",
       "properties": {
@@ -497,7 +664,35 @@
         "event"
       ],
       "type": "object"
+    },
+    {
+      "description": "The workstation read a decision from this device and did not accept\nit. The event is still waiting unless something else ended it; the\nphone may send another decision.",
+      "properties": {
+        "event_id": {
+          "description": "The event the refused decision named.",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/RefusalReason",
+          "description": "Why. One of a fixed list; there is no free text."
+        },
+        "type": {
+          "const": "decision_refused",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "event_id",
+        "reason"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/UnknownWorkstationMessage",
+      "description": "A message of a type this version does not know. The phone ignores\nit, or says that the app is older than the workstation. The session\nhas advanced all the same: the envelope was opened."
     }
   ],
+  "description": "Plaintext of an envelope from workstation to phone.",
   "title": "WorkstationMessage"
 }

@@ -257,6 +257,8 @@ impl PermissionRequest {
                 // An agent that runs without asking sends no permission
                 // requests, so nothing here can tell.
                 bypass_mode: false,
+                agent_id: None,
+                agent_type: None,
             },
             action: ActionInput {
                 tool: self.tool(),

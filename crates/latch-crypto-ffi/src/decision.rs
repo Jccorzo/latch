@@ -5,7 +5,7 @@
 //! bytes to sign; the app signs them in the keystore; [`finish_decision`]
 //! checks the signature and only then seals the envelope.
 
-use latch_crypto::decision::DecisionError;
+use latch_crypto::decision::{check, check_unsigned, DecisionError};
 use latch_crypto::keys::random_bytes;
 use latch_proto::decision::{
     Decision, DecisionSignature, GrantScope as ProtoGrantScope, PatternGrant as ProtoPatternGrant, SignatureAlg,
@@ -24,9 +24,16 @@ use crate::state::PhoneState;
 
 const PREPARED_VERSION: u8 = 1;
 
-/// How the phone made sure its owner took the decision. The workstation
-/// refuses a decision that lets a high or critical action run unless this is
-/// `Biometric`. Report what really happened.
+/// How the phone made sure its owner took the decision. Report what really
+/// happened: this is the app's own statement, it is signed with the
+/// decision, and nothing else proves it.
+///
+/// The workstation takes no decision that says `NotVerified`. It takes a
+/// `Revert`, and a decision that lets a high or critical action run, only
+/// with `Biometric`; `EventSummary.biometric_decisions` lists those for an
+/// event. Every other decision needs `DeviceUnlocked` or more. The rule is
+/// `latch_proto::event::required_presence`, the same function the
+/// workstation uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum UserPresence {
     /// Nothing was checked: decided from a notification without unlocking.
@@ -137,53 +144,39 @@ struct Prepared {
     event: Event,
 }
 
-/// The checks of `latch_crypto::decision::check` that need no signature, in
-/// the same order, so that a decision the workstation would refuse is
-/// refused here, before the user is asked to confirm it.
-fn precheck(event: &Event, decision: &Decision, now_unix_ms: u64) -> Result<(), LatchError> {
-    if now_unix_ms > event.integrity.expires_at_unix_ms {
-        return Err(LatchError::EventExpired);
+/// The binding's error for each way the protocol's check refuses a
+/// decision. `prepare_decision` and `finish_decision` both use it, so the
+/// two give the same error for the same fault.
+fn refusal(error: DecisionError) -> LatchError {
+    match error {
+        DecisionError::WrongTarget => LatchError::WrongSession,
+        DecisionError::BadSignature => LatchError::InvalidSignature,
+        // The hashes are copied from the event in `prepare_decision`.
+        DecisionError::ActionChanged | DecisionError::FilesChanged => {
+            LatchError::InvalidArgument("the prepared decision is damaged")
+        }
+        DecisionError::Expired => LatchError::EventExpired,
+        DecisionError::NotAccepted => LatchError::DecisionNotAccepted,
+        DecisionError::PresenceRequired => LatchError::PresenceRequired,
+        DecisionError::Incomplete => LatchError::DecisionIncomplete,
+        DecisionError::UnexpectedField => LatchError::DecisionUnexpectedField,
+        DecisionError::InvalidGrant => LatchError::InvalidGrant,
     }
-    if !event.accepted_decisions().contains(&decision.decision) {
-        return Err(LatchError::DecisionNotAccepted);
-    }
-    if event.risk_level().requires_biometric()
-        && decision.decision.allows_action()
-        && decision.user_presence != ProtoUserPresence::Biometric
-    {
-        return Err(LatchError::BiometricRequired);
-    }
-    let kind = decision.decision;
-    let complete = decision.nonce.len() >= 16
-        && (!kind.takes_steer_text() || decision.steer_text.as_deref().is_some_and(|t| !t.trim().is_empty()))
-        && (!kind.takes_pattern_grant() || decision.pattern_grant.is_some())
-        && (!kind.takes_edited_args() || decision.edited_args.is_some());
-    if !complete {
-        return Err(LatchError::DecisionIncomplete);
-    }
-    let unexpected = (decision.steer_text.is_some() && !kind.takes_steer_text())
-        || (decision.pattern_grant.is_some() && !kind.takes_pattern_grant())
-        || (decision.edited_args.is_some() && !kind.takes_edited_args());
-    if unexpected {
-        return Err(LatchError::DecisionUnexpectedField);
-    }
-    if decision.pattern_grant.as_ref().is_some_and(|grant| !grant.is_within_limits()) {
-        return Err(LatchError::InvalidGrant);
-    }
-    Ok(())
 }
 
 /// Builds a decision on an event and returns the bytes to sign.
 ///
 /// The session state is read, not changed: there is no new state to store.
 /// Call this before asking the user for a fingerprint or face, so that a
-/// decision the workstation would refuse is refused first.
+/// decision the workstation would refuse is refused first. The check is the
+/// protocol's own (`latch_crypto::decision::check_unsigned`): every rule the
+/// workstation applies except the signature.
 ///
 /// - `event_json`: the event as `open_envelope` returned it.
 ///
 /// Errors: `InvalidState`, `InvalidArgument` (the event or the edited
 /// arguments are not valid JSON), `WrongSession` (the event is from another
-/// workstation), `EventExpired`, `DecisionNotAccepted`, `BiometricRequired`,
+/// workstation), `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`,
 /// `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`.
 #[uniffi::export]
 pub fn prepare_decision(
@@ -235,7 +228,8 @@ pub fn prepare_decision(
                 UserPresence::Biometric => ProtoUserPresence::Biometric,
             },
         };
-        precheck(&event, &decision, decision.decided_at_unix_ms)?;
+        // Every rule of the workstation's check except the signature.
+        check_unsigned(&event, &decision, state.session.device_id(), decision.decided_at_unix_ms).map_err(refusal)?;
         let signing_input = decision.signing_input();
         let prepared =
             serde_json::to_vec(&Prepared { v: PREPARED_VERSION, decision, event }).map_err(|_| LatchError::Internal)?;
@@ -272,7 +266,7 @@ fn signature_to_der(signature: &[u8], encoding: SignatureEncoding) -> Result<Vec
 ///
 /// Errors: `InvalidState`, `InvalidArgument` (`prepared` is damaged),
 /// `InvalidSignature`, `WrongSession` (`state` is another session's),
-/// `EventExpired`, `DecisionNotAccepted`, `BiometricRequired`,
+/// `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`,
 /// `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`,
 /// `TooLarge`.
 #[uniffi::export]
@@ -298,25 +292,7 @@ pub fn finish_decision(
             decision,
             signature: DecisionSignature { alg: SignatureAlg::Es256, sig: signature_to_der(&signature, encoding)? },
         };
-        latch_crypto::decision::check(
-            &event,
-            &signed,
-            state.session.device_id(),
-            &state.decision_public_key,
-            unix_ms(),
-        )
-        .map_err(|error| match error {
-            DecisionError::WrongTarget => LatchError::WrongSession,
-            DecisionError::BadSignature => LatchError::InvalidSignature,
-            // The hashes are copied from the event in `prepare_decision`.
-            DecisionError::ActionChanged | DecisionError::FilesChanged => damaged,
-            DecisionError::Expired => LatchError::EventExpired,
-            DecisionError::NotAccepted => LatchError::DecisionNotAccepted,
-            DecisionError::PresenceRequired => LatchError::BiometricRequired,
-            DecisionError::Incomplete => LatchError::DecisionIncomplete,
-            DecisionError::UnexpectedField => LatchError::DecisionUnexpectedField,
-            DecisionError::InvalidGrant => LatchError::InvalidGrant,
-        })?;
+        check(&event, &signed, state.session.device_id(), &state.decision_public_key, unix_ms()).map_err(refusal)?;
 
         let message = PhoneMessage::Decision { decision: Box::new(signed) };
         let plaintext = serde_json::to_vec(&message).map_err(|_| LatchError::Internal)?;

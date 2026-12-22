@@ -138,7 +138,14 @@ fn parsed(line: &[u8]) -> Value {
 }
 
 fn outcome(verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>) -> GateOutcome {
-    GateOutcome { verdict, decided_by, reason: reason.map(str::to_owned), edited_args: None, event_id: None }
+    GateOutcome {
+        verdict,
+        decided_by,
+        reason: reason.map(str::to_owned),
+        edited_args: None,
+        event_id: None,
+        stop_run: false,
+    }
 }
 
 /// A fixture with changes, as one line.
@@ -274,7 +281,7 @@ fn allow_answers_codex_and_tells_the_front_end_it_is_resolved() {
         requests[0].operation,
         Operation::Hello { client: CLIENT_NAME.into(), local_protocol_version: LOCAL_PROTOCOL_VERSION }
     );
-    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms } = &requests[1].operation else {
+    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms, .. } = &requests[1].operation else {
         panic!("expected gate, got {:?}", requests[1].operation);
     };
     assert_eq!((agent.adapter.as_str(), agent.harness.as_str()), ("A2", "codex"));
@@ -501,7 +508,7 @@ fn turn_completed_is_passed_on_and_reported() {
     rig.server_says(&fixture_line("turn_completed.json"));
     assert_eq!(rig.client_hears(), fixture_line("turn_completed.json"));
     let seen = operations(&daemon, 1);
-    let Operation::Notify { agent, notice } = &seen[0] else { panic!("expected notify, got {seen:?}") };
+    let Operation::Notify { agent, notice, .. } = &seen[0] else { panic!("expected notify, got {seen:?}") };
     assert_eq!((agent.adapter.as_str(), agent.session_id.as_str()), ("A2", THREAD));
     assert_eq!(
         notice,

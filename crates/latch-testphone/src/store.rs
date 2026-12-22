@@ -14,7 +14,7 @@ use crate::{Error, Result};
 const STATE_FILE: &str = "phone.json";
 const TEMP_FILE: &str = "phone.json.tmp";
 const LOCK_FILE: &str = "lock";
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 /// An event the phone has decrypted and that is not resolved or expired yet.
 ///
@@ -63,7 +63,7 @@ impl State {
         label: String,
         agreement_private: &[u8; 32],
         auth_secret: &[u8; 32],
-        decision_secret: &[u8; 32],
+        decision_key: &latch_crypto::decision::SoftwareDecisionKey,
         session: Vec<u8>,
     ) -> Self {
         State {
@@ -76,7 +76,7 @@ impl State {
             label,
             agreement_private: agreement_private.to_vec(),
             auth_secret: auth_secret.to_vec(),
-            decision_secret: decision_secret.to_vec(),
+            decision_secret: decision_key.to_bytes().to_vec(),
             session,
             last_seq: 0,
             paired: false,

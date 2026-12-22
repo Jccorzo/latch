@@ -26,7 +26,7 @@ use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX};
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
     DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushRegistration, PushService,
-    QueuedEvent, WorkstationMessage,
+    QueuedEvent, RefusalReason, WorkstationMessage,
 };
 use latch_proto::relay::RelayDevice;
 use sha2::{Digest, Sha256};
@@ -60,6 +60,12 @@ pub enum Item {
     Event(Box<Event>),
     /// The relay says this event was decided elsewhere.
     Resolved(String),
+    /// The workstation refused the decision this phone sent for an event.
+    /// The event still waits.
+    DecisionRefused { event_id: String, reason: RefusalReason },
+    /// A message of a type this version does not know. It was opened, so
+    /// the session moved on; nothing else is done with it.
+    UnknownMessage { message_type: String },
     /// An envelope that did not open. The session is unchanged by it.
     Failed { seq: u64, event_id: String, error: OpenError },
 }
@@ -136,7 +142,7 @@ impl TestPhone {
             device.label,
             &agreement.private,
             &auth_key.to_bytes(),
-            &decision_key.to_bytes(),
+            &decision_key,
             response.session.to_bytes(),
         );
         // Saved before the request: once the workstation has the handshake,
@@ -262,7 +268,7 @@ impl TestPhone {
                 Item::Paired { workstation_id, workstation_label }
             }
             Ok(WorkstationMessage::Event { event }) => {
-                if let (EventType::EventResolved, Some(id)) = (event.event_type, &event.resolves_event_id) {
+                if let (EventType::EventResolved, Some(id)) = (&event.event_type, &event.resolves_event_id) {
                     state.pending.retain(|p| p.event.event_id != *id);
                 }
                 if !event.event_type.accepted_decisions().is_empty() {
@@ -272,10 +278,34 @@ impl TestPhone {
                 }
                 Item::Event(event)
             }
+            Ok(WorkstationMessage::DecisionRefused { event_id, reason }) => {
+                // The event waits for another answer.
+                if let Some(pending) = state.pending.iter_mut().find(|p| p.event.event_id == event_id) {
+                    pending.answered = None;
+                }
+                Item::DecisionRefused { event_id, reason }
+            }
+            Ok(WorkstationMessage::Unknown(message)) => {
+                Item::UnknownMessage { message_type: message.type_name().to_owned() }
+            }
             Err(error) => Item::Failed { seq: queued.seq, event_id: queued.event_id, error },
         };
         self.commit(state, session)?;
         Ok(item)
+    }
+
+    /// Seals `plaintext` and sends it where a decision for `event_id` goes.
+    ///
+    /// For tests of what a workstation does with a message it cannot read
+    /// or does not know: [`TestPhone::decide`] is the way to send a
+    /// decision.
+    pub fn send_plaintext(&mut self, event_id: &str, plaintext: &[u8]) -> Result<()> {
+        let path = format!("/v1/events/{}/decision", path_segment(event_id)?);
+        let mut session = self.session.clone();
+        let ciphertext = session.seal(plaintext)?;
+        self.commit(self.state.clone(), session)?;
+        self.client.post_json(&path, &DecisionRequest { ciphertext }, Some(&self.signer()))?;
+        Ok(())
     }
 
     /// Signs, seals and sends a decision, and returns what was signed.
@@ -284,8 +314,7 @@ impl TestPhone {
     /// example a high-risk approval without biometric presence, so that tests
     /// can check the refusal.
     pub fn decide(&mut self, event: &Event, kind: DecisionKind, options: DecideOptions) -> Result<SignedDecision> {
-        let path = format!("/v1/events/{}/decision", path_segment(&event.event_id)?);
-        let signed = self.decision_key.sign(Decision {
+        let decision = Decision {
             event_id: event.event_id.clone(),
             workstation_id: event.workstation.id.clone(),
             device_id: self.state.device_id.clone(),
@@ -298,14 +327,11 @@ impl TestPhone {
             decided_at_unix_ms: unix_ms(),
             nonce: random_bytes::<16>().to_vec(),
             user_presence: options.presence,
-        });
+        };
+        let signed = self.decision_key.sign(decision);
         let message = PhoneMessage::Decision { decision: Box::new(signed.clone()) };
         let plaintext = serde_json::to_vec(&message).map_err(|e| Error::BadState(e.to_string()))?;
-
-        let mut session = self.session.clone();
-        let ciphertext = session.seal(&plaintext)?;
-        self.commit(self.state.clone(), session)?;
-        self.client.post_json(&path, &DecisionRequest { ciphertext }, Some(&self.signer()))?;
+        self.send_plaintext(&event.event_id, &plaintext)?;
 
         let mut state = self.state.clone();
         if let Some(pending) = state.pending.iter_mut().find(|p| p.event.event_id == event.event_id) {

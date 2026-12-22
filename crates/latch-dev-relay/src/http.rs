@@ -49,13 +49,13 @@ fn refuse(code: ErrorCode, message: &str) -> ApiError {
 /// The HTTP status used for each error code: the table in
 /// `latch_proto::phone::http_status`.
 pub(crate) fn status_for(code: ErrorCode) -> StatusCode {
-    StatusCode::from_u16(http_status(code)).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+    StatusCode::from_u16(http_status(&code)).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let ApiError(Refusal { code, message }) = self;
-        (status_for(code), Json(ErrorBody { code, message })).into_response()
+        (status_for(code.clone()), Json(ErrorBody { code, message })).into_response()
     }
 }
 
@@ -342,7 +342,7 @@ mod tests {
     #[test]
     fn statuses_follow_the_shared_table() {
         for code in ErrorCode::ALL {
-            assert_eq!(status_for(code).as_u16(), http_status(code), "{code:?}");
+            assert_eq!(status_for(code.clone()).as_u16(), http_status(&code), "{code:?}");
         }
         assert_eq!(status_for(ErrorCode::Expired), StatusCode::GONE);
         assert_eq!(status_for(ErrorCode::TooLarge), StatusCode::PAYLOAD_TOO_LARGE);

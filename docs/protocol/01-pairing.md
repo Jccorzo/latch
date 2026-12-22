@@ -49,7 +49,7 @@ in [05-phone-api.md](05-phone-api.md).
 | Pairing secret | 32 random bytes | Workstation | One pairing attempt | The Noise pre-shared key. In the link |
 | Phone agreement key | X25519 | Phone | Long-term | The phone's static key in the handshake. Sent encrypted |
 | Phone ephemeral key | X25519 | Phone | One handshake | The Noise ephemeral key |
-| Phone decision key | ECDSA P-256 | Phone | Long-term | Signs decisions. Public half sent in the handshake payload |
+| Phone decision key | ECDSA P-256 | Phone | Long-term | Signs every decision of this device. Public half sent in the handshake payload |
 | Phone request key | Ed25519 | Phone | Long-term | Signs HTTPS requests to the relay. Public half sent in the handshake payload and, in clear, to the relay |
 
 The workstation generates a new pairing key and a new pairing secret for every
@@ -339,8 +339,8 @@ The payload is one JSON object, as UTF-8 text.
 |:--|:--|:--|
 | `device_id` | yes | The identifier the phone chose for itself. An identifier as in [00-conventions.md](00-conventions.md#identifiers) |
 | `label` | yes | A name for the phone, shown on the workstation |
-| `platform` | yes | `ios`, `android` or `test` (the command-line test phone) |
-| `decision_key` | yes | P-256 public key that signs decisions: uncompressed SEC1 point, exactly 65 bytes that start with `04`, base64url |
+| `platform` | yes | `ios`, `android`, `web` (a browser) or `test` (the command-line test phone). The device's own word, for display. An open enumeration: a value the workstation does not know is kept and shown as its text, if that text is an identifier ([00-conventions.md](00-conventions.md#open-enumerations)) |
+| `decision_key` | yes | P-256 public key that signs every decision of this device: uncompressed SEC1 point, exactly 65 bytes that start with `04`, base64url |
 | `auth_key` | yes | Ed25519 public key that signs the phone's requests to the relay: exactly 32 bytes, base64url |
 | `app_version` | no | Version of the app |
 
@@ -374,6 +374,11 @@ before it accepts anything. In this order:
      the identity (`01` followed by 31 zero bytes) and the all-zero key. A
      signature "made" by such a key verifies for almost any message, so a
      device that registered one could not be told apart from an attacker.
+
+The workstation cannot check how the phone made either key or where it keeps
+it. A device has one decision key, and it signs every decision: nothing at
+pairing, and nothing later, proves that a biometric check stands behind a
+signature ([04-decisions.md](04-decisions.md#user_presence)).
 
 Reference code: `latch_crypto::decision::validate_decision_key` and
 `latch_crypto::keys::validate_auth_key`; `PairingOffer::accept` calls both.
@@ -503,6 +508,7 @@ MUST refuse:
 | The message is longer than 4096 bytes | `handshake` |
 | The payload is not a device description, or the device identifier is not a valid identifier | `pairing_payload` |
 | `decision_key` is not 65 bytes, does not start with `04`, or is not a point on the curve | `device_key: decision_key` |
+| The payload has no `decision_key` | `pairing_payload` |
 | `auth_key` is not 32 bytes, is not a point on the curve, or is a point of small order | `device_key: auth_key` |
 
 A failed handshake creates no session and no device on the workstation, and

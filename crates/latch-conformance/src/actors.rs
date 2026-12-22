@@ -264,7 +264,7 @@ impl Workstation {
         self.send(&WorkstationFrame::PairAccept { slot_id, device: device.clone() }).await?;
         self.devices.insert(
             device.device_id,
-            PairedDevice { session: accepted.session, decision_key: accepted.device.decision_key },
+            PairedDevice { session: accepted.session, decision_key: accepted.device.decision_key.clone() },
         );
         // pair.accept has no answer. A ping shows the relay has handled it.
         let seen = self.frames_until_pong().await?;
@@ -306,7 +306,7 @@ impl Workstation {
                 Some(SendOutcome::Accepted(quota.clone()))
             }
             RelayFrame::Error { code, message, reference } if reference.as_deref() == Some(event_id) => {
-                Some(SendOutcome::Refused { code: *code, message: message.clone() })
+                Some(SendOutcome::Refused { code: code.clone(), message: message.clone() })
             }
             _ => None,
         })
@@ -344,6 +344,7 @@ impl Workstation {
             cwd: Some("/work/project".to_owned()),
             risk_level: risk,
             risk_reasons: Vec::new(),
+            redacted: false,
         };
         let now = self.relay_now();
         Event {
@@ -360,6 +361,8 @@ impl Workstation {
                 worktree: None,
                 launched_by: None,
                 bypass_mode: false,
+                agent_id: None,
+                agent_type: None,
             }),
             integrity: Integrity {
                 action_sha256: Some(action.digest()),
@@ -373,6 +376,8 @@ impl Workstation {
             run_summary: None,
             resolves_event_id: None,
             capabilities: Capabilities { can_block: true, can_steer: true, ..Capabilities::default() },
+            attention: None,
+            redacted: false,
         }
     }
 
@@ -392,9 +397,12 @@ impl Workstation {
         let device = self.devices.get_mut(device_id).ok_or_else(|| format!("no session with {device_id}"))?;
         let plaintext =
             device.session.open(ciphertext).map_err(|e| format!("the decision envelope does not open: {e}"))?;
-        let PhoneMessage::Decision { decision } =
-            serde_json::from_slice(&plaintext).map_err(|e| format!("the decision is not readable: {e}"))?;
-        Ok(*decision)
+        match serde_json::from_slice(&plaintext).map_err(|e| format!("the decision is not readable: {e}"))? {
+            PhoneMessage::Decision { decision } => Ok(*decision),
+            PhoneMessage::Unknown(message) => {
+                Err(format!("a message of type {:?} where a decision was expected", message.type_name()))
+            }
+        }
     }
 }
 

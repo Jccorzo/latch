@@ -420,6 +420,8 @@ pub fn agent_info(
         worktree: repo.worktree_label(),
         launched_by: env.launched_by.clone(),
         bypass_mode,
+        agent_id: None,
+        agent_type: None,
     }
 }
 

@@ -85,6 +85,7 @@ fn outcome(verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>) -> Gat
         reason: reason.map(str::to_owned),
         edited_args: None,
         event_id: Some("evt_0001".into()),
+        stop_run: false,
     }
 }
 
@@ -126,7 +127,7 @@ fn allow_prints_the_allow_decision_and_sends_the_full_action() {
         requests[0].operation,
         Operation::Hello { client: CLIENT_NAME.into(), local_protocol_version: LOCAL_PROTOCOL_VERSION }
     );
-    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms } = &requests[1].operation else {
+    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms, .. } = &requests[1].operation else {
         panic!("expected gate, got {:?}", requests[1].operation);
     };
     assert_eq!(
@@ -140,6 +141,8 @@ fn allow_prints_the_allow_decision_and_sends_the_full_action() {
             worktree: Some("fix/retry-backoff".into()),
             launched_by: Some("example-wrapper".into()),
             bypass_mode: false,
+            agent_id: None,
+            agent_type: None,
         }
     );
     assert_eq!(
@@ -337,7 +340,7 @@ fn stop_reports_the_end_of_the_run() {
     assert_silent(&run(fixture_in("stop.json", &cwd), &env_in(&scratch.path)));
     let operations = daemon.operations();
     assert_eq!(operations.len(), 1, "{operations:?}");
-    let Operation::Notify { agent, notice } = &operations[0] else { panic!("expected notify") };
+    let Operation::Notify { agent, notice, .. } = &operations[0] else { panic!("expected notify") };
     assert_eq!((agent.harness.as_str(), agent.session_id.as_str()), ("codex", SESSION));
     assert_eq!(agent.repo_name.as_deref(), Some("orders-api"));
     assert_eq!(

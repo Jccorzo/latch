@@ -392,6 +392,7 @@ mod tests {
                 reason: None,
                 edited_args: None,
                 event_id: Some("evt_1".into()),
+                stop_run: false,
             };
             let decision = read_decision(&answer(reference::Outcome::Gate { outcome }), false);
             assert_eq!(decision.verdict, Verdict::Allow);

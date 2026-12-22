@@ -416,7 +416,8 @@ mod tests {
 
         fn decide(&mut self, id: u64, verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>) -> Verified {
             let reason = reason.map(str::to_owned);
-            let outcome = GateOutcome { verdict, decided_by, reason, edited_args: None, event_id: None };
+            let outcome =
+                GateOutcome { verdict, decided_by, reason, edited_args: None, event_id: None, stop_run: false };
             self.tracker.answered(id, Some(outcome), self.typed, self.now)
         }
     }

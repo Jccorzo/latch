@@ -64,8 +64,9 @@ pub enum Command {
         /// on: always. off: never. auto: when the keyboard and mouse are idle
         #[arg(value_enum, default_value = "on")]
         mode: Mode,
-        /// Keep the mode for this long, for example 30m, 2h or 1h30m, then go
-        /// back. The command keeps running until then; Ctrl-C goes back early
+        /// Keep `on` or `off` for this long, for example 30m, 2h or 1h30m,
+        /// then go back to auto. Without it the daemon's configured time is
+        /// used. The daemon keeps the time; the command returns at once
         #[arg(long = "for", value_name = "DURATION", value_parser = crate::duration::parse)]
         duration: Option<Duration>,
     },

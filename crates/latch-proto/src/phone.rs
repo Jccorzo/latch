@@ -72,7 +72,7 @@ pub struct ErrorBody {
 ///
 /// A phone reads the code from the body and uses the status only when there
 /// is no body it can read.
-pub fn http_status(code: ErrorCode) -> u16 {
+pub fn http_status(code: &ErrorCode) -> u16 {
     match code {
         ErrorCode::BadRequest | ErrorCode::UnsupportedVersion => 400,
         ErrorCode::Unauthorized => 401,
@@ -80,7 +80,9 @@ pub fn http_status(code: ErrorCode) -> u16 {
         ErrorCode::Expired => 410,
         ErrorCode::TooLarge => 413,
         ErrorCode::RateLimited | ErrorCode::QuotaExceeded => 429,
-        ErrorCode::Internal => 500,
+        // No relay sends a code it does not know. If one had to, 500 says
+        // the least.
+        ErrorCode::Internal | ErrorCode::Unknown(_) => 500,
     }
 }
 
@@ -167,6 +169,66 @@ pub struct DeviceEventsResponse {
     pub paired: bool,
 }
 
+/// Why a workstation did not accept a decision. One value for each check of
+/// `latch_crypto::decision::check`, in the order the checks run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusalReason {
+    /// The decision names another event, workstation or device.
+    WrongTarget,
+    /// The signature does not verify under the device's decision key.
+    BadSignature,
+    /// `action_sha256` is not the event's, or the action the workstation
+    /// holds is no longer the one the event described.
+    ActionChanged,
+    /// `pre_image_tree_sha256` is not the event's.
+    FilesChanged,
+    /// The event's time to answer was over when the decision arrived.
+    Expired,
+    /// The event does not accept this kind of decision.
+    NotAccepted,
+    /// The decision's `user_presence` is less than the event and the kind
+    /// need (`latch_proto::event::required_presence`).
+    PresenceRequired,
+    /// A field the kind needs is missing.
+    Incomplete,
+    /// A field the kind does not use is present.
+    UnexpectedField,
+    /// The pattern grant is blank or its lifetime is out of range.
+    InvalidGrant,
+}
+
+impl RefusalReason {
+    pub const ALL: [RefusalReason; 10] = [
+        RefusalReason::WrongTarget,
+        RefusalReason::BadSignature,
+        RefusalReason::ActionChanged,
+        RefusalReason::FilesChanged,
+        RefusalReason::Expired,
+        RefusalReason::NotAccepted,
+        RefusalReason::PresenceRequired,
+        RefusalReason::Incomplete,
+        RefusalReason::UnexpectedField,
+        RefusalReason::InvalidGrant,
+    ];
+
+    /// The name on the wire, which is also the name the vector files use.
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            RefusalReason::WrongTarget => "wrong_target",
+            RefusalReason::BadSignature => "bad_signature",
+            RefusalReason::ActionChanged => "action_changed",
+            RefusalReason::FilesChanged => "files_changed",
+            RefusalReason::Expired => "expired",
+            RefusalReason::NotAccepted => "not_accepted",
+            RefusalReason::PresenceRequired => "presence_required",
+            RefusalReason::Incomplete => "incomplete",
+            RefusalReason::UnexpectedField => "unexpected_field",
+            RefusalReason::InvalidGrant => "invalid_grant",
+        }
+    }
+}
+
 /// Body of `POST /v1/events/{event_id}/decision`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DecisionRequest {
@@ -188,18 +250,73 @@ pub enum WorkstationMessage {
     Event {
         event: Box<Event>,
     },
+    /// The workstation read a decision from this device and did not accept
+    /// it. The event is still waiting unless something else ended it; the
+    /// phone may send another decision.
+    DecisionRefused {
+        /// The event the refused decision named.
+        event_id: String,
+        /// Why. One of a fixed list; there is no free text.
+        reason: RefusalReason,
+    },
+    /// A message of a type this version does not know. The phone ignores
+    /// it, or says that the app is older than the workstation. The session
+    /// has advanced all the same: the envelope was opened.
+    #[serde(untagged)]
+    Unknown(UnknownWorkstationMessage),
 }
+
+/// The `type` values of [`WorkstationMessage`] this version knows.
+pub const WORKSTATION_MESSAGE_TYPES: [&str; 3] = ["paired", "event", "decision_refused"];
+
+crate::unknown::unknown_typed!(
+    /// A message from the workstation whose `type` this version does not know.
+    UnknownWorkstationMessage,
+    WORKSTATION_MESSAGE_TYPES
+);
 
 /// Plaintext of an envelope from phone to workstation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PhoneMessage {
-    Decision { decision: Box<SignedDecision> },
+    Decision {
+        decision: Box<SignedDecision>,
+    },
+    /// A message of a type this version does not know. The workstation
+    /// ignores it and notes it in its log. The session has advanced all the
+    /// same: the envelope was opened.
+    ///
+    /// A `decision` this version cannot read is not this case: it is an
+    /// error, and the workstation does not act on it.
+    #[serde(untagged)]
+    Unknown(UnknownPhoneMessage),
 }
+
+/// The `type` values of [`PhoneMessage`] this version knows.
+pub const PHONE_MESSAGE_TYPES: [&str; 1] = ["decision"];
+
+crate::unknown::unknown_typed!(
+    /// A message from a phone whose `type` this version does not know.
+    UnknownPhoneMessage,
+    PHONE_MESSAGE_TYPES
+);
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refusal_reasons_are_written_as_their_wire_names() {
+        for reason in RefusalReason::ALL {
+            assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_wire());
+        }
+        let message =
+            WorkstationMessage::DecisionRefused { event_id: "evt_1".into(), reason: RefusalReason::PresenceRequired };
+        assert_eq!(
+            serde_json::to_value(&message).unwrap(),
+            serde_json::json!({"type": "decision_refused", "event_id": "evt_1", "reason": "presence_required"})
+        );
+    }
 
     #[test]
     fn request_input_binds_every_part() {
@@ -254,10 +371,10 @@ mod tests {
         use ErrorCode::*;
         for code in ErrorCode::ALL {
             let expected = if code == Internal { 500..600 } else { 400..500 };
-            assert!(expected.contains(&http_status(code)), "{code:?}");
+            assert!(expected.contains(&http_status(&code)), "{code:?}");
         }
-        assert_eq!(http_status(Unauthorized), 401);
-        assert_eq!(http_status(Expired), 410);
-        assert_eq!(http_status(QuotaExceeded), http_status(RateLimited));
+        assert_eq!(http_status(&Unauthorized), 401);
+        assert_eq!(http_status(&Expired), 410);
+        assert_eq!(http_status(&QuotaExceeded), http_status(&RateLimited));
     }
 }

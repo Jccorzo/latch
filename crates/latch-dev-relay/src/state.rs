@@ -405,6 +405,17 @@ impl State {
                 // workstation asked for holds either way.
                 vec![RelayFrame::DeviceRevoked { device_id }]
             }
+            // A frame of a type this relay does not know changes nothing.
+            // The sender is told, and the connection stays.
+            WorkstationFrame::Unknown(frame) => {
+                let name: String = frame.type_name().chars().take(64).collect();
+                self.log.line(format!("workstation {workstation_id}: ignored a frame of unknown type {name:?}"));
+                vec![RelayFrame::Error {
+                    code: ErrorCode::BadRequest,
+                    message: "this relay does not know this frame type".to_owned(),
+                    reference: None,
+                }]
+            }
         }
     }
 
@@ -875,7 +886,7 @@ mod tests {
 
     fn error_code(frame: &RelayFrame) -> ErrorCode {
         match frame {
-            RelayFrame::Error { code, .. } => *code,
+            RelayFrame::Error { code, .. } => code.clone(),
             other => panic!("expected an error frame, got {other:?}"),
         }
     }
@@ -1176,6 +1187,22 @@ mod tests {
         // Revoking again gives the same answer.
         let replies = state.handle_frame(T0, "wks_1", WorkstationFrame::DeviceRevoke { device_id: "dev_a".into() }, "");
         assert_eq!(replies, vec![RelayFrame::DeviceRevoked { device_id: "dev_a".into() }]);
+    }
+
+    #[test]
+    fn a_frame_of_an_unknown_type_is_answered_and_changes_nothing() {
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", "dev_a", 7);
+        let frame: WorkstationFrame =
+            serde_json::from_str(r#"{"type":"presence.update","away":true,"device_id":"dev_a"}"#).unwrap();
+        let replies = state.handle_frame(T0, "wks_1", frame, "");
+        assert_eq!(replies.len(), 1);
+        assert_eq!(error_code(&replies[0]), ErrorCode::BadRequest);
+        // The connection and the pairing are as before.
+        assert_eq!(state.paired_devices("wks_1").len(), 1);
+        let accepted = send(&mut state, T0, "wks_1", "evt_1", &["dev_a"], T0 + 60_000);
+        assert!(matches!(accepted, RelayFrame::EventAccepted { .. }), "{accepted:?}");
     }
 
     #[test]

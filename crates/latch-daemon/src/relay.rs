@@ -18,10 +18,11 @@
 //! over plain HTTP.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
+use latch_proto::local::RelayDisconnectReason;
 use latch_proto::relay::{hello_signing_input, Quota, RelayDevice, RelayFrame, WorkstationFrame};
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -122,16 +123,36 @@ pub struct LinkConfig {
 #[derive(Clone)]
 pub struct Link {
     connected: Arc<AtomicBool>,
+    /// Why there is no connection and since when. `None` while connected.
+    down: Arc<Mutex<Option<Down>>>,
     out: mpsc::Sender<String>,
     /// Counts requests to start the connection over.
     restart: Arc<watch::Sender<u64>>,
+}
+
+/// Why there is no connection, and since when (Unix milliseconds).
+pub type Down = (RelayDisconnectReason, u64);
+
+fn down_since_now(reason: RelayDisconnectReason) -> Arc<Mutex<Option<Down>>> {
+    Arc::new(Mutex::new(Some((reason, latch_proto::ids::unix_ms()))))
 }
 
 impl Link {
     /// A link with no relay behind it: never connected.
     pub fn none() -> Link {
         let (out, _) = mpsc::channel(1);
-        Link { connected: Arc::new(AtomicBool::new(false)), out, restart: Arc::new(watch::channel(0).0) }
+        Link {
+            connected: Arc::new(AtomicBool::new(false)),
+            down: down_since_now(RelayDisconnectReason::NotConfigured),
+            out,
+            restart: Arc::new(watch::channel(0).0),
+        }
+    }
+
+    /// Why there is no connection to the relay and since when. `None`
+    /// while connected.
+    pub fn down(&self) -> Option<Down> {
+        *self.down.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     /// Drops the current connection, if there is one, and logs in again.
@@ -223,9 +244,10 @@ pub fn spawn(
 ) -> (Link, tokio::task::JoinHandle<()>) {
     let (out, queue) = mpsc::channel(OUT_QUEUE);
     let connected = Arc::new(AtomicBool::new(false));
+    let down = down_since_now(RelayDisconnectReason::Connecting);
     let (restart, restarts) = watch::channel(0);
-    let link = Link { connected: connected.clone(), out, restart: Arc::new(restart) };
-    let task = Task { config, events, log, stop, queue, connected, restarts };
+    let link = Link { connected: connected.clone(), down: down.clone(), out, restart: Arc::new(restart) };
+    let task = Task { config, events, log, stop, queue, connected, down, restarts };
     (link, tokio::spawn(task.run()))
 }
 
@@ -236,6 +258,7 @@ struct Task {
     stop: watch::Receiver<bool>,
     queue: mpsc::Receiver<String>,
     connected: Arc<AtomicBool>,
+    down: Arc<Mutex<Option<Down>>>,
     restarts: watch::Receiver<u64>,
 }
 
@@ -255,8 +278,16 @@ impl Task {
                 return;
             }
             let mut logged_in = false;
-            let end = self.serve(&mut logged_in).await;
+            let mut why = RelayDisconnectReason::Unreachable;
+            let end = self.serve(&mut logged_in, &mut why).await;
             self.connected.store(false, Ordering::SeqCst);
+            {
+                // The time is that of the first failure: later attempts
+                // change the reason and keep the time. A login clears both.
+                let mut down = self.down.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                let since = down.map_or_else(latch_proto::ids::unix_ms, |(_, since)| since);
+                *down = Some((why, since));
+            }
             // Whatever was queued for the connection that ended is dropped.
             // The caller sends what matters again after the next login.
             while self.queue.try_recv().is_ok() {}
@@ -331,7 +362,9 @@ impl Task {
         }
     }
 
-    async fn login(&self, socket: &mut Socket) -> Result<Welcome, String> {
+    /// Logs in. `refused` is set when the relay answered and said no, as
+    /// opposed to not answering.
+    async fn login(&self, socket: &mut Socket, refused: &mut bool) -> Result<Welcome, String> {
         let limit = self.config.connect_timeout;
         let text = tokio::time::timeout(limit, Self::read_text(socket))
             .await
@@ -339,6 +372,7 @@ impl Task {
         let nonce = match serde_json::from_str::<RelayFrame>(&text) {
             Ok(RelayFrame::Challenge { nonce, protocol_versions }) => {
                 if !protocol_versions.contains(&latch_proto::PROTOCOL_VERSION) {
+                    *refused = true;
                     return Err("the relay does not speak this protocol version".to_owned());
                 }
                 nonce
@@ -363,12 +397,17 @@ impl Task {
             .map_err(|_| "no answer to the login".to_owned())??;
         match serde_json::from_str::<RelayFrame>(&text) {
             Ok(RelayFrame::HelloAck { tier, quota, devices, .. }) => Ok(Welcome { tier, quota, devices }),
-            Ok(RelayFrame::Error { code, .. }) => Err(format!("the relay refused the login: {code:?}")),
+            Ok(RelayFrame::Error { code, .. }) => {
+                *refused = true;
+                Err(format!("the relay refused the login: {code:?}"))
+            }
             _ => Err("the relay did not answer the login with hello_ack".to_owned()),
         }
     }
 
-    async fn serve(&mut self, logged_in: &mut bool) -> End {
+    /// Runs one connection. `why` is left at the reason to report if it
+    /// ends: it changes as the connection gets further.
+    async fn serve(&mut self, logged_in: &mut bool, why: &mut RelayDisconnectReason) -> End {
         let mut stop = self.stop.clone();
         let write_limit = self.config.connect_timeout;
         let mut socket = tokio::select! {
@@ -378,10 +417,16 @@ impl Task {
             },
             () = crate::relay::wait_stop(&mut stop) => return End::Stopped,
         };
+        let mut refused = false;
         let welcome = tokio::select! {
-            welcome = self.login(&mut socket) => match welcome {
+            welcome = self.login(&mut socket, &mut refused) => match welcome {
                 Ok(welcome) => welcome,
-                Err(reason) => return End::Lost(reason),
+                Err(reason) => {
+                    if refused {
+                        *why = RelayDisconnectReason::LoginRefused;
+                    }
+                    return End::Lost(reason);
+                }
             },
             () = crate::relay::wait_stop(&mut stop) => return End::Stopped,
         };
@@ -391,6 +436,8 @@ impl Task {
         // connection.
         let mut restarts = self.restarts.clone();
         restarts.borrow_and_update();
+        *why = RelayDisconnectReason::Lost;
+        *self.down.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         self.connected.store(true, Ordering::SeqCst);
         if self.events.send(LinkEvent::Connected(welcome)).await.is_err() {
             return End::Stopped;
@@ -512,7 +559,15 @@ mod tests {
 
     #[test]
     fn an_error_with_an_unknown_code_still_names_what_it_refuses() {
+        // A code this version does not know is read, as an unknown code.
         let text = r#"{"type":"error","code":"payment_required","message":"x","reference":"evt_1"}"#;
+        assert!(matches!(
+            serde_json::from_str::<RelayFrame>(text),
+            Ok(RelayFrame::Error { code: latch_proto::relay::ErrorCode::Unknown(_), .. })
+        ));
+        // An error frame that is broken in another way still refuses what
+        // it names.
+        let text = r#"{"type":"error","code":7,"reference":"evt_1"}"#;
         assert!(serde_json::from_str::<RelayFrame>(text).is_err());
         match unreadable(text) {
             Some(LinkEvent::UnreadableError { reference }) => assert_eq!(reference.as_deref(), Some("evt_1")),
@@ -526,6 +581,7 @@ mod tests {
     fn a_link_without_a_relay_refuses_frames() {
         let link = Link::none();
         assert!(!link.is_connected());
+        assert!(matches!(link.down(), Some((RelayDisconnectReason::NotConfigured, since)) if since > 0));
         assert_eq!(link.send(&WorkstationFrame::Ping { t: 1 }), Err(SendError::NotConnected));
     }
 

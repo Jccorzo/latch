@@ -84,7 +84,12 @@ pub struct RelayDevice {
 
 /// Why the relay refused something. Used in the `error` frame and in the
 /// body of a refused phone request ([`crate::phone::ErrorBody`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+///
+/// An open enumeration: a code this version does not know is read as
+/// [`ErrorCode::Unknown`]. The request failed, and nothing is assumed about
+/// why: a workstation treats what an `error` frame names as refused, and a
+/// phone goes by the HTTP status of the answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     BadRequest,
@@ -96,6 +101,9 @@ pub enum ErrorCode {
     RateLimited,
     TooLarge,
     Internal,
+    /// A value this version does not know, kept as it was read.
+    #[serde(untagged)]
+    Unknown(String),
 }
 
 impl ErrorCode {
@@ -167,7 +175,31 @@ pub enum WorkstationFrame {
     DeviceRevoke { device_id: String },
     #[serde(rename = "ping")]
     Ping { t: u64 },
+    /// A frame of a type this version does not know. A relay does not act
+    /// on it and keeps the connection; it answers with an `error` frame of
+    /// code `bad_request` so that the sender learns of it.
+    #[serde(untagged)]
+    Unknown(UnknownWorkstationFrame),
 }
+
+/// The `type` values of [`WorkstationFrame`] this version knows.
+pub const WORKSTATION_FRAME_TYPES: [&str; 9] = [
+    "hello",
+    "pair.init",
+    "pair.accept",
+    "pair.reject",
+    "event.send",
+    "event.resolved",
+    "blob.request",
+    "device.revoke",
+    "ping",
+];
+
+crate::unknown::unknown_typed!(
+    /// A frame from a workstation whose `type` this version does not know.
+    UnknownWorkstationFrame,
+    WORKSTATION_FRAME_TYPES
+);
 
 /// Frames the relay sends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -232,7 +264,32 @@ pub enum RelayFrame {
     },
     #[serde(rename = "pong")]
     Pong { t: u64 },
+    /// A frame of a type this version does not know. A workstation ignores
+    /// it, notes it in its log and keeps the connection.
+    #[serde(untagged)]
+    Unknown(UnknownRelayFrame),
 }
+
+/// The `type` values of [`RelayFrame`] this version knows.
+pub const RELAY_FRAME_TYPES: [&str; 11] = [
+    "challenge",
+    "hello_ack",
+    "pair.slot",
+    "pair.completed",
+    "event.accepted",
+    "decision",
+    "blob.ticket",
+    "quota.update",
+    "device.revoked",
+    "error",
+    "pong",
+];
+
+crate::unknown::unknown_typed!(
+    /// A frame from the relay whose `type` this version does not know.
+    UnknownRelayFrame,
+    RELAY_FRAME_TYPES
+);
 
 /// Bytes a workstation signs to answer a `challenge`.
 ///

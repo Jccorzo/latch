@@ -7,8 +7,8 @@ use latch_crypto::decision::SoftwareDecisionKey;
 use latch_crypto::keys::{AgreementKeypair, SigningIdentity};
 use latch_proto::decision::{Decision, DecisionKind, GrantScope, PatternGrant, UserPresence};
 use latch_proto::event::{
-    Action, AgentInfo, BlobRef, Capabilities, DiffSummary, Event, EventType, HunkEncoding, InlineHunks, Integrity,
-    LoopInfo, LoopKind, RiskLevel, RunSummary, WorkstationRef,
+    Action, AgentInfo, Attention, BlobRef, Capabilities, DiffSummary, Event, EventType, HunkEncoding, InlineHunks,
+    Integrity, LoopInfo, LoopKind, RiskLevel, RunSummary, WorkstationRef, INLINE_PATCH_MAX_BYTES,
 };
 use latch_proto::pairing::{DeviceDescription, DevicePlatform};
 use latch_proto::SCHEMA_VERSION;
@@ -145,6 +145,8 @@ pub fn agent() -> AgentInfo {
         worktree: Some("feat/webhook-retry".into()),
         launched_by: None,
         bypass_mode: false,
+        agent_id: None,
+        agent_type: None,
     }
 }
 
@@ -159,11 +161,12 @@ pub fn action(risk_level: RiskLevel) -> Action {
         command: Some("pnpm prisma migrate deploy".into()),
         args: Some(serde_json::json!({"background": false, "timeout": 60})),
         cwd: Some("/src/billing-service".into()),
-        risk_level,
+        risk_level: risk_level.clone(),
         risk_reasons: match risk_level {
             RiskLevel::High | RiskLevel::Critical => vec!["database_migration".into()],
             _ => Vec::new(),
         },
+        redacted: false,
     }
 }
 
@@ -197,12 +200,34 @@ pub fn approval_event(risk_level: RiskLevel) -> Event {
         run_summary: None,
         resolves_event_id: None,
         capabilities: all_capabilities(),
+        attention: None,
+        redacted: false,
     }
 }
 
 /// The unified diff used in the diff examples.
 pub const SAMPLE_DIFF: &str =
     "--- a/src/retry.rs\n+++ b/src/retry.rs\n@@ -1,3 +1,3 @@\n fn retries() -> u32 {\n-    3\n+    5\n }\n";
+
+/// The example approval request with the largest inline diff an event may
+/// carry: [`INLINE_PATCH_MAX_BYTES`] of patch. Used to show that such an
+/// event still fits in a push.
+pub fn approval_event_with_largest_inline_diff() -> Event {
+    let mut patch = SAMPLE_DIFF.as_bytes().to_vec();
+    while patch.len() < INLINE_PATCH_MAX_BYTES {
+        patch.extend_from_slice(b"+    // one more changed line of the example\n");
+    }
+    patch.truncate(INLINE_PATCH_MAX_BYTES);
+    let mut event = approval_event(RiskLevel::High);
+    event.diff_summary = Some(DiffSummary {
+        files_changed: 1,
+        insertions: 22,
+        deletions: 1,
+        inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: patch }),
+        ..DiffSummary::default()
+    });
+    event
+}
 
 /// A `DIFF_REVIEW` whose hunks travel inside the event.
 pub fn diff_event_inline() -> Event {
@@ -219,12 +244,18 @@ pub fn diff_event_inline() -> Event {
             deletions: 1,
             inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: SAMPLE_DIFF.as_bytes().to_vec() }),
             external_blob: None,
+            hidden_by_repository_rules: 0,
+            nested_repositories: Vec::new(),
+            patch_omitted: false,
+            secrets_hidden: 0,
         }),
         loop_info: None,
         run_summary: None,
         resolves_event_id: None,
         capabilities: all_capabilities(),
         integrity: integrity(None, Some([0x2c; 32])),
+        attention: None,
+        redacted: false,
     }
 }
 
@@ -239,7 +270,12 @@ pub fn diff_event_blob(key: [u8; 32], ciphertext_sha256: [u8; 32], size: u64) ->
         deletions: 95,
         inline_hunks: None,
         external_blob: Some(BlobRef { blob_id: blob_id(), key: key.to_vec(), ciphertext_sha256, size }),
+        secrets_hidden: 2,
+        hidden_by_repository_rules: 1,
+        nested_repositories: vec!["vendor/payments-sdk".into()],
+        patch_omitted: false,
     });
+    event.redacted = true;
     event
 }
 
@@ -262,7 +298,95 @@ pub fn loop_event() -> Event {
         resolves_event_id: None,
         capabilities: all_capabilities(),
         integrity: integrity(None, None),
+        attention: None,
+        redacted: false,
     }
+}
+
+/// An `ATTENTION` event: the agent waits for its user.
+pub fn attention_event() -> Event {
+    Event {
+        schema_version: SCHEMA_VERSION.into(),
+        event_id: id(latch_proto::ids::EVENT_PREFIX, 12),
+        event_type: EventType::Attention,
+        workstation: workstation_ref(),
+        // Raised by a sub-agent of the session.
+        agent: Some(AgentInfo { agent_id: Some("agent_7".into()), agent_type: Some("reviewer".into()), ..agent() }),
+        action: None,
+        diff_summary: None,
+        loop_info: None,
+        run_summary: None,
+        attention: Some(Attention { message: "Waiting for your answer: which branch should I rebase onto?".into() }),
+        resolves_event_id: None,
+        capabilities: Capabilities::default(),
+        integrity: integrity(None, None),
+        redacted: false,
+    }
+}
+
+/// An event of a type this version does not know, as a newer workstation
+/// might send it. It accepts no decision.
+pub fn unknown_event(event_type: &str) -> Event {
+    Event {
+        event_id: id(latch_proto::ids::EVENT_PREFIX, 15),
+        event_type: EventType::Unknown(event_type.into()),
+        agent: Some(agent()),
+        attention: None,
+        capabilities: all_capabilities(),
+        ..attention_event()
+    }
+}
+
+/// The action that really runs in [`approval_event_redacted`]. Its command
+/// holds a password. The words are an example, not a credential.
+pub fn action_with_secret() -> Action {
+    Action {
+        tool: "bash".into(),
+        command: Some("psql --host db.internal --password=correct-horse-battery-staple -c 'select 1'".into()),
+        args: None,
+        cwd: Some("/src/billing-service".into()),
+        risk_level: RiskLevel::Medium,
+        risk_reasons: Vec::new(),
+        redacted: false,
+    }
+}
+
+/// An `APPROVAL_REQUEST` as the phone gets it when the command held a
+/// secret: the shown action has a marker in its place and says `redacted`,
+/// and `integrity.action_sha256` is still the digest of
+/// [`action_with_secret`], the action that will run.
+pub fn approval_event_redacted() -> Event {
+    let real = action_with_secret();
+    let shown = Action {
+        command: Some("psql --host db.internal --password=[REDACTED:password] -c 'select 1'".into()),
+        redacted: true,
+        ..real.clone()
+    };
+    Event {
+        event_id: id(latch_proto::ids::EVENT_PREFIX, 13),
+        integrity: integrity(Some(&real), Some([0x2c; 32])),
+        action: Some(shown),
+        // Arguments built from a marker would not be the real ones.
+        capabilities: Capabilities { can_edit_args: false, ..all_capabilities() },
+        redacted: true,
+        ..approval_event(RiskLevel::Medium)
+    }
+}
+
+/// A `DIFF_REVIEW` whose patch is too large even for a blob: the counts
+/// only, and a flag.
+pub fn diff_event_omitted() -> Event {
+    let mut event = diff_event_inline();
+    event.event_id = id(latch_proto::ids::EVENT_PREFIX, 14);
+    event.diff_summary = Some(DiffSummary {
+        files_changed: 310,
+        insertions: 212_000,
+        deletions: 4_100,
+        patch_omitted: true,
+        ..DiffSummary::default()
+    });
+    event.redacted = true;
+    event
 }
 
 /// A `RUN_COMPLETE` event.
@@ -284,6 +408,8 @@ pub fn run_complete_event() -> Event {
         resolves_event_id: None,
         capabilities: Capabilities::default(),
         integrity: integrity(None, None),
+        attention: None,
+        redacted: false,
     }
 }
 
@@ -302,6 +428,8 @@ pub fn event_resolved_event() -> Event {
         resolves_event_id: Some(event_id()),
         capabilities: Capabilities::default(),
         integrity: integrity(None, None),
+        attention: None,
+        redacted: false,
     }
 }
 

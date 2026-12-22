@@ -62,7 +62,7 @@ fn schemas_describe_the_examples() {
         assert_eq!(frame_type, name, "the example file is named after the frame type");
         let variant = [&schema, &workstation]
             .iter()
-            .flat_map(|s| s["oneOf"].as_array().expect("frames are a oneOf").iter())
+            .flat_map(|s| s["anyOf"].as_array().expect("frames are an anyOf").iter())
             .find(|variant| variant["properties"]["type"]["const"] == frame_type)
             .unwrap_or_else(|| panic!("no schema variant for frame type {frame_type}"));
         let properties = variant["properties"].as_object().unwrap();

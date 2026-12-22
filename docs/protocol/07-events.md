@@ -64,16 +64,18 @@ Vectors: `vectors/action-digest.json`.
 |:--|:--|:--|
 | `schema_version` | yes | Version of the event and decision bodies. Now `"1.0"` |
 | `event_id` | yes | The event's identifier |
-| `event_type` | yes | One of the types below |
+| `event_type` | yes | One of the types below. An open enumeration: a type the reader does not know is read, shown as an event this version cannot show, and accepts no decision ([00-conventions.md](00-conventions.md#open-enumerations)) |
 | `workstation` | yes | `id` and `label` of the workstation |
 | `agent` | no | Which agent raised it |
 | `action` | no | The pending action |
 | `diff_summary` | no | A diff, inline or by reference |
 | `loop_info` | no | Why the loop detector fired |
 | `run_summary` | no | How a run ended |
+| `attention` | no | For `ATTENTION`: what the agent needs from its user |
 | `resolves_event_id` | no | For `EVENT_RESOLVED`: the event that was decided elsewhere |
 | `capabilities` | default: all `false` | What the adapter can carry out |
 | `integrity` | yes | Hashes and times that bind a decision to this event |
+| `redacted` | default `false`; left out when `false` | `true` when the workstation changed anything in this event before sending it: a secret replaced by a marker, text cut, or a part left out. See [What the phone is shown](#what-the-phone-is-shown) |
 
 The types do not tie the optional objects to the event type: any combination
 parses. The "Carries" column below is what each type is expected to hold,
@@ -87,6 +89,7 @@ going by the field names and comments; the code does not enforce it.
 | `DIFF_REVIEW` | A diff is ready for review | `diff_summary` | `APPROVE`, `REQUEST_CHANGES`, `REVERT` |
 | `LOOP_DETECTED` | The loop, hang or burn detector fired | `loop_info` | `PAUSE`, `STEER`, `KILL`, `CONTINUE` |
 | `RUN_COMPLETE` | The agent stopped | `run_summary` | none: informational |
+| `ATTENTION` | The agent needs its user: it waits for an answer, or has something to say | `attention` | none: informational |
 | `EVENT_RESOLVED` | An earlier event was decided elsewhere | `resolves_event_id` | none: clears the earlier event on other devices |
 
 ### Accepted decisions
@@ -127,6 +130,8 @@ LOOP_DETECTED     can_steer             STEER, CONTINUE
 LOOP_DETECTED     all                   PAUSE, STEER, KILL, CONTINUE
 RUN_COMPLETE      all                   (none)
 EVENT_RESOLVED    all                   (none)
+ATTENTION         all                   (none)
+(any unknown type)  all                   (none)
 ```
 
 ### Events that cannot be blocked
@@ -150,12 +155,13 @@ not waiting for the phone: it runs, or has run, whatever the phone answers.
 - A phone MUST show such an event as something to acknowledge, not as a
   question. It MUST NOT show a deny control. `Event::is_acknowledge_only` is
   the test.
-- The checks on the decision are otherwise unchanged
+- **Acknowledging needs no biometrics, whatever the risk level.** The
+  `APPROVE` of a notice lets nothing run, so a notice about a `HIGH` or
+  `CRITICAL` action is acknowledged with `user_presence` `device_unlocked`,
+  like a denial. `latch_proto::event::required_presence` is the test a phone
+  uses to decide whether to ask for a fingerprint. The other checks on the
+  decision are unchanged
   ([04-decisions.md](04-decisions.md#checks-before-a-decision-is-accepted)).
-  In particular a notice about a `HIGH` or `CRITICAL` action still needs
-  `user_presence: biometric` on its `APPROVE`. That is stricter than a notice
-  needs and is left as it is for now
-  ([open-items.md](open-items.md#r-4-what-the-decision-check-leaves-open)).
 
 `can_block` matters only for `APPROVAL_REQUEST`. A `DIFF_REVIEW` and a
 `LOOP_DETECTED` have no pending action to hold back, so their lists do not
@@ -196,6 +202,11 @@ How each one narrows the decisions is in
 | `worktree` | no | Worktree or branch |
 | `launched_by` | no | The application or wrapper that launched the harness, when known |
 | `bypass_mode` | default `false` | `true` when the harness runs with its own permission prompts disabled |
+| `agent_id` | no | When a sub-agent raised the event: the harness's identifier for that sub-agent. Absent for the session's main agent |
+| `agent_type` | no | When a sub-agent raised the event: its kind, as the harness names it (free text, for example `reviewer`) |
+
+`session_id` names the harness session in both cases. A phone groups events
+by `session_id` and, inside a session, tells sub-agents apart by `agent_id`.
 
 ### `action`
 
@@ -205,12 +216,89 @@ How each one narrows the decisions is in
 | `command` | no | yes | The command line, when the tool runs one |
 | `args` | no | yes | Structured tool arguments, any JSON. `null` is read as absent |
 | `cwd` | no | yes | Working directory |
-| `risk_level` | yes | no | `LOW`, `MEDIUM`, `HIGH` or `CRITICAL` |
+| `risk_level` | yes | no | `LOW`, `MEDIUM`, `HIGH` or `CRITICAL`. An open enumeration: a level the reader does not know counts as **above `CRITICAL`** ([00-conventions.md](00-conventions.md#open-enumerations)) |
 | `risk_reasons` | default: empty | no | Short names of why the level was chosen |
+| `redacted` | default `false`; left out when `false` | no | `true` when `tool`, `command`, `args` or `cwd` as sent differ from the action that will run |
 
-The risk level of an **event** is its action's `risk_level`, or `LOW` when it
-has no action. `HIGH` and `CRITICAL` need biometric user presence to approve
-([04-decisions.md](04-decisions.md)).
+The risk level of an **event** is its action's `risk_level`. For display and
+sorting, an event with no action counts as `LOW` (`Event::risk_level`). For
+the presence rule it counts as `HIGH`: a decision that lets something run on
+an event that names no risk needs biometric user presence, like one on a
+`HIGH` or `CRITICAL` action
+([04-decisions.md](04-decisions.md#user_presence)). An acknowledge-only event
+is the exception: see above.
+
+### What the phone is shown
+
+The workstation does not send the action as it is. Before an event leaves, a
+secret in a command, an argument, a path or a diff is replaced by a marker
+such as `[REDACTED:password]`, long text is cut, and a part that cannot be
+made safe is left out. The phone therefore often sees a scrubbed form of the
+action, not the action.
+
+- `event.redacted` is `true` when anything in the event was changed in this
+  way. `action.redacted` is `true` when the action's own fields were. A phone
+  SHOULD say so next to what it shows, for example "secrets hidden".
+- **`integrity.action_sha256` covers the real action**, the one that will
+  run, never the scrubbed one. When `action.redacted` is `true` the digest of
+  the action in the event is a different value. **A phone MUST NOT compute a
+  digest from the action it displays and compare it with
+  `integrity.action_sha256`,** and MUST NOT refuse or warn because the two
+  differ. It copies `integrity.action_sha256` into its decision unchanged.
+  The same holds for `pre_image_tree_sha256` and the diff.
+- A workstation that sends a redacted action MUST set
+  `capabilities.can_edit_args` to `false`: arguments edited on the phone
+  would be built from the scrubbed ones.
+- What the user approves is therefore "this action, with the hidden parts as
+  they are on the workstation". The hidden parts are secrets the user did not
+  need to read; the workstation's risk score was computed on the real action.
+
+<!-- include: examples/events/approval-request-redacted.json -->
+```json
+{
+  "schema_version": "1.0",
+  "event_id": "evt_00000000000000000000000013",
+  "event_type": "APPROVAL_REQUEST",
+  "workstation": {
+    "id": "wks_00000000000000000000000001",
+    "label": "Test laptop & café"
+  },
+  "agent": {
+    "adapter": "A1",
+    "harness": "example-harness",
+    "version": "1.2.3",
+    "session_id": "ses_example",
+    "repo_name": "billing-service",
+    "worktree": "feat/webhook-retry",
+    "bypass_mode": false
+  },
+  "action": {
+    "tool": "bash",
+    "command": "psql --host db.internal --password=[REDACTED:password] -c 'select 1'",
+    "cwd": "/src/billing-service",
+    "risk_level": "MEDIUM",
+    "risk_reasons": [],
+    "redacted": true
+  },
+  "capabilities": {
+    "can_block": true,
+    "can_steer": true,
+    "can_edit_args": false,
+    "can_cancel": true
+  },
+  "integrity": {
+    "action_sha256": "3601c2f100deccbfc306ecaf95b02a73e4a12d1f5c474a185c1dea4f4a52bd05",
+    "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+    "issued_at_unix_ms": 1800000000000,
+    "expires_at_unix_ms": 1800001800000
+  },
+  "redacted": true
+}
+```
+
+In this example the command that runs holds a password. `action_sha256` is
+the digest of that command; the digest of the `action` object shown above is
+another value (`latch-vectors` has a test that says so).
 
 ### `diff_summary`
 
@@ -219,14 +307,43 @@ has no action. `HIGH` and `CRITICAL` need biometric user presence to approve
 | `files_changed` | yes | Number of files |
 | `insertions` | yes | Lines added |
 | `deletions` | yes | Lines removed |
-| `inline_hunks` | no | The diff itself, when it is small |
-| `external_blob` | no | A reference to an encrypted blob, when it is not |
+| `inline_hunks` | no | The diff itself, when it is at most 1,024 bytes |
+| `external_blob` | no | A reference to an encrypted blob, when it is larger |
+| `secrets_hidden` | default `0`; left out when `0` | How many secrets were replaced by markers in the patch and its paths |
+| `hidden_by_repository_rules` | default `0`; left out when `0` | How many of those were found by rules that come from the repository itself and not from the workstation's own. Never more than `secrets_hidden` |
+| `nested_repositories` | default: empty; left out when empty | Paths, scrubbed, of repositories inside the working tree whose own changes are **not** in this diff |
+| `patch_omitted` | default `false`; left out when `false` | `true` when there is a patch and the event carries neither `inline_hunks` nor `external_blob` for it: it is over the blob limit, or could not be made safe to send |
+
+All four additions are about what the user is *not* seeing, and a phone
+SHOULD show each of them when set:
+
+- `secrets_hidden`: "n secrets hidden". With `hidden_by_repository_rules`
+  above zero, also that a rule from the repository hid part of the diff. Such
+  a rule is written by whoever controls the repository, which may be the
+  agent under review, so it can hide a line that is not a secret.
+- `nested_repositories`: the listed directories changed in ways this diff
+  does not show.
+- `patch_omitted`: the counts are all there is; the diff has to be read on
+  the workstation.
+
+**Limits** (`latch_proto::event`):
+
+| Constant | Value | Applies to |
+|:--|:--|:--|
+| `INLINE_PATCH_MAX_BYTES` | 1,024 | `inline_hunks.data`, decoded. A larger patch goes into a blob |
+| `BLOB_MAX_BYTES` | 5,000,000 | A blob as stored: nonce, ciphertext and tag. The largest patch is therefore 4,999,960 bytes. A larger one is not sent, and the summary says `patch_omitted` |
+
+A workstation MUST NOT send more than `INLINE_PATCH_MAX_BYTES` inline. The
+value is chosen so that an approval request with an inline diff still fits in
+a push; the arithmetic is in
+[05-phone-api.md](05-phone-api.md#push-payloads). A phone SHOULD refuse to
+download a blob whose `size` is over `BLOB_MAX_BYTES`.
 
 `inline_hunks`:
 
 | Field | Value |
 |:--|:--|
-| `encoding` | `plain`: a UTF-8 unified diff. No other value is defined |
+| `encoding` | `plain`: a UTF-8 unified diff. No other value is defined. An open enumeration: a phone that does not know the encoding shows the summary without the patch |
 | `data` | The diff bytes, base64url |
 
 <!-- include: examples/events/diff-review-inline.json -->
@@ -279,7 +396,7 @@ has no action. `HIGH` and `CRITICAL` need biometric user presence to approve
 | `blob_id` | The blob's identifier on the relay, from `blob.ticket` |
 | `key` | The blob's 32-byte key, base64url. It is inside the envelope, so the relay never sees it |
 | `ciphertext_sha256` | SHA-256 of the blob as stored, hex |
-| `size` | A size in bytes. The code does not say of what; the examples use the stored (encrypted) size, as in `blob.request` |
+| `size` | The size in bytes of the blob **as stored**: nonce, ciphertext and tag, which is the plaintext size plus 40. It is the number given in `blob.request` and the number of bytes the download returns. At most `BLOB_MAX_BYTES` |
 
 <!-- include: examples/events/diff-review-blob.json -->
 ```json
@@ -309,7 +426,12 @@ has no action. `HIGH` and `CRITICAL` need biometric user presence to approve
       "key": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws",
       "ciphertext_sha256": "0c287d83667ec4adea22441298063ac39b32e437a2dc509fe4e79d1b86b9dd86",
       "size": 134
-    }
+    },
+    "secrets_hidden": 2,
+    "hidden_by_repository_rules": 1,
+    "nested_repositories": [
+      "vendor/payments-sdk"
+    ]
   },
   "capabilities": {
     "can_block": true,
@@ -322,7 +444,8 @@ has no action. `HIGH` and `CRITICAL` need biometric user presence to approve
     "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
     "issued_at_unix_ms": 1800000000000,
     "expires_at_unix_ms": 1800001800000
-  }
+  },
+  "redacted": true
 }
 ```
 
@@ -420,6 +543,103 @@ has no action. `HIGH` and `CRITICAL` need biometric user presence to approve
 }
 ```
 
+A patch that is too large for a blob is not sent. The summary keeps the
+counts and says so:
+
+<!-- include: examples/events/diff-review-omitted.json -->
+```json
+{
+  "schema_version": "1.0",
+  "event_id": "evt_00000000000000000000000014",
+  "event_type": "DIFF_REVIEW",
+  "workstation": {
+    "id": "wks_00000000000000000000000001",
+    "label": "Test laptop & café"
+  },
+  "agent": {
+    "adapter": "A1",
+    "harness": "example-harness",
+    "version": "1.2.3",
+    "session_id": "ses_example",
+    "repo_name": "billing-service",
+    "worktree": "feat/webhook-retry",
+    "bypass_mode": false
+  },
+  "diff_summary": {
+    "files_changed": 310,
+    "insertions": 212000,
+    "deletions": 4100,
+    "patch_omitted": true
+  },
+  "capabilities": {
+    "can_block": true,
+    "can_steer": true,
+    "can_edit_args": true,
+    "can_cancel": true
+  },
+  "integrity": {
+    "action_sha256": null,
+    "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+    "issued_at_unix_ms": 1800000000000,
+    "expires_at_unix_ms": 1800001800000
+  },
+  "redacted": true
+}
+```
+
+### `attention`
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `message` | yes | Text for the user |
+
+An `ATTENTION` event says that the agent needs its user: it has stopped to
+ask something, or it has something to say that is not the end of a run. It
+accepts no decision. The phone shows it and the user goes to the workstation
+(or answers through whatever the harness offers). Before protocol version 1
+the daemon sent this as a `RUN_COMPLETE` with the outcome `needs_attention`;
+it no longer does, and `RUN_COMPLETE` now always means that the agent
+stopped.
+
+<!-- include: examples/events/attention.json -->
+```json
+{
+  "schema_version": "1.0",
+  "event_id": "evt_00000000000000000000000012",
+  "event_type": "ATTENTION",
+  "workstation": {
+    "id": "wks_00000000000000000000000001",
+    "label": "Test laptop & café"
+  },
+  "agent": {
+    "adapter": "A1",
+    "harness": "example-harness",
+    "version": "1.2.3",
+    "session_id": "ses_example",
+    "repo_name": "billing-service",
+    "worktree": "feat/webhook-retry",
+    "bypass_mode": false,
+    "agent_id": "agent_7",
+    "agent_type": "reviewer"
+  },
+  "attention": {
+    "message": "Waiting for your answer: which branch should I rebase onto?"
+  },
+  "capabilities": {
+    "can_block": false,
+    "can_steer": false,
+    "can_edit_args": false,
+    "can_cancel": false
+  },
+  "integrity": {
+    "action_sha256": null,
+    "pre_image_tree_sha256": null,
+    "issued_at_unix_ms": 1800000000000,
+    "expires_at_unix_ms": 1800001800000
+  }
+}
+```
+
 ### `EVENT_RESOLVED`
 
 <!-- include: examples/events/event-resolved.json -->
@@ -457,6 +677,9 @@ has no action. `HIGH` and `CRITICAL` need biometric user presence to approve
 | `issued_at_unix_ms` | yes | When the workstation issued the event |
 | `expires_at_unix_ms` | yes | After this time the workstation refuses any decision |
 
+Both hashes are over what is on the workstation, not over what the event
+shows ([What the phone is shown](#what-the-phone-is-shown)).
+
 A decision copies both hashes back unchanged. The workstation compares them
 with the event's, and before releasing the action compares the event's with
 what is on disk at that moment ([04-decisions.md](04-decisions.md)).
@@ -485,7 +708,7 @@ JSON in [the same file](00-conventions.md#canonical-json).
 
 - It covers what will be executed: the tool, the command, the arguments and
   the working directory.
-- It does **not** cover `risk_level` or `risk_reasons`. They describe the
+- It does **not** cover `risk_level`, `risk_reasons` or `redacted`. They describe the
   action and do not change what runs.
 - An absent field and an empty one give different digests.
 - The order of keys inside `args` does not matter; everything else does,
@@ -514,9 +737,10 @@ offset  length  field                          bytes
 
 Only the workstation computes this digest: when it issues the event, and
 again just before it releases the action. The phone copies the value from the
-event into its decision and does not recompute it. A phone app that wants to
-show the user exactly what the digest covers can recompute it, and the vectors
-make that possible.
+event into its decision and does not recompute it. It could not: the digest
+is over the real action, and the event often carries a scrubbed one
+([What the phone is shown](#what-the-phone-is-shown)). The `redacted` flag is
+not part of the digest either.
 
 `vectors/action-digest.json` has actions with their digest inputs split into
 fields, groups of actions that MUST have equal digests (key order, risk

@@ -14,9 +14,18 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::event::{AgentInfo, Capabilities, DiffSummary, LoopInfo, RunSummary};
+use crate::pairing::DevicePlatform;
 
 /// Version of this local protocol, sent in `hello`.
-pub const LOCAL_PROTOCOL_VERSION: u32 = 0;
+pub const LOCAL_PROTOCOL_VERSION: u32 = 1;
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn is_default<T: Default + PartialEq>(value: &T) -> bool {
+    *value == T::default()
+}
 
 /// The action an adapter wants a decision on. The daemon adds the risk level.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -41,6 +50,19 @@ pub enum AwayMode {
     Auto,
 }
 
+/// What the adapter wants from a `gate`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum GateMode {
+    /// A decision: policy, then a person if policy says so. The daemon may
+    /// send the request to a phone and wait for the answer.
+    #[default]
+    Decide,
+    /// Only what policy says. The action is scored, checked against policy
+    /// and logged, but never sent to a phone, and the daemon never waits.
+    ObserveOnly,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Notice {
@@ -56,6 +78,9 @@ pub enum Notice {
     },
 }
 
+// A request is built once and written to the socket. Boxing the large
+// fields would change every place that builds or reads one for no gain.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op")]
 pub enum Operation {
@@ -74,14 +99,39 @@ pub enum Operation {
         /// `ask` before this passes, so the harness never hangs.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_wait_ms: Option<u64>,
+        /// Whether a person may be asked. Left out, it is `decide`.
+        #[serde(default, skip_serializing_if = "is_default")]
+        mode: GateMode,
     },
-    /// Reports something that needs no decision.
+    /// Reports something that needs no decision from the caller. The daemon
+    /// answers at once.
     #[serde(rename = "notify")]
-    Notify { agent: AgentInfo, notice: Notice },
+    Notify {
+        agent: AgentInfo,
+        notice: Notice,
+        /// What the adapter can do later for this session if the phone
+        /// answers the notice: `can_steer` and `can_cancel` are read, and
+        /// only for a `loop_detected` notice. The answer comes back with
+        /// the session's next `gate`.
+        #[serde(default, skip_serializing_if = "is_default")]
+        capabilities: Capabilities,
+    },
     #[serde(rename = "status")]
     Status,
     #[serde(rename = "away")]
-    Away { mode: AwayMode },
+    Away {
+        mode: AwayMode,
+        /// For `on` and `off`: how long the mode lasts, in milliseconds.
+        /// After that the mode is `auto` again. Left out, the daemon's
+        /// configured time is used. Not allowed with `auto`, and not zero.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
+    /// Takes back an event the daemon sent to the phones for the caller:
+    /// the harness got its answer some other way. The event ends on every
+    /// phone, and a `gate` that still waits for it is answered `ask`.
+    #[serde(rename = "withdraw")]
+    Withdraw { event_id: String },
     /// Decides a pending event from the workstation. Without `event_id`, the
     /// oldest pending event.
     #[serde(rename = "resolve")]
@@ -141,10 +191,19 @@ pub enum DecidedBy {
     Present,
     /// Nobody answered in time.
     Timeout,
-    /// The relay could not be reached, or no device is paired.
+    /// The request could not be sent or was not taken: the relay cannot be
+    /// reached, the daemon is stopping, or the request could not be made
+    /// safe to send.
     Offline,
     /// The account's push quota is used up.
     Quota,
+    /// The adapter said it cannot hold the action back (`can_block` is
+    /// false), so nobody was asked. The phone was told about the action.
+    CannotBlock,
+    /// No device is paired with this workstation.
+    NoDevice,
+    /// The adapter took the request back with `withdraw`.
+    Withdrawn,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -159,13 +218,25 @@ pub struct GateOutcome {
     pub edited_args: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_id: Option<String>,
+    /// The user asked for the whole run to stop, not only this action. Set
+    /// only with `deny`. An adapter that can cancel stops the run; one that
+    /// cannot treats the answer as a plain `deny`.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub stop_run: bool,
+}
+
+impl GateOutcome {
+    /// An outcome with this verdict and cause and nothing else set.
+    pub fn new(verdict: Verdict, decided_by: DecidedBy) -> GateOutcome {
+        GateOutcome { verdict, decided_by, reason: None, edited_args: None, event_id: None, stop_run: false }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DeviceSummary {
     pub device_id: String,
     pub label: String,
-    pub platform: crate::pairing::DevicePlatform,
+    pub platform: DevicePlatform,
     pub paired_at_unix_ms: u64,
 }
 
@@ -178,6 +249,58 @@ pub struct PendingSummary {
     pub command: Option<String>,
     pub risk_level: crate::event::RiskLevel,
     pub expires_at_unix_ms: u64,
+    /// The repository the agent works in, as the adapter named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    /// The action's working directory, in the form shown to the phone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+}
+
+/// Why the daemon does, or does not, consider the user away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AwayReason {
+    /// `away on` was set: away, whatever the keyboard says.
+    ManualOn,
+    /// `away off` was set: never away.
+    ManualOff,
+    /// Mode `auto`: the keyboard and mouse are idle, or the screen is
+    /// locked, or their state is not known.
+    Idle,
+    /// Mode `auto`: somebody is using the workstation.
+    Active,
+    /// Mode `auto` on a machine set up as having no keyboard: always away.
+    Headless,
+}
+
+/// The push quota as the relay last reported it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct QuotaStatus {
+    /// Pushes used in the current period.
+    pub used: u32,
+    /// Pushes allowed in the period. Absent means no limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    /// When the period ends and `used` starts again from zero.
+    pub resets_at_unix_ms: u64,
+}
+
+/// Why there is no connection to the relay.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayDisconnectReason {
+    /// No relay is configured.
+    NotConfigured,
+    /// The daemon has started and its first attempt is not over yet.
+    Connecting,
+    /// The relay could not be reached: name lookup, connection, TLS or the
+    /// WebSocket handshake failed or took too long.
+    Unreachable,
+    /// The relay answered and refused the login.
+    LoginRefused,
+    /// A connection that worked has ended. The daemon is trying again.
+    Lost,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -186,9 +309,29 @@ pub struct DaemonStatus {
     pub workstation_id: String,
     pub relay: String,
     pub relay_connected: bool,
+    /// Why there is no connection. Absent when connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_disconnect_reason: Option<RelayDisconnectReason>,
+    /// Since when there has been no connection. Absent when connected.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_disconnected_since_unix_ms: Option<u64>,
     pub away_mode: AwayMode,
     /// Whether the daemon currently considers the user away.
     pub away: bool,
+    /// Why `away` has the value it has.
+    pub away_reason: AwayReason,
+    /// When a mode of `on` or `off` ends and the mode is `auto` again.
+    /// Absent in mode `auto`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away_until_unix_ms: Option<u64>,
+    /// The push quota. Absent until the relay has reported one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota: Option<QuotaStatus>,
+    /// A problem with a configuration file, in words for the user. While
+    /// it lasts the daemon uses its strictest policy. Absent when the
+    /// files are fine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_problem: Option<String>,
     pub devices: Vec<DeviceSummary>,
     pub pending: Vec<PendingSummary>,
 }
@@ -201,6 +344,10 @@ pub enum LocalErrorCode {
     NotFound,
     RelayUnavailable,
     Expired,
+    /// The daemon refused a pairing: the phone's answer failed a check, the
+    /// device is already paired, too many devices are paired, or the relay
+    /// refused it. Nothing was paired; start again with `pair.start`.
+    PairingRefused,
     Internal,
 }
 
@@ -219,7 +366,13 @@ pub enum Outcome {
     PairStarted { slot_id: String, app_url: String, expires_at_unix_ms: u64 },
     /// A phone answered. Show `code` and ask the user to compare.
     #[serde(rename = "pair.code")]
-    PairCode { slot_id: String, code: String, device_label: String },
+    PairCode {
+        slot_id: String,
+        code: String,
+        device_label: String,
+        /// What kind of device answered, as the device says.
+        platform: DevicePlatform,
+    },
     #[serde(rename = "pair.done")]
     PairDone { device: DeviceSummary },
     #[serde(rename = "devices")]
@@ -241,17 +394,16 @@ mod tests {
 
     #[test]
     fn request_and_response_are_one_flat_object() {
-        let request = Request { id: "1".into(), operation: Operation::Away { mode: AwayMode::Auto } };
+        let request =
+            Request { id: "1".into(), operation: Operation::Away { mode: AwayMode::Auto, duration_ms: None } };
         assert_eq!(serde_json::to_string(&request).unwrap(), r#"{"id":"1","op":"away","mode":"auto"}"#);
         let response = Response {
             id: "1".into(),
             outcome: Outcome::Gate {
                 outcome: GateOutcome {
-                    verdict: Verdict::Deny,
-                    decided_by: DecidedBy::Phone,
                     reason: Some("use a transaction".into()),
-                    edited_args: None,
                     event_id: Some("evt_1".into()),
+                    ..GateOutcome::new(Verdict::Deny, DecidedBy::Phone)
                 },
             },
         };
@@ -260,5 +412,73 @@ mod tests {
         assert_eq!(serde_json::from_str::<Response>(&text).unwrap(), response);
         let parsed: Request = serde_json::from_str(r#"{"id":"7","op":"status"}"#).unwrap();
         assert_eq!(parsed.operation, Operation::Status);
+    }
+
+    fn agent() -> AgentInfo {
+        AgentInfo {
+            adapter: "A1".into(),
+            harness: "example".into(),
+            version: None,
+            session_id: "ses_1".into(),
+            repo_name: None,
+            worktree: None,
+            launched_by: None,
+            bypass_mode: false,
+            agent_id: None,
+            agent_type: None,
+        }
+    }
+
+    #[test]
+    fn the_additions_of_version_1_have_the_documented_wire_form() {
+        let text = |operation: Operation| serde_json::to_string(&Request { id: "1".into(), operation }).unwrap();
+        assert_eq!(
+            text(Operation::Away { mode: AwayMode::On, duration_ms: Some(7_200_000) }),
+            r#"{"id":"1","op":"away","mode":"on","duration_ms":7200000}"#
+        );
+        assert_eq!(
+            text(Operation::Withdraw { event_id: "evt_1".into() }),
+            r#"{"id":"1","op":"withdraw","event_id":"evt_1"}"#
+        );
+
+        // A gate without `mode` is a request for a decision, and `decide`
+        // is not written.
+        let action = ActionInput { tool: "bash".into(), command: None, args: None, cwd: None };
+        let gate = |mode| Operation::Gate {
+            agent: agent(),
+            action: action.clone(),
+            capabilities: Capabilities::default(),
+            diff: None,
+            max_wait_ms: None,
+            mode,
+        };
+        assert!(!text(gate(GateMode::Decide)).contains(r#""mode""#));
+        assert!(text(gate(GateMode::ObserveOnly)).ends_with(r#","mode":"observe_only"}"#));
+        let parsed: Request = serde_json::from_str(&text(gate(GateMode::Decide))).unwrap();
+        assert_eq!(parsed.operation, gate(GateMode::Decide));
+
+        // A notice without capabilities reads as one that can do nothing.
+        let notice = Notice::Attention { message: "Waiting.".into() };
+        let plain = Operation::Notify { agent: agent(), notice: notice.clone(), capabilities: Capabilities::default() };
+        assert!(!text(plain.clone()).contains("capabilities"));
+        assert_eq!(serde_json::from_str::<Request>(&text(plain.clone())).unwrap().operation, plain);
+        let able = Capabilities { can_cancel: true, ..Capabilities::default() };
+        assert!(text(Operation::Notify { agent: agent(), notice, capabilities: able }).contains(r#""can_cancel":true"#));
+
+        for (cause, name) in [
+            (DecidedBy::CannotBlock, "cannot_block"),
+            (DecidedBy::NoDevice, "no_device"),
+            (DecidedBy::Withdrawn, "withdrawn"),
+        ] {
+            assert_eq!(serde_json::to_string(&cause).unwrap(), format!("\"{name}\""));
+        }
+        assert_eq!(serde_json::to_string(&LocalErrorCode::PairingRefused).unwrap(), r#""pairing_refused""#);
+
+        // `stop_run` is written only when set.
+        let plain = GateOutcome::new(Verdict::Deny, DecidedBy::Phone);
+        assert!(!serde_json::to_string(&plain).unwrap().contains("stop_run"));
+        let stop = GateOutcome { stop_run: true, ..plain };
+        assert!(serde_json::to_string(&stop).unwrap().ends_with(r#","stop_run":true}"#));
+        assert_eq!(serde_json::from_str::<GateOutcome>(&serde_json::to_string(&stop).unwrap()).unwrap(), stop);
     }
 }

@@ -178,8 +178,26 @@ fn pair_receive_and_approve() {
     assert_eq!(summary.expires_at_unix_ms, event.integrity.expires_at_unix_ms);
     assert_eq!(summary.resolves_event_id, None);
     assert_eq!(summary.blob, None);
+    assert!(!summary.redacted);
     assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), event, "the JSON is the whole event");
     assert_eq!(event_summary(json.clone()).unwrap(), summary);
+
+    // The summary says when the event shows a scrubbed form, whether the
+    // event or only its action carries the flag, and knows the notice that
+    // the agent needs its user.
+    let mut scrubbed = event.clone();
+    scrubbed.action.as_mut().unwrap().redacted = true;
+    assert!(event_summary(serde_json::to_string(&scrubbed).unwrap()).unwrap().redacted);
+    let mut scrubbed = event.clone();
+    scrubbed.redacted = true;
+    assert!(event_summary(serde_json::to_string(&scrubbed).unwrap()).unwrap().redacted);
+    let mut notice = event.clone();
+    notice.event_type = latch_proto::event::EventType::Attention;
+    notice.action = None;
+    notice.attention = Some(latch_proto::event::Attention { message: "Waiting for you.".into() });
+    let notice = event_summary(serde_json::to_string(&notice).unwrap()).unwrap();
+    assert_eq!(notice.event_type, EventType::Attention);
+    assert_eq!(notice.accepted_decisions, vec![]);
 
     // The user approves. The keystore signs; this library never sees the key.
     let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::DeviceUnlocked)).unwrap();
@@ -281,7 +299,9 @@ fn raw_signatures_and_x509_public_keys_are_accepted() {
         let sealed = finish_decision(phone.state.clone(), prepared.prepared.clone(), signature, encoding).unwrap();
         let request: DecisionRequest = serde_json::from_slice(&sealed.request.body).unwrap();
         let plaintext = untouched.clone().open(&request.ciphertext).unwrap();
-        let PhoneMessage::Decision { decision } = serde_json::from_slice(&plaintext).unwrap();
+        let PhoneMessage::Decision { decision } = serde_json::from_slice(&plaintext).unwrap() else {
+            panic!("not a decision")
+        };
         assert_eq!(workstation.check(&event, &decision), Ok(()));
         decision.signature.sig
     };
@@ -342,7 +362,7 @@ fn the_state_round_trips_and_only_moves_forward() {
     phone.state = second.new_state;
     let event = workstation.event(ProtoRiskLevel::Low);
     let (_, json) = phone.open_event(&workstation.seal_event(&event));
-    let prepared = phone.prepare(&json, DecisionKind::Deny, options(UserPresence::NotVerified)).unwrap();
+    let prepared = phone.prepare(&json, DecisionKind::Deny, options(UserPresence::DeviceUnlocked)).unwrap();
     let signature = phone.keystore.sign_der(&prepared.signing_input);
     let finish = |state: &[u8]| {
         finish_decision(state.to_vec(), prepared.prepared.clone(), signature.clone(), SignatureEncoding::Der).unwrap()
@@ -369,9 +389,10 @@ fn damaged_states_are_refused() {
     assert!(session_info(good.clone()).is_ok());
 
     let mut cases: Vec<(&str, Vec<u8>)> = vec![("empty", vec![]), ("text", b"not a state".to_vec())];
+    assert_eq!(&good[..4], b"LPS1");
     let mut other_version = good.clone();
     other_version[3] = b'2';
-    cases.push(("another version", other_version));
+    cases.push(("another layout", other_version));
     cases.push(("header only", good[..77].to_vec()));
     cases.push(("cut short", good[..good.len() - 10].to_vec()));
     let mut bad_key = good.clone();
@@ -380,9 +401,9 @@ fn damaged_states_are_refused() {
     // The session inside is JSON; a session of a version this library does
     // not read is refused, not guessed at.
     let text = String::from_utf8(good[77..].to_vec()).unwrap();
-    assert!(text.contains("\"state_version\":1"));
+    assert!(text.contains("\"state_version\":2"));
     let mut newer = good[..77].to_vec();
-    newer.extend_from_slice(text.replace("\"state_version\":1", "\"state_version\":2").as_bytes());
+    newer.extend_from_slice(text.replace("\"state_version\":2", "\"state_version\":3").as_bytes());
     cases.push(("session of another version", newer));
     // A workstation's session in a phone's state.
     let mut workstation_side = good[..77].to_vec();
@@ -403,6 +424,41 @@ fn damaged_states_are_refused() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn a_refused_decision_is_surfaced() {
+    let (mut workstation, mut phone) = pair();
+    let refused = WorkstationMessage::DecisionRefused {
+        event_id: "evt_1".into(),
+        reason: latch_proto::phone::RefusalReason::PresenceRequired,
+    };
+    assert_eq!(
+        phone.open(&workstation.seal(&refused)).unwrap(),
+        IncomingMessage::DecisionRefused { event_id: "evt_1".into(), reason: RefusalReason::PresenceRequired }
+    );
+    // Every reason of the protocol has a case here, with the same name.
+    for reason in latch_proto::phone::RefusalReason::ALL {
+        let message = WorkstationMessage::DecisionRefused { event_id: "evt_1".into(), reason };
+        let IncomingMessage::DecisionRefused { reason: ours, .. } = phone.open(&workstation.seal(&message)).unwrap()
+        else {
+            panic!("{reason:?} was not read as a refusal");
+        };
+        let snake: String = format!("{ours:?}").chars().fold(String::new(), |mut out, c| {
+            if c.is_ascii_uppercase() && !out.is_empty() {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+            out
+        });
+        assert_eq!(snake, reason.as_wire());
+    }
+    // An identifier that could not be an event's is not passed on.
+    let odd = WorkstationMessage::DecisionRefused {
+        event_id: "../x".into(),
+        reason: latch_proto::phone::RefusalReason::Expired,
+    };
+    assert!(matches!(phone.open(&workstation.seal(&odd)).unwrap(), IncomingMessage::Unsupported { .. }));
 }
 
 #[test]
@@ -526,6 +582,10 @@ fn a_blob_is_checked_and_opened() {
             ciphertext_sha256: sealed.ciphertext_sha256,
             size: sealed.ciphertext.len() as u64,
         }),
+        hidden_by_repository_rules: 0,
+        nested_repositories: Vec::new(),
+        patch_omitted: false,
+        secrets_hidden: 0,
     });
     let (summary, json) = phone.open_event(&workstation.seal_event(&event));
     let blob = summary.blob.expect("the summary names the blob");
@@ -574,23 +634,27 @@ fn an_event_that_cannot_be_held_back_is_only_acknowledged() {
             "{kind:?}"
         );
     }
-    let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::NotVerified)).unwrap();
+    let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::DeviceUnlocked)).unwrap();
     let sealed = phone.sign_and_finish(&prepared).unwrap();
     let decision = workstation.open_decision(&sealed.request.body);
     assert_eq!(workstation.check(&notice, &decision), Ok(()));
 
-    // The biometric rule does not look at what `Approve` means here: at high
-    // risk the acknowledgement needs it too, on the phone as on the
-    // workstation.
-    let mut risky = workstation.event(ProtoRiskLevel::High);
+    // Acknowledging lets nothing run, so it needs no biometric check
+    // whatever the risk, on the phone as on the workstation.
+    let mut risky = workstation.event(ProtoRiskLevel::Critical);
     risky.capabilities.can_block = false;
     let (summary, json) = phone.open_event(&workstation.seal_event(&risky));
     assert!(summary.acknowledge_only);
-    assert_eq!(summary.biometric_decisions, vec![DecisionKind::Approve]);
+    assert_eq!(summary.biometric_decisions, vec![]);
+    // Like every decision, it is not taken from a locked device.
     assert_eq!(
-        phone.prepare(&json, DecisionKind::Approve, options(UserPresence::DeviceUnlocked)).err(),
-        Some(LatchError::BiometricRequired)
+        phone.prepare(&json, DecisionKind::Approve, options(UserPresence::NotVerified)).err(),
+        Some(LatchError::PresenceRequired)
     );
+    let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::DeviceUnlocked)).unwrap();
+    let sealed = phone.sign_and_finish(&prepared).unwrap();
+    let decision = workstation.open_decision(&sealed.request.body);
+    assert_eq!(workstation.check(&risky, &decision), Ok(()));
 
     // Only an approval request can be a notice.
     let mut review = workstation.event(ProtoRiskLevel::Low);
@@ -624,10 +688,10 @@ fn a_refused_answer_is_read_into_a_code() {
         (ErrorCode::TooLarge, TooLarge, TakeBack),
         (ErrorCode::Internal, Internal, SendAgain),
     ];
-    assert_eq!(table.map(|row| row.0), ErrorCode::ALL, "the table has every code");
+    assert_eq!(table.clone().map(|row| row.0), ErrorCode::ALL, "the table has every code");
     for (proto, code, rule) in table {
-        let body = serde_json::to_vec(&ErrorBody { code: proto, message: "for the log".into() }).unwrap();
-        let refusal = parse_error_response(http_status(proto), body.clone()).unwrap();
+        let body = serde_json::to_vec(&ErrorBody { code: proto.clone(), message: "for the log".into() }).unwrap();
+        let refusal = parse_error_response(http_status(&proto), body.clone()).unwrap();
         assert_eq!(
             refusal,
             RelayRefusal { code, message: Some("for the log".into()), sealed_envelope: rule },
@@ -683,7 +747,7 @@ fn a_seal_is_taken_back_only_when_nothing_was_opened_since() {
     let (mut workstation, mut phone) = pair();
     let event = workstation.event(ProtoRiskLevel::Low);
     let (_, json) = phone.open_event(&workstation.seal_event(&event));
-    let prepared = phone.prepare(&json, DecisionKind::Deny, options(UserPresence::NotVerified)).unwrap();
+    let prepared = phone.prepare(&json, DecisionKind::Deny, options(UserPresence::DeviceUnlocked)).unwrap();
 
     // Sealed, stored, sent, and refused for good by the relay.
     let before = phone.state.clone();

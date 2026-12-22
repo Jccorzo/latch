@@ -167,6 +167,8 @@ impl ToolCall {
                 launched_by: None,
                 // The gate cannot see how the client was started.
                 bypass_mode: false,
+                agent_id: None,
+                agent_type: None,
             },
             action: ActionInput {
                 tool: Self::gated_name(peers.server.as_deref(), &self.name),
