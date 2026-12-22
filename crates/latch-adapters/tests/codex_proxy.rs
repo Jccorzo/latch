@@ -420,6 +420,9 @@ fn two_approvals_wait_at_the_same_time_and_each_gets_its_own_answer() {
     let mut rig = Rig::start(env_in(&scratch.path));
     rig.server_says(&fixture_line("command_approval.json"));
     rig.client_hears();
+    // Each question travels on its own thread: wait for the first to
+    // arrive, so that the test knows which is which.
+    daemon.gates(1);
     rig.server_says(&fixture_line("file_change_approval.json"));
     rig.client_hears();
     // Both questions are with the daemon before either is answered.
