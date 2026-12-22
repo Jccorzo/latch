@@ -159,6 +159,7 @@ impl Write for Unwritable {
 }
 
 /// Defines `env_in`, `run` and `run_reader` for one adapter module.
+#[allow(unused_macros)]
 macro_rules! hook_glue {
     ($module:path) => {
         use $module as harness;
@@ -212,6 +213,7 @@ pub(crate) use hook_glue;
 /// `$gated` is an expression that gives the bytes of an input the adapter
 /// sends to the daemon for a decision. `$harness_name` is the fixture
 /// directory.
+#[allow(unused_macros)]
 macro_rules! fail_open_suite {
     ($harness_name:literal, $gated:expr) => {
         mod fail_open {
