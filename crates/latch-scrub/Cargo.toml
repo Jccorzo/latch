@@ -1,0 +1,12 @@
+[package]
+name = "latch-scrub"
+description = "Finds secrets in commands and diffs and replaces them before they leave the workstation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+regex = "1.13"
+thiserror.workspace = true
