@@ -19,8 +19,8 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use acp_support::{fixture, fixture_line, line, lines_of, outcome, parsed, text, wait_for, Desk, Fate, Rig, WAIT};
-use common::{hello, FakeDaemon, Reply, Scratch};
+use acp_support::{fixture, fixture_line, line, lines_of, outcome, parsed, text, wait_for, Rig, WAIT};
+use common::{hello, FakeDaemon, Fate, Reply, Scratch};
 use latch_adapters::mcp::call::{NOT_APPROVED, NO_DECISION, TOO_MANY};
 use latch_adapters::mcp::{run_gate, run_mcp_gate, GateEnd, GateEnv, CLIENT_NAME, EXIT_NOT_STARTED};
 use latch_proto::event::Capabilities;
@@ -372,7 +372,7 @@ fn fail_closed_still_passes_everything_else_and_runs_what_is_allowed() {
 #[test]
 fn a_slow_decision_holds_back_only_its_own_call() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut rig = start(env_in(&scratch.path));
 
     rig.client_says(&mcp("tools_call.json"));
@@ -400,7 +400,7 @@ fn a_slow_decision_holds_back_only_its_own_call() {
 #[test]
 fn a_call_cancelled_while_it_waits_is_dropped_and_the_question_withdrawn() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut rig = start(env_in(&scratch.path));
 
     rig.client_says(&mcp("tools_call.json"));
@@ -430,7 +430,7 @@ fn a_call_cancelled_while_it_waits_is_dropped_and_the_question_withdrawn() {
 #[test]
 fn a_cancellation_after_the_call_was_sent_follows_it_to_the_server() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut rig = start(env_in(&scratch.path));
 
     rig.client_says(&mcp("tools_call.json"));
@@ -444,7 +444,7 @@ fn a_cancellation_after_the_call_was_sent_follows_it_to_the_server() {
 fn more_calls_than_the_limit_get_no_decision() {
     for fail_closed in [false, true] {
         let scratch = Scratch::new();
-        let desk = Desk::start(&scratch.path);
+        let desk = FakeDaemon::holding(&scratch.path);
         let mut env = env_in(&scratch.path);
         env.max_pending_calls = 1;
         env.fail_closed = fail_closed;
@@ -727,7 +727,7 @@ fn the_newest_revision_names_both_sides_in_meta_and_marks_results_complete() {
 #[test]
 fn when_the_client_closes_waiting_calls_are_dropped_and_the_servers_output_is_passed_on() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.drain_grace = WAIT;
     let mut rig = start(env);
@@ -748,7 +748,7 @@ fn when_the_client_closes_waiting_calls_are_dropped_and_the_servers_output_is_pa
 #[test]
 fn when_the_server_closes_the_gate_ends() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut rig = start(env_in(&scratch.path));
 
     rig.client_says(&mcp("tools_call.json"));

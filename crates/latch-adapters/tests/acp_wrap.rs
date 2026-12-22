@@ -19,8 +19,8 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use acp_support::{fixture, fixture_line, line, lines_of, outcome, parsed, text, wait_for, Desk, Fate, Rig, WAIT};
-use common::{hello, FakeDaemon, Reply, Scratch};
+use acp_support::{fixture, fixture_line, line, lines_of, outcome, parsed, text, wait_for, Rig, WAIT};
+use common::{hello, FakeDaemon, Fate, Reply, Scratch};
 use latch_adapters::acp::{run_acp_wrap, run_proxy, ProxyEnd, ProxyEnv, CLIENT_NAME, EXIT_NOT_STARTED};
 use latch_proto::event::Capabilities;
 use latch_proto::local::{DecidedBy, Notice, Operation, Outcome, Verdict};
@@ -363,7 +363,7 @@ fn a_daemon_that_answers_nonsense_or_hangs_up_leaves_the_request_to_the_editor()
 #[test]
 fn the_phone_approves_first_and_the_editors_prompt_is_cancelled() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.early_answer_window = SHORT_WINDOW;
     let mut rig = start(env);
@@ -385,7 +385,7 @@ fn the_phone_approves_first_and_the_editors_prompt_is_cancelled() {
 #[test]
 fn the_phone_denies_first_and_words_from_the_user_cannot_be_delivered() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.early_answer_window = SHORT_WINDOW;
     let mut rig = start(env);
@@ -464,7 +464,7 @@ fn a_daemon_that_never_answers_is_given_up_on() {
 #[test]
 fn a_decision_that_lands_while_the_request_is_being_written_still_cancels_the_prompt() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.early_answer_window = SHORT_WINDOW;
 
@@ -506,7 +506,7 @@ fn a_decision_that_lands_while_the_request_is_being_written_still_cancels_the_pr
 #[test]
 fn an_id_latch_answered_can_be_used_again_by_the_agent() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.early_answer_window = SHORT_WINDOW;
     let mut rig = start(env);
@@ -533,7 +533,7 @@ fn an_id_latch_answered_can_be_used_again_by_the_agent() {
 #[test]
 fn the_editor_answers_first_and_the_question_to_the_daemon_is_withdrawn() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.early_answer_window = SHORT_WINDOW;
     let mut rig = start(env);
@@ -556,7 +556,7 @@ fn the_editor_answers_first_and_the_question_to_the_daemon_is_withdrawn() {
 #[test]
 fn cancelling_the_turn_ends_latchs_part_in_requests_the_editor_has() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.early_answer_window = SHORT_WINDOW;
     let mut rig = start(env);
@@ -580,7 +580,7 @@ fn cancelling_the_turn_ends_latchs_part_in_requests_the_editor_has() {
 #[test]
 fn cancelling_the_turn_answers_a_request_the_editor_was_never_shown() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.early_answer_window = WAIT;
     let mut rig = start(env);
@@ -603,7 +603,7 @@ fn cancelling_the_turn_answers_a_request_the_editor_was_never_shown() {
 #[test]
 fn a_cancel_for_another_session_changes_nothing() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.early_answer_window = SHORT_WINDOW;
     let mut rig = start(env);
@@ -621,7 +621,7 @@ fn a_cancel_for_another_session_changes_nothing() {
 #[test]
 fn the_agent_taking_its_request_back_withdraws_the_question() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.early_answer_window = SHORT_WINDOW;
     let mut rig = start(env);
@@ -643,7 +643,7 @@ fn the_agent_taking_its_request_back_withdraws_the_question() {
 #[test]
 fn requests_are_answered_in_any_order() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.early_answer_window = SHORT_WINDOW;
     let mut rig = start(env);
@@ -707,7 +707,7 @@ fn requests_that_cannot_be_read_are_left_to_the_editor() {
 #[test]
 fn more_requests_than_the_limit_are_left_to_the_editor() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.early_answer_window = SHORT_WINDOW;
     env.max_pending_gates = 1;
@@ -728,7 +728,7 @@ fn more_requests_than_the_limit_are_left_to_the_editor() {
 #[test]
 fn a_second_request_with_the_id_of_a_waiting_one_is_left_to_the_editor() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.early_answer_window = SHORT_WINDOW;
     let mut rig = start(env);
@@ -950,7 +950,7 @@ fn version_two_requests_and_turn_ends_are_understood() {
 #[test]
 fn when_the_editor_closes_the_agent_is_told_and_its_last_output_is_passed_on() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.early_answer_window = SHORT_WINDOW;
     env.drain_grace = WAIT;
@@ -973,7 +973,7 @@ fn when_the_editor_closes_the_agent_is_told_and_its_last_output_is_passed_on() {
 #[test]
 fn when_the_agent_closes_the_proxy_ends() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.early_answer_window = SHORT_WINDOW;
     let mut rig = start(env);

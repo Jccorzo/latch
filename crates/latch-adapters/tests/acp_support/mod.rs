@@ -1,26 +1,17 @@
-//! Helpers for the tests of the two protocol bridges (`acp_wrap.rs` and
-//! `mcp_gate.rs`): a rig that holds both far ends of a running bridge, and
-//! a second stand-in for `latchd`.
+//! Helpers for the tests of the protocol bridges (`acp_wrap.rs` and
+//! `mcp_gate.rs`): a rig that holds both far ends of a running bridge.
 //!
-//! The stand-in in `tests/common/mod.rs` serves one connection at a time
-//! and does not notice a caller hanging up while it waits. The bridges ask
-//! several questions at once and take questions back by closing the
-//! connection, so the tests of those two things use [`Desk`] from here.
+//! The stand-in for `latchd` is the one in `tests/common/mod.rs`, as for
+//! every other test.
 
 #![allow(dead_code)]
 
 use std::io::{BufRead, BufReader, PipeReader, PipeWriter, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::path::Path;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use latch_proto::local::{
-    DecidedBy, GateOutcome, Operation, Outcome, Request, Response, Verdict, LOCAL_PROTOCOL_VERSION,
-};
+use latch_proto::local::{DecidedBy, GateOutcome, Verdict};
 use serde_json::Value;
 
 /// How long a test waits for something that should happen.
@@ -180,182 +171,5 @@ pub fn wait_for<T: std::fmt::Debug>(count: usize, seen: impl Fn() -> Vec<T>) -> 
             return items;
         }
         std::thread::sleep(Duration::from_millis(5));
-    }
-}
-
-/// What became of one `gate` the desk received.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Fate {
-    /// Still waiting for the test to answer it.
-    Waiting,
-    /// The test answered and the answer was written.
-    Answered,
-    /// The caller closed the connection before an answer: the question was
-    /// taken back. The real daemon withdraws the event when this happens.
-    HungUp,
-}
-
-struct Asked {
-    operation: Operation,
-    answer: Sender<GateOutcome>,
-    fate: Arc<Mutex<Fate>>,
-}
-
-/// A stand-in for `latchd` that serves every connection on its own thread,
-/// holds each `gate` until the test answers it, and notices when a caller
-/// hangs up while its `gate` waits. Other operations are answered `ok`.
-pub struct Desk {
-    pub socket: PathBuf,
-    asked: Arc<Mutex<Vec<Asked>>>,
-    others: Arc<Mutex<Vec<Operation>>>,
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Desk {
-    /// Starts a desk on `<dir>/latchd.sock`.
-    pub fn start(dir: &Path) -> Desk {
-        let socket = dir.join("latchd.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let asked = Arc::new(Mutex::new(Vec::new()));
-        let others = Arc::new(Mutex::new(Vec::new()));
-        let stop = Arc::new(AtomicBool::new(false));
-        let (for_asked, for_others, stopping) = (Arc::clone(&asked), Arc::clone(&others), Arc::clone(&stop));
-        let thread = std::thread::spawn(move || {
-            let mut servers = Vec::new();
-            while !stopping.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let (asked, others, stopping) =
-                            (Arc::clone(&for_asked), Arc::clone(&for_others), Arc::clone(&stopping));
-                        servers.push(std::thread::spawn(move || serve(stream, &asked, &others, &stopping)));
-                    }
-                    Err(_) => std::thread::sleep(Duration::from_millis(2)),
-                }
-            }
-            for server in servers {
-                let _ = server.join();
-            }
-        });
-        Desk { socket, asked, others, stop, thread: Some(thread) }
-    }
-
-    /// Waits until `count` gates have been received and returns them in the
-    /// order they arrived.
-    pub fn gates(&self, count: usize) -> Vec<Operation> {
-        wait_for(count, || self.asked.lock().unwrap().iter().map(|asked| asked.operation.clone()).collect())
-    }
-
-    /// Waits until gate number `index` has arrived.
-    fn arrived(&self, index: usize) {
-        let started = Instant::now();
-        while self.asked.lock().unwrap().len() <= index {
-            assert!(started.elapsed() < WAIT, "gate {index} never arrived");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    /// Answers the gate that arrived as number `index`, counting from 0.
-    pub fn answer(&self, index: usize, outcome: GateOutcome) {
-        self.arrived(index);
-        let _ = self.asked.lock().unwrap()[index].answer.send(outcome);
-        self.wait_for_fate(index, Fate::Answered);
-    }
-
-    /// What became of gate number `index`.
-    pub fn fate(&self, index: usize) -> Fate {
-        *self.asked.lock().unwrap()[index].fate.lock().unwrap()
-    }
-
-    /// Waits until gate number `index` has the given fate.
-    pub fn wait_for_fate(&self, index: usize, fate: Fate) {
-        self.arrived(index);
-        let started = Instant::now();
-        while self.fate(index) != fate {
-            assert!(started.elapsed() < WAIT, "gate {index} is {:?}, not {fate:?}", self.fate(index));
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    /// Waits until `count` operations other than `hello` and `gate` have
-    /// been received.
-    pub fn others(&self, count: usize) -> Vec<Operation> {
-        wait_for(count, || self.others.lock().unwrap().clone())
-    }
-}
-
-impl Drop for Desk {
-    fn drop(&mut self) {
-        self.stop.store(true, Ordering::SeqCst);
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-fn serve(stream: UnixStream, asked: &Mutex<Vec<Asked>>, others: &Mutex<Vec<Operation>>, stopping: &AtomicBool) {
-    stream.set_nonblocking(false).unwrap();
-    stream.set_read_timeout(Some(Duration::from_millis(10))).unwrap();
-    let mut writer = stream.try_clone().unwrap();
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    let send = |writer: &mut UnixStream, id: &str, outcome: Outcome| {
-        let mut text = serde_json::to_string(&Response { id: id.to_owned(), outcome }).unwrap();
-        text.push('\n');
-        let _ = writer.write_all(text.as_bytes());
-    };
-    // The gate this connection waits on: its request id, the test's answer
-    // when it comes, and where its fate is written.
-    let mut waiting: Option<(String, Receiver<GateOutcome>, Arc<Mutex<Fate>>)> = None;
-    while !stopping.load(Ordering::SeqCst) {
-        if let Some((id, answer, fate)) = &waiting {
-            if let Ok(outcome) = answer.try_recv() {
-                send(&mut writer, id, Outcome::Gate { outcome });
-                *fate.lock().unwrap() = Fate::Answered;
-                waiting = None;
-                continue;
-            }
-        }
-        match reader.read_line(&mut line) {
-            Ok(0) => {
-                if let Some((_, _, fate)) = &waiting {
-                    *fate.lock().unwrap() = Fate::HungUp;
-                }
-                return;
-            }
-            Ok(_) if line.ends_with('\n') => {}
-            Ok(_) => continue,
-            Err(error) if matches!(error.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {
-                continue
-            }
-            Err(_) => {
-                if let Some((_, _, fate)) = &waiting {
-                    *fate.lock().unwrap() = Fate::HungUp;
-                }
-                return;
-            }
-        }
-        let request: Request = serde_json::from_str(line.trim_end()).expect("the bridge sent an invalid request");
-        line.clear();
-        match request.operation {
-            Operation::Hello { .. } => {
-                let hello = Outcome::Hello {
-                    daemon_version: "0.0.1-test".into(),
-                    local_protocol_version: LOCAL_PROTOCOL_VERSION,
-                };
-                send(&mut writer, &request.id, hello);
-            }
-            operation @ Operation::Gate { .. } => {
-                let (answer, answers) = mpsc::channel();
-                let fate = Arc::new(Mutex::new(Fate::Waiting));
-                asked.lock().unwrap().push(Asked { operation, answer, fate: Arc::clone(&fate) });
-                waiting = Some((request.id, answers, fate));
-            }
-            operation => {
-                others.lock().unwrap().push(operation);
-                send(&mut writer, &request.id, Outcome::Ok);
-            }
-        }
     }
 }

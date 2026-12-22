@@ -414,6 +414,33 @@ fn the_front_end_wins_when_it_answers_first() {
 }
 
 #[test]
+fn two_approvals_wait_at_the_same_time_and_each_gets_its_own_answer() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::holding(&scratch.path);
+    let mut rig = Rig::start(env_in(&scratch.path));
+    rig.server_says(&fixture_line("command_approval.json"));
+    rig.client_hears();
+    rig.server_says(&fixture_line("file_change_approval.json"));
+    rig.client_hears();
+    // Both questions are with the daemon before either is answered.
+    let gates = daemon.gates(2);
+    let tools: Vec<&str> = gates
+        .iter()
+        .map(|gate| match gate {
+            Operation::Gate { action, .. } => action.tool.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(tools, ["Bash", "apply_patch"]);
+    // The second is answered first, and the answer goes to its request.
+    daemon.answer(1, outcome(Verdict::Deny, DecidedBy::Phone, None));
+    assert_eq!(parsed(&rig.server_hears()), json!({"id": 43, "result": {"decision": "decline"}}));
+    daemon.answer(0, outcome(Verdict::Allow, DecidedBy::Phone, None));
+    assert_eq!(parsed(&rig.server_hears()), json!({"id": 41, "result": {"decision": "accept"}}));
+    rig.nothing_more_for_server();
+}
+
+#[test]
 fn a_request_resolved_by_codex_is_not_answered_later() {
     let scratch = Scratch::new();
     let _daemon = FakeDaemon::start(&scratch.path, |request| match &request.operation {
