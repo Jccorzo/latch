@@ -8,6 +8,7 @@ repository as it is. Where something is planned and not built, they say so.
 
 | Document | What it answers |
 |:--|:--|
+| [install.md](install.md) | How to install a release, verify a download and remove Latch completely |
 | [getting-started.md](getting-started.md) | How to build Latch and approve a first request, with the relay and test phone in this repository |
 | [how-it-works.md](how-it-works.md) | What happens to one tool call, who can see what, and what happens when a part fails |
 | [configuration.md](configuration.md) | Every key of `daemon.toml`, `config.toml` and `.latch.toml` |
@@ -16,6 +17,8 @@ repository as it is. Where something is planned and not built, they say so.
 | [migration/](migration/README.md) | Moving to Latch from another way of approving actions |
 | [troubleshooting.md](troubleshooting.md) | What a message means and what to do |
 | [faq.md](faq.md) | Short answers |
+| [embed.md](embed.md) | How another tool integrates Latch itself |
+| [releasing.md](releasing.md) | For maintainers: how a release is made, and what has and has not been exercised |
 
 ## For security reviewers
 

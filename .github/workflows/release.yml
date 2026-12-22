@@ -1,0 +1,439 @@
+name: Release
+
+# Builds everything a release holds and leaves it in a DRAFT release. A person
+# publishes the draft. docs/releasing.md explains each decision here.
+#
+# - A pushed tag `v<version>` makes a real draft release.
+# - A manual run is a dry run unless `dry_run` is switched off. A dry run
+#   builds and checks everything on any branch, signs nothing, and leaves the
+#   files as artifacts of the run. With `dry_run` off it must run on a tag; use
+#   that to make a draft again.
+#
+# Rules this file keeps:
+# - No secret is needed. Apple and Windows signing run only when their secrets
+#   exist, each in its own job that runs no code of a dependency.
+# - Each job gets only the permissions it uses, and only two jobs get any
+#   beyond reading: `sign` (an identity token) and `release` (write a release).
+#   Neither checks out or runs code from this repository or its dependencies.
+# - Text that somebody else chooses (tags, inputs) reaches a script through
+#   `env`, never through an expression inside the script.
+# - No caches: a cache could carry a file from another branch into a release.
+# - Actions are pinned by commit; the comment gives the release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Build and check everything, but create no release and sign nothing
+        type: boolean
+        default: true
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  # Named, not `stable`, so that running a tag again uses the same compiler.
+  RUST_TOOLCHAIN: 1.100.1
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      publish: ${{ steps.plan.outputs.publish }}
+      apple: ${{ steps.secrets.outputs.apple }}
+      windows: ${{ steps.secrets.outputs.windows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the release notes need the history and the tags
+      - name: Decide what this run does
+        id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          version=$(packaging/version.sh)
+          publish=true
+          if [ "$EVENT" = workflow_dispatch ] && [ "$DRY_RUN" != false ]; then
+            publish=false
+          fi
+          if [ "$publish" = true ]; then
+            if [ "$REF_TYPE" != tag ]; then
+              echo "::error::A release is made from a tag. Run this on a tag, or leave dry_run on."
+              exit 1
+            fi
+            if [ "$REF_NAME" != "v$version" ]; then
+              echo "::error::The tag does not match the version in Cargo.toml, which is $version."
+              exit 1
+            fi
+          fi
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "publish=$publish" >>"$GITHUB_OUTPUT"
+          echo "Version $version, publish: $publish" >>"$GITHUB_STEP_SUMMARY"
+      - name: The lock file fits
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update
+          cargo "+$RUST_TOOLCHAIN" metadata --locked --format-version 1 >/dev/null
+      - name: Look for signing certificates
+        id: secrets
+        env:
+          APPLE: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          WINDOWS: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
+        run: |
+          for name in APPLE WINDOWS; do
+            present=false
+            if [ -n "${!name}" ]; then present=true; fi
+            echo "${name,,}=$present" >>"$GITHUB_OUTPUT"
+            echo "$name certificate present: $present" >>"$GITHUB_STEP_SUMMARY"
+          done
+      - name: Notes and the install scripts
+        env:
+          REPOSITORY: ${{ github.repository }}
+          APPLE: ${{ steps.secrets.outputs.apple }}
+          WINDOWS: ${{ steps.secrets.outputs.windows }}
+        run: |
+          mkdir dist
+          {
+            packaging/release-notes.sh "$GITHUB_SHA" "$REPOSITORY"
+            echo
+            if [ "$APPLE" != true ]; then
+              echo "The macOS programs are not signed with a Developer ID and not notarised."
+            fi
+            if [ "$WINDOWS" != true ]; then echo "The Windows programs are not signed."; fi
+          } >notes.md
+          # The scripts in a release download from the repository that made it.
+          sed "s|^default_repository=.*|default_repository=\"$REPOSITORY\"|" install/install.sh >dist/install.sh
+          sed "s|^\$DefaultRepository = .*|\$DefaultRepository = '$REPOSITORY'|" install/install.ps1 >dist/install.ps1
+          grep -qF "default_repository=\"$REPOSITORY\"" dist/install.sh
+          grep -qF "\$DefaultRepository = '$REPOSITORY'" dist/install.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-scripts
+          path: dist/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes.md
+          if-no-files-found: error
+
+  build:
+    name: Build ${{ matrix.target }}
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every target is built on its own kind of machine, so the finished
+        # programs can be started there.
+        include:
+          # The oldest Ubuntu with a runner, for the oldest glibc (2.35).
+          - { target: x86_64-unknown-linux-gnu, runner: ubuntu-22.04 }
+          - { target: aarch64-unknown-linux-gnu, runner: ubuntu-22.04-arm }
+          - { target: x86_64-unknown-linux-musl, runner: ubuntu-24.04 }
+          - { target: aarch64-apple-darwin, runner: macos-15 }
+          - { target: x86_64-apple-darwin, runner: macos-15-intel }
+          - { target: x86_64-pc-windows-msvc, runner: windows-2025 }
+    env:
+      # Used by rustc and by the C compiler. Other systems ignore it.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    steps:
+      - name: Keep line endings as they are
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update --target "$TARGET"
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >>"$GITHUB_ENV"
+      - name: Install the musl C compiler
+        if: endsWith(matrix.target, '-musl')
+        run: sudo apt-get update && sudo apt-get install --yes musl-tools
+      - name: Settings for Windows
+        if: runner.os == 'Windows'
+        run: |
+          # Link the C runtime in, so that nothing has to be installed first.
+          echo "RUSTFLAGS=-C target-feature=+crt-static" >>"$GITHUB_ENV"
+          # aws-lc-sys brings its assembled files; no NASM is needed.
+          echo "AWS_LC_SYS_PREBUILT_NASM=1" >>"$GITHUB_ENV"
+      - name: Build, start and pack
+        env:
+          TARGET: ${{ matrix.target }}
+        run: packaging/build-release.sh --target "$TARGET" --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/latch-*
+          if-no-files-found: error
+
+  bindings:
+    name: Phone bindings (${{ matrix.platform }})
+    needs: plan
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: android
+            runner: ubuntu-24.04
+            targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+          - platform: ios
+            runner: macos-15
+            targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --no-self-update --target "$TARGETS"
+          echo "RUSTUP_TOOLCHAIN=$RUST_TOOLCHAIN" >>"$GITHUB_ENV"
+      - name: Install cargo-ndk
+        if: matrix.platform == 'android'
+        run: |
+          cargo install cargo-ndk --version 4.1.2 --locked
+          echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >>"$GITHUB_ENV"
+      - name: Generate, build and pack
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: packaging/build-bindings.sh "$PLATFORM" --out dist
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-bindings-${{ matrix.platform }}
+          path: dist/latch-*
+          if-no-files-found: error
+
+  sign-macos:
+    # Signs with a Developer ID and has Apple notarise the result. Skipped
+    # without a certificate; docs/install.md says what that means for users.
+    name: Sign ${{ matrix.target }}
+    needs: [plan, build]
+    if: needs.plan.outputs.apple == 'true' && needs.plan.outputs.publish == 'true'
+    runs-on: macos-15
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-${{ matrix.target }}
+          path: unsigned
+      - name: Sign, notarise and pack again
+        env:
+          TARGET: ${{ matrix.target }}
+          CERTIFICATE_P12: ${{ secrets.APPLE_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+        run: packaging/sign-macos.sh unsigned "$TARGET" signed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-${{ matrix.target }}
+          path: signed/latch-*
+          if-no-files-found: error
+
+  sign-windows:
+    name: Sign x86_64-pc-windows-msvc
+    needs: [plan, build]
+    if: needs.plan.outputs.windows == 'true' && needs.plan.outputs.publish == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: packaging
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist-x86_64-pc-windows-msvc
+          path: unsigned
+      - name: Sign and pack again
+        shell: pwsh
+        env:
+          CERTIFICATE_PFX: ${{ secrets.WINDOWS_CERTIFICATE_PFX }}
+          CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: packaging/sign-windows.ps1 unsigned signed
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signed-x86_64-pc-windows-msvc
+          path: signed/latch-*
+          if-no-files-found: error
+
+  assemble:
+    # One directory with every file of the release, and their checksums.
+    name: Assemble
+    needs: [plan, build, bindings, sign-macos, sign-windows]
+    # The signing jobs may be skipped. Any failure still stops here.
+    if: ${{ !cancelled() && !failure() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: dist-*
+          path: release
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: signed-*
+          path: signed
+          merge-multiple: true
+      - name: Checksums
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: packaging/assemble.sh "$VERSION" release signed
+      - name: Install from these files
+        run: |
+          # The real install script and the real Linux build, from a local
+          # directory in place of GitHub.
+          mkdir -p site/latest
+          mkdir site/download
+          cp -R release "site/download/v$VERSION"
+          ln -s "../download/v$VERSION" site/latest/download
+          export HOME="$RUNNER_TEMP/home"
+          mkdir "$HOME"
+          LATCH_BASE_URL="file://$PWD/site" sh release/install.sh --version "$VERSION" --checksum-only
+          "$HOME/.latch/bin/latch" --version
+          "$HOME/.latch/bin/latchd" --version
+          cat release/SHA256SUMS >>"$GITHUB_STEP_SUMMARY"
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release/
+          if-no-files-found: error
+
+  sign:
+    # Records who built the files, with the identity GitHub gives this run.
+    # There is no key: Sigstore issues a certificate that lives for minutes.
+    name: Provenance and signature
+    needs: [plan, assemble]
+    # Written out, because `assemble` can follow skipped jobs.
+    if: ${{ !cancelled() && !failure() && needs.assemble.result == 'success' && needs.plan.outputs.publish == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        id: provenance
+        with:
+          subject-checksums: release/SHA256SUMS
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+      - name: Sign the checksums, and check both as a user would
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release.yml@${{ github.ref }}
+        run: |
+          mkdir signatures
+          cp "$BUNDLE" signatures/provenance.sigstore.json
+          cosign sign-blob --yes --bundle signatures/SHA256SUMS.sigstore.json release/SHA256SUMS
+          cosign verify-blob --bundle signatures/SHA256SUMS.sigstore.json \
+            --certificate-identity "$IDENTITY" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            release/SHA256SUMS
+          for file in release/latch-*; do
+            gh attestation verify "$file" --bundle signatures/provenance.sigstore.json \
+              --repo "$GITHUB_REPOSITORY" \
+              --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" \
+              --source-ref "$GITHUB_REF"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: signatures
+          path: signatures/
+          if-no-files-found: error
+
+  release:
+    name: Draft release
+    needs: [plan, assemble, sign]
+    if: ${{ !cancelled() && !failure() && needs.sign.result == 'success' && needs.plan.outputs.publish == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: signatures
+          path: release
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: notes
+      - name: Create the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          # A draft from an earlier run is replaced. A published release is
+          # never touched: people may have installed it.
+          if draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null); then
+            if [ "$draft" != true ]; then
+              echo "::error::$TAG is published already. Make a new version instead."
+              exit 1
+            fi
+            gh release delete "$TAG" --yes
+          fi
+          options=(--draft --verify-tag --title "$TAG" --notes-file notes.md)
+          case "$TAG" in *-*) options+=(--prerelease) ;; esac
+          gh release create "$TAG" "${options[@]}" release/*
+          echo "The draft is ready: check it and publish it by hand (docs/releasing.md)." >>"$GITHUB_STEP_SUMMARY"

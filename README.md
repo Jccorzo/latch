@@ -23,6 +23,9 @@ Everything that runs on your workstation, and the protocol:
 | `crates/latch-scrub` | Removes secrets from commands and diffs before anything leaves the workstation |
 | `crates/latch-git` | Snapshots, diffs and revert for a working tree |
 | `crates/latch-afk` | Detects whether someone is at the workstation |
+| `crates/latch-pty` | Runs a terminal program inside a pseudo-terminal and reports when it waits for you, for agents with no hooks |
+| `crates/latch-shim` | Stand-ins for chosen commands in an agent's `PATH`; a tripwire, not a sandbox |
+| `crates/latch-embed` | Library for other tools that want to ask Latch for approvals themselves (`docs/embed.md`) |
 | `crates/latch-client` | Client for the daemon's local socket |
 | `crates/latch-proto` | Wire protocol: events, decisions, relay frames, pairing link, local socket protocol |
 | `crates/latch-crypto` | Pairing handshake, session ratchet, envelopes, decision verification |
@@ -32,6 +35,9 @@ Everything that runs on your workstation, and the protocol:
 | `crates/latch-testphone` | A command-line stand-in for the phone app, for development and tests |
 | `crates/latch-vectors` | Generates the schemas, test vectors and examples in `docs/protocol/` |
 | `crates/latch-compat`, `compat/` | The compatibility lab: which tools Latch has been tested with, and how |
+| `integrations/` | TypeScript: plugins for OpenCode and Pi, a client for the local socket, and the embed package |
+| `install/`, `packaging/` | Install scripts and release packaging (`docs/install.md`, `docs/releasing.md`) |
+| `docs/` | User documentation and the threat model; start at `docs/README.md` |
 | `docs/protocol/` | The written protocol specification, JSON Schemas and test vectors |
 
 What works today, on Linux, with the reference relay and the test phone: pair a
@@ -40,9 +46,9 @@ phone. It has not been run against a live Claude Code or Codex session yet, and
 no entry in the compatibility lab is marked as tested. macOS support is
 untested on real hardware; Windows is not supported yet.
 
-The hosted relay and the phone apps are separate and not open source. They see
-only ciphertext: the relay holds no key that can read an event or forge a
-decision.
+The hosted relay and the phone apps are separate and not open source. The relay
+sees only ciphertext: it holds no key that can read an event or forge a
+decision. The phone decrypts what you are asked to approve.
 
 ## Build and test
 
