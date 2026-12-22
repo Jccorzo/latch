@@ -109,22 +109,53 @@ impl UserPresence {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// How far a pattern grant reaches. In a decision this is a closed
+/// enumeration: a decision whose grant has another scope is not read. In an
+/// event's `suggested_grants`, a suggestion with a scope this version does
+/// not know is left out when the event is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GrantScope {
+    /// The agent session the approved action belongs to.
     Session,
+    /// Every working tree of the repository the approved action ran in.
     Repository,
+    /// The one working tree the approved action ran in.
+    Worktree,
 }
 
-/// Longest lifetime of a pattern grant: eight hours. A decision that asks
-/// for more is refused.
+impl GrantScope {
+    /// The byte that stands for this scope in a signing input.
+    pub fn signing_byte(self) -> u8 {
+        match self {
+            GrantScope::Session => 0,
+            GrantScope::Repository => 1,
+            GrantScope::Worktree => 2,
+        }
+    }
+}
+
+/// Longest lifetime of a pattern grant: eight hours. No configuration
+/// raises it, and a decision that asks for more is refused.
 pub const MAX_GRANT_TTL_SECONDS: u32 = 8 * 60 * 60;
 
-/// A temporary rule created by `APPROVE_PATTERN`.
+/// Longest lifetime a workstation suggests for a grant unless its own
+/// configuration says otherwise: fifteen minutes.
+pub const DEFAULT_GRANT_TTL_SECONDS: u32 = 15 * 60;
+
+/// Longest pattern of a grant, in bytes of UTF-8.
+pub const MAX_GRANT_PATTERN_BYTES: usize = 256;
+
+/// Most grants an event suggests.
+pub const MAX_SUGGESTED_GRANTS: usize = 8;
+
+/// A temporary rule. The workstation suggests grants in an event
+/// (`suggested_grants`), and an `APPROVE_PATTERN` decision carries one of
+/// them back, unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PatternGrant {
     /// Command pattern, in the syntax of `.latch.toml` allow rules. Not
-    /// blank.
+    /// blank, at most [`MAX_GRANT_PATTERN_BYTES`], no control characters.
     pub pattern: String,
     /// How long the rule lasts: 1 to [`MAX_GRANT_TTL_SECONDS`].
     pub ttl_seconds: u32,
@@ -132,11 +163,27 @@ pub struct PatternGrant {
 }
 
 impl PatternGrant {
-    /// True when the pattern is not blank and the lifetime is from one
-    /// second to [`MAX_GRANT_TTL_SECONDS`]. The pattern's syntax is not
-    /// checked here.
+    /// True when the pattern is not blank, is at most
+    /// [`MAX_GRANT_PATTERN_BYTES`] long and holds no control character, and
+    /// the lifetime is from one second to [`MAX_GRANT_TTL_SECONDS`]. The
+    /// pattern's syntax is not checked here.
     pub fn is_within_limits(&self) -> bool {
-        !self.pattern.trim().is_empty() && (1..=MAX_GRANT_TTL_SECONDS).contains(&self.ttl_seconds)
+        !self.pattern.trim().is_empty()
+            && self.pattern.len() <= MAX_GRANT_PATTERN_BYTES
+            && !self.pattern.chars().any(char::is_control)
+            && (1..=MAX_GRANT_TTL_SECONDS).contains(&self.ttl_seconds)
+    }
+
+    /// The grant as bytes: the length-prefixed pattern, the lifetime as
+    /// four bytes and one byte for the scope. This is the form that goes
+    /// into a decision's signing input, and the form two grants are
+    /// compared in: they are the same grant when these bytes are equal.
+    pub fn encoded(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.pattern.len() + 9);
+        put_field(&mut bytes, self.pattern.as_bytes());
+        bytes.extend_from_slice(&self.ttl_seconds.to_be_bytes());
+        bytes.push(self.scope.signing_byte());
+        bytes
     }
 }
 
@@ -325,16 +372,7 @@ impl Decision {
         put_field(&mut out, self.device_id.as_bytes());
         put_field(&mut out, self.decision.as_wire().as_bytes());
         put_opt_field(&mut out, self.steer_text.as_deref().map(str::as_bytes));
-        let grant = self.pattern_grant.as_ref().map(|g| {
-            let mut bytes = Vec::new();
-            put_field(&mut bytes, g.pattern.as_bytes());
-            bytes.extend_from_slice(&g.ttl_seconds.to_be_bytes());
-            bytes.push(match g.scope {
-                GrantScope::Session => 0,
-                GrantScope::Repository => 1,
-            });
-            bytes
-        });
+        let grant = self.pattern_grant.as_ref().map(PatternGrant::encoded);
         put_opt_field(&mut out, grant.as_deref());
         put_opt_field(&mut out, self.edited_args.as_ref().map(JsonText::as_bytes));
         let comments = (!self.comments.is_empty()).then(|| {

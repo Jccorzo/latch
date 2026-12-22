@@ -60,9 +60,10 @@ pub enum DecisionError {
     /// and its kind does not use that field.
     #[error("the decision carries a field its kind does not use")]
     UnexpectedField,
-    /// The pattern grant has a blank pattern, or a lifetime of zero or of
-    /// more than `latch_proto::decision::MAX_GRANT_TTL_SECONDS`.
-    #[error("the pattern grant is blank or its lifetime is out of range")]
+    /// The pattern grant is not one of the event's `suggested_grants`,
+    /// byte for byte, or it is outside the limits of
+    /// `latch_proto::decision::PatternGrant::is_within_limits`.
+    #[error("the pattern grant is not one the event suggested, or is outside the limits")]
     InvalidGrant,
     /// A line comment names a path that is not in the event's
     /// `diff_summary.paths`, has line 0, has a text that is blank, too long
@@ -144,8 +145,17 @@ pub fn check_unsigned(event: &Event, d: &Decision, device_id: &str, now_unix_ms:
     if unexpected {
         return Err(DecisionError::UnexpectedField);
     }
-    if d.pattern_grant.as_ref().is_some_and(|grant| !grant.is_within_limits()) {
-        return Err(DecisionError::InvalidGrant);
+    // A grant is one the workstation suggested in this event, unchanged.
+    // The phone proposes nothing: not a pattern, not a scope, not a
+    // lifetime. `grant_suggestions` already leaves out what is over a
+    // limit; the limits are checked here again so that the rule does not
+    // depend on it.
+    if let Some(grant) = &d.pattern_grant {
+        let encoded = grant.encoded();
+        let suggested = event.grant_suggestions().iter().any(|suggestion| suggestion.encoded() == encoded);
+        if !grant.is_within_limits() || !suggested {
+            return Err(DecisionError::InvalidGrant);
+        }
     }
     if !comments_are_valid(event, &d.comments) {
         return Err(DecisionError::InvalidComments);
@@ -185,7 +195,8 @@ fn comments_are_valid(event: &Event, comments: &[LineComment]) -> bool {
 /// 7. it carries the fields its kind needs (`edited_args` whose text is the
 ///    JSON value `null` counts as missing);
 /// 8. it carries no field its kind does not use;
-/// 9. a pattern grant has a pattern and a lifetime of at most eight hours;
+/// 9. a pattern grant is one of the event's suggestions, unchanged, and
+///    within the limits (a lifetime of at most eight hours);
 /// 10. line comments, which only `STEER` and `REQUEST_CHANGES` may carry,
 ///     name paths the event lists and are within the limits.
 ///
@@ -269,7 +280,8 @@ impl SoftwareDecisionKey {
 #[cfg(all(test, feature = "software-signer"))]
 mod tests {
     use latch_proto::decision::{
-        DecisionKind, DiffSide, GrantScope, PatternGrant, UserPresence, MAX_COMMENT_TEXT_BYTES, MAX_GRANT_TTL_SECONDS,
+        DecisionKind, DiffSide, GrantScope, PatternGrant, UserPresence, MAX_COMMENT_TEXT_BYTES,
+        MAX_GRANT_PATTERN_BYTES, MAX_GRANT_TTL_SECONDS, MAX_SUGGESTED_GRANTS,
     };
     use latch_proto::event::{
         Action, Capabilities, DiffSummary, EventType, Integrity, RiskLevel, WorkstationRef, DIFF_PATHS_MAX,
@@ -311,6 +323,7 @@ mod tests {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
+            suggested_grants: Vec::new(),
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: false, can_cancel: true },
             attention: None,
             redacted: false,
@@ -433,11 +446,14 @@ mod tests {
         d.steer_text = Some("use a transaction".into());
         assert_eq!(check(&event, &key.sign(d), "dev_1", &pk, 1_500), Ok(()));
 
+        // Without a suggestion the event does not take the kind at all.
         let pattern = key.sign(decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked));
+        assert_eq!(check(&event, &pattern, "dev_1", &pk, 1_500), Err(DecisionError::NotAccepted));
+        let mut event = event;
+        event.suggested_grants = vec![grant("npm test*", 900)];
         assert_eq!(check(&event, &pattern, "dev_1", &pk, 1_500), Err(DecisionError::Incomplete));
         let mut d = decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
-        d.pattern_grant =
-            Some(PatternGrant { pattern: "npm test*".into(), ttl_seconds: 900, scope: GrantScope::Session });
+        d.pattern_grant = Some(grant("npm test*", 900));
         assert_eq!(check(&event, &key.sign(d), "dev_1", &pk, 1_500), Ok(()));
 
         let mut d = decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
@@ -449,9 +465,11 @@ mod tests {
         PatternGrant { pattern: pattern.into(), ttl_seconds, scope: GrantScope::Session }
     }
 
-    /// An event of the right type for `kind`, with every capability.
+    /// An event of the right type for `kind`, with every capability and
+    /// the grant that [`complete`] uses as its one suggestion.
     fn event_for(kind: DecisionKind) -> Event {
         let mut event = event(RiskLevel::Low);
+        event.suggested_grants = vec![grant("npm test", 900)];
         event.capabilities = Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true };
         event.event_type = match kind {
             DecisionKind::RequestChanges | DecisionKind::Revert => EventType::DiffReview,
@@ -468,7 +486,7 @@ mod tests {
             d.steer_text = Some("use a transaction".into());
         }
         if kind.takes_pattern_grant() {
-            d.pattern_grant = Some(grant("npm test*", 900));
+            d.pattern_grant = Some(grant("npm test", 900));
         }
         if kind.takes_edited_args() {
             d.edited_args = Some(json_text(r#"{"command":"ls"}"#));
@@ -545,22 +563,164 @@ mod tests {
     }
 
     #[test]
-    fn a_pattern_grant_has_a_pattern_and_a_bounded_lifetime() {
+    fn a_grant_is_one_the_event_suggested_and_nothing_else() {
         let key = SoftwareDecisionKey::generate();
         let pk = key.public_sec1();
-        let event = event_for(DecisionKind::ApprovePattern);
-        let with = |g: PatternGrant| {
-            let mut d = complete(&event, DecisionKind::ApprovePattern);
+        let mut event = event_for(DecisionKind::ApprovePattern);
+        event.suggested_grants = vec![
+            grant("npm test", 900),
+            PatternGrant { pattern: "npm run build".into(), ttl_seconds: 300, scope: GrantScope::Worktree },
+        ];
+        let with = |event: &Event, g: PatternGrant| {
+            let mut d = complete(event, DecisionKind::ApprovePattern);
             d.pattern_grant = Some(g);
-            check(&event, &key.sign(d), "dev_1", &pk, 1_500)
+            check(event, &key.sign(d), "dev_1", &pk, 1_500)
         };
-        assert_eq!(with(grant("npm test*", 1)), Ok(()));
-        assert_eq!(with(grant("npm test*", MAX_GRANT_TTL_SECONDS)), Ok(()));
-        assert_eq!(with(grant("npm test*", MAX_GRANT_TTL_SECONDS + 1)), Err(DecisionError::InvalidGrant));
-        assert_eq!(with(grant("npm test*", u32::MAX)), Err(DecisionError::InvalidGrant));
-        assert_eq!(with(grant("npm test*", 0)), Err(DecisionError::InvalidGrant));
-        assert_eq!(with(grant("", 900)), Err(DecisionError::InvalidGrant));
-        assert_eq!(with(grant("   ", 900)), Err(DecisionError::InvalidGrant));
+        let scoped = |pattern: &str, ttl_seconds, scope| PatternGrant { pattern: pattern.into(), ttl_seconds, scope };
+        let invalid = Err(DecisionError::InvalidGrant);
+        // Each suggestion, exactly as the event gave it.
+        assert_eq!(with(&event, grant("npm test", 900)), Ok(()));
+        assert_eq!(with(&event, scoped("npm run build", 300, GrantScope::Worktree)), Ok(()));
+        // A grant the phone made up.
+        assert_eq!(with(&event, grant("*", 900)), invalid);
+        assert_eq!(with(&event, grant("npm", 900)), invalid);
+        assert_eq!(with(&event, grant("rm -rf *", 60)), invalid);
+        // A suggestion with one part changed: wider or narrower pattern,
+        // longer or shorter life, another scope, parts of two suggestions.
+        assert_eq!(with(&event, grant("npm test*", 900)), invalid);
+        assert_eq!(with(&event, grant("npm test ", 900)), invalid);
+        assert_eq!(with(&event, grant("NPM test", 900)), invalid);
+        assert_eq!(with(&event, grant("npm test", 901)), invalid);
+        assert_eq!(with(&event, grant("npm test", 899)), invalid);
+        assert_eq!(with(&event, grant("npm test", MAX_GRANT_TTL_SECONDS)), invalid);
+        assert_eq!(with(&event, scoped("npm test", 900, GrantScope::Repository)), invalid);
+        assert_eq!(with(&event, scoped("npm test", 900, GrantScope::Worktree)), invalid);
+        assert_eq!(with(&event, scoped("npm run build", 300, GrantScope::Session)), invalid);
+        assert_eq!(with(&event, scoped("npm run build", 900, GrantScope::Worktree)), invalid);
+        assert_eq!(with(&event, scoped("npm test", 300, GrantScope::Worktree)), invalid);
+        // A suggestion of another event.
+        let mut other = event.clone();
+        other.suggested_grants = vec![grant("cargo test", 900)];
+        assert_eq!(with(&event, grant("cargo test", 900)), invalid);
+        assert_eq!(with(&other, grant("cargo test", 900)), Ok(()));
+        // Out of range, never mind what the event lists.
+        assert_eq!(with(&event, grant("npm test", 0)), invalid);
+        assert_eq!(with(&event, grant("npm test", u32::MAX)), invalid);
+        assert_eq!(with(&event, grant("", 900)), invalid);
+    }
+
+    #[test]
+    fn a_suggestion_outside_the_limits_cannot_be_taken() {
+        let key = SoftwareDecisionKey::generate();
+        let pk = key.public_sec1();
+        let with = |event: &Event, g: &PatternGrant| {
+            let mut d = complete(event, DecisionKind::ApprovePattern);
+            d.pattern_grant = Some(g.clone());
+            check(event, &key.sign(d), "dev_1", &pk, 1_500)
+        };
+        let good = grant("npm test", 900);
+        let limits = [
+            (grant("npm test", 1), true),
+            (grant("npm test", MAX_GRANT_TTL_SECONDS), true),
+            (grant("npm test", MAX_GRANT_TTL_SECONDS + 1), false),
+            (grant("npm test", u32::MAX), false),
+            (grant("npm test", 0), false),
+            (grant("", 900), false),
+            (grant("   ", 900), false),
+            (grant(&"x".repeat(MAX_GRANT_PATTERN_BYTES), 900), true),
+            (grant(&"x".repeat(MAX_GRANT_PATTERN_BYTES + 1), 900), false),
+            (grant("npm test\nrm -rf /", 900), false),
+            (grant("npm\u{1b}[2K test", 900), false),
+        ];
+        for (suggestion, usable) in limits {
+            // The event lists it next to a good one. A workstation with a
+            // fault, or a relay that could alter events, gains nothing.
+            let mut event = event_for(DecisionKind::ApprovePattern);
+            event.suggested_grants = vec![suggestion.clone(), good.clone()];
+            assert_eq!(event.grant_suggestions().contains(&&suggestion), usable, "{suggestion:?}");
+            let expected = if usable { Ok(()) } else { Err(DecisionError::InvalidGrant) };
+            assert_eq!(with(&event, &suggestion), expected, "{suggestion:?}");
+            assert_eq!(with(&event, &good), Ok(()));
+            // Alone, an unusable suggestion leaves the event without any:
+            // the kind itself is not accepted.
+            event.suggested_grants = vec![suggestion.clone()];
+            let expected = if usable { Ok(()) } else { Err(DecisionError::NotAccepted) };
+            assert_eq!(with(&event, &suggestion), expected, "{suggestion:?}");
+        }
+        // Only the first eight count.
+        let mut event = event_for(DecisionKind::ApprovePattern);
+        event.suggested_grants = (0..=MAX_SUGGESTED_GRANTS).map(|n| grant(&format!("make t{n}"), 900)).collect();
+        assert_eq!(with(&event, &grant("make t7", 900)), Ok(()));
+        assert_eq!(with(&event, &grant("make t8", 900)), Err(DecisionError::InvalidGrant));
+    }
+
+    #[test]
+    fn no_suggestion_means_no_grant() {
+        let key = SoftwareDecisionKey::generate();
+        let pk = key.public_sec1();
+        let approve_pattern = |event: &Event| {
+            let mut d = decision(event, DecisionKind::ApprovePattern, UserPresence::Biometric);
+            d.pattern_grant = Some(grant("npm test", 900));
+            check(event, &key.sign(d), "dev_1", &pk, 1_500)
+        };
+        let mut event = event_for(DecisionKind::ApprovePattern);
+        assert_eq!(approve_pattern(&event), Ok(()));
+        // The event suggests nothing: the phone has no button, and a
+        // decision that carries a grant anyway is refused.
+        event.suggested_grants.clear();
+        assert!(!event.accepted_decisions().contains(&DecisionKind::ApprovePattern));
+        assert_eq!(approve_pattern(&event), Err(DecisionError::NotAccepted));
+        // A critical action, or one of a level above it, takes no grant
+        // even when the event lists one.
+        for risk in [RiskLevel::Critical, RiskLevel::Unknown("EXTREME".into())] {
+            let mut event = event_for(DecisionKind::ApprovePattern);
+            event.action.as_mut().unwrap().risk_level = risk.clone();
+            assert!(event.grant_suggestions().is_empty(), "{risk:?}");
+            assert_eq!(approve_pattern(&event), Err(DecisionError::NotAccepted), "{risk:?}");
+        }
+        // A high-risk action may: the grant then needs a biometric check
+        // like any decision that lets it run.
+        let mut high = event_for(DecisionKind::ApprovePattern);
+        high.action.as_mut().unwrap().risk_level = RiskLevel::High;
+        assert_eq!(approve_pattern(&high), Ok(()));
+        // An action nothing holds back, an event without an action, and
+        // an event of another type take none either.
+        let mut notice = event_for(DecisionKind::ApprovePattern);
+        notice.capabilities.can_block = false;
+        assert_eq!(approve_pattern(&notice), Err(DecisionError::NotAccepted));
+        let mut no_action = event_for(DecisionKind::ApprovePattern);
+        no_action.action = None;
+        no_action.integrity.action_sha256 = None;
+        assert_eq!(approve_pattern(&no_action), Err(DecisionError::NotAccepted));
+        let mut review = event_for(DecisionKind::RequestChanges);
+        review.suggested_grants = vec![grant("npm test", 900)];
+        assert!(review.grant_suggestions().is_empty());
+        assert_eq!(approve_pattern(&review), Err(DecisionError::NotAccepted));
+        // A grant on a plain approval is still an extra field.
+        let mut d = decision(&event_for(DecisionKind::Approve), DecisionKind::Approve, UserPresence::Biometric);
+        d.pattern_grant = Some(grant("npm test", 900));
+        let event = event_for(DecisionKind::Approve);
+        assert_eq!(check(&event, &key.sign(d), "dev_1", &pk, 1_500), Err(DecisionError::UnexpectedField));
+    }
+
+    #[test]
+    fn a_grant_cannot_be_changed_after_signing() {
+        let key = SoftwareDecisionKey::generate();
+        let pk = key.public_sec1();
+        let mut event = event_for(DecisionKind::ApprovePattern);
+        // Both are suggestions, so only the signature can tell which one
+        // the user chose.
+        event.suggested_grants = vec![
+            grant("npm test", 60),
+            PatternGrant { pattern: "npm".into(), ttl_seconds: 900, scope: GrantScope::Worktree },
+        ];
+        let mut d = complete(&event, DecisionKind::ApprovePattern);
+        d.pattern_grant = Some(event.suggested_grants[0].clone());
+        let signed = key.sign(d);
+        assert_eq!(check(&event, &signed, "dev_1", &pk, 1_500), Ok(()));
+        let mut swapped = signed.clone();
+        swapped.decision.pattern_grant = Some(event.suggested_grants[1].clone());
+        assert_eq!(check(&event, &swapped, "dev_1", &pk, 1_500), Err(DecisionError::BadSignature));
     }
 
     #[test]

@@ -46,6 +46,13 @@ Vectors: `vectors/action-digest.json`.
     "can_edit_args": true,
     "can_cancel": true
   },
+  "suggested_grants": [
+    {
+      "pattern": "pnpm prisma migrate deploy",
+      "ttl_seconds": 900,
+      "scope": "worktree"
+    }
+  ],
   "integrity": {
     "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
     "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
@@ -71,6 +78,7 @@ Vectors: `vectors/action-digest.json`.
 | `attention` | no | For `ATTENTION`: what the agent needs from its user |
 | `resolves_event_id` | no | For `EVENT_RESOLVED`: the event that was decided elsewhere |
 | `capabilities` | default: all `false` | What the adapter can carry out |
+| `suggested_grants` | default: empty; left out when empty | For an `APPROVAL_REQUEST`: the pattern grants the workstation is willing to give with `APPROVE_PATTERN`. See [`suggested_grants`](#suggested_grants) |
 | `integrity` | yes | Hashes and times that bind a decision to this event |
 | `redacted` | default `false`; left out when `false` | `true` when the workstation changed anything in this event before sending it: a secret replaced by a marker, text cut, or a part left out. See [What the phone is shown](#what-the-phone-is-shown) |
 
@@ -107,6 +115,11 @@ The decisions an event accepts are the list for its type, narrowed by
 keeps `APPROVE` and nothing else. See
 [Events that cannot be blocked](#events-that-cannot-be-blocked).
 
+**Step 3.** `APPROVE_PATTERN` is kept only when the event suggests at least
+one grant that counts ([`suggested_grants`](#suggested_grants)). An event
+whose action is of risk `CRITICAL` or above, or is shown in a changed form
+(`action.redacted`), suggests none, whatever it lists.
+
 The phone shows only the kinds that are left. The workstation refuses any
 other with `not_accepted`
 ([04-decisions.md](04-decisions.md#checks-before-a-decision-is-accepted)).
@@ -115,20 +128,22 @@ The result for each event type, produced by `Event::accepted_decisions`:
 
 <!-- include: examples/events/accepted-decisions.txt -->
 ```text
-event type        capabilities          accepted decisions
-APPROVAL_REQUEST  none                  APPROVE
-APPROVAL_REQUEST  all but can_block     APPROVE
-APPROVAL_REQUEST  can_block             APPROVE, APPROVE_PATTERN, DENY
-APPROVAL_REQUEST  can_block, can_steer  APPROVE, APPROVE_PATTERN, DENY, STEER
-APPROVAL_REQUEST  all                   APPROVE, APPROVE_PATTERN, DENY, STEER, EDIT_ARGS
-DIFF_REVIEW       none                  APPROVE, REQUEST_CHANGES, REVERT
-LOOP_DETECTED     none                  CONTINUE
-LOOP_DETECTED     can_steer             STEER, CONTINUE
-LOOP_DETECTED     all                   PAUSE, STEER, KILL, CONTINUE
-RUN_COMPLETE      all                   (none)
-EVENT_RESOLVED    all                   (none)
-ATTENTION         all                   (none)
-(any unknown type)  all                   (none)
+event type        capabilities             accepted decisions
+APPROVAL_REQUEST  none                     APPROVE
+APPROVAL_REQUEST  all but can_block        APPROVE
+APPROVAL_REQUEST  can_block                APPROVE, APPROVE_PATTERN, DENY
+APPROVAL_REQUEST  can_block, can_steer     APPROVE, APPROVE_PATTERN, DENY, STEER
+APPROVAL_REQUEST  all                      APPROVE, APPROVE_PATTERN, DENY, STEER, EDIT_ARGS
+APPROVAL_REQUEST  all; no suggested grant  APPROVE, DENY, STEER, EDIT_ARGS
+APPROVAL_REQUEST  all; risk CRITICAL       APPROVE, DENY, STEER, EDIT_ARGS
+DIFF_REVIEW       none                     APPROVE, REQUEST_CHANGES, REVERT
+LOOP_DETECTED     none                     CONTINUE
+LOOP_DETECTED     can_steer                STEER, CONTINUE
+LOOP_DETECTED     all                      PAUSE, STEER, KILL, CONTINUE
+RUN_COMPLETE      all                      (none)
+EVENT_RESOLVED    all                      (none)
+ATTENTION         all                      (none)
+(any unknown type)  all                      (none)
 ```
 
 ### Events that cannot be blocked
@@ -179,6 +194,63 @@ notices and the user cannot deny anything.
 
 How each one narrows the decisions is in
 [Accepted decisions](#accepted-decisions).
+
+### `suggested_grants`
+
+A pattern grant is a temporary rule: for a limited time, commands that match
+a pattern run without the user being asked
+([04-decisions.md](04-decisions.md#pattern_grant)). The workstation decides
+which grants it is willing to give for an action and lists them here,
+narrowest first. Each entry is a complete grant: `pattern`, `ttl_seconds`
+and `scope`, as in a decision.
+
+The phone does not build a grant and does not change one. It shows the
+entries, and an `APPROVE_PATTERN` decision carries the one the user chose,
+unchanged. The workstation refuses any other grant.
+
+Which entries count (`Event::grant_suggestions`):
+
+- none, unless the event is an `APPROVAL_REQUEST` with
+  `capabilities.can_block` `true`, has an `action` whose `redacted` is not
+  `true`, and its risk level is below `CRITICAL`;
+- otherwise, only the first eight entries (`MAX_SUGGESTED_GRANTS`) are
+  looked at, and of those the ones within the limits of a grant count: a
+  pattern that is not blank, of at most 256 bytes and without control
+  characters, and a lifetime from 1 to 28800 seconds. A ninth entry never
+  counts, even when an earlier one is outside the limits.
+
+A workstation MUST NOT list more than eight entries.
+
+A reader drops an entry it cannot read, for example one with a scope that
+its version does not know, and keeps the others. A later version can then
+add a scope without breaking this one; a phone never offers what it could
+not read, and the workstation, which wrote the entry, can.
+
+When no entry counts, the event does not accept `APPROVE_PATTERN` and the
+phone shows no "allow similar" button.
+
+What a workstation suggests is its own choice, within these rules:
+
+- A lifetime of at most 900 seconds, unless the workstation's owner raised
+  that limit in the workstation's own configuration, and never more than
+  28800.
+- Only a pattern it would accept and apply. The workstation checks the
+  pattern against its policy when it builds the event, not when the decision
+  arrives.
+- Nothing, when the phone is not shown the command as it is
+  ([What the phone is shown](#what-the-phone-is-shown)): the user would
+  approve a rule made from text that was hidden from them, and a pattern
+  made from the command would show what was hidden. An event whose
+  `action.redacted` is `true` suggests nothing, whatever it lists.
+
+The reference workstation suggests, for a shell command, the command itself
+and, when the command has options, the command without them (`cargo test`
+for `cargo test --workspace`). It lists a pattern only when its policy,
+holding that grant alone, would let this same action run, so it suggests
+nothing for a command of high risk, for a line of several commands or for a
+command that its rules deny. The scope is `worktree` when the action runs in
+a repository and `session` otherwise. The lifetime is 900 seconds, or the
+value of `grant_ttl_seconds` in `daemon.toml`; `0` there turns grants off.
 
 ### `workstation`
 

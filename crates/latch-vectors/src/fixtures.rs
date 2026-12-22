@@ -207,6 +207,7 @@ pub fn approval_event(risk_level: RiskLevel) -> Event {
         loop_info: None,
         run_summary: None,
         resolves_event_id: None,
+        suggested_grants: vec![pattern_grant()],
         capabilities: all_capabilities(),
         attention: None,
         redacted: false,
@@ -262,6 +263,7 @@ pub fn diff_event_inline() -> Event {
         loop_info: None,
         run_summary: None,
         resolves_event_id: None,
+        suggested_grants: Vec::new(),
         capabilities: all_capabilities(),
         integrity: integrity(None, Some([0x2c; 32])),
         attention: None,
@@ -323,6 +325,7 @@ pub fn loop_event() -> Event {
         }),
         run_summary: None,
         resolves_event_id: None,
+        suggested_grants: Vec::new(),
         capabilities: all_capabilities(),
         integrity: integrity(None, None),
         attention: None,
@@ -345,6 +348,7 @@ pub fn attention_event() -> Event {
         run_summary: None,
         attention: Some(Attention { message: "Waiting for your answer: which branch should I rebase onto?".into() }),
         resolves_event_id: None,
+        suggested_grants: Vec::new(),
         capabilities: Capabilities::default(),
         integrity: integrity(None, None),
         redacted: false,
@@ -395,6 +399,10 @@ pub fn approval_event_redacted() -> Event {
         action: Some(shown),
         // Arguments built from a marker would not be the real ones.
         capabilities: Capabilities { can_edit_args: false, ..all_capabilities() },
+        // No grant either: a pattern made from the command would show the
+        // secret, and one made from the marker would be a rule for text the
+        // user was not shown.
+        suggested_grants: Vec::new(),
         redacted: true,
         ..approval_event(RiskLevel::Medium)
     }
@@ -433,6 +441,7 @@ pub fn run_complete_event() -> Event {
             duration_ms: Some(184_000),
         }),
         resolves_event_id: None,
+        suggested_grants: Vec::new(),
         capabilities: Capabilities::default(),
         integrity: integrity(None, None),
         attention: None,
@@ -453,6 +462,7 @@ pub fn event_resolved_event() -> Event {
         loop_info: None,
         run_summary: None,
         resolves_event_id: Some(event_id()),
+        suggested_grants: Vec::new(),
         capabilities: Capabilities::default(),
         integrity: integrity(None, None),
         attention: None,
@@ -480,9 +490,11 @@ pub fn decision(event: &Event, kind: DecisionKind, presence: UserPresence) -> De
     }
 }
 
-/// The pattern grant used in the `APPROVE_PATTERN` example.
+/// The grant the example approval request suggests, and the one the
+/// `APPROVE_PATTERN` example takes: the command itself, for fifteen
+/// minutes, in the working tree.
 pub fn pattern_grant() -> PatternGrant {
-    PatternGrant { pattern: "pnpm prisma migrate *".into(), ttl_seconds: 900, scope: GrantScope::Session }
+    PatternGrant { pattern: "pnpm prisma migrate deploy".into(), ttl_seconds: 900, scope: GrantScope::Worktree }
 }
 
 /// `count` bytes that start at `first` and count up, wrapping at 256.

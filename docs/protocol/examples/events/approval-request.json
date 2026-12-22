@@ -31,6 +31,13 @@
     "can_edit_args": true,
     "can_cancel": true
   },
+  "suggested_grants": [
+    {
+      "pattern": "pnpm prisma migrate deploy",
+      "ttl_seconds": 900,
+      "scope": "worktree"
+    }
+  ],
   "integrity": {
     "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
     "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",

@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::decision::{DecisionKind, UserPresence};
+use crate::decision::{DecisionKind, PatternGrant, UserPresence, MAX_SUGGESTED_GRANTS};
 use crate::encoding::{put_field, put_opt_field};
 use crate::json_text::JsonText;
 
@@ -392,12 +392,27 @@ pub struct Event {
     pub resolves_event_id: Option<String>,
     #[serde(default)]
     pub capabilities: Capabilities,
+    /// The pattern grants the workstation will accept in an
+    /// `APPROVE_PATTERN` decision for this event: each a complete grant
+    /// with its pattern, scope and lifetime. The decision must carry one of
+    /// them unchanged. Empty, the event does not accept `APPROVE_PATTERN`.
+    /// Use [`Event::grant_suggestions`], which applies the rules. A
+    /// suggestion that cannot be read (its scope is one this version does
+    /// not know, for example) is left out when the event is read.
+    #[serde(default, deserialize_with = "readable_grants", skip_serializing_if = "Vec::is_empty")]
+    pub suggested_grants: Vec<PatternGrant>,
     pub integrity: Integrity,
     /// True when the phone sees a scrubbed form of this event: somewhere in
     /// it the workstation replaced a secret with a marker, cut long text, or
     /// left a part out. For the action alone see [`Action::redacted`].
     #[serde(default, skip_serializing_if = "is_false")]
     pub redacted: bool,
+}
+
+/// Reads a list of grants and keeps those it can read.
+fn readable_grants<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<PatternGrant>, D::Error> {
+    let entries = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?.unwrap_or_default();
+    Ok(entries.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).collect())
 }
 
 /// The least `user_presence` a decision of `kind` on `event` must carry.
@@ -452,6 +467,25 @@ impl Event {
         required_presence(self, kind) == UserPresence::Biometric
     }
 
+    /// The pattern grants an `APPROVE_PATTERN` decision for this event may
+    /// carry: those of the first [`MAX_SUGGESTED_GRANTS`] entries of
+    /// `suggested_grants` that are within the limits of
+    /// [`PatternGrant::is_within_limits`]. Empty when the event is not an
+    /// approval request that can be held back, has no action, shows its
+    /// action in a changed form (`action.redacted`), or its action's risk
+    /// is `CRITICAL` or above: no grant comes from such an event, whatever
+    /// it lists. The decision check and a phone's interface both use this
+    /// list.
+    pub fn grant_suggestions(&self) -> Vec<&PatternGrant> {
+        let grantable = self.event_type == EventType::ApprovalRequest
+            && self.capabilities.can_block
+            && self.action.as_ref().is_some_and(|action| !action.redacted && action.risk_level < RiskLevel::Critical);
+        if !grantable {
+            return Vec::new();
+        }
+        self.suggested_grants.iter().take(MAX_SUGGESTED_GRANTS).filter(|grant| grant.is_within_limits()).collect()
+    }
+
     /// The paths a decision's line comments may name: the first
     /// [`DIFF_PATHS_MAX`] of `diff_summary.paths` that
     /// [`is_listable_path`] accepts. Empty for an event without a diff.
@@ -474,6 +508,8 @@ impl Event {
     ///   only; see [`Event::is_acknowledge_only`]. `DENY`, `STEER`,
     ///   `EDIT_ARGS` and `APPROVE_PATTERN` are never offered for an action
     ///   that nothing holds back.
+    /// - `APPROVE_PATTERN` needs a grant to carry: it is accepted only when
+    ///   [`Event::grant_suggestions`] is not empty.
     pub fn accepted_decisions(&self) -> Vec<DecisionKind> {
         let acknowledge_only = self.is_acknowledge_only();
         self.event_type
@@ -484,6 +520,8 @@ impl Event {
                 DecisionKind::Steer => self.capabilities.can_steer,
                 DecisionKind::EditArgs => self.capabilities.can_edit_args,
                 DecisionKind::Kill | DecisionKind::Pause => self.capabilities.can_cancel,
+                // Only the workstation proposes grants.
+                DecisionKind::ApprovePattern => !self.grant_suggestions().is_empty(),
                 _ => true,
             })
             .filter(|kind| !acknowledge_only || *kind == DecisionKind::Approve)
@@ -660,10 +698,85 @@ mod tests {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
+            suggested_grants: Vec::new(),
             capabilities,
             attention: None,
             redacted: false,
         }
+    }
+
+    fn grant(pattern: &str, ttl_seconds: u32) -> PatternGrant {
+        PatternGrant { pattern: pattern.into(), ttl_seconds, scope: crate::decision::GrantScope::Worktree }
+    }
+
+    #[test]
+    fn suggested_grants_are_read_leniently_and_offered_strictly() {
+        let able = Capabilities { can_block: true, ..Default::default() };
+        let mut event = event(EventType::ApprovalRequest, able);
+        assert!(!serde_json::to_string(&event).unwrap().contains("suggested_grants"));
+        let mut value = serde_json::to_value(&event).unwrap();
+        // One good suggestion among entries a later version might send.
+        value["suggested_grants"] = serde_json::json!([
+            {"pattern": "npm test", "ttl_seconds": 900, "scope": "worktree"},
+            {"pattern": "npm test", "ttl_seconds": 900, "scope": "organisation"},
+            {"pattern": "npm test", "ttl_seconds": "long", "scope": "session"},
+            {"pattern": "npm test", "scope": "session"},
+            "npm test",
+            {"pattern": "npm run build", "ttl_seconds": 60, "scope": "session", "note": "a field of a later version"},
+        ]);
+        let read: Event = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(read.suggested_grants.len(), 2);
+        assert_eq!(read.grant_suggestions(), [&grant("npm test", 900), &read.suggested_grants[1]]);
+        assert_eq!(read.suggested_grants[1].scope, crate::decision::GrantScope::Session);
+        // Absent and null are the empty list.
+        value["suggested_grants"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<Event>(value).unwrap().suggested_grants.is_empty());
+
+        // Equality is on the encoded form: every part counts.
+        let base = grant("npm test", 900);
+        assert_eq!(base.encoded(), grant("npm test", 900).encoded());
+        assert_eq!(hex::encode(base.encoded()), "000000086e706d20746573740000038402");
+        for other in [
+            grant("npm test ", 900),
+            grant("npm  test", 900),
+            grant("Npm test", 900),
+            grant("npm test", 901),
+            PatternGrant { scope: crate::decision::GrantScope::Session, ..grant("npm test", 900) },
+            PatternGrant { scope: crate::decision::GrantScope::Repository, ..grant("npm test", 900) },
+        ] {
+            assert_ne!(base.encoded(), other.encoded(), "{other:?}");
+        }
+
+        // Nothing is offered for a critical action or one of an unknown
+        // level, for a notice, or for an event of another type.
+        event.suggested_grants = vec![grant("npm test", 900)];
+        assert_eq!(event.grant_suggestions().len(), 1);
+        for risk in [RiskLevel::Low, RiskLevel::Medium, RiskLevel::High] {
+            event.action.as_mut().unwrap().risk_level = risk;
+            assert_eq!(event.grant_suggestions().len(), 1);
+        }
+        for risk in [RiskLevel::Critical, RiskLevel::Unknown("SEVERE".into())] {
+            event.action.as_mut().unwrap().risk_level = risk;
+            assert!(event.grant_suggestions().is_empty());
+            assert!(!event.accepted_decisions().contains(&DecisionKind::ApprovePattern));
+        }
+        // Nor for an action that is shown in a changed form.
+        event.action.as_mut().unwrap().risk_level = RiskLevel::Low;
+        assert_eq!(event.grant_suggestions().len(), 1);
+        event.action.as_mut().unwrap().redacted = true;
+        assert!(event.grant_suggestions().is_empty());
+        assert!(!event.accepted_decisions().contains(&DecisionKind::ApprovePattern));
+        event.action.as_mut().unwrap().redacted = false;
+        // Only the first eight entries are looked at: a ninth does not
+        // count, even when an earlier one is outside the limits.
+        event.suggested_grants = (0..9).map(|n| grant(&format!("npm run task{n}"), 900)).collect();
+        event.suggested_grants[2].ttl_seconds = 0;
+        let offered = event.grant_suggestions();
+        assert_eq!(offered.len(), 7);
+        assert!(!offered.contains(&&event.suggested_grants[2]) && !offered.contains(&&event.suggested_grants[8]));
+        let mut review = super::tests::event(EventType::DiffReview, able);
+        review.suggested_grants = vec![grant("npm test", 900)];
+        assert!(review.grant_suggestions().is_empty());
     }
 
     /// The whole rule of `required_presence`, one row per case.
@@ -727,6 +840,9 @@ mod tests {
     #[test]
     fn capabilities_narrow_accepted_decisions() {
         let mut event = event(EventType::ApprovalRequest, Capabilities { can_block: true, ..Default::default() });
+        // Without a suggested grant there is no APPROVE_PATTERN.
+        assert_eq!(event.accepted_decisions(), vec![DecisionKind::Approve, DecisionKind::Deny]);
+        event.suggested_grants = vec![grant("npm test", 900)];
         assert_eq!(
             event.accepted_decisions(),
             vec![DecisionKind::Approve, DecisionKind::ApprovePattern, DecisionKind::Deny]
@@ -746,8 +862,14 @@ mod tests {
         let bare = event(EventType::ApprovalRequest, Capabilities::default());
         assert_eq!(bare.accepted_decisions(), vec![DecisionKind::Approve]);
 
-        let blocking = event(EventType::ApprovalRequest, Capabilities { can_block: true, ..everything_else });
+        let mut blocking = event(EventType::ApprovalRequest, Capabilities { can_block: true, ..everything_else });
+        blocking.suggested_grants = vec![grant("npm test", 900)];
         assert!(!blocking.is_acknowledge_only());
+        // A notice takes no grant, whatever it lists.
+        let mut listing = event(EventType::ApprovalRequest, everything_else);
+        listing.suggested_grants = vec![grant("npm test", 900)];
+        assert!(listing.grant_suggestions().is_empty());
+        assert_eq!(listing.accepted_decisions(), vec![DecisionKind::Approve]);
         assert_eq!(
             blocking.accepted_decisions(),
             vec![

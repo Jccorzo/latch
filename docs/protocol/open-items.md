@@ -178,16 +178,11 @@ as resolved; it can equally just not deliver it).
 
 ### N-14. Pattern grants
 
-`pattern_grant.pattern` is "in the syntax of the workstation's allow rules".
-That syntax is not in the crates this specification covers. Also not defined:
-what `session` and `repository` scope mean exactly, and whether an action of
-any risk level may be granted. See R-4.
-
-The longest lifetime is settled: eight hours, and a blank pattern is refused
-(see [Settled](#settled)). The policy crate has its own constant for the same
-eight hours and shortens a longer request instead of refusing it; it should
-use `latch_proto::decision::MAX_GRANT_TTL_SECONDS`, and it never sees a
-longer request from a decision that passed the check.
+Settled: grants come from the workstation, and a decision carries one of the
+event's suggestions unchanged (see [Settled](#settled)). The pattern syntax
+stays the workstation's own on purpose: a phone shows a pattern and never
+reads it. What is left is under
+[To confirm](#c-6-to-confirm-the-numbers-and-scopes-of-pattern-grants).
 
 ### N-15. The pre-image tree hash
 
@@ -384,10 +379,11 @@ Questions:
   are accepted with `user_presence: device_unlocked` at any risk level,
   because only `REVERT` and the kinds that "let the action run" need
   biometrics.
-- **Pattern grants outlive the check.** `APPROVE_PATTERN` on a high-risk event
-  needs biometrics once and creates a rule that then approves matching actions
-  with no one present, for up to eight hours. The lifetime is bounded now; the
-  pattern's reach is not examined (N-14).
+- **Pattern grants outlive the check.** Settled as far as the protocol goes:
+  a grant is one the workstation suggested, lasts 900 seconds unless the
+  workstation's owner configured more, and never covers more risk than the
+  event it came from (see [Settled](#settled)). It is still a rule that
+  approves later commands with no one present; that is what a grant is.
 - **`decided_at_unix_ms` and `nonce` do nothing.** One is never compared; the
   other is only measured. Single use comes from the envelope's sequence
   number and from what a workstation does today: it takes one accepted
@@ -593,6 +589,39 @@ has said everything on the lines need not write a sentence above them. Two
 more numbers were chosen with it and can move: at most 32 comments, and 2048
 bytes of text in each (8192 in all).
 
+### C-6. To confirm: the numbers and scopes of pattern grants
+
+The decision was that grants come only from the workstation, with a lifetime
+of 1 to 900 seconds unless the workstation's configuration raises the cap,
+and a new scope `worktree`. These details were chosen with it:
+
+- **Limits.** A pattern is at most 256 bytes and has no control characters;
+  an event's first eight suggestions count. Both numbers can move.
+- **Where the 900 seconds is enforced.** `check` cannot know a workstation's
+  configuration, so it enforces two things: the grant is one the event
+  suggested, and it is within the absolute limit of 28800 seconds. The cap
+  of 900 is a rule for what a workstation suggests, and the reference
+  workstation keeps it in one place (`grant_ttl_seconds` in `daemon.toml`,
+  default 900, `0` for no grants). A phone therefore sees a longer lifetime
+  only from a workstation whose owner asked for it.
+- **A shorter lifetime is refused too.** A phone cannot shorten a suggested
+  lifetime; it takes the suggestion as it is. This follows from "byte for
+  byte" and keeps one rule. If phones should be able to shorten, the
+  workstation can list several lifetimes; nothing else needs to change.
+- **High-risk events.** The contract lets an event of risk `HIGH` suggest a
+  grant (never `CRITICAL`), and the grant then covers actions up to `HIGH`.
+  The reference workstation is stricter: no grant covers more than
+  `MEDIUM`, so it suggests nothing for a high-risk command. Whether the
+  contract itself should forbid suggestions on `HIGH` events is the open
+  part; today it does not.
+- **`repository` and `worktree`.** `worktree` is the working tree the action
+  ran in; `repository` is every working tree of the same repository. The
+  reference workstation suggests only `worktree` and `session`, and when it
+  holds a `repository` grant it applies it to the same directory as a
+  `worktree` grant, because it does not yet find a repository's other
+  working trees. A workstation that suggests `repository` must apply it as
+  defined.
+
 ---
 
 ## Planned
@@ -630,7 +659,8 @@ it is written.
 | N-8 (part). Answers and errors of phone requests | Successful writes answer 204 with no body. A refused request carries `ErrorBody` (`code`, `message`) and a fixed status per code: 400, 401, 404, 410, 413, 429, 500. There is no 403: revoked and unknown devices get 401. The push-token request and the blob download are defined; the download answers the raw bytes as `application/octet-stream`, with no redirect | [05-phone-api.md](05-phone-api.md#answers) |
 | N-10. The form of `relay_host` | The host of the URL the workstation dials, in lower case, with `:port` only when the URL names a port that is not the default of its scheme. The relay uses its configured public URL, or the `Host` header it received, by the same rule | [02-relay.md](02-relay.md#the-relay-host) |
 | N-11. Text of `Latch-Timestamp` | Plain decimal digits: no sign, no leading zero, no white space, at most 2^64 - 1. A relay refuses any other form with 401 | [05-phone-api.md](05-phone-api.md#request-signing) |
-| N-14 (part). Pattern grant limits | A grant lasts 1 to 28800 seconds (eight hours) and its pattern is not blank; otherwise the decision is refused with `invalid_grant`. The workstation does not shorten a grant | [04-decisions.md](04-decisions.md#pattern_grant) |
+| N-14. Pattern grants come from the workstation | An event lists the grants its workstation will give (`suggested_grants`). An `APPROVE_PATTERN` decision carries one of them, byte for byte in the signed encoding; any other grant is refused with `invalid_grant`, and an event without suggestions does not accept the kind. A grant lasts 1 to 28800 seconds, 900 at most unless the workstation's configuration says more; its pattern is not blank, at most 256 bytes, without control characters; its scope is `session`, `worktree` or `repository`. A phone neither builds nor changes a grant | [04-decisions.md](04-decisions.md#pattern_grant), [07-events.md](07-events.md#suggested_grants) |
+| R-4 (part). What a grant covers | A grant never lets an action of more risk than the event it came from run, and never one of risk `CRITICAL` or above. An event of risk `CRITICAL` or above suggests none. The workstation keeps the risk with the grant | [04-decisions.md](04-decisions.md#pattern_grant) |
 | R-4 (part). Extra fields in a decision | Each of `steer_text`, `pattern_grant` and `edited_args` is required or refused for each kind; none is optional. A decision with a field its kind does not use is refused with `unexpected_field` | [04-decisions.md](04-decisions.md#fields-by-kind) |
 | R-7. Unknown values | Event types, risk levels, hunk encodings, device platforms, error codes, the frame types in both directions and the message types in both directions are open: a receiver keeps a value it does not know, writes it back unchanged, and never fails on it. An unknown risk level counts as above `CRITICAL`; an event of an unknown type accepts no decision; an unknown frame or message is ignored; an unknown error code means "refused, reason not known". The decision kind stays closed. `web` is a device platform. What is left is the new R-7 above | [00-conventions.md](00-conventions.md#open-enumerations) |
 | N-1. Re-keying | Decided, not built: no re-keying in this version. Forward secrecy comes from the hash ratchet; recovery after a key compromise needs a new pairing; `epoch` is reserved and must be 0. An asymmetric ratchet is listed under [Planned](#planned) | [03-envelope.md](03-envelope.md#epoch) |

@@ -14,20 +14,21 @@ offset  length  field                                     bytes
    134       4  decision: length                          00 00 00 0f
    138      15  decision                                  41 50 50 52 4f 56 45 5f 50 41 54 54 45 52 4e
    153       4  steer_text: absent                        ff ff ff ff
-   157       4  pattern_grant: length                     00 00 00 1e
-   161      30  pattern_grant                             00 00 00 15 70 6e 70 6d 20 70 72 69 73 6d 61 20
-                                                          6d 69 67 72 61 74 65 20 2a 00 00 03 84 00
-   191       4  edited_args (the text, as UTF-8): absent  ff ff ff ff
-   195       4  comments: absent                          ff ff ff ff
-   199       4  action_sha256: length                     00 00 00 20
-   203      32  action_sha256                             a9 c4 83 94 89 92 fb 61 44 c8 24 ff 22 c5 75 e3
+   157       4  pattern_grant: length                     00 00 00 23
+   161      35  pattern_grant                             00 00 00 1a 70 6e 70 6d 20 70 72 69 73 6d 61 20
+                                                          6d 69 67 72 61 74 65 20 64 65 70 6c 6f 79 00 00
+                                                          03 84 02
+   196       4  edited_args (the text, as UTF-8): absent  ff ff ff ff
+   200       4  comments: absent                          ff ff ff ff
+   204       4  action_sha256: length                     00 00 00 20
+   208      32  action_sha256                             a9 c4 83 94 89 92 fb 61 44 c8 24 ff 22 c5 75 e3
                                                           43 bb 38 15 75 43 53 ef b8 8e 51 23 ea 09 6c 96
-   235       4  pre_image_tree_sha256: length             00 00 00 20
-   239      32  pre_image_tree_sha256                     2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
+   240       4  pre_image_tree_sha256: length             00 00 00 20
+   244      32  pre_image_tree_sha256                     2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
                                                           2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
-   271       8  decided_at_unix_ms                        00 00 01 a3 18 5c c9 18
-   279       4  nonce: length                             00 00 00 10
-   283      16  nonce                                     a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
-   299       4  user_presence: length                     00 00 00 0f
-   303      15  user_presence                             64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
-   318          (end)
+   276       8  decided_at_unix_ms                        00 00 01 a3 18 5c c9 18
+   284       4  nonce: length                             00 00 00 10
+   288      16  nonce                                     a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
+   304       4  user_presence: length                     00 00 00 0f
+   308      15  user_presence                             64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
+   323          (end)

@@ -208,7 +208,8 @@ pub enum RefusalReason {
     Incomplete,
     /// A field the kind does not use is present.
     UnexpectedField,
-    /// The pattern grant is blank or its lifetime is out of range.
+    /// The pattern grant is not one the event suggested, or is outside the
+    /// limits.
     InvalidGrant,
     /// A line comment names a path the event does not list, has no line or
     /// no text, or the comments are over a limit.

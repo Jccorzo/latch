@@ -354,7 +354,7 @@ Signed. Returns what the relay holds for the device.
       "event_id": "evt_00000000000000000000000004",
       "kind": "alert",
       "expires_at_unix_ms": 1800001800000,
-      "ciphertext": "AgEARQBrtCDXnCfD6I3mxEKQjwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGhyruFlcEjAHdniH67aCiYh0TZu6ZH1lNsGBmcnv95M3qtvoVxgtLfhBxTaw6j46KtZ0XzBBg13MBwPjELqzSRi64-KMRjlLuKiUu4SPZq_NkKA4tIfVTXLBx8w6VxVyMkltCI0bxps0VdEeure6n6dwiWqymN-30Dg6Xeo8owuXF1CAemjK0lNO3jQuptVYCLWcJRN2Ip_cvdAkIO-b6uTIduUSuwWw2hfiah9TdUCEou0oiz2UTJcM4PXzEMPrz1-hBZt_7cC01Xzg81r8jI594ZJxbXTyZCfWVPdPFuoXJjaFHsfDOoUBiNKKaUxbFzX-BzYKPtql8KfZZbRVBXM9vMe7VYg2Rh4veWFBmJx5GCfZFBMYBrUJncIq5h3SB3YWLpzHtdGDeYhhFX7VSLW543BGHaI5MsUMEWgz8xmQNpam2LuCgPxqqjsv76hSgtHCI5EchhZzd406WwSBCVIXMbcEOb0knGBY9cHvKSIChGcwX2qZ1u5GXXO1z0UIf7Sl8y77O9yrWHa24j5Kwu7iEmR5O3I1hBTq7zAv71lBVRWOeXvsdwWcTSNfj2EBzi5cFHUVmA_n_RGIl8xv3MXjbBBMKE_D40azdsVdv3J4obiuw7Db_CDjm1tt5q5hilbZMT34oShM3jyOWsEYXmrG51QWTmBnoDDZiodOIzRr_brJeNK105qV-I3CGHWXhva36nwNX2E9c0--6rmzJTaj107bSEvs1QaessotfyuM64AJlrE2h_eXVqRkv9IYTn_lPXSmF_WudciqYd7g5A753n-yLMlGpHk1PkZF9yoH5P-v085EYvT6ZMu9N8rIzTsIohaquR6puzB2xufxXnSjM40ilRTFhpLYRnPS67heTeSUTdq56-5l3pWOImXYtbz4Xhx8SlYNiUf1HZ1_g-_6WUVT7MdXLD-WRZu0EVOGDN-g9F9ymFrWe5IJZiQNRc8qzED7B3H45_MMOKqaLFAgNy345cN_ySIw3ALO0loWTrGZtC9It8ZhMLLjKgAcEOpIqNLox_cDzjMkmWYRNWhLN0hEzhZO9PlcR-OwN798Gyyd7UPwrsdB9ICBubVJm2y8gIFpU7a5k_udJ9X3rwNAs5AtYSjf7AeGIbrvtEcoEOc5WR-H1JDS8SM9BRcYMewYM8OK1WxOZCSvEnzHntyBdVARF7moGETTdW0Db0kLCavgc0HfN0FtZbAuYCCqWhZ9dFlnPodQk6EjfNOCds8Iu1OdTQJcBl0T63nvfU8Bnkw1P038j0eyDVI4CzKxoaUVlXr5TZI4mCDKPk7VgJFg4LatkVFxAbBonyTzAXVoJssavfbxjyBpqqraDJW_M8-fNiL_AfDYtiKEOr_IS8QdYfz9QV9QCQ8woXmpHsBhY"
+      "ciphertext": "AgEARQBrtCDXnCfD6I3mxEKQjwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGhyruFldnjAHdniH67aCiYh0TZu6ZH1lNsGBmcnv95M3qtvoVxgtLfhBxTaw6j46KtZ0XzBBg13MBwPjELqzSRi64-KMRjlLuKiUu4SPZq_NkKA4tIfVTXLBx8w6VxVyMkltCI0bxps0VdEeure6n6dwiWqymN-30Dg6Xeo8owuXF1CAemjK0lNO3jQuptVYCLWcJRN2Ip_cvdAkIO-b6uTIduUSuwWw2hfiah9TdUCEou0oiz2UTJcM4PXzEMPrz1-hBZt_7cC01Xzg81r8jI594ZJxbXTyZCfWVPdPFuoXJjaFHsfDOoUBiNKKaUxbFzX-BzYKPtql8KfZZbRVBXM9vMe7VYg2Rh4veWFBmJx5GCfZFBMYBrUJncIq5h3SB3YWLpzHtdGDeYhhFX7VSLW543BGHaI5MsUMEWgz8xmQNpam2LuCgPxqqjsv76hSgtHCI5EchhZzd406WwSBCVIXMbcEOb0knGBY9cHvKSIChGcwX2qZ1u5GXXO1z0UIf7Sl8y77O9yrWHa24j5Kwu7iEmR5O3I1hBTq7zAv71lBVRWOeXvsdwWcTSNfj2EBzi5cFHUVmA_n_RGIl8xv3MXjbBBMKE_D40azdsVdv3J4obiuw7Db_CDjm1tt5q5hilbZMT34oShM3jyOWsEYXmrG51QWTmBnoDDZiodOIzRr_brJeNK105qV-I3CGHWXhva36nwNX2E9c0--6rmzJTaj107bSEvs1QaessotfyuM64AJlrE2h_eXVqRkv9IYTn_lPXSmF_WudciqYd7g5A753n-yLMlGpHk1PkZF9yoH5P-v085EYvT6ZMu9N8rIzTsIohaquR6puzB2xufxXnSjM40ilRTFhpLYRnPS67heTeSUTdq56-5ltvnCKm3cwfiNq2hZRmpRlGqhyQw74-7jXAgSvMY7QHL_ZOPRAHrHJaO9_TIT1ULfSs5ZbikEPf4amCXmGnCEE7ZVVdP3YUh4Ex31sOp-5E4ZyVKO90ZPM5zt6QIFq_8dhcv_8hx4AOoUcNLF2ouSihctgBd0BP0OX0BFlgdK1fwRLqbsHv9RRwX1wAagqtYJ7d3E1bQUy3i9xcQxRu_k0-LcZ9Hyww4Ypsg0ITWesBLHTZL3qQ8pUfoNEF6TlaGf6O4xFaNY9exMy-vTIFVDEXESHx2DlsiZPXhZbrz0dUz6dXQHngVWvfKQWmkuSwEsAb1CaWyjFhsRfRVuco8pr9nq8BoOv0PBN5oRhI6VipSfIvUm8YaNV8D8s8VMBuJ_wIetmk80cNjALN8YMCf0EMgO3o4VQFGgIHZtUZGxsTn9fuVWyOClW07LwCNIKsEUH2ZS5FFf8w9f9uYfwTAYduNxz0vIS8QfxbDcrG8VxoMB8WrhZW30y"
     }
   ],
   "resolved": [
@@ -590,6 +590,13 @@ number is used.
       "can_edit_args": true,
       "can_cancel": true
     },
+    "suggested_grants": [
+      {
+        "pattern": "pnpm prisma migrate deploy",
+        "ttl_seconds": 900,
+        "scope": "worktree"
+      }
+    ],
     "integrity": {
       "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
       "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
@@ -681,9 +688,9 @@ blocks  largest payload  envelope bytes  base64url characters
 
 example message                                            payload bytes  blocks  base64url characters
 paired                                                               109       1                   778
-event (the approval request example)                                 916       2                  1460
+event (the approval request example)                                1015       2                  1460
 decision (the approve example)                                       615       2                  1460
-event (that request with a 1024-byte inline diff)                   2436       5                  3508
+event (that request with a 1024-byte inline diff)                   2535       5                  3508
 ```
 
 To verify: APNs and FCM limit a payload to about 4 kilobytes (4096 bytes for

@@ -47,11 +47,24 @@
       ]
     },
     "GrantScope": {
-      "enum": [
-        "session",
-        "repository"
-      ],
-      "type": "string"
+      "description": "How far a pattern grant reaches. In a decision this is a closed\nenumeration: a decision whose grant has another scope is not read. In an\nevent's `suggested_grants`, a suggestion with a scope this version does\nnot know is left out when the event is read.",
+      "oneOf": [
+        {
+          "const": "session",
+          "description": "The agent session the approved action belongs to.",
+          "type": "string"
+        },
+        {
+          "const": "repository",
+          "description": "Every working tree of the repository the approved action ran in.",
+          "type": "string"
+        },
+        {
+          "const": "worktree",
+          "description": "The one working tree the approved action ran in.",
+          "type": "string"
+        }
+      ]
     },
     "LineComment": {
       "description": "Words for the agent about one line of the event's diff.",
@@ -84,10 +97,10 @@
       "type": "object"
     },
     "PatternGrant": {
-      "description": "A temporary rule created by `APPROVE_PATTERN`.",
+      "description": "A temporary rule. The workstation suggests grants in an event\n(`suggested_grants`), and an `APPROVE_PATTERN` decision carries one of\nthem back, unchanged.",
       "properties": {
         "pattern": {
-          "description": "Command pattern, in the syntax of `.latch.toml` allow rules. Not\nblank.",
+          "description": "Command pattern, in the syntax of `.latch.toml` allow rules. Not\nblank, at most [`MAX_GRANT_PATTERN_BYTES`], no control characters.",
           "type": "string"
         },
         "scope": {

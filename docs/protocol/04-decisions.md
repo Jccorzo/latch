@@ -40,7 +40,7 @@ A signed decision is one flat JSON object: the decision's fields and a
 | `device_id` | yes | The device that decides |
 | `decision` | yes | One of the kinds below |
 | `steer_text` | for `STEER` and `REQUEST_CHANGES`; refused on every other kind | Text for the agent |
-| `pattern_grant` | for `APPROVE_PATTERN`; refused on every other kind | A temporary rule; see below |
+| `pattern_grant` | for `APPROVE_PATTERN`; refused on every other kind | A temporary rule: one of the grants the event suggests, unchanged; see below |
 | `edited_args` | for `EDIT_ARGS`; refused on every other kind | Replacement tool arguments: a JSON string that holds JSON text ([00-conventions.md](00-conventions.md#json-text)). Any JSON value except `null` |
 | `comments` | no; allowed on `STEER` and `REQUEST_CHANGES`, refused on every other kind | Comments on lines of the event's diff; see [Line comments](#line-comments) |
 | `action_sha256` | must equal the event's | Copied from the event's `integrity.action_sha256`: 64 hex characters, or `null` when the event has none |
@@ -198,25 +198,75 @@ face was checked. This is a known limit
 
 ### `pattern_grant`
 
+A grant is a temporary rule on the workstation: for a limited time, a
+command that matches the pattern runs without the user being asked.
+
 | Field | Value |
 |:--|:--|
-| `pattern` | A command pattern, in the syntax of the workstation's allow rules. MUST NOT be blank (empty or only white space) |
+| `pattern` | A command pattern, in the syntax of the workstation's allow rules. Not blank (empty or only white space), at most 256 bytes of UTF-8, no control characters |
 | `ttl_seconds` | How long the rule lasts, in seconds: from `1` to `28800` (eight hours) |
-| `scope` | `session` or `repository` |
+| `scope` | `session`: the agent session that raised the event. `worktree`: the working tree the action ran in. `repository`: every working tree of that repository |
 
-The longest lifetime is `latch_proto::decision::MAX_GRANT_TTL_SECONDS`,
-28800 seconds. A decision whose grant asks for more, or for 0 seconds, or has
-a blank pattern, is refused (`invalid_grant`). The workstation does not
-shorten a grant that is too long: the phone showed the user a lifetime, the
-user's signature covers it, and a workstation that quietly applied another
-one would make the phone's screen untrue. A phone MUST NOT offer a lifetime
-over eight hours.
+**Grants come from the workstation, never from the phone.** An event lists
+the grants its workstation is willing to give, in `suggested_grants`
+([07-events.md](07-events.md#suggested_grants)). An `APPROVE_PATTERN`
+decision carries exactly one of them, with nothing changed. The rules:
 
-The lifetime starts when the workstation accepts the decision, by the
-workstation's clock.
+1. A phone MUST NOT build a grant, and MUST NOT change one: not the pattern,
+   not the lifetime, not the scope, not to make it wider and not to make it
+   narrower. It copies the suggestion the user chose into the decision.
+2. A phone that offers "allow similar" shows the user the pattern, the
+   lifetime and the scope of each suggestion it offers, as they are.
+3. An event that suggests no grant does not accept `APPROVE_PATTERN`
+   ([07-events.md](07-events.md#accepted-decisions)), and the phone shows no
+   such button.
+4. The workstation accepts the grant only when it is, byte for byte, one of
+   the event's suggestions. Two grants are the same when their encoded forms
+   are the same; the encoded form is the one that is signed
+   ([Signing input](#signing-input)): the length-prefixed pattern, the
+   lifetime as four bytes, one byte for the scope. Nothing is trimmed,
+   folded to one letter case or normalised before the comparison. Any other
+   grant is refused (`invalid_grant`), and so is one outside the limits in
+   the table above, whatever the event lists.
 
-The pattern syntax, and what `repository` covers, are not defined in this
-specification ([open-items.md](open-items.md#n-14-pattern-grants)).
+The comparison is with the event as the workstation holds it, the same copy
+every other check uses. A suggestion that somebody added to the event on its
+way to the phone is therefore not a suggestion.
+
+A workstation suggests a lifetime of at most 900 seconds
+(`DEFAULT_GRANT_TTL_SECONDS`), unless its owner has set a higher limit in
+the workstation's own configuration. No configuration goes over
+`MAX_GRANT_TTL_SECONDS`, 28800 seconds: `check` refuses a longer grant even
+when the event lists it. The lifetime starts when the workstation accepts
+the decision, by the workstation's clock.
+
+**A grant never covers more risk than the action it was given for.** A
+workstation that holds a grant from an event of risk R MUST NOT use it to
+let an action of risk above R run, however well the command matches the
+pattern, and MUST NOT use any grant for an action of risk `CRITICAL` or
+above. It keeps R with the grant for this. A workstation MAY be stricter;
+the reference workstation lets no grant cover more than `MEDIUM`. For the
+same reason an event of risk `CRITICAL` or above suggests nothing. Nor does
+an event that shows its action in a changed form (`action.redacted`): the
+user would be giving a rule for a command they were not shown.
+
+Notes on the design:
+
+- *Why the phone cannot propose a pattern.* A pattern typed or built on a
+  phone is a rule for commands nobody has seen yet, written on a small
+  screen in a syntax the phone does not parse. The workstation knows its own
+  pattern syntax and its policy, so it is the one that can say which
+  patterns are narrow enough. The phone's part is the user's choice among
+  them, and the signature covers that choice.
+- *Why equality and not "no wider than".* Deciding whether one pattern is
+  narrower than another needs the pattern syntax, which is the
+  workstation's and may differ between workstations. Byte equality needs
+  nothing, and an implementation cannot get it subtly wrong.
+- *Why a shorter lifetime is refused too.* The same reason: one rule, no
+  cases. A workstation that wants to offer two lifetimes lists two grants.
+
+The pattern syntax is the workstation's own and is not defined in this
+specification: a phone shows a pattern as text and never reads it.
 
 <!-- include: examples/decisions/approve-pattern.json -->
 ```json
@@ -226,9 +276,9 @@ specification ([open-items.md](open-items.md#n-14-pattern-grants)).
   "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
   "decision": "APPROVE_PATTERN",
   "pattern_grant": {
-    "pattern": "pnpm prisma migrate *",
+    "pattern": "pnpm prisma migrate deploy",
     "ttl_seconds": 900,
-    "scope": "session"
+    "scope": "worktree"
   },
   "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
   "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
@@ -237,7 +287,7 @@ specification ([open-items.md](open-items.md#n-14-pattern-grants)).
   "user_presence": "device_unlocked",
   "signature": {
     "alg": "ES256",
-    "sig": "MEUCIQDAsuzUDJnqCqKrQI4JPY-Dl0USFEUC6YqBYAsPBMuIeQIgcQkFpnMHk7WmFBFLZ-VlGDkvPAMNDljPhvhalh21XlU"
+    "sig": "MEQCIGNt8LBidU2PLTM0t50_YNuI2KraIaGIOgm94H_wEfB3AiB7JX7mHThjE5_rvWx8lymmRFfwByEOxxO3R8cdaFc9pQ"
   }
 }
 ```
@@ -390,8 +440,11 @@ A present `pattern_grant` is encoded as one value:
 ```text
 field(pattern)            UTF-8
 || ttl_seconds            4 bytes, big-endian
-|| scope                  1 byte: 00 session, 01 repository
+|| scope                  1 byte: 00 session, 01 repository, 02 worktree
 ```
+
+This encoded form is also what makes two grants the same grant
+([`pattern_grant`](#pattern_grant)).
 
 `comments` is absent (`ff ff ff ff`) when the decision has no comments:
 when the field is missing, `null` or an empty list. Otherwise it is one
@@ -460,7 +513,7 @@ offset  length  field                                     bytes
    329          (end)
 ```
 
-And of the `APPROVE_PATTERN` example, where the grant is one field of 30
+And of the `APPROVE_PATTERN` example, where the grant is one field of 35
 bytes:
 
 <!-- include: examples/decisions/approve-pattern-signing-input.txt -->
@@ -481,23 +534,24 @@ offset  length  field                                     bytes
    134       4  decision: length                          00 00 00 0f
    138      15  decision                                  41 50 50 52 4f 56 45 5f 50 41 54 54 45 52 4e
    153       4  steer_text: absent                        ff ff ff ff
-   157       4  pattern_grant: length                     00 00 00 1e
-   161      30  pattern_grant                             00 00 00 15 70 6e 70 6d 20 70 72 69 73 6d 61 20
-                                                          6d 69 67 72 61 74 65 20 2a 00 00 03 84 00
-   191       4  edited_args (the text, as UTF-8): absent  ff ff ff ff
-   195       4  comments: absent                          ff ff ff ff
-   199       4  action_sha256: length                     00 00 00 20
-   203      32  action_sha256                             a9 c4 83 94 89 92 fb 61 44 c8 24 ff 22 c5 75 e3
+   157       4  pattern_grant: length                     00 00 00 23
+   161      35  pattern_grant                             00 00 00 1a 70 6e 70 6d 20 70 72 69 73 6d 61 20
+                                                          6d 69 67 72 61 74 65 20 64 65 70 6c 6f 79 00 00
+                                                          03 84 02
+   196       4  edited_args (the text, as UTF-8): absent  ff ff ff ff
+   200       4  comments: absent                          ff ff ff ff
+   204       4  action_sha256: length                     00 00 00 20
+   208      32  action_sha256                             a9 c4 83 94 89 92 fb 61 44 c8 24 ff 22 c5 75 e3
                                                           43 bb 38 15 75 43 53 ef b8 8e 51 23 ea 09 6c 96
-   235       4  pre_image_tree_sha256: length             00 00 00 20
-   239      32  pre_image_tree_sha256                     2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
+   240       4  pre_image_tree_sha256: length             00 00 00 20
+   244      32  pre_image_tree_sha256                     2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
                                                           2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
-   271       8  decided_at_unix_ms                        00 00 01 a3 18 5c c9 18
-   279       4  nonce: length                             00 00 00 10
-   283      16  nonce                                     a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
-   299       4  user_presence: length                     00 00 00 0f
-   303      15  user_presence                             64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
-   318          (end)
+   276       8  decided_at_unix_ms                        00 00 01 a3 18 5c c9 18
+   284       4  nonce: length                             00 00 00 10
+   288      16  nonce                                     a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
+   304       4  user_presence: length                     00 00 00 0f
+   308      15  user_presence                             64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
+   323          (end)
 ```
 
 The input is never parsed back. It only has to be unambiguous: two different
@@ -568,7 +622,7 @@ the first that fails:
 | 7 | `user_presence` is at least what `required_presence(event, kind)` gives ([above](#user_presence)): `device_unlocked` for every decision, and `biometric` for `REVERT` and for a kind that lets an action of risk `HIGH` or above run, where an event without a risk level counts as `HIGH` | `presence_required` |
 | 8 | The nonce is at least 16 bytes, **and** the kind has what it needs: non-blank `steer_text` for `STEER` and `REQUEST_CHANGES` (text that is empty or only white space is blank), a `pattern_grant` for `APPROVE_PATTERN`, `edited_args` whose text is not the value `null` for `EDIT_ARGS` | `incomplete` |
 | 9 | The decision carries no field its kind does not use: no `steer_text` unless the kind is `STEER` or `REQUEST_CHANGES`, no `pattern_grant` unless it is `APPROVE_PATTERN`, no `edited_args` unless it is `EDIT_ARGS`, no `comments` (other than an empty list) unless the kind is `STEER` or `REQUEST_CHANGES` ([Fields by kind](#fields-by-kind)) | `unexpected_field` |
-| 10 | A `pattern_grant` has a pattern that is not blank and a `ttl_seconds` from 1 to 28800 | `invalid_grant` |
+| 10 | A `pattern_grant` is, in its encoded form, one of the event's suggestions that count: among the first eight entries of `suggested_grants`, those within the limits, which are a pattern that is not blank, of at most 256 bytes and without control characters, and a `ttl_seconds` from 1 to 28800 ([`pattern_grant`](#pattern_grant), [07-events.md](07-events.md#suggested_grants)) | `invalid_grant` |
 | 11 | Every comment names a path the event lists, has a line of 1 or more and a text within the rules, and the comments together are within the limits ([Line comments](#line-comments)) | `invalid_comments` |
 
 Checks 9 to 11 come last, so a decision with an extra field and a bad
@@ -651,9 +705,11 @@ also make sure that:
 So that nobody assumes otherwise:
 
 - `decided_at_unix_ms` is signed but compared with nothing.
-- The syntax of a `pattern_grant`'s pattern is not examined here, only that
-  it is not blank. Whether the pattern is one the workstation is willing to
-  turn into a rule is for the code that applies it.
+- The syntax of a `pattern_grant`'s pattern is not examined here. The
+  pattern is one the workstation suggested, so the workstation examined it
+  when it built the event. What the grant then covers, and that it never
+  covers more risk than the event it came from, is for the code that
+  applies it ([`pattern_grant`](#pattern_grant)).
 - The contents of `edited_args` are not examined here beyond what makes them
   JSON text and the `null` rule. The code that applies them decides whether
   they fit the tool, and the workstation's policy judges the edited action
@@ -676,8 +732,15 @@ These are listed for review in
   one at exactly the expiry time and one with the other value of S;
 - at least one decision refused by each of the eleven checks, among them a
   field altered after signing, a signature by another key, a signature in
-  the 64-byte form, each kind of extra field, a grant that is one second too
-  long, and decisions for an event whose adapter cannot block;
+  the 64-byte form, each kind of extra field, and decisions for an event
+  whose adapter cannot block;
+- pattern grants: each suggestion of an event that lists nine, of which the
+  ninth does not count; a grant the phone made up; a suggestion with its
+  pattern widened, shortened or changed by one space or one letter, its
+  lifetime longer or shorter, its scope wider or narrower; a suggestion of
+  another event; suggestions outside the limits; an event without
+  suggestions and one of critical risk; and a signed grant replaced by
+  another suggestion of the same event;
 - the presence rule: a high-risk approval, a `REVERT` and the approval of a
   diff review without `biometric`, a denial and an acknowledgement sent with
   `none`, and `user_presence` raised after signing;

@@ -288,6 +288,26 @@
       ],
       "description": "What an event is. An open enumeration: a type this version does not know\nis read as [`EventType::Unknown`]. Such an event accepts no decision, and\na phone shows it as an event its version cannot show."
     },
+    "GrantScope": {
+      "description": "How far a pattern grant reaches. In a decision this is a closed\nenumeration: a decision whose grant has another scope is not read. In an\nevent's `suggested_grants`, a suggestion with a scope this version does\nnot know is left out when the event is read.",
+      "oneOf": [
+        {
+          "const": "session",
+          "description": "The agent session the approved action belongs to.",
+          "type": "string"
+        },
+        {
+          "const": "repository",
+          "description": "Every working tree of the repository the approved action ran in.",
+          "type": "string"
+        },
+        {
+          "const": "worktree",
+          "description": "The one working tree the approved action ran in.",
+          "type": "string"
+        }
+      ]
+    },
     "HunkEncoding": {
       "anyOf": [
         {
@@ -394,6 +414,30 @@
           "type": "string"
         }
       ]
+    },
+    "PatternGrant": {
+      "description": "A temporary rule. The workstation suggests grants in an event\n(`suggested_grants`), and an `APPROVE_PATTERN` decision carries one of\nthem back, unchanged.",
+      "properties": {
+        "pattern": {
+          "description": "Command pattern, in the syntax of `.latch.toml` allow rules. Not\nblank, at most [`MAX_GRANT_PATTERN_BYTES`], no control characters.",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/GrantScope"
+        },
+        "ttl_seconds": {
+          "description": "How long the rule lasts: 1 to [`MAX_GRANT_TTL_SECONDS`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pattern",
+        "ttl_seconds",
+        "scope"
+      ],
+      "type": "object"
     },
     "RiskLevel": {
       "anyOf": [
@@ -549,6 +593,13 @@
     },
     "schema_version": {
       "type": "string"
+    },
+    "suggested_grants": {
+      "description": "The pattern grants the workstation will accept in an\n`APPROVE_PATTERN` decision for this event: each a complete grant\nwith its pattern, scope and lifetime. The decision must carry one of\nthem unchanged. Empty, the event does not accept `APPROVE_PATTERN`.\nUse [`Event::grant_suggestions`], which applies the rules. A\nsuggestion that cannot be read (its scope is one this version does\nnot know, for example) is left out when the event is read.",
+      "items": {
+        "$ref": "#/$defs/PatternGrant"
+      },
+      "type": "array"
     },
     "workstation": {
       "$ref": "#/$defs/WorkstationRef"

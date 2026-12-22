@@ -426,21 +426,34 @@ fn a_decision_is_signed_over_the_text_of_its_edited_arguments() {
     let decode = |text: &str| latch_proto::encoding::b64_decode(text).unwrap();
     let mut edits = 0;
     let mut commented = 0;
+    let mut granted = 0;
     for case in raw["vectors"].as_array().unwrap() {
         let d = &case["signed"];
         let text = |name: &str| d[name].as_str().map(str::as_bytes);
         let hash = |name: &str| d[name].as_str().map(|hex| unhex(hex).unwrap());
-        let grant = d.get("pattern_grant").filter(|g| !g.is_null()).map(|g| {
+        // A grant as bytes: the form it is signed in, and compared in.
+        let encode = |g: &serde_json::Value| {
             let mut bytes = Vec::new();
             opt_field(&mut bytes, g["pattern"].as_str().map(str::as_bytes));
             bytes.extend_from_slice(&(g["ttl_seconds"].as_u64().unwrap() as u32).to_be_bytes());
             bytes.push(match g["scope"].as_str().unwrap() {
                 "session" => 0,
                 "repository" => 1,
+                "worktree" => 2,
                 other => panic!("scope {other}"),
             });
             bytes
-        });
+        };
+        let grant = d.get("pattern_grant").filter(|g| !g.is_null()).map(encode);
+        // An accepted grant is one of the first eight the event suggests,
+        // byte for byte.
+        if let Some(grant) = &grant {
+            let event = &raw["events"][case["event"].as_str().unwrap()];
+            let suggested: Vec<Vec<u8>> =
+                event["suggested_grants"].as_array().unwrap().iter().take(8).map(encode).collect();
+            assert!(suggested.contains(grant), "{}: the grant is not a suggestion", case["name"]);
+            granted += 1;
+        }
         let mut input = b"latch/v1/decision\0".to_vec();
         opt_field(&mut input, Some(text("event_id").unwrap()));
         opt_field(&mut input, Some(text("workstation_id").unwrap()));
@@ -484,6 +497,7 @@ fn a_decision_is_signed_over_the_text_of_its_edited_arguments() {
     }
     assert!(edits >= 4, "too few decisions with edited arguments");
     assert!(commented >= 4, "too few decisions with comments");
+    assert!(granted >= 6, "too few decisions with a grant");
 
     // The text the agent is given, from the rules in 04-decisions.md.
     for case in raw["agent_text"].as_array().unwrap() {

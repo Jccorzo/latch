@@ -7,7 +7,9 @@ use latch_crypto::session::Role;
 use latch_proto::decision::{
     DecisionKind, SignedDecision, MAX_COMMENTS, MAX_COMMENTS_TEXT_BYTES, MAX_COMMENT_TEXT_BYTES, MAX_GRANT_TTL_SECONDS,
 };
-use latch_proto::event::{Capabilities, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary, INLINE_PATCH_MAX_BYTES};
+use latch_proto::event::{
+    Capabilities, Event, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary, INLINE_PATCH_MAX_BYTES,
+};
 use latch_proto::local::{
     ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, DeviceSummary, GateMode, GateOutcome, LocalErrorCode,
     Notice, Operation, Outcome, PendingSummary, QuotaStatus, RelayDisconnectReason, Request, Response, Verdict,
@@ -154,7 +156,10 @@ fn accepted_decisions() -> String {
         EventType::Unknown(name) => fixtures::unknown_event(&name),
     };
     let none = Capabilities::default();
-    let rows: [(EventType, &str, Capabilities); 13] = [
+    // Two rows change the event and not its capabilities.
+    const NO_GRANT: &str = "all; no suggested grant";
+    const CRITICAL: &str = "all; risk CRITICAL";
+    let rows: [(EventType, &str, Capabilities); 15] = [
         (EventType::ApprovalRequest, "none", none),
         (
             EventType::ApprovalRequest,
@@ -164,6 +169,8 @@ fn accepted_decisions() -> String {
         (EventType::ApprovalRequest, "can_block", Capabilities { can_block: true, ..none }),
         (EventType::ApprovalRequest, "can_block, can_steer", Capabilities { can_block: true, can_steer: true, ..none }),
         (EventType::ApprovalRequest, "all", fixtures::all_capabilities()),
+        (EventType::ApprovalRequest, NO_GRANT, fixtures::all_capabilities()),
+        (EventType::ApprovalRequest, CRITICAL, fixtures::all_capabilities()),
         (EventType::DiffReview, "none", none),
         (EventType::LoopDetected, "none", none),
         (EventType::LoopDetected, "can_steer", Capabilities { can_steer: true, ..none }),
@@ -173,14 +180,20 @@ fn accepted_decisions() -> String {
         (EventType::Attention, "all", fixtures::all_capabilities()),
         (EventType::Unknown("(any unknown type)".into()), "all", fixtures::all_capabilities()),
     ];
-    let mut out = String::from("event type        capabilities          accepted decisions\n");
+    let mut out = String::from("event type        capabilities             accepted decisions\n");
     for (event_type, label, capabilities) in rows {
         let mut event = event_of(event_type.clone());
         assert_eq!(event.event_type, event_type);
         event.capabilities = capabilities;
+        if label == NO_GRANT {
+            event.suggested_grants.clear();
+        }
+        if label == CRITICAL {
+            event = Event { capabilities, ..fixtures::approval_event(RiskLevel::Critical) };
+        }
         let kinds: Vec<&str> = event.accepted_decisions().iter().map(|kind| kind.as_wire()).collect();
         let kinds = if kinds.is_empty() { "(none)".to_owned() } else { kinds.join(", ") };
-        out.push_str(&format!("{:<16}  {label:<20}  {kinds}\n", wire_name(&event_type)));
+        out.push_str(&format!("{:<16}  {label:<23}  {kinds}\n", wire_name(&event_type)));
     }
     out
 }

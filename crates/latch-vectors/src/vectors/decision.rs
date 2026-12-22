@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use latch_crypto::decision::{check, check_unsigned, verify_signature, SoftwareDecisionKey};
 use latch_proto::decision::{
     Decision, DecisionKind, DecisionSignature, DiffSide, GrantScope, LineComment, PatternGrant, SignatureAlg,
-    SignedDecision, UserPresence, MAX_COMMENTS, MAX_COMMENT_TEXT_BYTES, MAX_GRANT_TTL_SECONDS,
+    SignedDecision, UserPresence, MAX_COMMENTS, MAX_COMMENT_TEXT_BYTES, MAX_GRANT_PATTERN_BYTES, MAX_GRANT_TTL_SECONDS,
+    MAX_SUGGESTED_GRANTS,
 };
 use latch_proto::event::{Event, RiskLevel};
 use latch_proto::json_text::JsonText;
@@ -145,6 +146,7 @@ pub fn signing_parts(d: &Decision) -> Parts {
         bytes.push(match g.scope {
             GrantScope::Session => 0,
             GrantScope::Repository => 1,
+            GrantScope::Worktree => 2,
         });
         bytes
     });
@@ -322,8 +324,9 @@ pub fn generate() -> DecisionFile {
     pattern.pattern_grant = Some(fixtures::pattern_grant());
     b.accept(
         "approve_pattern",
-        "An approval with a temporary rule. The grant is signed as one field: the length-prefixed pattern, the \
-         lifetime as four bytes, and one scope byte (0 session, 1 repository).",
+        "An approval with a temporary rule: the one grant the event suggests, unchanged. The grant is signed as \
+         one field: the length-prefixed pattern, the lifetime as four bytes, and one scope byte (0 session, 1 \
+         repository, 2 worktree).",
         "approval_medium",
         pattern,
     );
@@ -602,13 +605,211 @@ pub fn generate() -> DecisionFile {
         "loop_detected",
         decision(&looping, DecisionKind::Kill, UserPresence::DeviceUnlocked),
     );
-    let mut longest = decision(&medium, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
-    longest.pattern_grant = Some(PatternGrant { ttl_seconds: MAX_GRANT_TTL_SECONDS, ..fixtures::pattern_grant() });
+    // An event that suggests several grants, as a workstation whose own
+    // configuration allows long grants might. The ninth is one too many.
+    let base_grant = fixtures::pattern_grant();
+    let many_grants = vec![
+        base_grant.clone(),
+        PatternGrant { scope: GrantScope::Session, ..base_grant.clone() },
+        PatternGrant { scope: GrantScope::Repository, ..base_grant.clone() },
+        PatternGrant { ttl_seconds: MAX_GRANT_TTL_SECONDS, ..base_grant.clone() },
+        PatternGrant { ttl_seconds: 1, ..base_grant.clone() },
+        PatternGrant { pattern: "pnpm prisma migrate".into(), ttl_seconds: 300, scope: GrantScope::Worktree },
+        PatternGrant { pattern: "pnpm prisma migrate status".into(), ..base_grant.clone() },
+        PatternGrant { pattern: "pnpm prisma generate".into(), ..base_grant.clone() },
+        PatternGrant { pattern: "pnpm prisma".into(), ..base_grant.clone() },
+    ];
+    assert_eq!(many_grants.len(), MAX_SUGGESTED_GRANTS + 1);
+    let mut several = medium.clone();
+    several.suggested_grants = many_grants.clone();
+    b.events.insert("approval_medium_nine_grants".into(), several.clone());
+    for (name, description, index) in [
+        ("approve_pattern_session_scope", "The second suggestion: the same pattern for the session only.", 1),
+        ("approve_pattern_repository_scope", "The third suggestion: the same pattern for the whole repository.", 2),
+        (
+            "approve_pattern_longest_lifetime",
+            "A suggestion of exactly 28800 seconds, eight hours: the longest lifetime there is. A workstation \
+             suggests more than 900 seconds only when its own configuration says so.",
+            3,
+        ),
+        ("approve_pattern_one_second", "A suggestion of one second, the shortest lifetime.", 4),
+        ("approve_pattern_eighth_suggestion", "The eighth suggestion is the last that counts.", 7),
+    ] {
+        let mut d = decision(&several, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
+        d.pattern_grant = Some(many_grants[index].clone());
+        b.accept(name, description, "approval_medium_nine_grants", d);
+    }
+    let mut high_pattern = decision(&high, DecisionKind::ApprovePattern, UserPresence::Biometric);
+    high_pattern.pattern_grant = Some(base_grant.clone());
     b.accept(
-        "approve_pattern_longest_lifetime",
-        "A pattern grant of exactly 28800 seconds, eight hours. That is the longest lifetime accepted.",
-        "approval_medium",
-        longest,
+        "approve_pattern_high_with_biometric",
+        "A high-risk event may suggest a grant. Taking it lets the action run, so it needs biometric presence.",
+        "approval_high",
+        high_pattern,
+    );
+
+    // Grants that are refused. Each decision is signed by the paired key.
+    let mut none = medium.clone();
+    none.suggested_grants.clear();
+    b.events.insert("approval_medium_no_grants".into(), none.clone());
+    let critical = fixtures::approval_event(RiskLevel::Critical);
+    b.events.insert("approval_critical".into(), critical.clone());
+    let mut faulty = medium.clone();
+    faulty.suggested_grants = vec![
+        PatternGrant { ttl_seconds: MAX_GRANT_TTL_SECONDS + 1, ..base_grant.clone() },
+        PatternGrant { ttl_seconds: 0, ..base_grant.clone() },
+        PatternGrant { pattern: " ".into(), ..base_grant.clone() },
+        PatternGrant { pattern: format!("pnpm {}", "x".repeat(MAX_GRANT_PATTERN_BYTES)), ..base_grant.clone() },
+        PatternGrant { pattern: "pnpm prisma\nmigrate deploy".into(), ..base_grant.clone() },
+        base_grant.clone(),
+    ];
+    b.events.insert("approval_medium_faulty_grants".into(), faulty.clone());
+    let mut only_faulty = faulty.clone();
+    only_faulty.suggested_grants.truncate(5);
+    b.events.insert("approval_medium_only_faulty_grants".into(), only_faulty.clone());
+    let with_grant_for = |event: &Event, presence: UserPresence, grant: PatternGrant| {
+        let mut d = decision(event, DecisionKind::ApprovePattern, presence);
+        d.pattern_grant = Some(grant);
+        d
+    };
+    let unlocked = UserPresence::DeviceUnlocked;
+    let not_suggested: Vec<(&str, &str, PatternGrant)> = vec![
+        (
+            "grant_made_up_by_the_phone",
+            "A grant for every command. The event did not suggest it. A phone proposes no grant of its own.",
+            PatternGrant { pattern: "*".into(), ..base_grant.clone() },
+        ),
+        (
+            "grant_pattern_widened",
+            "The suggestion with its last word replaced by a star.",
+            PatternGrant { pattern: "pnpm prisma migrate *".into(), ..base_grant.clone() },
+        ),
+        (
+            "grant_pattern_shortened",
+            "The suggestion with its last word removed. A pattern is a prefix, so this one reaches further.",
+            PatternGrant { pattern: "pnpm prisma migrate".into(), ..base_grant.clone() },
+        ),
+        (
+            "grant_pattern_with_a_trailing_space",
+            "The suggested pattern followed by a space. Grants are compared byte for byte.",
+            PatternGrant { pattern: "pnpm prisma migrate deploy ".into(), ..base_grant.clone() },
+        ),
+        (
+            "grant_pattern_in_other_letter_case",
+            "The suggested pattern with one letter in upper case.",
+            PatternGrant { pattern: "pnpm Prisma migrate deploy".into(), ..base_grant.clone() },
+        ),
+        (
+            "grant_lifetime_one_second_longer",
+            "The suggestion with 901 seconds in place of 900.",
+            PatternGrant { ttl_seconds: 901, ..base_grant.clone() },
+        ),
+        (
+            "grant_lifetime_shorter",
+            "The suggestion with 60 seconds in place of 900. A phone does not shorten a suggestion either: the \
+             workstation offers the lifetimes it accepts.",
+            PatternGrant { ttl_seconds: 60, ..base_grant.clone() },
+        ),
+        (
+            "grant_lifetime_eight_hours",
+            "The suggestion with the longest lifetime there is. This event did not offer it.",
+            PatternGrant { ttl_seconds: MAX_GRANT_TTL_SECONDS, ..base_grant.clone() },
+        ),
+        (
+            "grant_scope_widened_to_the_repository",
+            "The suggestion with the scope repository in place of worktree.",
+            PatternGrant { scope: GrantScope::Repository, ..base_grant.clone() },
+        ),
+        (
+            "grant_scope_narrowed_to_the_session",
+            "The suggestion with the scope session in place of worktree.",
+            PatternGrant { scope: GrantScope::Session, ..base_grant.clone() },
+        ),
+        (
+            "grant_of_another_event",
+            "A grant that another event suggests (approval_medium_nine_grants), sent for this one.",
+            many_grants[5].clone(),
+        ),
+    ];
+    for (name, description, grant) in not_suggested {
+        let signed = b.sign(with_grant_for(&medium, unlocked, grant));
+        b.reject(name, description, "approval_medium", signed, "invalid_grant");
+    }
+    let signed = b.sign(with_grant_for(&several, unlocked, many_grants[8].clone()));
+    b.reject(
+        "grant_ninth_suggestion",
+        "The event lists nine grants. Only the first eight count.",
+        "approval_medium_nine_grants",
+        signed,
+        "invalid_grant",
+    );
+    for (index, name, description) in [
+        (
+            0,
+            "grant_suggested_for_too_long",
+            "The event itself lists a grant of 28801 seconds. No event makes that valid.",
+        ),
+        (1, "grant_suggested_with_no_lifetime", "The event lists a grant of 0 seconds."),
+        (2, "grant_suggested_with_a_blank_pattern", "The event lists a grant whose pattern is one space."),
+        (3, "grant_suggested_with_a_pattern_too_long", "The event lists a grant whose pattern is 261 bytes long."),
+        (4, "grant_suggested_with_a_line_break", "The event lists a grant whose pattern holds a line feed."),
+    ] {
+        let signed = b.sign(with_grant_for(&faulty, unlocked, faulty.suggested_grants[index].clone()));
+        b.reject(name, description, "approval_medium_faulty_grants", signed, "invalid_grant");
+    }
+    b.accept(
+        "approve_pattern_next_to_faulty_suggestions",
+        "The same event's one usable suggestion is accepted.",
+        "approval_medium_faulty_grants",
+        with_grant_for(&faulty, unlocked, base_grant.clone()),
+    );
+    let signed = b.sign(with_grant_for(&only_faulty, unlocked, only_faulty.suggested_grants[0].clone()));
+    b.reject(
+        "approve_pattern_only_faulty_suggestions",
+        "Every grant the event lists is outside the limits, so it suggests none and does not accept \
+         APPROVE_PATTERN at all.",
+        "approval_medium_only_faulty_grants",
+        signed,
+        "not_accepted",
+    );
+    let signed = b.sign(with_grant_for(&none, unlocked, base_grant.clone()));
+    b.reject(
+        "approve_pattern_without_suggestions",
+        "The event suggests no grant. It does not accept APPROVE_PATTERN, and the phone shows no button for it.",
+        "approval_medium_no_grants",
+        signed,
+        "not_accepted",
+    );
+    let signed = b.sign(with_grant_for(&critical, UserPresence::Biometric, base_grant.clone()));
+    b.reject(
+        "approve_pattern_critical",
+        "The event's action is of critical risk. No grant comes from such an event, even though this one \
+         lists one.",
+        "approval_critical",
+        signed,
+        "not_accepted",
+    );
+    let mut hidden = fixtures::approval_event_redacted();
+    hidden.suggested_grants = vec![base_grant.clone()];
+    b.events.insert("approval_redacted_lists_a_grant".into(), hidden.clone());
+    let signed = b.sign(with_grant_for(&hidden, unlocked, base_grant.clone()));
+    b.reject(
+        "approve_pattern_redacted",
+        "The event shows its action in a changed form (action.redacted). No grant comes from such an event, \
+         even though this one lists one.",
+        "approval_redacted_lists_a_grant",
+        signed,
+        "not_accepted",
+    );
+    let mut swapped = b.sign(with_grant_for(&several, unlocked, many_grants[4].clone()));
+    swapped.decision.pattern_grant = Some(many_grants[3].clone());
+    b.reject(
+        "grant_swapped_for_another_suggestion",
+        "The phone signed the suggestion of one second. Someone put the suggestion of eight hours in its place. \
+         Both are suggestions of the event; the signature tells them apart.",
+        "approval_medium_nine_grants",
+        swapped,
+        "bad_signature",
     );
     b.accept(
         "acknowledge_cannot_block",
@@ -1010,8 +1211,8 @@ pub fn generate() -> DecisionFile {
     let signed = b.sign(with_grant(&pattern_text, MAX_GRANT_TTL_SECONDS + 1));
     b.reject(
         "pattern_grant_too_long",
-        "The grant asks for 28801 seconds. The longest lifetime is 28800 seconds, eight hours. The workstation \
-         refuses; it does not shorten the grant, because the phone showed the user the longer time.",
+        "The grant asks for 28801 seconds. The longest lifetime is 28800 seconds, eight hours, and the event \
+         suggested 900. The workstation refuses; it does not shorten the grant.",
         "approval_medium",
         signed,
         "invalid_grant",

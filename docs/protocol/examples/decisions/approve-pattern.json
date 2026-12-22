@@ -4,9 +4,9 @@
   "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
   "decision": "APPROVE_PATTERN",
   "pattern_grant": {
-    "pattern": "pnpm prisma migrate *",
+    "pattern": "pnpm prisma migrate deploy",
     "ttl_seconds": 900,
-    "scope": "session"
+    "scope": "worktree"
   },
   "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
   "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
@@ -15,6 +15,6 @@
   "user_presence": "device_unlocked",
   "signature": {
     "alg": "ES256",
-    "sig": "MEUCIQDAsuzUDJnqCqKrQI4JPY-Dl0USFEUC6YqBYAsPBMuIeQIgcQkFpnMHk7WmFBFLZ-VlGDkvPAMNDljPhvhalh21XlU"
+    "sig": "MEQCIGNt8LBidU2PLTM0t50_YNuI2KraIaGIOgm94H_wEfB3AiB7JX7mHThjE5_rvWx8lymmRFfwByEOxxO3R8cdaFc9pQ"
   }
 }

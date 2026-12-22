@@ -14,6 +14,53 @@
   "decision_public_sec1_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
   "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
   "events": {
+    "approval_critical": {
+      "schema_version": "1.0",
+      "event_id": "evt_00000000000000000000000004",
+      "event_type": "APPROVAL_REQUEST",
+      "workstation": {
+        "id": "wks_00000000000000000000000001",
+        "label": "Test laptop & café"
+      },
+      "agent": {
+        "adapter": "A1",
+        "harness": "example-harness",
+        "version": "1.2.3",
+        "session_id": "ses_example",
+        "repo_name": "billing-service",
+        "worktree": "feat/webhook-retry",
+        "bypass_mode": false
+      },
+      "action": {
+        "tool": "bash",
+        "command": "pnpm prisma migrate deploy",
+        "args": "{\"background\":false,\"timeout\":60}",
+        "cwd": "/src/billing-service",
+        "risk_level": "CRITICAL",
+        "risk_reasons": [
+          "database_migration"
+        ]
+      },
+      "capabilities": {
+        "can_block": true,
+        "can_steer": true,
+        "can_edit_args": true,
+        "can_cancel": true
+      },
+      "suggested_grants": [
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        }
+      ],
+      "integrity": {
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "issued_at_unix_ms": 1800000000000,
+        "expires_at_unix_ms": 1800001800000
+      }
+    },
     "approval_high": {
       "schema_version": "1.0",
       "event_id": "evt_00000000000000000000000004",
@@ -47,6 +94,13 @@
         "can_edit_args": true,
         "can_cancel": true
       },
+      "suggested_grants": [
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        }
+      ],
       "integrity": {
         "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
@@ -87,6 +141,13 @@
         "can_edit_args": true,
         "can_cancel": true
       },
+      "suggested_grants": [
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        }
+      ],
       "integrity": {
         "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
@@ -125,6 +186,13 @@
         "can_edit_args": true,
         "can_cancel": true
       },
+      "suggested_grants": [
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        }
+      ],
       "integrity": {
         "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
@@ -163,6 +231,13 @@
         "can_edit_args": false,
         "can_cancel": true
       },
+      "suggested_grants": [
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        }
+      ],
       "integrity": {
         "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
@@ -201,6 +276,271 @@
         "can_edit_args": true,
         "can_cancel": true
       },
+      "suggested_grants": [
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        }
+      ],
+      "integrity": {
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "issued_at_unix_ms": 1800000000000,
+        "expires_at_unix_ms": 1800001800000
+      }
+    },
+    "approval_medium_faulty_grants": {
+      "schema_version": "1.0",
+      "event_id": "evt_00000000000000000000000004",
+      "event_type": "APPROVAL_REQUEST",
+      "workstation": {
+        "id": "wks_00000000000000000000000001",
+        "label": "Test laptop & café"
+      },
+      "agent": {
+        "adapter": "A1",
+        "harness": "example-harness",
+        "version": "1.2.3",
+        "session_id": "ses_example",
+        "repo_name": "billing-service",
+        "worktree": "feat/webhook-retry",
+        "bypass_mode": false
+      },
+      "action": {
+        "tool": "bash",
+        "command": "pnpm prisma migrate deploy",
+        "args": "{\"background\":false,\"timeout\":60}",
+        "cwd": "/src/billing-service",
+        "risk_level": "MEDIUM",
+        "risk_reasons": []
+      },
+      "capabilities": {
+        "can_block": true,
+        "can_steer": true,
+        "can_edit_args": true,
+        "can_cancel": true
+      },
+      "suggested_grants": [
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 28801,
+          "scope": "worktree"
+        },
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 0,
+          "scope": "worktree"
+        },
+        {
+          "pattern": " ",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        {
+          "pattern": "pnpm xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        {
+          "pattern": "pnpm prisma\nmigrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        }
+      ],
+      "integrity": {
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "issued_at_unix_ms": 1800000000000,
+        "expires_at_unix_ms": 1800001800000
+      }
+    },
+    "approval_medium_nine_grants": {
+      "schema_version": "1.0",
+      "event_id": "evt_00000000000000000000000004",
+      "event_type": "APPROVAL_REQUEST",
+      "workstation": {
+        "id": "wks_00000000000000000000000001",
+        "label": "Test laptop & café"
+      },
+      "agent": {
+        "adapter": "A1",
+        "harness": "example-harness",
+        "version": "1.2.3",
+        "session_id": "ses_example",
+        "repo_name": "billing-service",
+        "worktree": "feat/webhook-retry",
+        "bypass_mode": false
+      },
+      "action": {
+        "tool": "bash",
+        "command": "pnpm prisma migrate deploy",
+        "args": "{\"background\":false,\"timeout\":60}",
+        "cwd": "/src/billing-service",
+        "risk_level": "MEDIUM",
+        "risk_reasons": []
+      },
+      "capabilities": {
+        "can_block": true,
+        "can_steer": true,
+        "can_edit_args": true,
+        "can_cancel": true
+      },
+      "suggested_grants": [
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "session"
+        },
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "repository"
+        },
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 28800,
+          "scope": "worktree"
+        },
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 1,
+          "scope": "worktree"
+        },
+        {
+          "pattern": "pnpm prisma migrate",
+          "ttl_seconds": 300,
+          "scope": "worktree"
+        },
+        {
+          "pattern": "pnpm prisma migrate status",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        {
+          "pattern": "pnpm prisma generate",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        {
+          "pattern": "pnpm prisma",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        }
+      ],
+      "integrity": {
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "issued_at_unix_ms": 1800000000000,
+        "expires_at_unix_ms": 1800001800000
+      }
+    },
+    "approval_medium_no_grants": {
+      "schema_version": "1.0",
+      "event_id": "evt_00000000000000000000000004",
+      "event_type": "APPROVAL_REQUEST",
+      "workstation": {
+        "id": "wks_00000000000000000000000001",
+        "label": "Test laptop & café"
+      },
+      "agent": {
+        "adapter": "A1",
+        "harness": "example-harness",
+        "version": "1.2.3",
+        "session_id": "ses_example",
+        "repo_name": "billing-service",
+        "worktree": "feat/webhook-retry",
+        "bypass_mode": false
+      },
+      "action": {
+        "tool": "bash",
+        "command": "pnpm prisma migrate deploy",
+        "args": "{\"background\":false,\"timeout\":60}",
+        "cwd": "/src/billing-service",
+        "risk_level": "MEDIUM",
+        "risk_reasons": []
+      },
+      "capabilities": {
+        "can_block": true,
+        "can_steer": true,
+        "can_edit_args": true,
+        "can_cancel": true
+      },
+      "integrity": {
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "issued_at_unix_ms": 1800000000000,
+        "expires_at_unix_ms": 1800001800000
+      }
+    },
+    "approval_medium_only_faulty_grants": {
+      "schema_version": "1.0",
+      "event_id": "evt_00000000000000000000000004",
+      "event_type": "APPROVAL_REQUEST",
+      "workstation": {
+        "id": "wks_00000000000000000000000001",
+        "label": "Test laptop & café"
+      },
+      "agent": {
+        "adapter": "A1",
+        "harness": "example-harness",
+        "version": "1.2.3",
+        "session_id": "ses_example",
+        "repo_name": "billing-service",
+        "worktree": "feat/webhook-retry",
+        "bypass_mode": false
+      },
+      "action": {
+        "tool": "bash",
+        "command": "pnpm prisma migrate deploy",
+        "args": "{\"background\":false,\"timeout\":60}",
+        "cwd": "/src/billing-service",
+        "risk_level": "MEDIUM",
+        "risk_reasons": []
+      },
+      "capabilities": {
+        "can_block": true,
+        "can_steer": true,
+        "can_edit_args": true,
+        "can_cancel": true
+      },
+      "suggested_grants": [
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 28801,
+          "scope": "worktree"
+        },
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 0,
+          "scope": "worktree"
+        },
+        {
+          "pattern": " ",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        {
+          "pattern": "pnpm xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        {
+          "pattern": "pnpm prisma\nmigrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        }
+      ],
       "integrity": {
         "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
@@ -251,12 +591,65 @@
         "can_edit_args": true,
         "can_cancel": true
       },
+      "suggested_grants": [
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        }
+      ],
       "integrity": {
         "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "issued_at_unix_ms": 1800000000000,
         "expires_at_unix_ms": 1800001800000
       }
+    },
+    "approval_redacted_lists_a_grant": {
+      "schema_version": "1.0",
+      "event_id": "evt_00000000000000000000000013",
+      "event_type": "APPROVAL_REQUEST",
+      "workstation": {
+        "id": "wks_00000000000000000000000001",
+        "label": "Test laptop & café"
+      },
+      "agent": {
+        "adapter": "A1",
+        "harness": "example-harness",
+        "version": "1.2.3",
+        "session_id": "ses_example",
+        "repo_name": "billing-service",
+        "worktree": "feat/webhook-retry",
+        "bypass_mode": false
+      },
+      "action": {
+        "tool": "bash",
+        "command": "psql --host db.internal --password=[REDACTED:password] -c 'select 1'",
+        "cwd": "/src/billing-service",
+        "risk_level": "MEDIUM",
+        "risk_reasons": [],
+        "redacted": true
+      },
+      "capabilities": {
+        "can_block": true,
+        "can_steer": true,
+        "can_edit_args": false,
+        "can_cancel": true
+      },
+      "suggested_grants": [
+        {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        }
+      ],
+      "integrity": {
+        "action_sha256": "867a3fb17b2fce2e060590bba5e82200571c26481990e32d10b03c6fb3de87fb",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "issued_at_unix_ms": 1800000000000,
+        "expires_at_unix_ms": 1800001800000
+      },
+      "redacted": true
     },
     "diff_review": {
       "schema_version": "1.0",
@@ -975,7 +1368,7 @@
     },
     {
       "name": "approve_pattern",
-      "description": "An approval with a temporary rule. The grant is signed as one field: the length-prefixed pattern, the lifetime as four bytes, and one scope byte (0 session, 1 repository).",
+      "description": "An approval with a temporary rule: the one grant the event suggests, unchanged. The grant is signed as one field: the length-prefixed pattern, the lifetime as four bytes, and one scope byte (0 session, 1 repository, 2 worktree).",
       "event": "approval_medium",
       "signing_input_parts": [
         {
@@ -1020,11 +1413,11 @@
         },
         {
           "field": "pattern_grant: length",
-          "hex": "0000001e"
+          "hex": "00000023"
         },
         {
           "field": "pattern_grant",
-          "hex": "00000015706e706d20707269736d61206d696772617465202a0000038400"
+          "hex": "0000001a706e706d20707269736d61206d696772617465206465706c6f790000038402"
         },
         {
           "field": "edited_args (the text, as UTF-8): absent",
@@ -1071,8 +1464,8 @@
           "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f415050524f56455f5041545445524effffffff0000001e00000015706e706d20707269736d61206d696772617465202a0000038400ffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
-      "signature_der_hex": "3045022100c0b2ecd40c99ea0aa2ab408e093d8f83974512144502e98a81600b0f04cb88790220710905a6730793b5a614114b67e56518392f3c030d0e58cf86f85a961db55e55",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f415050524f56455f5041545445524effffffff000000230000001a706e706d20707269736d61206d696772617465206465706c6f790000038402ffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "30440220636df0b062754d8f2d3334b79d3f60db88d8aada21a1883a09bde07ff011f07702207b257ee61d3863139febbd6c7c9729a64457f007210ec713b747c71d68573da5",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
@@ -1080,9 +1473,9 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE_PATTERN",
         "pattern_grant": {
-          "pattern": "pnpm prisma migrate *",
+          "pattern": "pnpm prisma migrate deploy",
           "ttl_seconds": 900,
-          "scope": "session"
+          "scope": "worktree"
         },
         "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
@@ -1091,7 +1484,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQDAsuzUDJnqCqKrQI4JPY-Dl0USFEUC6YqBYAsPBMuIeQIgcQkFpnMHk7WmFBFLZ-VlGDkvPAMNDljPhvhalh21XlU"
+          "sig": "MEQCIGNt8LBidU2PLTM0t50_YNuI2KraIaGIOgm94H_wEfB3AiB7JX7mHThjE5_rvWx8lymmRFfwByEOxxO3R8cdaFc9pQ"
         }
       },
       "now_unix_ms": 1800000031500
@@ -2837,9 +3230,9 @@
       "now_unix_ms": 1800000031500
     },
     {
-      "name": "approve_pattern_longest_lifetime",
-      "description": "A pattern grant of exactly 28800 seconds, eight hours. That is the longest lifetime accepted.",
-      "event": "approval_medium",
+      "name": "approve_pattern_session_scope",
+      "description": "The second suggestion: the same pattern for the session only.",
+      "event": "approval_medium_nine_grants",
       "signing_input_parts": [
         {
           "field": "tag",
@@ -2883,11 +3276,11 @@
         },
         {
           "field": "pattern_grant: length",
-          "hex": "0000001e"
+          "hex": "00000023"
         },
         {
           "field": "pattern_grant",
-          "hex": "00000015706e706d20707269736d61206d696772617465202a0000708000"
+          "hex": "0000001a706e706d20707269736d61206d696772617465206465706c6f790000038400"
         },
         {
           "field": "edited_args (the text, as UTF-8): absent",
@@ -2934,8 +3327,8 @@
           "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f415050524f56455f5041545445524effffffff0000001e00000015706e706d20707269736d61206d696772617465202a0000708000ffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
-      "signature_der_hex": "304502200f1cbcdd5a21e6813efeb54ad0e0d9622fedae64b74be6bb17cde144ceeaa798022100f10a6e4b848e273b278ec8651c32c9c241b22afb981e9ba49f164c0ab008cc7a",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f415050524f56455f5041545445524effffffff000000230000001a706e706d20707269736d61206d696772617465206465706c6f790000038400ffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "304502201ac400bb180d44e780ed6cbbca738a426264df6b4b01b8fbe7dac501d8ff7cbc022100bb8516b4ab5261cd385e4e3ed77f3bbed7b2c32dbbae858109b7e863c008a52c",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
@@ -2943,8 +3336,8 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE_PATTERN",
         "pattern_grant": {
-          "pattern": "pnpm prisma migrate *",
-          "ttl_seconds": 28800,
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
           "scope": "session"
         },
         "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
@@ -2954,7 +3347,745 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIA8cvN1aIeaBPv61StDg2WIv7a5kt0vmuxfN4UTO6qeYAiEA8QpuS4SOJzsnjshlHDLJwkGyKvuYHpuknxZMCrAIzHo"
+          "sig": "MEUCIBrEALsYDUTngO1su8pzikJiZN9rSwG4--faxQHY_3y8AiEAu4UWtKtSYc04Xk4-1387vteywy27roWBCbfoY8AIpSw"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
+      "name": "approve_pattern_repository_scope",
+      "description": "The third suggestion: the same pattern for the whole repository.",
+      "event": "approval_medium_nine_grants",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "decision: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "decision",
+          "hex": "415050524f56455f5041545445524e"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: length",
+          "hex": "00000023"
+        },
+        {
+          "field": "pattern_grant",
+          "hex": "0000001a706e706d20707269736d61206d696772617465206465706c6f790000038401"
+        },
+        {
+          "field": "edited_args (the text, as UTF-8): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "comments: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f415050524f56455f5041545445524effffffff000000230000001a706e706d20707269736d61206d696772617465206465706c6f790000038401ffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "30460221009aabff197da149b22218cf6a5a9926c330e9f6fcc683502b5cf2c14e9139b5b5022100adacb4bbccebf10759553abf675bc5b360363672c4e36dd2db3833ba35b58992",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "repository"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQCaq_8ZfaFJsiIYz2pamSbDMOn2_MaDUCtc8sFOkTm1tQIhAK2stLvM6_EHWVU6v2dbxbNgNjZyxONt0ts4M7o1tYmS"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
+      "name": "approve_pattern_longest_lifetime",
+      "description": "A suggestion of exactly 28800 seconds, eight hours: the longest lifetime there is. A workstation suggests more than 900 seconds only when its own configuration says so.",
+      "event": "approval_medium_nine_grants",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "decision: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "decision",
+          "hex": "415050524f56455f5041545445524e"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: length",
+          "hex": "00000023"
+        },
+        {
+          "field": "pattern_grant",
+          "hex": "0000001a706e706d20707269736d61206d696772617465206465706c6f790000708002"
+        },
+        {
+          "field": "edited_args (the text, as UTF-8): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "comments: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f415050524f56455f5041545445524effffffff000000230000001a706e706d20707269736d61206d696772617465206465706c6f790000708002ffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3044022007907fbe2eed5b75d15809fe7b6e57bcaa66abdcef6de7fc272621473b82a72d02205c43eee0339b30281d97329338e5b10194f117e7ea4fc781a73e987ba302c0be",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 28800,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIAeQf74u7Vt10VgJ_ntuV7yqZqvc723n_CcmIUc7gqctAiBcQ-7gM5swKB2XMpM45bEBlPEX5-pPx4GnPph7owLAvg"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
+      "name": "approve_pattern_one_second",
+      "description": "A suggestion of one second, the shortest lifetime.",
+      "event": "approval_medium_nine_grants",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "decision: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "decision",
+          "hex": "415050524f56455f5041545445524e"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: length",
+          "hex": "00000023"
+        },
+        {
+          "field": "pattern_grant",
+          "hex": "0000001a706e706d20707269736d61206d696772617465206465706c6f790000000102"
+        },
+        {
+          "field": "edited_args (the text, as UTF-8): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "comments: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f415050524f56455f5041545445524effffffff000000230000001a706e706d20707269736d61206d696772617465206465706c6f790000000102ffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3046022100b6370fda933cc23d0cbc979c7a38b587caa898695a152316f6d0b938c3ee6e73022100a1db36d85a3fb921f7cab6201d3c6c0eeeaf73497cd5ec01cf3bf5b0b8cc459c",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 1,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQC2Nw_akzzCPQy8l5x6OLWHyqiYaVoVIxb20Lk4w-5ucwIhAKHbNthaP7kh98q2IB08bA7ur3NJfNXsAc879bC4zEWc"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
+      "name": "approve_pattern_eighth_suggestion",
+      "description": "The eighth suggestion is the last that counts.",
+      "event": "approval_medium_nine_grants",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "decision: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "decision",
+          "hex": "415050524f56455f5041545445524e"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: length",
+          "hex": "0000001d"
+        },
+        {
+          "field": "pattern_grant",
+          "hex": "00000014706e706d20707269736d612067656e65726174650000038402"
+        },
+        {
+          "field": "edited_args (the text, as UTF-8): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "comments: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f415050524f56455f5041545445524effffffff0000001d00000014706e706d20707269736d612067656e65726174650000038402ffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "304502201858bd77e0097721cfc6f01d77be8021aea0e30d9eeaafe5e8dd9411253a8a86022100e1e0fd1cc10e185ae11aecd60e358635a44ef23a244194f776c634c577ccb776",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma generate",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIBhYvXfgCXchz8bwHXe-gCGuoOMNnuqv5ejdlBElOoqGAiEA4eD9HMEOGFrhGuzWDjWGNaRO8jokQZT3dsY0xXfMt3Y"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
+      "name": "approve_pattern_high_with_biometric",
+      "description": "A high-risk event may suggest a grant. Taking it lets the action run, so it needs biometric presence.",
+      "event": "approval_high",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "decision: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "decision",
+          "hex": "415050524f56455f5041545445524e"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: length",
+          "hex": "00000023"
+        },
+        {
+          "field": "pattern_grant",
+          "hex": "0000001a706e706d20707269736d61206d696772617465206465706c6f790000038402"
+        },
+        {
+          "field": "edited_args (the text, as UTF-8): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "comments: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "user_presence",
+          "hex": "62696f6d6574726963"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f415050524f56455f5041545445524effffffff000000230000001a706e706d20707269736d61206d696772617465206465706c6f790000038402ffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
+      "signature_der_hex": "3045022100f8694877200b95534837f68938c4a248f024dc33dd911cd9b15af729cd996d1402207bbb6b04f9f68c004959b43aebdcaef6974962c512a96892a35414530ab2d305",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "biometric",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQD4aUh3IAuVU0g39ok4xKJI8CTcM92RHNmxWvcpzZltFAIge7trBPn2jABJWbQ669yu9pdJYsUSqWiSo1QUUwqy0wU"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
+      "name": "approve_pattern_next_to_faulty_suggestions",
+      "description": "The same event's one usable suggestion is accepted.",
+      "event": "approval_medium_faulty_grants",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "decision: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "decision",
+          "hex": "415050524f56455f5041545445524e"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: length",
+          "hex": "00000023"
+        },
+        {
+          "field": "pattern_grant",
+          "hex": "0000001a706e706d20707269736d61206d696772617465206465706c6f790000038402"
+        },
+        {
+          "field": "edited_args (the text, as UTF-8): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "comments: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f415050524f56455f5041545445524effffffff000000230000001a706e706d20707269736d61206d696772617465206465706c6f790000038402ffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "30440220636df0b062754d8f2d3334b79d3f60db88d8aada21a1883a09bde07ff011f07702207b257ee61d3863139febbd6c7c9729a64457f007210ec713b747c71d68573da5",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIGNt8LBidU2PLTM0t50_YNuI2KraIaGIOgm94H_wEfB3AiB7JX7mHThjE5_rvWx8lymmRFfwByEOxxO3R8cdaFc9pQ"
         }
       },
       "now_unix_ms": 1800000031500
@@ -4570,6 +5701,644 @@
       "expected_error": "bad_signature"
     },
     {
+      "name": "grant_made_up_by_the_phone",
+      "description": "A grant for every command. The event did not suggest it. A phone proposes no grant of its own.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "*",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCICsPC86733vsz29RXnXTY4BUxJ4-e0yTtZHgnssFMiU_AiBE8NS9m_FiHNihVAdTEF40oYUrsgwPD-Wgzg_Qi9biYg"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_pattern_widened",
+      "description": "The suggestion with its last word replaced by a star.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate *",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQC_1Rf1ZvDiDZ3JE8TFb1PldG5wq_XOKKxMC7ExW2H_mwIgKZc_j1Zs0CLtmE8wzIjiOHMOAZ9yd5R3ZWWSb3RgsPs"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_pattern_shortened",
+      "description": "The suggestion with its last word removed. A pattern is a prefix, so this one reaches further.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCICRga1yxEJ3iqmmbby5jqNHH5tkh5CZy7Sv7DAwaj-IPAiBjmzZuoGBgJlWtapRwVG0t5Dj6nd0np3deqtX4UcsnqQ"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_pattern_with_a_trailing_space",
+      "description": "The suggested pattern followed by a space. Grants are compared byte for byte.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy ",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDvu_IHYUfXB0DdcBQLdUI3YQNA9eSjIso5yRqLmiH7_AIgKm7IGaAXr7MgRb2q-CMtZmA_s3plLt68Drl4fia0Gq8"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_pattern_in_other_letter_case",
+      "description": "The suggested pattern with one letter in upper case.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm Prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQDSeOHemigSqKamlb-QBknPkxcP9CaOYxC6LblZIegLcAIhAKB5J-EsU0FxIxDyEdtObm0adO8H7gEDnBwjBFkK0s4v"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_lifetime_one_second_longer",
+      "description": "The suggestion with 901 seconds in place of 900.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 901,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIHoBXXuLmrz5Z1oU97neTyGGOgNfzeq--LKDECjNOSn6AiEA2GAm41a5bM1NgqLb3nEii1n7uvRscShFz1E9TGDQ9cg"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_lifetime_shorter",
+      "description": "The suggestion with 60 seconds in place of 900. A phone does not shorten a suggestion either: the workstation offers the lifetimes it accepts.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 60,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQCgF67D4LA76Oa6ZESulHeYNiHErMMKm0kteQPjQbM5QwIhAMbIPAlMsbPAKmf-Dtzph0t1YKb4yz6stsDeGcBBjxr5"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_lifetime_eight_hours",
+      "description": "The suggestion with the longest lifetime there is. This event did not offer it.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 28800,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIAeQf74u7Vt10VgJ_ntuV7yqZqvc723n_CcmIUc7gqctAiBcQ-7gM5swKB2XMpM45bEBlPEX5-pPx4GnPph7owLAvg"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_scope_widened_to_the_repository",
+      "description": "The suggestion with the scope repository in place of worktree.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "repository"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQCaq_8ZfaFJsiIYz2pamSbDMOn2_MaDUCtc8sFOkTm1tQIhAK2stLvM6_EHWVU6v2dbxbNgNjZyxONt0ts4M7o1tYmS"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_scope_narrowed_to_the_session",
+      "description": "The suggestion with the scope session in place of worktree.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "session"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIBrEALsYDUTngO1su8pzikJiZN9rSwG4--faxQHY_3y8AiEAu4UWtKtSYc04Xk4-1387vteywy27roWBCbfoY8AIpSw"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_of_another_event",
+      "description": "A grant that another event suggests (approval_medium_nine_grants), sent for this one.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate",
+          "ttl_seconds": 300,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQC1BnYYQuT21zgM_Zkr6vDWAPeiEb4UIbuLtj2KJUaj6wIhAPhf5EAomVz9O3CAVtSVlWkN_6WdO66AdbOdhba_9V5C"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_ninth_suggestion",
+      "description": "The event lists nine grants. Only the first eight count.",
+      "event": "approval_medium_nine_grants",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIC92ZImZ84lEubbYeLr2WBXXmwwG50PMkirE7uXKMHrzAiEAvxTusW289ZKaD4QMj4QopPHOVXCdyDra9EmL2czPDIk"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_suggested_for_too_long",
+      "description": "The event itself lists a grant of 28801 seconds. No event makes that valid.",
+      "event": "approval_medium_faulty_grants",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 28801,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIH5a5e09Bu4KTKAs39ujM0nrQruhnVP42EW57E6neTntAiASreXJrw4InMTNY60M8xWW1r8SYkQGL5Yuu1y7qI9Mkw"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_suggested_with_no_lifetime",
+      "description": "The event lists a grant of 0 seconds.",
+      "event": "approval_medium_faulty_grants",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 0,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIGSSpdVEC0E71-TXZKr02bXIB7jRuaGm6HbUPqwLIIcMAiEA5nCjrH9yqDK1uGAzqSh68clW5O3R0_HmVOth-phQSLA"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_suggested_with_a_blank_pattern",
+      "description": "The event lists a grant whose pattern is one space.",
+      "event": "approval_medium_faulty_grants",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": " ",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIHmEYhsOzRMSOnkTTjJ-snxuccdma7al427yrb0i2dmhAiAMbTTwuxDpZLb91c9OBNQqtcxQV3oLoDB7-jfcAbgw2w"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_suggested_with_a_pattern_too_long",
+      "description": "The event lists a grant whose pattern is 261 bytes long.",
+      "event": "approval_medium_faulty_grants",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQCZlkvL4Q06bWAssXoC596p4IqXqvjii7lGBOn_k6GOdwIgAZheaO85v5swqCuzM-Sjwx9ryb9ILKRMgIC4bmw4u5o"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "grant_suggested_with_a_line_break",
+      "description": "The event lists a grant whose pattern holds a line feed.",
+      "event": "approval_medium_faulty_grants",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma\nmigrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIDptN4vQxi8ePHj9co09OeW_TyeV6UHxtZ3sSjGoknhHAiEApMGZzpbOU1wY8EY6DEl3ui7VK5APm8NP6jw9_bErSSk"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "approve_pattern_only_faulty_suggestions",
+      "description": "Every grant the event lists is outside the limits, so it suggests none and does not accept APPROVE_PATTERN at all.",
+      "event": "approval_medium_only_faulty_grants",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 28801,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIH5a5e09Bu4KTKAs39ujM0nrQruhnVP42EW57E6neTntAiASreXJrw4InMTNY60M8xWW1r8SYkQGL5Yuu1y7qI9Mkw"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "not_accepted"
+    },
+    {
+      "name": "approve_pattern_without_suggestions",
+      "description": "The event suggests no grant. It does not accept APPROVE_PATTERN, and the phone shows no button for it.",
+      "event": "approval_medium_no_grants",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIGNt8LBidU2PLTM0t50_YNuI2KraIaGIOgm94H_wEfB3AiB7JX7mHThjE5_rvWx8lymmRFfwByEOxxO3R8cdaFc9pQ"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "not_accepted"
+    },
+    {
+      "name": "approve_pattern_critical",
+      "description": "The event's action is of critical risk. No grant comes from such an event, even though this one lists one.",
+      "event": "approval_critical",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "biometric",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQD4aUh3IAuVU0g39ok4xKJI8CTcM92RHNmxWvcpzZltFAIge7trBPn2jABJWbQ669yu9pdJYsUSqWiSo1QUUwqy0wU"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "not_accepted"
+    },
+    {
+      "name": "approve_pattern_redacted",
+      "description": "The event shows its action in a changed form (action.redacted). No grant comes from such an event, even though this one lists one.",
+      "event": "approval_redacted_lists_a_grant",
+      "signed": {
+        "event_id": "evt_00000000000000000000000013",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 900,
+          "scope": "worktree"
+        },
+        "action_sha256": "867a3fb17b2fce2e060590bba5e82200571c26481990e32d10b03c6fb3de87fb",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIAEbCEvmIc2xFvy2BIONe-2rKiUot55waLvOzLqe8l_mAiAFdgwIcCf2jibpRBAZ8RX197zpcetzASgBRvSMaDIh-Q"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "not_accepted"
+    },
+    {
+      "name": "grant_swapped_for_another_suggestion",
+      "description": "The phone signed the suggestion of one second. Someone put the suggestion of eight hours in its place. Both are suggestions of the event; the signature tells them apart.",
+      "event": "approval_medium_nine_grants",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate deploy",
+          "ttl_seconds": 28800,
+          "scope": "worktree"
+        },
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQC2Nw_akzzCPQy8l5x6OLWHyqiYaVoVIxb20Lk4w-5ucwIhAKHbNthaP7kh98q2IB08bA7ur3NJfNXsAc879bC4zEWc"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "bad_signature"
+    },
+    {
       "name": "altered_decision_kind",
       "description": "Signed as DENY, then changed to APPROVE.",
       "event": "approval_medium",
@@ -5475,9 +7244,9 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
         "pattern_grant": {
-          "pattern": "pnpm prisma migrate *",
+          "pattern": "pnpm prisma migrate deploy",
           "ttl_seconds": 900,
-          "scope": "session"
+          "scope": "worktree"
         },
         "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
@@ -5486,7 +7255,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIGhjnCd44LLbMzmMbOCno1fDtQpg53nYireWcKGWBtepAiBEMEgJ6x9eYAcX72unZmToxgoxZMiRCMUQHwnNhBkRSA"
+          "sig": "MEYCIQCFfiOpBWyzavTlsakcQe9nzzAVa5zEXRvKte7OUtpXVgIhAK9Sgt_Qc7ry1_bQOiLNEXV6ZNLEXEzNq0Yqyiue5XeY"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -5504,9 +7273,9 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "DENY",
         "pattern_grant": {
-          "pattern": "pnpm prisma migrate *",
+          "pattern": "pnpm prisma migrate deploy",
           "ttl_seconds": 900,
-          "scope": "session"
+          "scope": "worktree"
         },
         "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
@@ -5515,7 +7284,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQCcAoV07KFnOpMrAazZhYW85SuZXNScQ4aNp_prjkClkwIgOCru6C3yT-Khr9azNI32XJs7ZAg1x1LJOcK_zPXDCXY"
+          "sig": "MEYCIQCl0KmNHGINIfHT59uD7vCIBwiIDlDZPugJbxe_LHxI8wIhANt0OG2TPlJAlvxDtFQUHwn5nbMpxEWlYguLKqkqA5d4"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -5627,7 +7396,7 @@
     },
     {
       "name": "pattern_grant_too_long",
-      "description": "The grant asks for 28801 seconds. The longest lifetime is 28800 seconds, eight hours. The workstation refuses; it does not shorten the grant, because the phone showed the user the longer time.",
+      "description": "The grant asks for 28801 seconds. The longest lifetime is 28800 seconds, eight hours, and the event suggested 900. The workstation refuses; it does not shorten the grant.",
       "event": "approval_medium",
       "signed": {
         "event_id": "evt_00000000000000000000000004",
@@ -5635,7 +7404,7 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE_PATTERN",
         "pattern_grant": {
-          "pattern": "pnpm prisma migrate *",
+          "pattern": "pnpm prisma migrate deploy",
           "ttl_seconds": 28801,
           "scope": "session"
         },
@@ -5646,7 +7415,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQCny9IARF5WA1J0Kj11g0bOGlr2AssFbptSg_5MXLFmaQIhAOluB49wfp_UIy8BfyC50WRWaDodzKKK-p_WEB3H8mEs"
+          "sig": "MEUCICUyS9iOXmPUSrpyWh2qhRBSMGlO40Gs06NCITf7pXYFAiEAv_ZbaKhUwPA4hsz263_uzGWRcJHXJRPPTa99Sf2r58Y"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -5664,7 +7433,7 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE_PATTERN",
         "pattern_grant": {
-          "pattern": "pnpm prisma migrate *",
+          "pattern": "pnpm prisma migrate deploy",
           "ttl_seconds": 4294967295,
           "scope": "session"
         },
@@ -5675,7 +7444,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIGxi9mOU1znyjShUrkWiCREHkU1ZfcE-QyLxqbf3vfmlAiBFX2LVPje9DzxOXOXRXlPcDcJ4RzvUEBgP_ORfqBdBUA"
+          "sig": "MEYCIQDdZgxylhZWVphSweYqOJMz0ApRgT1TTk2tfC7AgunL-gIhAJnsNHAjl92k-Rqke1hm2V6ACzECI2Bs5M8cy9Ph_kWD"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -5693,7 +7462,7 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE_PATTERN",
         "pattern_grant": {
-          "pattern": "pnpm prisma migrate *",
+          "pattern": "pnpm prisma migrate deploy",
           "ttl_seconds": 0,
           "scope": "session"
         },
@@ -5704,7 +7473,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIGCubc9iMPQ6nqSIkN0kqIQXUWXD8C2KxE1NXaYGEHYAAiBxrfOiKV7vVYJ57VS_LjfW8kOn1FPhfeK8IgBgWY01Ug"
+          "sig": "MEYCIQD-0nXmzXJEQH6WyTgM6Wq-3nvnPfgvnzPTz5EDyP192gIhANA6HkQq4VXw9-7o3CU18TNkZg6nUyhfBEXeKO3dX-oD"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -5859,9 +7628,9 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE_PATTERN",
         "pattern_grant": {
-          "pattern": "pnpm prisma migrate *",
+          "pattern": "pnpm prisma migrate deploy",
           "ttl_seconds": 900,
-          "scope": "session"
+          "scope": "worktree"
         },
         "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
@@ -5870,7 +7639,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQDAsuzUDJnqCqKrQI4JPY-Dl0USFEUC6YqBYAsPBMuIeQIgcQkFpnMHk7WmFBFLZ-VlGDkvPAMNDljPhvhalh21XlU"
+          "sig": "MEQCIGNt8LBidU2PLTM0t50_YNuI2KraIaGIOgm94H_wEfB3AiB7JX7mHThjE5_rvWx8lymmRFfwByEOxxO3R8cdaFc9pQ"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
