@@ -15,7 +15,7 @@ import {
 } from "./types.js";
 
 /** The versions of the local protocol this package speaks, newest first. */
-export const VERSIONS: readonly number[] = [0];
+export const VERSIONS: readonly number[] = [1];
 
 /** Longest answer accepted, in bytes. */
 export const MAX_LINE = 32 * 1024 * 1024;

@@ -76,8 +76,10 @@ export interface ApprovalRequest {
 
 /**
  * Where a decision came from. `present`: the user is at the workstation, so
- * the phone was not asked. `offline`: no phone can be reached. `unavailable`:
- * Latch could not be asked. `cancelled`: the request was aborted here. A
+ * the phone was not asked. `no_device`: no phone is paired. `offline`: the
+ * relay cannot be reached, or the daemon is stopping. `withdrawn`: the request
+ * was withdrawn elsewhere. `cannot_block`: a phone was told and nobody was
+ * asked. `unavailable`: Latch could not be asked. `cancelled`: the request was aborted here. A
  * newer daemon may send words that are not in this list.
  */
 export type Source =
@@ -88,6 +90,9 @@ export type Source =
   | "timeout"
   | "offline"
   | "quota"
+  | "no_device"
+  | "withdrawn"
+  | "cannot_block"
   | "unavailable"
   | "cancelled"
   | (string & {});
@@ -132,6 +137,7 @@ export interface PairedDevice {
   deviceId: string;
   /** Text chosen on the phone. Untrusted. */
   label: string;
+  /** `ios`, `android`, `web`, or a word that a newer daemon knows. */
   platform: string;
 }
 
