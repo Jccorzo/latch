@@ -1356,6 +1356,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "latch-shim"
+version = "0.0.1"
+dependencies = [
+ "latch-client",
+ "latch-daemon",
+ "latch-policy",
+ "latch-proto",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "latch-testphone"
 version = "0.0.1"
 dependencies = [

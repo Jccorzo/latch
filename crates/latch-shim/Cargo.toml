@@ -1,0 +1,30 @@
+[package]
+name = "latch-shim"
+description = "PATH shims for Latch: small stand-ins for chosen commands that report to, or ask, the daemon first"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "latch-shim"
+path = "src/main.rs"
+
+[dependencies]
+latch-proto.workspace = true
+latch-client.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["net"] }
+
+[dev-dependencies]
+latch-policy = { path = "../latch-policy", version = "0.0.1" }
+tempfile = "3.27"
+
+# The tests against a running daemon. Unix only, like the daemon's socket.
+[target.'cfg(unix)'.dev-dependencies]
+latch-daemon = { path = "../latch-daemon", version = "0.0.1" }
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros"] }
