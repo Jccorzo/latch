@@ -292,6 +292,30 @@ fn pre_tool_use_in_bypass_mode_prints_nothing_for_allow_and_rewrites_on_edit() {
 }
 
 #[test]
+fn an_odd_value_in_a_field_that_only_describes_the_call_does_not_stop_the_gate() {
+    let sample = fixture("permission_request_bash.json");
+    let mut tried = 0;
+    for (key, value) in sample.as_object().unwrap() {
+        if ["hook_event_name", "tool_name", "tool_input"].contains(&key.as_str()) {
+            continue;
+        }
+        let odd = if value.is_number() { json!("7") } else { json!(-7) };
+        for odd in [odd, json!(null)] {
+            let mut input = sample.clone();
+            input[key] = odd;
+            let scratch = Scratch::new();
+            let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Policy, None));
+            let result = run(serde_json::to_vec(&input).unwrap(), &env_in(&scratch.path));
+            assert_eq!(printed(&result)["hookSpecificOutput"]["decision"]["behavior"], "deny", "odd {key}");
+            let operations = daemon.operations();
+            assert!(matches!(operations.as_slice(), [Operation::Gate { .. }]), "odd {key}: {operations:?}");
+            tried += 1;
+        }
+    }
+    assert!(tried >= 6, "{tried}");
+}
+
+#[test]
 fn a_review_only_call_is_never_gated() {
     let scratch = Scratch::new();
     let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Policy, None));

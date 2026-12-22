@@ -11,8 +11,18 @@ use latch_adapters::copilot;
 use latch_adapters::hookkit::detect::DetectEnv;
 use latch_adapters::hookkit::install::ChangeKind;
 
+/// `copilot::install` as it writes away from Windows, whatever the
+/// platform. The tests below compare whole files; the `powershell` key has
+/// a test of its own.
+fn install(
+    path: &Path,
+    latch_binary: &Path,
+) -> Result<latch_adapters::hookkit::install::Change, latch_adapters::settings_file::SettingsError> {
+    copilot::install_for(path, latch_binary, false)
+}
+
 const INSTALLER: kit::Installer = kit::Installer {
-    install: copilot::install,
+    install,
     uninstall: copilot::uninstall,
     installed_events: copilot::installed_events,
     events: copilot::HOOK_EVENTS,
@@ -40,7 +50,7 @@ fn latchs_own_file_gets_exactly_these_hooks_and_is_removed_again() {
     let mine = scratch.write(".copilot/hooks/mine.json", "{ not even JSON");
     let path = copilot::settings_path(&scratch.path.join(".copilot"));
     assert_eq!(path, scratch.path.join(".copilot").join("hooks").join("latch.json"));
-    let change = copilot::install(&path, Path::new("/opt/latch/bin/latch")).unwrap();
+    let change = install(&path, Path::new("/opt/latch/bin/latch")).unwrap();
     assert_eq!(change.kind, ChangeKind::Created);
     assert_eq!(change.events, copilot::HOOK_EVENTS);
     assert!(!change.hooks_disabled);
@@ -63,6 +73,13 @@ fn latchs_own_file_gets_exactly_these_hooks_and_is_removed_again() {
         "timeoutSec": 10
       }
     ],
+    "SubagentStop": [
+      {
+        "type": "command",
+        "bash": "/opt/latch/bin/latch hook copilot || true",
+        "timeoutSec": 10
+      }
+    ],
     "notification": [
       {
         "type": "command",
@@ -75,7 +92,7 @@ fn latchs_own_file_gets_exactly_these_hooks_and_is_removed_again() {
 "#
     );
     assert_eq!(copilot::installed_events(&path).unwrap(), copilot::HOOK_EVENTS);
-    assert_eq!(copilot::install(&path, Path::new("/opt/latch/bin/latch")).unwrap().kind, ChangeKind::Unchanged);
+    assert_eq!(install(&path, Path::new("/opt/latch/bin/latch")).unwrap().kind, ChangeKind::Unchanged);
 
     let removed = copilot::uninstall(&path).unwrap();
     assert_eq!(removed.kind, ChangeKind::Updated);
@@ -83,6 +100,38 @@ fn latchs_own_file_gets_exactly_these_hooks_and_is_removed_again() {
     assert_eq!(std::fs::read_to_string(&mine).unwrap(), "{ not even JSON");
     assert_eq!(copilot::uninstall(&path).unwrap().kind, ChangeKind::Unchanged);
     assert!(copilot::installed_events(&path).unwrap().is_empty());
+}
+
+#[test]
+fn on_windows_each_entry_also_has_a_powershell_command() {
+    // Copilot CLI's hooks reference: `bash` is the "shell command for
+    // Unix", `powershell` the "shell command for Windows".
+    let latch = r"C:\Users\dev\AppData\Local\Latch\latch.exe";
+    let scratch = Scratch::new();
+    let path = copilot::settings_path(&scratch.path.join(".copilot"));
+    let change = copilot::install_for(&path, Path::new(latch), true).unwrap();
+    assert_eq!(change.kind, ChangeKind::Created);
+    let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(
+        value["hooks"]["PreToolUse"],
+        serde_json::json!([{
+            "type": "command",
+            "bash": copilot::hook_command(Path::new(latch)).unwrap(),
+            "powershell": r"& 'C:\Users\dev\AppData\Local\Latch\latch.exe' hook copilot; exit 0",
+            "timeoutSec": 600
+        }])
+    );
+    assert_eq!(value["hooks"]["Stop"][0]["powershell"], copilot::powershell_command(Path::new(latch)).unwrap());
+    assert_eq!(copilot::installed_events(&path).unwrap(), copilot::HOOK_EVENTS);
+    assert_eq!(copilot::install_for(&path, Path::new(latch), true).unwrap().kind, ChangeKind::Unchanged);
+    // The file is still Latch's alone, and uninstall removes it.
+    copilot::uninstall(&path).unwrap();
+    assert!(!path.exists());
+
+    // `install` itself goes by the platform it was built for.
+    copilot::install(&path, Path::new("/opt/latch/bin/latch")).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(value["hooks"]["PreToolUse"][0].get("powershell").is_some(), cfg!(windows));
 }
 
 #[test]
@@ -127,7 +176,7 @@ fn bad_files_are_left_untouched() {
 fn hooks_turned_off_in_the_file_are_reported() {
     let scratch = Scratch::new();
     let path = scratch.write(".copilot/hooks/latch.json", r#"{"version":1,"disableAllHooks":true}"#);
-    assert!(copilot::install(&path, Path::new("/opt/latch")).unwrap().hooks_disabled);
+    assert!(install(&path, Path::new("/opt/latch")).unwrap().hooks_disabled);
     // Uninstalling keeps a file that still says something.
     copilot::uninstall(&path).unwrap();
     assert!(path.exists());
@@ -303,9 +352,34 @@ mod hook {
     }
 
     #[test]
+    fn a_finished_subagent_is_reported_with_its_name_and_last_words() {
+        let (result, operations) = exchange(&fixture("subagent_stop.json"), kit::allow());
+        result.assert_silent();
+        assert_eq!(
+            run_complete(&operations),
+            ("completed".to_owned(), Some("Subagent explore finished: Found three call sites.".to_owned()))
+        );
+        // The name shown to the user is preferred when there is one.
+        let mut named = fixture("subagent_stop.json");
+        named["agent_display_name"] = json!("Explore agent");
+        let (_, operations) = exchange(&named, kit::allow());
+        assert_eq!(
+            run_complete(&operations).1.as_deref(),
+            Some("Subagent Explore agent finished: Found three call sites.")
+        );
+        // Copilot CLI's own spelling of the same input.
+        let camel = json!({
+            "hook_event_name": "subagentStop", "sessionId": "s-1", "cwd": "/work/project",
+            "agentName": "task", "response": "Done."
+        });
+        let (result, operations) = exchange(&camel, kit::allow());
+        result.assert_silent();
+        assert_eq!(run_complete(&operations).1.as_deref(), Some("Subagent task finished: Done."));
+    }
+
+    #[test]
     fn other_events_and_questions_to_the_user_do_nothing() {
         silent_and_unsent(&fixture("notification_shell_completed.json"));
-        silent_and_unsent(&fixture("subagent_stop.json"));
         silent_and_unsent(&fixture("pre_tool_use_ask_user.json"));
         silent_and_unsent(&json!({"hook_event_name": "PreToolUse"}));
     }

@@ -19,8 +19,8 @@ use std::io::{Read, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use acp_support::{fixture, fixture_line, line, lines_of, outcome, parsed, text, wait_for, Desk, Fate, Rig, WAIT};
-use common::{hello, FakeDaemon, Reply, Scratch};
+use acp_support::{fixture, fixture_line, line, lines_of, outcome, parsed, text, wait_for, Rig, WAIT};
+use common::{hello, FakeDaemon, Fate, Reply, Scratch};
 use latch_adapters::mcp::call::{NOT_APPROVED, NO_DECISION, TOO_MANY};
 use latch_adapters::mcp::{run_gate, run_mcp_gate, GateEnd, GateEnv, CLIENT_NAME, EXIT_NOT_STARTED};
 use latch_proto::event::Capabilities;
@@ -238,6 +238,25 @@ fn a_denied_call_is_answered_with_an_error_result_and_never_reaches_the_server()
 }
 
 #[test]
+fn a_call_with_odd_metadata_is_still_sent_for_a_decision() {
+    // `_meta` only describes the request. Whatever it holds, the call is
+    // one the gate can read and must ask about.
+    for meta in [json!("trace-1"), json!(7), json!(["a"]), json!(null)] {
+        let scratch = Scratch::new();
+        let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Policy, None));
+        let mut rig = start(env_in(&scratch.path));
+        handshake(&mut rig);
+        let mut call = fixture("mcp", "tools_call_delete.json");
+        call["params"]["_meta"] = meta.clone();
+        rig.client_says(&line(&call));
+        let answer = parsed(&rig.client_hears());
+        assert_eq!(answer["result"]["isError"], json!(true), "{meta}: {answer}");
+        rig.nothing_more_for_server();
+        assert_eq!(tool_of(&operations(&daemon, 1)[0]), "mcp__ExampleServer__delete_file", "{meta}");
+    }
+}
+
+#[test]
 fn words_from_the_user_reach_the_model_as_the_error_text() {
     let scratch = Scratch::new();
     let steer = outcome(Verdict::Deny, DecidedBy::Phone, Some("delete the copy in /tmp instead"));
@@ -353,7 +372,7 @@ fn fail_closed_still_passes_everything_else_and_runs_what_is_allowed() {
 #[test]
 fn a_slow_decision_holds_back_only_its_own_call() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut rig = start(env_in(&scratch.path));
 
     rig.client_says(&mcp("tools_call.json"));
@@ -381,7 +400,7 @@ fn a_slow_decision_holds_back_only_its_own_call() {
 #[test]
 fn a_call_cancelled_while_it_waits_is_dropped_and_the_question_withdrawn() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut rig = start(env_in(&scratch.path));
 
     rig.client_says(&mcp("tools_call.json"));
@@ -411,7 +430,7 @@ fn a_call_cancelled_while_it_waits_is_dropped_and_the_question_withdrawn() {
 #[test]
 fn a_cancellation_after_the_call_was_sent_follows_it_to_the_server() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut rig = start(env_in(&scratch.path));
 
     rig.client_says(&mcp("tools_call.json"));
@@ -425,7 +444,7 @@ fn a_cancellation_after_the_call_was_sent_follows_it_to_the_server() {
 fn more_calls_than_the_limit_get_no_decision() {
     for fail_closed in [false, true] {
         let scratch = Scratch::new();
-        let desk = Desk::start(&scratch.path);
+        let desk = FakeDaemon::holding(&scratch.path);
         let mut env = env_in(&scratch.path);
         env.max_pending_calls = 1;
         env.fail_closed = fail_closed;
@@ -646,6 +665,37 @@ fn hints_follow_the_servers_list_page_by_page() {
 }
 
 #[test]
+fn an_answer_to_another_request_under_a_reused_id_is_not_read_as_a_list_of_tools() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Policy, None));
+    let mut rig = start(env_in(&scratch.path));
+    handshake(&mut rig);
+
+    // A second `tools/list` that the server never answers.
+    let list = line(&json!({"jsonrpc": "2.0", "id": 77, "method": "tools/list", "params": {}}));
+    rig.client_says(&list);
+    assert_eq!(text(&rig.server_hears()), text(&list));
+    // The client uses the id again, for something else. The answer has no
+    // `tools`, and must not be taken for "the server has no tools".
+    let other = line(&json!({"jsonrpc": "2.0", "id": 77, "method": "resources/list"}));
+    rig.client_says(&other);
+    assert_eq!(text(&rig.server_hears()), text(&other));
+    let answer = line(&json!({"jsonrpc": "2.0", "id": 77, "result": {"resources": []}}));
+    rig.server_says(&answer);
+    assert_eq!(text(&rig.client_hears()), text(&answer));
+
+    rig.client_says(&mcp("tools_call_delete.json"));
+    rig.server_hears();
+    let seen = operations(&daemon, 1);
+    assert_eq!(
+        context_of(&seen[0]),
+        json!({"server": "ExampleServer", "tool": "delete_file", "listed": true, "annotations": {
+            "readOnlyHint": false, "destructiveHint": true, "idempotentHint": true, "openWorldHint": false
+        }})
+    );
+}
+
+#[test]
 fn the_newest_revision_names_both_sides_in_meta_and_marks_results_complete() {
     let scratch = Scratch::new();
     let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Phone, None));
@@ -677,7 +727,7 @@ fn the_newest_revision_names_both_sides_in_meta_and_marks_results_complete() {
 #[test]
 fn when_the_client_closes_waiting_calls_are_dropped_and_the_servers_output_is_passed_on() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut env = env_in(&scratch.path);
     env.drain_grace = WAIT;
     let mut rig = start(env);
@@ -698,7 +748,7 @@ fn when_the_client_closes_waiting_calls_are_dropped_and_the_servers_output_is_pa
 #[test]
 fn when_the_server_closes_the_gate_ends() {
     let scratch = Scratch::new();
-    let desk = Desk::start(&scratch.path);
+    let desk = FakeDaemon::holding(&scratch.path);
     let mut rig = start(env_in(&scratch.path));
 
     rig.client_says(&mcp("tools_call.json"));

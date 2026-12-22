@@ -29,12 +29,13 @@ pub const EDIT_NOT_APPLIED: &str = "Latch: the user approved a changed version o
 /// denial with an explanation.
 pub fn permission_request_output(outcome: &GateOutcome) -> Option<String> {
     let decision = match outcome.verdict {
-        Verdict::Ask => return None,
         Verdict::Deny => {
             json!({"behavior": "deny", "message": deny_reason(outcome.decided_by, outcome.reason.as_deref())})
         }
         Verdict::Allow if outcome.edited_args.is_some() => json!({"behavior": "deny", "message": EDIT_NOT_APPLIED}),
         Verdict::Allow => json!({"behavior": "allow"}),
+        // `ask`, and any verdict this build does not know: no opinion.
+        _ => return None,
     };
     Some(line(json!({"hookSpecificOutput": {"hookEventName": "PermissionRequest", "decision": decision}})))
 }
@@ -48,7 +49,6 @@ pub fn permission_request_output(outcome: &GateOutcome) -> Option<String> {
 pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
     let deny = |reason: String| json!({"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason});
     let specific = match outcome.verdict {
-        Verdict::Ask => return None,
         Verdict::Deny => deny(deny_reason(outcome.decided_by, outcome.reason.as_deref())),
         Verdict::Allow => match &outcome.edited_args {
             None => return None,
@@ -57,6 +57,8 @@ pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
             }
             Some(_) => deny(EDIT_NOT_APPLIED.to_owned()),
         },
+        // `ask`, and any verdict this build does not know: no opinion.
+        _ => return None,
     };
     Some(line(json!({"hookSpecificOutput": specific})))
 }

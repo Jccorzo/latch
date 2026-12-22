@@ -67,8 +67,9 @@ fn a_new_hooks_file_gets_exactly_these_hooks() {
     assert_eq!(
         std::fs::read_to_string(&path).unwrap(),
         format!(
-            "{{\n  \"hooks\": {{\n    \"PreToolUse\": {},\n    \"Notification\": {},\n    \"Stop\": {}\n  }}\n}}\n",
+            "{{\n  \"hooks\": {{\n    \"PreToolUse\": {},\n    \"Notification\": {},\n    \"Stop\": {},\n    \"SubagentStop\": {}\n  }}\n}}\n",
             entry(600),
+            entry(10),
             entry(10),
             entry(10)
         )
@@ -263,6 +264,15 @@ mod hook {
         let (result, operations) = exchange(&fixture("notification.json"), kit::allow());
         result.assert_silent();
         assert_eq!(attention(&operations), "Droid needs your permission to use Execute");
+    }
+
+    #[test]
+    fn a_finished_sub_droid_is_reported() {
+        // The input has the same fields as `Stop`: nothing names the
+        // sub-droid or carries its last words.
+        let (result, operations) = exchange(&fixture("subagent_stop.json"), kit::allow());
+        result.assert_silent();
+        assert_eq!(run_complete(&operations), ("completed".to_owned(), Some("Subagent finished".to_owned())));
     }
 
     #[test]

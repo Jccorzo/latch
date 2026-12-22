@@ -1,7 +1,7 @@
 //! Lines of bytes, read and written with bounded memory.
 //!
-//! The reader is the one the Codex app-server proxy uses: a line is kept in
-//! memory only up to a limit, and a longer one is copied through in pieces.
+//! All three bridges read with this: a line is kept in memory only up to a
+//! limit the bridge names, and a longer one is copied through in pieces.
 
 use std::io::{BufRead, Write};
 use std::sync::{Mutex, MutexGuard};

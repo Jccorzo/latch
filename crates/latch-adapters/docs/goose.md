@@ -49,6 +49,11 @@ The public repository `block/goose` at commit
   change could not be applied. Goose's hooks cannot change arguments, and
   running the unchanged call would run something the user did not approve.
 - **`Stop`** is reported as a finished run with the last message.
+- **A sub-agent that finishes is not reported: Goose has no such event.**
+  The events in its source are `PreToolUse`, `PreToolUseResult`,
+  `PostToolUse`, `PostToolUseFailure`, `SessionStart`, `SessionEnd`,
+  `UserPromptSubmit`, `BeforeReadFile`, `AfterFileEdit`,
+  `BeforeShellExecution`, `AfterShellExecution` and `Stop`.
 - Capabilities: block, steer. Not edit arguments, not cancel.
 - The hook always exits with 0 and prints either nothing or a `block`
   object, the two outputs Goose accepts.
@@ -94,6 +99,10 @@ Any other tool is sent under its own name.
 6. Whether hooks run in `goose run` (the non-interactive mode) and in the
    desktop app.
 7. The "Open Plugins" specification the source refers to was not read.
+8. Windows. The installer writes the hook command quoted for a POSIX shell on
+   every system, and nothing was run on Windows. How Goose starts a hook
+   command there is not known. The Claude Code, Codex and Copilot CLI
+   installers write a separate Windows form; this one does not yet.
 
 ## Sample payloads
 

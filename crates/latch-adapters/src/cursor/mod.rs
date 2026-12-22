@@ -56,6 +56,7 @@ pub const SPEC: Spec = Spec {
     entry_fields: &[],
     root_fields: &[("version", 1)],
     guard: false,
+    powershell_key: None,
     off_switch: None,
 };
 
@@ -68,17 +69,17 @@ pub const PROGRAM: Program = Program { names: &["cursor-agent", "cursor"], confi
 pub struct HookInput {
     /// For example `beforeShellExecution`.
     pub hook_event_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub conversation_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cursor_version: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub workspace_roots: Vec<String>,
     /// `beforeShellExecution`: the command line. `beforeMCPExecution`: the
     /// command that starts the server, for a local server.
     #[serde(default)]
     pub command: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
     /// `beforeMCPExecution`: the tool's name on its server.
     #[serde(default)]
@@ -88,7 +89,7 @@ pub struct HookInput {
     #[serde(default)]
     pub tool_input: Option<Value>,
     /// `stop`: `completed`, `aborted` or `error`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub status: Option<String>,
 }
 
@@ -96,11 +97,12 @@ pub struct HookInput {
 pub fn permission_output(outcome: &GateOutcome) -> Option<String> {
     let deny = |reason: &str| json!({ "permission": "deny", "user_message": reason, "agent_message": reason });
     let answer = match (outcome.verdict, &outcome.edited_args) {
-        (Verdict::Ask, _) => return None,
         (Verdict::Deny, _) => deny(&hookkit::deny_reason(outcome)),
         (Verdict::Allow, None) => json!({ "permission": "allow" }),
         // Cursor's hooks cannot change what runs.
         (Verdict::Allow, Some(_)) => deny(hookkit::EDIT_NOT_APPLIED),
+        // `ask`, and any verdict this build does not know: no opinion.
+        _ => return None,
     };
     Some(hookkit::line(&answer))
 }

@@ -1,11 +1,15 @@
 //! Finding out whether Codex is installed, and where its hooks file is.
 //!
 //! Codex counts as present when a `codex` program is on `PATH` or its
-//! configuration directory exists. Nothing here starts Codex.
+//! configuration directory exists. Nothing here starts Codex, except
+//! [`query_version`].
 
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::system::{self, env_var, find_on_path, looks_like_version};
 
 /// Most bytes of `config.toml` read when looking for a `[hooks]` table.
 const MAX_CONFIG_BYTES: u64 = 4 * 1024 * 1024;
@@ -24,13 +28,13 @@ pub struct DetectEnv {
 }
 
 impl DetectEnv {
-    /// Reads `PATH`, `HOME` (or `USERPROFILE`) and `CODEX_HOME`.
+    /// Reads `PATH`, the home directory ([`system::home_dir`]) and
+    /// `CODEX_HOME`.
     pub fn from_process() -> Self {
-        let non_empty = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty());
         DetectEnv {
-            path: non_empty("PATH"),
-            home: non_empty("HOME").or_else(|| non_empty("USERPROFILE")).map(PathBuf::from),
-            codex_home: non_empty("CODEX_HOME").map(PathBuf::from),
+            path: env_var("PATH"),
+            home: system::home_dir(),
+            codex_home: env_var("CODEX_HOME").map(PathBuf::from),
         }
     }
 
@@ -77,52 +81,31 @@ pub fn detect() -> Detection {
 
 /// Looks for Codex using the given environment.
 pub fn detect_in(env: &DetectEnv) -> Detection {
-    let binary = env.path.as_deref().and_then(find_on_path);
+    let binary = env.path.as_deref().and_then(|path| find_on_path(path, &["codex"]));
     let config_dir = env.config_dir().filter(|dir| dir.is_dir());
     let toml_hooks = config_dir.as_deref().is_some_and(|dir| config_defines_hooks(&dir.join("config.toml")));
     Detection { binary, config_dir, toml_hooks }
 }
 
-/// Reads the version from what `codex --version` prints: the first word
-/// that looks like `1.2.3`, with an optional suffix such as `-alpha.1`.
+/// Reads the version from what `codex --version` writes to standard
+/// output: the first word of the first line that looks like `1.2.3`, with
+/// an optional suffix such as `-alpha.1`. Codex 0.179.0 prints
+/// `codex-cli 0.179.0`.
 ///
-/// To verify: the exact text Codex prints. This accepts a version anywhere
-/// on the first line, so `codex-cli 1.2.3` and `1.2.3` both work.
+/// Give this standard output only. Codex writes warnings to standard error
+/// before the version (it does when `CODEX_HOME` is under a temporary
+/// directory), and mixed in, such a line would come first.
+/// [`query_version`] keeps the two apart.
 pub fn version_from_output(output: &str) -> Option<String> {
     output.lines().next()?.split_whitespace().find(|word| looks_like_version(word)).map(str::to_owned)
 }
 
-fn looks_like_version(text: &str) -> bool {
-    let core = text.split(['-', '+']).next().unwrap_or(text);
-    let parts: Vec<&str> = core.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-}
-
-fn find_on_path(path: &OsStr) -> Option<PathBuf> {
-    let names: &[&str] = if cfg!(windows) { &["codex.exe", "codex.cmd", "codex"] } else { &["codex"] };
-    for dir in std::env::split_paths(path) {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        for name in names {
-            let candidate = dir.join(name);
-            if is_executable_file(&candidate) {
-                return Some(candidate);
-            }
-        }
-    }
-    None
-}
-
-#[cfg(unix)]
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn is_executable_file(path: &Path) -> bool {
-    path.is_file()
+/// Runs `<binary> --version` and reads the version from what it writes to
+/// standard output; standard error is thrown away. Gives up and stops the
+/// program after `limit`. This starts Codex, so it is for `latch init` and
+/// `latch doctor`, not for the hook.
+pub fn query_version(binary: &Path, limit: Duration) -> Option<String> {
+    version_from_output(&system::stdout_of(binary, &["--version"], limit)?)
 }
 
 /// True when the file has a table header for a hook event, such as

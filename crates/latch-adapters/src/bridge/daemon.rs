@@ -5,30 +5,22 @@
 //! question to the daemon must then end, so that the phone stops showing it
 //! and the thread that waits for the answer is freed. [`withdraw`] does that.
 //!
-//! `latch_client::Client` cannot be interrupted while it waits, so the
-//! `gate` call here is written directly on the socket, with the request and
-//! response types of [`latch_proto::local`]. Reports that need no decision
+//! `latch_client::Client` cannot be interrupted while it waits, so on Unix
+//! the `gate` call here is written directly on the socket, with the request
+//! and response types of [`latch_proto::local`]. The request itself is built
+//! by [`crate::daemon`], as for every adapter. Reports that need no decision
 //! go through `latch_client` as everywhere else.
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
 
-use latch_client::Client;
-use latch_proto::event::AgentInfo;
-use latch_proto::local::{GateOutcome, Notice, Operation, Outcome};
-
-use crate::codex::GateRequest;
-use crate::failopen::Deadline;
-
-/// Longest wait for the daemon's reply to `hello`.
-const HELLO_WAIT: Duration = Duration::from_secs(2);
-
-/// Time kept between the daemon's latest possible answer and the caller's
-/// own deadline, for the reply to travel and be written out.
+use latch_proto::local::GateOutcome;
 #[cfg(unix)]
-const REPLY_MARGIN: Duration = Duration::from_secs(2);
+use latch_proto::local::{Operation, Outcome};
+
+use crate::daemon::GateRequest;
+use crate::failopen::Deadline;
 
 /// Longest reply line read from the daemon.
 #[cfg(unix)]
@@ -104,20 +96,29 @@ pub(crate) fn ask(
     }
 }
 
-/// Asks the daemon about one action. Local sockets are not supported on this
-/// system yet, so there is never an answer.
+/// Asks the daemon about one action. Away from Unix the question goes
+/// through `latch_client`, which cannot be interrupted: [`withdraw`] then
+/// only marks the question, and the answer that still comes is not used.
+/// The daemon does not learn that the question was taken back until its
+/// own wait ends.
+///
+/// To verify: this path is compiled for Windows and was never run there.
 #[cfg(not(unix))]
 pub(crate) fn ask(
-    _socket: &Path,
-    _client_name: &str,
-    _request: GateRequest,
-    _deadline: Deadline,
+    socket: &Path,
+    client_name: &str,
+    request: GateRequest,
+    deadline: Deadline,
     question: &Question,
 ) -> Result<GateOutcome, AskError> {
     if question.is_withdrawn() {
         return Err(AskError::Withdrawn);
     }
-    Err(AskError::Failed(latch_client::ClientError::Unsupported.to_string()))
+    let answer = crate::daemon::ask(socket, client_name, request, deadline);
+    if question.is_withdrawn() {
+        return Err(AskError::Withdrawn);
+    }
+    answer.map_err(AskError::Failed)
 }
 
 #[cfg(unix)]
@@ -151,28 +152,13 @@ fn ask_on_socket(
     let mut connection = Connection { reader, writer: stream, next_id: 1 };
 
     let hello = Operation::Hello { client: client_name.to_owned(), local_protocol_version: LOCAL_PROTOCOL_VERSION };
-    match connection.call(hello, HELLO_WAIT.min(deadline.remaining()))? {
+    match connection.call(hello, crate::daemon::HELLO_WAIT.min(deadline.remaining()))? {
         Outcome::Hello { .. } => {}
         Outcome::Error { message, .. } => return Err(format!("latchd refused the greeting: {message}")),
         _ => return Err("latchd sent a reply of the wrong kind".into()),
     }
-    let left = deadline.remaining();
-    let max_wait = left.saturating_sub(REPLY_MARGIN.min(left / 4));
-    if max_wait.is_zero() {
-        return Err("no time left to ask latchd".into());
-    }
-    let operation = Operation::Gate {
-        agent: request.agent,
-        action: request.action,
-        capabilities: request.capabilities,
-        diff: request.diff,
-        max_wait_ms: Some(max_wait.as_millis() as u64),
-    };
-    match connection.call(operation, left)? {
-        Outcome::Gate { outcome } => Ok(outcome),
-        Outcome::Error { code, message } => Err(format!("latchd answered with an error ({code:?}): {message}")),
-        _ => Err("latchd sent a reply of the wrong kind".into()),
-    }
+    let operation = crate::daemon::gate_operation(request, deadline)?;
+    crate::daemon::gate_outcome(connection.call(operation, deadline.remaining())?)
 }
 
 #[cfg(unix)]
@@ -186,7 +172,7 @@ struct Connection {
 impl Connection {
     /// Sends one operation and waits up to `wait` for its reply. The same
     /// exchange as `latch_client::Client::call`.
-    fn call(&mut self, operation: Operation, wait: Duration) -> Result<Outcome, String> {
+    fn call(&mut self, operation: Operation, wait: std::time::Duration) -> Result<Outcome, String> {
         use std::io::{BufRead, Read, Write};
         use std::time::Instant;
 
@@ -231,75 +217,9 @@ impl Connection {
     }
 }
 
-/// Connects, greets, and reports something that needs no decision.
-pub(crate) fn tell(
-    socket: &Path,
-    client_name: &str,
-    agent: AgentInfo,
-    notice: Notice,
-    deadline: Deadline,
-) -> Result<(), String> {
-    let mut client = Client::connect_and_greet(socket, client_name, HELLO_WAIT.min(deadline.remaining()))
-        .map_err(|e| e.to_string())?;
-    match client.call(Operation::Notify { agent, notice }, deadline.remaining()).map_err(|e| e.to_string())? {
-        Outcome::Ok => Ok(()),
-        Outcome::Error { code, message } => Err(format!("latchd answered with an error ({code:?}): {message}")),
-        _ => Err("latchd sent a reply of the wrong kind".into()),
-    }
-}
-
-/// Longest text sent in a notice, in characters. The daemon may cut further.
-pub(crate) const MAX_NOTICE_CHARS: usize = 2000;
-
-/// Cuts text to [`MAX_NOTICE_CHARS`] characters.
-pub(crate) fn shorten(text: &str) -> String {
-    match text.char_indices().nth(MAX_NOTICE_CHARS) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
-    }
-}
-
-/// A name from the other side made safe for the log and for use as an
-/// identifier: letters, digits, `_`, `-`, `.`, `:` and `/` only, and at most
-/// 64 characters. Tool, method and program names fit; anything else is not
-/// worth writing down.
-pub(crate) fn label(name: &str) -> String {
-    let cleaned: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || "_-.:/".contains(*c)).take(64).collect();
-    if cleaned.is_empty() {
-        "(unnamed)".to_owned()
-    } else {
-        cleaned
-    }
-}
-
-/// The verdict as a word for the log.
-pub(crate) fn verdict_word(outcome: &GateOutcome) -> &'static str {
-    match outcome.verdict {
-        latch_proto::local::Verdict::Allow => "allow",
-        latch_proto::local::Verdict::Deny => "deny",
-        latch_proto::local::Verdict::Ask => "ask",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn long_text_is_cut_on_a_character_boundary() {
-        let cut = shorten(&"é".repeat(MAX_NOTICE_CHARS + 10));
-        assert_eq!(cut.chars().count(), MAX_NOTICE_CHARS + 1);
-        assert!(cut.ends_with('…'));
-        assert_eq!(shorten("short"), "short");
-    }
-
-    #[test]
-    fn labels_keep_only_safe_characters() {
-        assert_eq!(label("session/request_permission"), "session/request_permission");
-        assert_eq!(label("Bash; rm -rf /\n"), "Bashrm-rf/");
-        assert_eq!(label("\n"), "(unnamed)");
-        assert_eq!(label(&"x".repeat(200)).len(), 64);
-    }
 
     #[test]
     fn a_question_withdrawn_before_it_is_asked_is_never_sent() {
@@ -308,7 +228,7 @@ mod tests {
         withdraw(&question);
         assert!(question.is_withdrawn());
         let request = GateRequest {
-            agent: AgentInfo {
+            agent: latch_proto::event::AgentInfo {
                 adapter: "A4".into(),
                 harness: "test".into(),
                 version: None,
@@ -322,7 +242,7 @@ mod tests {
             capabilities: Default::default(),
             diff: None,
         };
-        let deadline = Deadline::after(std::time::Instant::now(), Duration::from_secs(5));
+        let deadline = Deadline::after(std::time::Instant::now(), std::time::Duration::from_secs(5));
         let answer = ask(Path::new("/nonexistent/latchd.sock"), "test", request, deadline, &question);
         assert_eq!(answer, Err(AskError::Withdrawn));
     }

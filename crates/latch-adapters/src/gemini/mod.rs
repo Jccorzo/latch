@@ -74,6 +74,7 @@ pub const SPEC: Spec = Spec {
     entry_fields: &[("type", "command"), ("name", "latch")],
     root_fields: &[],
     guard: false,
+    powershell_key: None,
     off_switch: Some((&["hooksConfig", "enabled"], false)),
 };
 
@@ -86,32 +87,32 @@ pub const PROGRAM: Program = Program { names: &["gemini"], config_dir: &[".gemin
 pub struct HookInput {
     /// For example `BeforeTool`.
     pub hook_event_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub session_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
     #[serde(default)]
     pub tool_input: Option<Value>,
     /// Present for tools of an MCP server.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub mcp_context: Option<McpContext>,
     /// `AfterAgent`: the model's final text.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub prompt_response: Option<String>,
     /// `Notification`: for example `ToolPermission`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub notification_type: Option<String>,
     /// `Notification`: the text shown to the user.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub message: Option<String>,
 }
 
 /// Where an MCP tool comes from.
 #[derive(Debug, Clone, Deserialize)]
 pub struct McpContext {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub server_name: Option<String>,
     /// The tool's name on the server.
     #[serde(default)]
@@ -138,7 +139,8 @@ pub fn before_tool_output(outcome: &GateOutcome) -> Option<String> {
         (Verdict::Allow, Some(_)) => Some(deny(hookkit::EDIT_NOT_APPLIED)),
         // Gemini CLI goes on to its own checks either way. `ask` is never
         // printed: it would force a prompt at a terminal nobody may be at.
-        (Verdict::Allow, None) | (Verdict::Ask, _) => None,
+        // A verdict this build does not know is no opinion either.
+        _ => None,
     }
 }
 

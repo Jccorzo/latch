@@ -67,6 +67,11 @@ the complete edited arguments, which is right under both readings.
   may be at.
 - **`AfterAgent`** is reported as a finished run with the model's last text.
   **`Notification`** is reported as "needs attention".
+- **A sub-agent that finishes is not reported: Gemini CLI has no such
+  event.** The hooks reference lists `BeforeTool`, `AfterTool`,
+  `BeforeAgent`, `AfterAgent`, `BeforeModel`, `BeforeToolSelection`,
+  `AfterModel`, `SessionStart`, `SessionEnd`, `Notification` and
+  `PreCompress`, and nothing for sub-agents.
 - Capabilities sent to the daemon: block, steer, edit arguments. Not cancel.
 - The hook always exits with 0. Exit code 2 would block, so it is never used.
 - Timeouts written: 600000 ms for `BeforeTool`, 10000 ms for the other two.
@@ -123,6 +128,10 @@ reliably when either part contains an underscore).
    for anything other than permission prompts.
 8. The published documentation, which could not be read, and whether it
    promises anything about the stability of hooks.
+9. Windows. The installer writes the hook command quoted for a POSIX shell on
+   every system, and nothing was run on Windows. How Gemini CLI starts a hook
+   command there is not known. The Claude Code, Codex and Copilot CLI
+   installers write a separate Windows form; this one does not yet.
 
 ## Sample payloads
 

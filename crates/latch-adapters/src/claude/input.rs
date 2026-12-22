@@ -48,21 +48,21 @@ impl Event {
 pub struct HookInput {
     /// Which event fired, for example `PreToolUse`.
     pub hook_event_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub session_id: Option<String>,
     /// Working directory when the hook was called.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
     /// `default`, `plan`, `acceptEdits`, `auto`, `dontAsk` or
     /// `bypassPermissions`. Not sent with every event: 2.1.355 leaves it out
     /// of `Notification`, `SessionStart`, `SessionEnd` and `SubagentStart`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub permission_mode: Option<String>,
     /// Set when the hook fires inside a subagent.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub agent_id: Option<String>,
     /// The subagent's type, or the agent the session runs as.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub agent_type: Option<String>,
 
     /// Tool events: the tool's name, for example `Bash`.
@@ -73,17 +73,17 @@ pub struct HookInput {
     pub tool_input: Option<Value>,
 
     /// `Notification`: the text shown to the user.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub message: Option<String>,
     /// `Notification`: an optional title.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub title: Option<String>,
     /// `Notification`: which kind, for example `permission_prompt`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub notification_type: Option<String>,
 
     /// `Stop` and `SubagentStop`: the text of the final reply.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub last_assistant_message: Option<String>,
 }
 
@@ -121,7 +121,22 @@ mod tests {
     fn the_event_name_is_required() {
         assert!(HookInput::parse(br#"{"session_id":"s"}"#).is_err());
         assert!(HookInput::parse(br#"[]"#).is_err());
-        assert!(HookInput::parse(br#"{"hook_event_name":"Stop","session_id":7}"#).is_err());
+        assert!(HookInput::parse(br#"{"hook_event_name":7}"#).is_err());
+    }
+
+    #[test]
+    fn an_odd_value_costs_only_its_own_field_unless_it_names_the_call() {
+        let input = HookInput::parse(
+            br#"{"hook_event_name":"PreToolUse","session_id":7,"cwd":["/x"],"permission_mode":"bypassPermissions",
+                "agent_id":null,"tool_name":"Bash","tool_input":{"command":"ls"}}"#,
+        )
+        .unwrap();
+        assert_eq!((input.session_id, input.cwd, input.agent_id), (None, None, None));
+        assert_eq!(input.tool_name.as_deref(), Some("Bash"));
+        assert!(input.permission_mode.as_deref() == Some("bypassPermissions"));
+        // Which tool is called is not a detail: without it the input is not
+        // understood.
+        assert!(HookInput::parse(br#"{"hook_event_name":"PreToolUse","tool_name":["Bash"]}"#).is_err());
     }
 
     #[test]

@@ -58,6 +58,7 @@ pub const SPEC: Spec = Spec {
     entry_fields: &[("type", "command")],
     root_fields: &[],
     guard: false,
+    powershell_key: None,
     off_switch: None,
 };
 
@@ -70,22 +71,22 @@ pub const PROGRAM: Program = Program { names: &["goose"], config_dir: &[".config
 #[derive(Debug, Clone, Deserialize)]
 pub struct HookInput {
     /// For example `PreToolUse`. Goose sends the name as `event`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub event: Option<String>,
     /// The same name under the key other harnesses use, accepted in case
     /// Goose adds it.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub hook_event_name: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub session_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub working_dir: Option<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
     #[serde(default)]
     pub tool_input: Option<Value>,
     /// `Stop`: the model's final text.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub last_assistant_message: Option<String>,
 }
 
@@ -107,8 +108,9 @@ pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
         (Verdict::Deny, _) => block(&hookkit::deny_reason(outcome)),
         // Goose's hooks cannot change what runs.
         (Verdict::Allow, Some(_)) => block(hookkit::EDIT_NOT_APPLIED),
-        // Goose goes on to its own approval settings either way.
-        (Verdict::Allow, None) | (Verdict::Ask, _) => None,
+        // Goose goes on to its own approval settings either way. A verdict
+        // this build does not know is no opinion either.
+        _ => None,
     }
 }
 

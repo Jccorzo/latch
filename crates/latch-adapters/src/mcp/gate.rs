@@ -45,13 +45,13 @@ use super::protocol::{
     implementation_name, refused_result, CancelledParams, ListToolsResult, ToolAnnotations, CANCELLED, INITIALIZE,
     INVALID_PARAMS, INVALID_REQUEST, META_SERVER_INFO, SERVER_DISCOVER, TOOLS_CALL, TOOLS_LIST,
 };
-use crate::acp::bridge::child::run_child;
-use crate::acp::bridge::daemon::{ask, label, shorten, verdict_word, withdraw, AskError, Question};
-use crate::acp::bridge::lines::{
+use crate::bridge::child::run_child;
+use crate::bridge::daemon::{ask, withdraw, AskError, Question};
+use crate::bridge::lines::{
     close, discard_long_line, lock, pass_long_line, read_frame, write_line, writer, Frame, Writer,
 };
-use crate::acp::bridge::rpc::{error_line, params_of, result_line, result_of, Head, Id};
-use crate::codex::GateRequest;
+use crate::bridge::rpc::{error_line, params_of, result_line, result_of, Head, Id};
+use crate::daemon::{label, shorten, verdict_word, GateRequest};
 use crate::failopen::{panic_message, Deadline};
 use crate::hooklog::{default_log_path, HookLog};
 use crate::repo::repo_info;
@@ -60,7 +60,7 @@ use crate::repo::repo_info;
 pub const CLIENT_NAME: &str = concat!("latch-mcp-gate/", env!("CARGO_PKG_VERSION"));
 
 /// Exit code of [`run_mcp_gate`] when the server could not be started.
-pub const EXIT_NOT_STARTED: i32 = crate::acp::bridge::child::EXIT_NOT_STARTED;
+pub const EXIT_NOT_STARTED: i32 = crate::bridge::child::EXIT_NOT_STARTED;
 
 /// Tools whose hints are remembered from `tools/list`.
 const MAX_REMEMBERED_TOOLS: usize = 4096;
@@ -376,31 +376,39 @@ enum Step {
 fn inspect_client_line(shared: &Arc<Shared>, line: &[u8], odd_lines: &mut u32) -> Step {
     let fail_closed = shared.env.fail_closed;
     match Head::parse(line) {
-        Some(Head::Request { id, method }) => match method.as_str() {
-            TOOLS_CALL => take_call(shared, id, line),
-            INITIALIZE => {
-                let params = params_of(line);
-                let mut known = lock(&shared.known);
-                if known.peers.harness.is_none() {
-                    known.peers.harness = implementation_name(params.as_ref(), "clientInfo").map(|name| label(&name));
-                    let version = params.as_ref().and_then(|params| params.get("clientInfo")?.get("version")?.as_str());
-                    known.peers.harness_version = version.map(shorten);
+        Some(Head::Request { id, method }) => {
+            // A new request under an id that was kept track of before: what
+            // was remembered belongs to the old request, and the answer to
+            // this one must not be read as an answer to that.
+            lock(&shared.known).tracked.remove(&id);
+            match method.as_str() {
+                TOOLS_CALL => take_call(shared, id, line),
+                INITIALIZE => {
+                    let params = params_of(line);
+                    let mut known = lock(&shared.known);
+                    if known.peers.harness.is_none() {
+                        known.peers.harness =
+                            implementation_name(params.as_ref(), "clientInfo").map(|name| label(&name));
+                        let version =
+                            params.as_ref().and_then(|params| params.get("clientInfo")?.get("version")?.as_str());
+                        known.peers.harness_version = version.map(shorten);
+                    }
+                    track(&mut known, id, Tracked::Describe);
+                    Step::Pass
                 }
-                track(&mut known, id, Tracked::Describe);
-                Step::Pass
+                SERVER_DISCOVER => {
+                    track(&mut lock(&shared.known), id, Tracked::Describe);
+                    Step::Pass
+                }
+                TOOLS_LIST => {
+                    let cursor = params_of(line).and_then(|params| params.get("cursor").cloned());
+                    let first_page = cursor.is_none_or(|cursor| cursor.is_null());
+                    track(&mut lock(&shared.known), id, Tracked::List { first_page });
+                    Step::Pass
+                }
+                _ => Step::Pass,
             }
-            SERVER_DISCOVER => {
-                track(&mut lock(&shared.known), id, Tracked::Describe);
-                Step::Pass
-            }
-            TOOLS_LIST => {
-                let cursor = params_of(line).and_then(|params| params.get("cursor").cloned());
-                let first_page = cursor.is_none_or(|cursor| cursor.is_null());
-                track(&mut lock(&shared.known), id, Tracked::List { first_page });
-                Step::Pass
-            }
-            _ => Step::Pass,
-        },
+        }
         Some(Head::Notification { method }) if method == CANCELLED => {
             let id = params_of(line)
                 .and_then(|params| CancelledParams::deserialize(params).ok())

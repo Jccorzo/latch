@@ -141,6 +141,15 @@ fn outcome(verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>) -> Gat
     GateOutcome { verdict, decided_by, reason: reason.map(str::to_owned), edited_args: None, event_id: None }
 }
 
+/// A fixture with changes, as one line.
+fn changed(name: &str, change: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut value: Value = serde_json::from_slice(&fixture_line(name)).unwrap();
+    change(&mut value);
+    let mut line = serde_json::to_vec(&value).unwrap();
+    line.push(b'\n');
+    line
+}
+
 /// Waits until the daemon has seen `count` operations other than `hello`.
 fn operations(daemon: &FakeDaemon, count: usize) -> Vec<Operation> {
     let started = Instant::now();
@@ -290,6 +299,38 @@ fn allow_answers_codex_and_tells_the_front_end_it_is_resolved() {
 }
 
 #[test]
+fn an_id_latch_answered_is_free_again_for_any_later_request_from_codex() {
+    let scratch = Scratch::new();
+    let _daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Phone, None));
+    let mut rig = Rig::start(env_in(&scratch.path));
+
+    // Latch answers request 41. The front end never does.
+    rig.server_says(&fixture_line("command_approval.json"));
+    rig.client_hears();
+    assert_eq!(parsed(&rig.server_hears()), json!({"id": 41, "result": {"decision": "accept"}}));
+
+    // Codex uses the id again, for a request Latch does not answer. The
+    // front end's reply to that one belongs to Codex.
+    let reused = changed("permissions_approval.json", |request| request["id"] = json!(41));
+    rig.server_says(&reused);
+    assert_eq!(rig.client_hears(), reused);
+    let reply = b"{\"id\":41,\"result\":{\"permissions\":{},\"scope\":\"turn\"}}\n";
+    rig.client_says(reply);
+    assert_eq!(text(&rig.server_hears()), text(reply));
+
+    // The same with a request of a kind nobody here has heard of.
+    rig.server_says(&changed("command_approval.json", |request| request["id"] = json!("r-7")));
+    rig.client_hears();
+    assert_eq!(parsed(&rig.server_hears()), json!({"id": "r-7", "result": {"decision": "accept"}}));
+    let unknown = b"{\"id\":\"r-7\",\"method\":\"future/askSomething\",\"params\":{}}\n";
+    rig.server_says(unknown);
+    assert_eq!(text(&rig.client_hears()), text(unknown));
+    let reply = b"{\"id\":\"r-7\",\"error\":{\"code\":-32601,\"message\":\"not supported\"}}\n";
+    rig.client_says(reply);
+    assert_eq!(text(&rig.server_hears()), text(reply));
+}
+
+#[test]
 fn deny_declines_a_current_request_and_rejects_an_older_one_with_the_reason() {
     let scratch = Scratch::new();
     let _daemon = FakeDaemon::answering(
@@ -370,6 +411,36 @@ fn the_front_end_wins_when_it_answers_first() {
     std::thread::sleep(Duration::from_millis(1400));
     rig.nothing_more_for_server();
     rig.nothing_more_for_client();
+}
+
+#[test]
+fn two_approvals_wait_at_the_same_time_and_each_gets_its_own_answer() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::holding(&scratch.path);
+    let mut rig = Rig::start(env_in(&scratch.path));
+    rig.server_says(&fixture_line("command_approval.json"));
+    rig.client_hears();
+    // Each question travels on its own thread: wait for the first to
+    // arrive, so that the test knows which is which.
+    daemon.gates(1);
+    rig.server_says(&fixture_line("file_change_approval.json"));
+    rig.client_hears();
+    // Both questions are with the daemon before either is answered.
+    let gates = daemon.gates(2);
+    let tools: Vec<&str> = gates
+        .iter()
+        .map(|gate| match gate {
+            Operation::Gate { action, .. } => action.tool.as_str(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(tools, ["Bash", "apply_patch"]);
+    // The second is answered first, and the answer goes to its request.
+    daemon.answer(1, outcome(Verdict::Deny, DecidedBy::Phone, None));
+    assert_eq!(parsed(&rig.server_hears()), json!({"id": 43, "result": {"decision": "decline"}}));
+    daemon.answer(0, outcome(Verdict::Allow, DecidedBy::Phone, None));
+    assert_eq!(parsed(&rig.server_hears()), json!({"id": 41, "result": {"decision": "accept"}}));
+    rig.nothing_more_for_server();
 }
 
 #[test]
@@ -472,6 +543,64 @@ fn a_failed_or_interrupted_turn_is_reported_as_such() {
     rig.client_hears();
     std::thread::sleep(Duration::from_millis(100));
     assert_eq!(daemon.operations().len(), 2);
+}
+
+#[test]
+fn a_turn_whose_duration_does_not_fit_is_still_reported() {
+    // Codex's schema gives `durationMs` as a signed 64-bit integer or null.
+    // A value the adapter cannot use must not cost the whole notice.
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Ask, DecidedBy::Present, None));
+    let mut rig = Rig::start(env_in(&scratch.path));
+    let odd = [json!(-1), json!(i64::MIN), json!(1.5), json!("60250"), json!(null), json!({"ms": 3})];
+    for (index, duration) in odd.into_iter().enumerate() {
+        let line = changed("turn_completed.json", |turn| turn["params"]["turn"]["durationMs"] = duration.clone());
+        rig.server_says(&line);
+        assert_eq!(rig.client_hears(), line);
+        let seen = operations(&daemon, index + 1);
+        let Some(Operation::Notify { notice, .. }) = seen.last() else { panic!("{duration}: expected notify") };
+        assert_eq!(
+            notice,
+            &Notice::RunComplete {
+                summary: RunSummary { outcome: "completed".into(), message: None, duration_ms: None }
+            },
+            "{duration}"
+        );
+    }
+}
+
+#[test]
+fn an_odd_value_beside_the_command_does_not_stop_the_approval_from_being_sent() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Phone, None));
+    let mut rig = Rig::start(env_in(&scratch.path));
+    let line = changed("command_approval.json", |request| {
+        let params = &mut request["params"];
+        params["turnId"] = json!(12);
+        params["itemId"] = json!({"id": "call_1"});
+        params["reason"] = json!(["network"]);
+        params["cwd"] = json!(false);
+    });
+    rig.server_says(&line);
+    assert_eq!(rig.client_hears(), line);
+    assert_eq!(parsed(&rig.server_hears()), json!({"id": 41, "result": {"decision": "accept"}}));
+    let seen = operations(&daemon, 1);
+    let Operation::Gate { agent, action, .. } = &seen[0] else { panic!("expected gate, got {seen:?}") };
+    assert_eq!(agent.session_id, THREAD);
+    assert_eq!(action.command.as_deref(), Some("pnpm prisma migrate deploy"));
+    assert_eq!(action.args, Some(json!({"command": "pnpm prisma migrate deploy"})));
+    assert_eq!(action.cwd, None);
+
+    // The command itself is different: if it cannot be read there is nothing
+    // to show, and the request stays with the front end.
+    let line = changed("command_approval.json", |request| {
+        request["id"] = json!(42);
+        request["params"]["command"] = json!(["pnpm", "prisma"]);
+    });
+    rig.server_says(&line);
+    assert_eq!(rig.client_hears(), line);
+    rig.nothing_more_for_server();
+    assert_eq!(daemon.operations().len(), 1);
 }
 
 // ---------------------------------------------------------------------------

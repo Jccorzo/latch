@@ -44,22 +44,22 @@ pub struct HookInput {
     /// The event name, such as `PermissionRequest`.
     pub hook_event_name: String,
     /// The Codex thread id.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub session_id: Option<String>,
     /// The turn the event belongs to. A Codex addition to the hook format.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub turn_id: Option<String>,
     /// The directory the action applies to.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
     /// `default`, or `bypassPermissions` when Codex never asks for approval.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub permission_mode: Option<String>,
     /// Set inside a sub-agent.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub agent_id: Option<String>,
     /// Set inside a sub-agent, and on `SubagentStop`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub agent_type: Option<String>,
 
     /// `Bash`, `apply_patch`, `write_stdin`, `request_permissions`, or the
@@ -72,11 +72,11 @@ pub struct HookInput {
     pub tool_input: Option<Value>,
     /// `PreToolUse` only: true when the call is shown for review and the
     /// hook's answer is not applied.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub review_only: Option<bool>,
 
     /// `Stop` and `SubagentStop`: the agent's last message.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub last_assistant_message: Option<String>,
 }
 

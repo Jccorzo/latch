@@ -747,6 +747,31 @@ fn a_tool_call_with_few_fields_is_still_gated() {
 }
 
 #[test]
+fn an_odd_value_in_a_field_that_only_describes_the_call_does_not_stop_the_gate() {
+    let sample = fixture("pre_tool_use_bash.json");
+    let mut tried = 0;
+    for (key, value) in sample.as_object().unwrap() {
+        if ["hook_event_name", "tool_name", "tool_input"].contains(&key.as_str()) {
+            continue;
+        }
+        let odd = if value.is_number() { json!("7") } else { json!(-7) };
+        for odd in [odd, json!(null)] {
+            let mut input = sample.clone();
+            input[key] = odd;
+            let scratch = Scratch::new();
+            let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Policy, None));
+            let result = run(serde_json::to_vec(&input).unwrap(), &env_in(&scratch.path));
+            assert!(result.stdout.contains(r#""permissionDecision":"deny""#), "odd {key}: {}", result.stdout);
+            let operations = daemon.operations();
+            let Some(Operation::Gate { action, .. }) = operations.first() else { panic!("odd {key}: {operations:?}") };
+            assert_eq!(action.command.as_deref(), Some("npm run db:migrate -- --env production"), "odd {key}");
+            tried += 1;
+        }
+    }
+    assert!(tried >= 6, "{tried}");
+}
+
+#[test]
 fn input_larger_than_the_limit_is_silent_and_not_sent() {
     let scratch = Scratch::new();
     let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Phone, None));

@@ -31,7 +31,7 @@ pub const GATE_HOOK_TIMEOUT_SECS: u64 = 600;
 pub const NOTIFY_HOOK_TIMEOUT_SECS: u64 = 10;
 
 /// The events Latch installs a hook for.
-pub const HOOK_EVENTS: &[&str] = &["PermissionRequest", "PreToolUse", "Stop", "Notification"];
+pub const HOOK_EVENTS: &[&str] = &["PermissionRequest", "PreToolUse", "Stop", "SubagentStop", "Notification"];
 
 /// Qwen Code's tool names and the names Latch policy uses for them.
 pub const TOOL_NAMES: &[(&str, &str)] = &[
@@ -79,11 +79,13 @@ pub const SPEC: Spec = Spec {
         EventSpec { name: "PermissionRequest", timeout: GATE_HOOK_TIMEOUT_SECS, matcher: None },
         EventSpec { name: "PreToolUse", timeout: GATE_HOOK_TIMEOUT_SECS, matcher: None },
         EventSpec { name: "Stop", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
+        EventSpec { name: "SubagentStop", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
         EventSpec { name: "Notification", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
     ],
     entry_fields: &[("type", "command"), ("name", "latch")],
     root_fields: &[],
     guard: false,
+    powershell_key: None,
     off_switch: Some((&["disableAllHooks"], true)),
 };
 
@@ -96,25 +98,29 @@ pub const PROGRAM: Program = Program { names: &["qwen"], config_dir: &[".qwen"],
 pub struct HookInput {
     /// For example `PermissionRequest`.
     pub hook_event_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub session_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
     /// `default`, `plan`, `auto_edit`, `auto` or `yolo`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub permission_mode: Option<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
     #[serde(default)]
     pub tool_input: Option<Value>,
-    /// `Stop`: the model's final text.
-    #[serde(default)]
+    /// `Stop` and `SubagentStop`: the final text of the model or of the
+    /// subagent.
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub last_assistant_message: Option<String>,
+    /// `SubagentStop`: the kind of subagent, for example `Explorer`.
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    pub agent_type: Option<String>,
     /// `Notification`: `permission_prompt`, `idle_prompt` or `auth_success`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub notification_type: Option<String>,
     /// `Notification`: the text shown to the user.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub message: Option<String>,
 }
 
@@ -135,11 +141,12 @@ pub fn canonical_tool(native: &str) -> String {
 /// Qwen Code show its own dialog.
 pub fn permission_request_output(outcome: &GateOutcome) -> Option<String> {
     let decision = match (outcome.verdict, &outcome.edited_args) {
-        (Verdict::Ask, _) => return None,
         (Verdict::Deny, _) => json!({ "behavior": "deny", "message": hookkit::deny_reason(outcome) }),
         (Verdict::Allow, None) => json!({ "behavior": "allow" }),
         (Verdict::Allow, Some(args)) if args.is_object() => json!({ "behavior": "allow", "updatedInput": args }),
         (Verdict::Allow, Some(_)) => json!({ "behavior": "deny", "message": hookkit::EDIT_NOT_APPLIED }),
+        // `ask`, and any verdict this build does not know: no opinion.
+        _ => return None,
     };
     Some(hookkit::line(&json!({
         "hookSpecificOutput": { "hookEventName": "PermissionRequest", "decision": decision },
@@ -151,7 +158,7 @@ pub fn permission_request_output(outcome: &GateOutcome) -> Option<String> {
 pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
     let deny = |reason: &str| json!({ "permissionDecision": "deny", "permissionDecisionReason": reason });
     let mut specific = match (outcome.verdict, &outcome.edited_args) {
-        (Verdict::Ask, _) | (Verdict::Allow, None) => return None,
+        (Verdict::Allow, None) => return None,
         (Verdict::Deny, _) => deny(&hookkit::deny_reason(outcome)),
         (Verdict::Allow, Some(args)) if args.is_object() => json!({
             "permissionDecision": "allow",
@@ -159,6 +166,8 @@ pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
             "updatedInput": args,
         }),
         (Verdict::Allow, Some(_)) => deny(hookkit::EDIT_NOT_APPLIED),
+        // `ask`, and any verdict this build does not know: no opinion.
+        _ => return None,
     };
     let mut fields = serde_json::Map::new();
     fields.insert("hookEventName".into(), json!("PreToolUse"));
@@ -213,6 +222,14 @@ impl Harness for Qwen {
                 event,
                 agent,
                 notice: hookkit::run_complete("completed", hookkit::text(&input.last_assistant_message)),
+            },
+            "SubagentStop" => Decoded::Notify {
+                event,
+                agent,
+                notice: hookkit::subagent_complete(
+                    input.agent_type.as_deref(),
+                    input.last_assistant_message.as_deref(),
+                ),
             },
             "Notification" => {
                 let quiet = input.notification_type.as_deref().is_some_and(|kind| QUIET_NOTIFICATIONS.contains(&kind));

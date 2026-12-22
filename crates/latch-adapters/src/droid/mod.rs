@@ -29,7 +29,7 @@ pub const GATE_HOOK_TIMEOUT_SECS: u64 = 600;
 pub const NOTIFY_HOOK_TIMEOUT_SECS: u64 = 10;
 
 /// The events Latch installs a hook for.
-pub const HOOK_EVENTS: &[&str] = &["PreToolUse", "Notification", "Stop"];
+pub const HOOK_EVENTS: &[&str] = &["PreToolUse", "Notification", "Stop", "SubagentStop"];
 
 /// Droid's tool names and the names Latch policy uses for them. Tools not
 /// listed (`Read`, `Edit`, `Grep`, `Glob`, `WebSearch`, `Task`) already have
@@ -54,10 +54,12 @@ pub const SPEC: Spec = Spec {
         EventSpec { name: "PreToolUse", timeout: GATE_HOOK_TIMEOUT_SECS, matcher: None },
         EventSpec { name: "Notification", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
         EventSpec { name: "Stop", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
+        EventSpec { name: "SubagentStop", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
     ],
     entry_fields: &[("type", "command")],
     root_fields: &[],
     guard: false,
+    powershell_key: None,
     off_switch: None,
 };
 
@@ -70,19 +72,19 @@ pub const PROGRAM: Program = Program { names: &["droid"], config_dir: &[".factor
 pub struct HookInput {
     /// For example `PreToolUse`.
     pub hook_event_name: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub session_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
     /// `off`, `spec`, `auto-low`, `auto-medium` or `auto-high`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub permission_mode: Option<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
     #[serde(default)]
     pub tool_input: Option<Value>,
     /// `Notification`: the text shown to the user.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub message: Option<String>,
 }
 
@@ -104,7 +106,6 @@ pub fn canonical_tool(native: &str) -> String {
 pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
     let deny = |reason: &str| json!({ "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason });
     let specific = match (outcome.verdict, &outcome.edited_args) {
-        (Verdict::Ask, _) => return None,
         (Verdict::Deny, _) => deny(&hookkit::deny_reason(outcome)),
         (Verdict::Allow, None) => json!({
             "hookEventName": "PreToolUse",
@@ -118,6 +119,8 @@ pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
             "updatedInput": args,
         }),
         (Verdict::Allow, Some(_)) => deny(hookkit::EDIT_NOT_APPLIED),
+        // `ask`, and any verdict this build does not know: no opinion.
+        _ => return None,
     };
     Some(hookkit::line(&json!({ "hookSpecificOutput": specific })))
 }
@@ -160,6 +163,9 @@ impl Harness for Droid {
             }
             // The input has no text for a finished turn.
             "Stop" => Decoded::Notify { event, agent, notice: hookkit::run_complete("completed", None) },
+            // A sub-droid (a Task tool call) finished. The input has the
+            // same fields as `Stop`: no name and no text.
+            "SubagentStop" => Decoded::Notify { event, agent, notice: hookkit::subagent_complete(None, None) },
             "Notification" => match hookkit::text(&input.message) {
                 Some(message) => Decoded::Notify { event, agent, notice: hookkit::attention(&message) },
                 None => Decoded::Ignore { event: None },

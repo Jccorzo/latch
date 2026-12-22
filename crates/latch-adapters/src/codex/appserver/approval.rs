@@ -16,9 +16,9 @@ use super::protocol::{
     APPLY_PATCH_APPROVAL_V1, COMMAND_APPROVAL, EXEC_COMMAND_APPROVAL_V1, FILE_CHANGE_APPROVAL,
 };
 use crate::claude::deny_reason;
-use crate::codex::daemon::GateRequest;
 use crate::codex::hook_output::EDIT_NOT_APPLIED;
 use crate::codex::{HARNESS, RPC_ADAPTER};
+use crate::daemon::GateRequest;
 use crate::repo::repo_info;
 use crate::shellwords;
 
@@ -179,9 +179,10 @@ impl ApprovalRequest {
     /// something the user did not approve.
     pub fn response(&self, outcome: &GateOutcome) -> Option<Value> {
         let allow = match outcome.verdict {
-            Verdict::Ask => return None,
             Verdict::Allow => outcome.edited_args.is_none(),
             Verdict::Deny => false,
+            // `ask`, and any verdict this build does not know: no answer.
+            _ => return None,
         };
         let older = matches!(self, ApprovalRequest::ExecCommandV1(_) | ApprovalRequest::ApplyPatchV1(_));
         let decision = match (older, allow) {

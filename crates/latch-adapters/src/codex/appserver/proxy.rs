@@ -31,23 +31,25 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::{mpsc, Arc, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use latch_proto::event::{AgentInfo, RunSummary};
-use latch_proto::local::{Notice, Verdict};
+use latch_proto::local::Notice;
 
 use super::approval::{ApprovalRequest, Session};
 use super::protocol::{
-    response_line, Head, Incoming, InitializeParams, RequestId, ServerRequestResolvedParams, TurnCompletedParams,
-    INITIALIZE, SERVER_REQUEST_RESOLVED, TURN_COMPLETED,
+    InitializeParams, ServerRequestResolvedParams, TurnCompletedParams, INITIALIZE, SERVER_REQUEST_RESOLVED,
+    TURN_COMPLETED,
 };
-use crate::codex::daemon::{ask, label, shorten, tell};
+use crate::bridge::child::run_child;
+use crate::bridge::lines::{close, lock, pass_long_line, read_frame, write_line, writer, Frame, Writer};
+use crate::bridge::rpc::{bare_result_line, params_of, Head, Id};
 use crate::codex::{HARNESS, RPC_ADAPTER};
+use crate::daemon::{ask, decision_summary, label, shorten, tell};
 use crate::failopen::{panic_message, Deadline};
 use crate::hooklog::{default_log_path, HookLog};
 use crate::repo::repo_info;
@@ -56,7 +58,7 @@ use crate::repo::repo_info;
 pub const CLIENT_NAME: &str = concat!("latch-codex-server/", env!("CARGO_PKG_VERSION"));
 
 /// Exit code of [`run_codex_server`] when the app-server could not be started.
-pub const EXIT_NOT_STARTED: i32 = 127;
+pub const EXIT_NOT_STARTED: i32 = crate::bridge::child::EXIT_NOT_STARTED;
 
 /// Answers by Latch that are remembered so the front end's late answer to
 /// the same request can be dropped.
@@ -165,8 +167,8 @@ where
     };
     let session = Session { harness_version: env.harness_version.clone(), launched_by: env.launched_by.clone() };
     let shared = Arc::new(Shared {
-        to_client: Mutex::new(Some(Box::new(to_client) as Box<dyn Write + Send>)),
-        to_server: Mutex::new(Some(Box::new(to_server) as Box<dyn Write + Send>)),
+        to_client: writer(to_client),
+        to_server: writer(to_server),
         state: Mutex::new(State { session, ..State::default() }),
         env: env.clone(),
         log,
@@ -186,12 +188,12 @@ where
         (Err(error), _) | (_, Err(error)) => ProxyEnd::ServerFailed(format!("could not start a thread: {error}")),
     };
     // Closing the writers is what tells each side that the other is gone.
-    drop(lock(&shared.to_server).take());
+    close(&shared.to_server);
     if matches!(end, ProxyEnd::ClientClosed | ProxyEnd::ClientFailed(_)) {
         // The app-server may still be writing answers to what it was sent.
         let _ = wait.recv_timeout(env.drain_grace);
     }
-    drop(lock(&shared.to_client).take());
+    close(&shared.to_client);
     shared.log.info(&format!("ended: {end:?}"));
     end
 }
@@ -212,46 +214,11 @@ where
         Some(path) => HookLog::new(path, "codex-server"),
         None => HookLog::disabled(),
     };
-    let Some((program, arguments)) = command.split_first() else {
-        log.error("not started: no app-server command was given");
-        return EXIT_NOT_STARTED;
-    };
-    let spawned = Command::new(program)
-        .args(arguments)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn();
-    let mut child = match spawned {
-        Ok(child) => child,
-        Err(error) => {
-            log.error(&format!("not started: the app-server command could not be run: {error}"));
-            return EXIT_NOT_STARTED;
-        }
-    };
-    let (Some(server_in), Some(server_out)) = (child.stdin.take(), child.stdout.take()) else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return EXIT_NOT_STARTED;
-    };
-    run_proxy(from_client, to_client, server_out, server_in, env);
-
-    // Its input is closed now. Give it time to finish, then stop it.
-    let waited = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.code().unwrap_or(1),
-            Ok(None) if waited.elapsed() < env.child_grace => std::thread::sleep(Duration::from_millis(20)),
-            Ok(None) | Err(_) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return 1;
-            }
-        }
-    }
+    let proxy_env = env.clone();
+    run_child(command, &log, env.child_grace, move |server_out, server_in| {
+        run_proxy(from_client, to_client, server_out, server_in, &proxy_env);
+    })
 }
-
-type Writer = Mutex<Option<Box<dyn Write + Send>>>;
 
 struct Shared {
     to_client: Writer,
@@ -264,10 +231,10 @@ struct Shared {
 #[derive(Default)]
 struct State {
     /// Approval requests sent to the daemon and not answered by anyone yet.
-    pending: HashSet<RequestId>,
+    pending: HashSet<Id>,
     /// Requests Latch answered. The front end's answer to one of these is
     /// dropped.
-    latch_answered: VecDeque<RequestId>,
+    latch_answered: VecDeque<Id>,
     /// Questions to the daemon that are still running.
     gates_running: usize,
     session: Session,
@@ -275,85 +242,21 @@ struct State {
     thread_cwd: HashMap<String, String>,
 }
 
-/// Locks a mutex, also after a thread panicked while holding it. The data
-/// behind these locks stays usable: at worst one answer is lost.
-fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// One step of reading.
-enum Frame {
-    /// A whole line, with its line break when it had one.
-    Line,
-    /// The start of a line longer than the limit. The rest is unread.
-    TooLong,
-    /// The stream ended.
-    End,
-}
-
-fn read_frame<R: BufRead>(reader: &mut R, limit: usize, line: &mut Vec<u8>) -> std::io::Result<Frame> {
-    line.clear();
-    loop {
-        let available = match reader.fill_buf() {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        };
-        if available.is_empty() {
-            return Ok(if line.is_empty() { Frame::End } else { Frame::Line });
-        }
-        match available.iter().position(|byte| *byte == b'\n') {
-            Some(index) => {
-                line.extend_from_slice(&available[..=index]);
-                reader.consume(index + 1);
-                return Ok(if line.len() > limit + 1 { Frame::TooLong } else { Frame::Line });
-            }
-            None => {
-                let count = available.len();
-                line.extend_from_slice(available);
-                reader.consume(count);
-                if line.len() > limit {
-                    return Ok(Frame::TooLong);
-                }
-            }
-        }
+/// What kind of message a line is, for the Codex protocol: an `id` is a
+/// string or an integer. A line whose id is another kind of number is not
+/// a message of this protocol, and is passed on like any line that cannot
+/// be read.
+fn head(line: &[u8]) -> Option<Head> {
+    let head = Head::parse(line)?;
+    match &head {
+        Head::Request { id, .. } | Head::Response { id } if !is_codex_id(id) => None,
+        _ => Some(head),
     }
 }
 
-/// Writes the start of a long line and copies the rest of it, up to and
-/// including its line break, without keeping it in memory.
-fn copy_long_line<R: BufRead>(reader: &mut R, start: &[u8], writer: &mut dyn Write) -> std::io::Result<()> {
-    writer.write_all(start)?;
-    if start.last() != Some(&b'\n') {
-        loop {
-            let available = match reader.fill_buf() {
-                Ok(bytes) => bytes,
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(error),
-            };
-            if available.is_empty() {
-                break;
-            }
-            let (count, done) = match available.iter().position(|byte| *byte == b'\n') {
-                Some(index) => (index + 1, true),
-                None => (available.len(), false),
-            };
-            writer.write_all(&available[..count])?;
-            reader.consume(count);
-            if done {
-                break;
-            }
-        }
-    }
-    writer.flush()
-}
-
-/// Writes one whole line. `false` when the other side is gone.
-fn write_line(writer: &Writer, line: &[u8]) -> bool {
-    match lock(writer).as_mut() {
-        Some(out) => out.write_all(line).and_then(|()| out.flush()).is_ok(),
-        None => false,
-    }
+fn is_codex_id(id: &Id) -> bool {
+    let value = id.to_value();
+    value.is_string() || value.is_i64() || value.is_u64()
 }
 
 /// Front end to app-server.
@@ -373,11 +276,7 @@ fn pump_client<R: Read>(shared: &Shared, from_client: R) -> ProxyEnd {
                 }
             }
             Ok(Frame::TooLong) => {
-                let copied = match lock(&shared.to_server).as_mut() {
-                    Some(out) => copy_long_line(&mut reader, &line, out.as_mut()).is_ok(),
-                    None => false,
-                };
-                if !copied {
+                if !pass_long_line(&mut reader, &line, &shared.to_server) {
                     return ProxyEnd::ServerClosed;
                 }
             }
@@ -389,7 +288,7 @@ fn pump_client<R: Read>(shared: &Shared, from_client: R) -> ProxyEnd {
 /// Looks at a line from the front end. `false` means the line is dropped:
 /// it answers a request that Latch already answered.
 fn client_line_passes(shared: &Shared, line: &[u8], odd_lines: &mut u32) -> bool {
-    match Head::parse(line) {
+    match head(line) {
         Some(Head::Response { id }) => {
             let mut state = lock(&shared.state);
             if let Some(position) = state.latch_answered.iter().position(|answered| *answered == id) {
@@ -401,9 +300,7 @@ fn client_line_passes(shared: &Shared, line: &[u8], odd_lines: &mut u32) -> bool
             state.pending.remove(&id);
         }
         Some(Head::Request { method, .. }) if method == INITIALIZE => {
-            let client = serde_json::from_slice::<Incoming>(line)
-                .ok()
-                .and_then(|message| serde_json::from_value::<InitializeParams>(message.params).ok());
+            let client = params_of(line).and_then(|params| serde_json::from_value::<InitializeParams>(params).ok());
             if let Some(params) = client {
                 let mut state = lock(&shared.state);
                 if state.session.launched_by.is_none() {
@@ -444,11 +341,7 @@ fn pump_server<R: Read>(shared: &Arc<Shared>, from_server: R) -> ProxyEnd {
                 }
             }
             Ok(Frame::TooLong) => {
-                let copied = match lock(&shared.to_client).as_mut() {
-                    Some(out) => copy_long_line(&mut reader, &line, out.as_mut()).is_ok(),
-                    None => false,
-                };
-                if !copied {
+                if !pass_long_line(&mut reader, &line, &shared.to_client) {
                     return ProxyEnd::ClientClosed;
                 }
             }
@@ -469,9 +362,9 @@ enum FollowUp {
 /// An approval request that is registered as waiting and not yet sent to
 /// the daemon.
 struct PendingGate {
-    id: RequestId,
+    id: Id,
     request: ApprovalRequest,
-    gate: crate::codex::daemon::GateRequest,
+    gate: crate::daemon::GateRequest,
     method: String,
 }
 
@@ -479,12 +372,16 @@ struct PendingGate {
 /// request is registered here, so that an answer from the front end, however
 /// fast, is seen as "the front end decided first".
 fn inspect_server_line(shared: &Shared, line: &[u8], odd_lines: &mut u32) -> FollowUp {
-    let params = || serde_json::from_slice::<Incoming>(line).ok().map(|message| message.params);
-    match Head::parse(line) {
-        Some(Head::Request { id, method }) if ApprovalRequest::is_approval_method(&method) => {
+    let params = || params_of(line);
+    match head(line) {
+        Some(Head::Request { id, method }) => {
             // A new request under an id Latch answered before: the front
-            // end's answer to this one must not be dropped.
+            // end's answer to this one must not be dropped, whatever the
+            // request is.
             lock(&shared.state).latch_answered.retain(|answered| *answered != id);
+            if !ApprovalRequest::is_approval_method(&method) {
+                return FollowUp::Nothing;
+            }
             match params().and_then(|params| ApprovalRequest::parse(&method, &params)) {
                 Some(request) => register_gate(shared, id, request, &method)
                     .map_or(FollowUp::Nothing, |gate| FollowUp::Gate(Box::new(gate))),
@@ -502,8 +399,11 @@ fn inspect_server_line(shared: &Shared, line: &[u8], odd_lines: &mut u32) -> Fol
         }
         Some(Head::Notification { method }) if method == SERVER_REQUEST_RESOLVED => {
             // Answered by another client of the same app-server, or withdrawn.
-            if let Some(params) = params().and_then(|p| serde_json::from_value::<ServerRequestResolvedParams>(p).ok()) {
-                lock(&shared.state).pending.remove(&params.request_id);
+            let resolved = params()
+                .and_then(|p| serde_json::from_value::<ServerRequestResolvedParams>(p).ok())
+                .and_then(|params| Id::from_value(&params.request_id));
+            if let Some(id) = resolved {
+                lock(&shared.state).pending.remove(&id);
             }
             FollowUp::Nothing
         }
@@ -531,7 +431,7 @@ fn warn_odd_line(shared: &Shared, side: &str, line: &[u8], count: &mut u32) {
 
 /// Records an approval request as waiting for an answer. `None` when too
 /// many are waiting already.
-fn register_gate(shared: &Shared, id: RequestId, request: ApprovalRequest, method: &str) -> Option<PendingGate> {
+fn register_gate(shared: &Shared, id: Id, request: ApprovalRequest, method: &str) -> Option<PendingGate> {
     let method = label(method);
     let mut state = lock(&shared.state);
     if state.gates_running >= shared.env.max_pending_gates {
@@ -576,16 +476,7 @@ fn spawn_gate(shared: &Arc<Shared>, pending: PendingGate) {
                 return;
             }
         };
-        let verdict = match outcome.verdict {
-            Verdict::Allow => "allow",
-            Verdict::Deny => "deny",
-            Verdict::Ask => "ask",
-        };
-        let summary = format!(
-            "{method}: {verdict} (decided by {:?}) after {} ms",
-            outcome.decided_by,
-            asked.elapsed().as_millis()
-        );
+        let summary = format!("{method}: {}", decision_summary(&outcome, asked));
         let Some(result) = request.response(&outcome) else {
             lock(&worker.state).pending.remove(&worker_id);
             worker.log.info(&format!("{summary}; left to the front end"));
@@ -604,9 +495,7 @@ fn spawn_gate(shared: &Arc<Shared>, pending: PendingGate) {
             }
             state.latch_answered.push_back(worker_id.clone());
         }
-        let mut line = response_line(&worker_id, &result);
-        line.push('\n');
-        if !write_line(&worker.to_server, line.as_bytes()) {
+        if !write_line(&worker.to_server, &bare_result_line(&worker_id, &result)) {
             worker.log.warn(&format!("{summary}; not delivered: the app-server is gone"));
             return;
         }
@@ -667,58 +556,46 @@ fn report_turn(shared: &Arc<Shared>, params: TurnCompletedParams) {
 
 #[cfg(test)]
 mod tests {
-    use std::io::Cursor;
+    use serde_json::json;
 
     use super::*;
 
-    fn frames(input: &[u8], limit: usize) -> Vec<(String, &'static str)> {
-        // A small buffer, so lines span several reads.
-        let mut reader = BufReader::with_capacity(4, Cursor::new(input.to_vec()));
-        let mut line = Vec::new();
-        let mut seen = Vec::new();
-        loop {
-            match read_frame(&mut reader, limit, &mut line).unwrap() {
-                Frame::End => return seen,
-                Frame::Line => seen.push((String::from_utf8(line.clone()).unwrap(), "line")),
-                Frame::TooLong => {
-                    let mut whole = Vec::new();
-                    copy_long_line(&mut reader, &line, &mut whole).unwrap();
-                    seen.push((String::from_utf8(whole).unwrap(), "long"));
-                }
-            }
+    #[test]
+    fn the_kind_of_a_message_is_read_from_its_keys() {
+        let id = |value: serde_json::Value| Id::from_value(&value).unwrap();
+        let request = br#"{"id":7,"method":"item/tool/call","params":{"deep":[1,{"x":null}]},"trace":{"a":"b"}}"#;
+        assert_eq!(head(request), Some(Head::Request { id: id(json!(7)), method: "item/tool/call".into() }));
+        assert_eq!(
+            head(br#"{"method":"turn/completed","params":{}}"#),
+            Some(Head::Notification { method: "turn/completed".into() })
+        );
+        assert_eq!(
+            head(br#"{"id":"abc","result":{"decision":"accept"}}"#),
+            Some(Head::Response { id: id(json!("abc")) })
+        );
+        assert_eq!(
+            head(br#"{"id":3,"error":{"code":-32601,"message":"no"}}"#),
+            Some(Head::Response { id: id(json!(3)) })
+        );
+        assert_eq!(head(br#"{"id":3}"#), Some(Head::Other));
+        assert_eq!(head(br#"{"id":null,"method":"x"}"#), Some(Head::Notification { method: "x".into() }));
+        assert_eq!(head(b"{}"), Some(Head::Other));
+        for bad in
+            [&b"[1,2]"[..], b"", b"not json", br#"{"id":1.5,"method":"x"}"#, br#"{"id":1,"method":2}"#, b"{\"id\":1"]
+        {
+            assert_eq!(head(bad), None, "{}", String::from_utf8_lossy(bad));
         }
+        // An id that is not a whole number is not an id of this protocol.
+        assert_eq!(head(br#"{"id":1.5,"result":{}}"#), None);
+        assert_eq!(head(br#"{"id":-4,"result":{}}"#), Some(Head::Response { id: id(json!(-4)) }));
     }
 
     #[test]
-    fn lines_are_split_at_line_breaks_and_keep_them() {
-        assert_eq!(
-            frames(b"{\"a\":1}\n\n{\"b\":2}\r\nlast", 100),
-            vec![
-                ("{\"a\":1}\n".to_owned(), "line"),
-                ("\n".to_owned(), "line"),
-                ("{\"b\":2}\r\n".to_owned(), "line"),
-                ("last".to_owned(), "line"),
-            ]
-        );
-        assert!(frames(b"", 100).is_empty());
-    }
-
-    #[test]
-    fn a_long_line_is_copied_whole_and_the_next_line_is_not_lost() {
-        let long = "x".repeat(50);
-        let input = format!("short\n{long}\nnext\n{long}");
-        assert_eq!(
-            frames(input.as_bytes(), 10),
-            vec![
-                ("short\n".to_owned(), "line"),
-                (format!("{long}\n"), "long"),
-                ("next\n".to_owned(), "line"),
-                (long.clone(), "long"),
-            ]
-        );
-        // Exactly at the limit is still a line.
-        assert_eq!(frames(b"0123456789\n", 10), vec![("0123456789\n".to_owned(), "line")]);
-        assert_eq!(frames(b"0123456789a\n", 10), vec![("0123456789a\n".to_owned(), "long")]);
+    fn ids_keep_their_type() {
+        let id = |value: serde_json::Value| Id::from_value(&value).unwrap();
+        assert_ne!(id(json!(1)), id(json!("1")));
+        assert_eq!(id(json!("1")).json(), "\"1\"");
+        assert_eq!(id(json!(1)).json(), "1");
     }
 
     #[test]

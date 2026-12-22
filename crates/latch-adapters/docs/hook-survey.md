@@ -403,7 +403,9 @@ was whether they also have command hooks.
 
 ## To verify
 
-1. Every adapter against its real tool. None has been run.
+1. Every adapter in this survey against its real tool. None has been run.
+   (Claude Code and Codex, which are not in this survey, have been; see
+   their own files.)
 2. Each "could not read" above, from a machine that can reach the site.
 3. Whether each tool accepts the long timeout Latch writes for the gating
    hook.

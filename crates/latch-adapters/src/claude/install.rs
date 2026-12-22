@@ -20,15 +20,30 @@
 //! keys, other events and the user's own handlers stay as they are, in the
 //! same order.
 //!
-//! The handler uses the "shell form", a single `command` string, and not the
-//! "exec form" with an `args` list. A Claude Code that does not know `args`
-//! would run the bare binary without `hook claude`. The shell form means the
-//! same thing to every version that has command hooks.
+//! A command handler has two forms ([`CommandForm`]), and the installer
+//! picks by platform:
 //!
-//! A Latch handler is recognised by what it runs: a program named `latch`
-//! with exactly the arguments `hook claude`. That is how a second install
-//! finds the first, and how an install from a new location updates the old
-//! entry instead of adding another.
+//! - Away from Windows, the "shell form": a single `command` string,
+//!   `<binary> hook claude`, quoted for a POSIX shell. A Claude Code that
+//!   does not know `args` would run the bare binary without `hook claude`;
+//!   the shell form means the same thing to every version that has command
+//!   hooks.
+//! - On Windows, the "exec form": `command` is the path of `latch.exe`
+//!   and `args` is `["hook", "claude"]`. Claude Code starts the program
+//!   directly, so no shell reads the path and nothing has to be quoted.
+//!   POSIX quoting, which the shell form uses, is wrong for both `cmd.exe`
+//!   and PowerShell. To verify: this was not run on Windows, and it is
+//!   not known what a Claude Code too old to know `args` does with such an
+//!   entry. If it runs `latch.exe` with no arguments, no hook runs and
+//!   every call goes ahead unasked, so `latch` given no arguments must
+//!   exit without code 2.
+//!
+//! A Latch handler is recognised by what it runs, in either form: a
+//! program named `latch` with exactly the arguments `hook claude`. That is
+//! how a second install finds the first, and how an install from a new
+//! location updates the old entry instead of adding another. An entry in
+//! the other form is rewritten into the platform's form on install, and
+//! removed like any other on uninstall.
 
 use std::path::{Path, PathBuf};
 
@@ -87,13 +102,60 @@ pub struct Change {
     pub hooks_disabled: bool,
 }
 
-/// The command line written into the settings file for `latch_binary`.
-pub fn hook_command(latch_binary: &Path) -> Result<String, SettingsError> {
-    let text = latch_binary
+/// How a command handler names the program and its arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandForm {
+    /// `"command": "/path/latch hook claude"`: one string, run by a shell.
+    Shell,
+    /// `"command": "C:\\path\\latch.exe", "args": ["hook", "claude"]`: the
+    /// program is started directly.
+    Exec,
+}
+
+impl CommandForm {
+    /// The form [`install`] writes on this platform: [`CommandForm::Exec`]
+    /// on Windows, [`CommandForm::Shell`] everywhere else.
+    pub fn for_platform() -> CommandForm {
+        if cfg!(windows) {
+            CommandForm::Exec
+        } else {
+            CommandForm::Shell
+        }
+    }
+}
+
+fn binary_text(latch_binary: &Path) -> Result<&str, SettingsError> {
+    latch_binary
         .to_str()
         .filter(|text| !text.is_empty())
-        .ok_or_else(|| SettingsError::BadArgument("the path of the latch binary is empty or not UTF-8".into()))?;
-    Ok(format!("{} {}", shellwords::quote(text), HOOK_ARGS.join(" ")))
+        .ok_or_else(|| SettingsError::BadArgument("the path of the latch binary is empty or not UTF-8".into()))
+}
+
+/// The shell-form command line for `latch_binary`, quoted for a POSIX
+/// shell. On Windows the installer writes the exec form and not this.
+pub fn hook_command(latch_binary: &Path) -> Result<String, SettingsError> {
+    Ok(format!("{} {}", shellwords::quote(binary_text(latch_binary)?), HOOK_ARGS.join(" ")))
+}
+
+/// What an install writes into each Latch handler.
+#[derive(Debug, Clone)]
+struct Wanted {
+    /// The value of `command`.
+    command: String,
+    /// The value of `args`: present in the exec form only.
+    args: Option<Node>,
+}
+
+impl Wanted {
+    fn new(latch_binary: &Path, form: CommandForm) -> Result<Wanted, SettingsError> {
+        Ok(match form {
+            CommandForm::Shell => Wanted { command: hook_command(latch_binary)?, args: None },
+            CommandForm::Exec => Wanted {
+                command: binary_text(latch_binary)?.to_owned(),
+                args: Some(Node::Array(HOOK_ARGS.iter().map(|arg| Node::string(*arg)).collect())),
+            },
+        })
+    }
 }
 
 /// Adds Latch's hooks to the Claude Code settings file at `settings_path`,
@@ -115,8 +177,19 @@ pub fn install(settings_path: &Path, latch_binary: &Path) -> Result<Change, Sett
 /// removed. The hook has to run with the same choice
 /// ([`HookEnv::gate_on`](super::HookEnv)).
 pub fn install_with(settings_path: &Path, latch_binary: &Path, gate_on: GateOn) -> Result<Change, SettingsError> {
-    let command = hook_command(latch_binary)?;
-    apply(settings_path, Some((&command, events_for(gate_on))))
+    install_in_form(settings_path, latch_binary, gate_on, CommandForm::for_platform())
+}
+
+/// Like [`install_with`], writing the handlers in the given form and not
+/// the platform's. An existing Latch entry in the other form is rewritten.
+pub fn install_in_form(
+    settings_path: &Path,
+    latch_binary: &Path,
+    gate_on: GateOn,
+    form: CommandForm,
+) -> Result<Change, SettingsError> {
+    let wanted = Wanted::new(latch_binary, form)?;
+    apply(settings_path, Some((&wanted, events_for(gate_on))))
 }
 
 /// The events that get a hook for `gate_on`, in the order they are written.
@@ -134,6 +207,21 @@ pub fn events_for(gate_on: GateOn) -> Vec<&'static str> {
 /// user's own hooks and all other settings stay. The backup file is kept.
 pub fn uninstall(settings_path: &Path) -> Result<Change, SettingsError> {
     apply(settings_path, None)
+}
+
+/// The program a handler runs, when the handler is Latch's: the first
+/// word of a shell-form `command`, or the `command` of an exec-form entry.
+/// `None` for any other handler. For callers that show or check which
+/// `latch` a settings file points at.
+pub fn handler_program(handler: &Node) -> Option<String> {
+    if !is_latch_handler(handler) {
+        return None;
+    }
+    let command = handler.get("command").and_then(Node::as_str)?;
+    match handler.get("args") {
+        Some(_) => Some(command.to_owned()),
+        None => shellwords::split(command)?.into_iter().next(),
+    }
 }
 
 /// The events that have a Latch hook in the settings file at
@@ -156,7 +244,7 @@ pub fn installed_events(settings_path: &Path) -> Result<Vec<String>, SettingsErr
     Ok(found)
 }
 
-fn apply(settings_path: &Path, wanted: Option<(&str, Vec<&'static str>)>) -> Result<Change, SettingsError> {
+fn apply(settings_path: &Path, wanted: Option<(&Wanted, Vec<&'static str>)>) -> Result<Change, SettingsError> {
     let loaded = load(settings_path)?;
     let mut root = loaded.root.clone();
     let (command, on) = match &wanted {
@@ -182,7 +270,7 @@ fn apply(settings_path: &Path, wanted: Option<(&str, Vec<&'static str>)>) -> Res
 /// Changes `root` so that it has exactly one up-to-date Latch handler on
 /// each event in `on` (`command` is `Some`), or none anywhere (`command` is
 /// `None`). Returns the events that changed.
-fn edit(root: &mut Node, command: Option<&str>, on: &[&str], path: &Path) -> Result<Vec<String>, SettingsError> {
+fn edit(root: &mut Node, command: Option<&Wanted>, on: &[&str], path: &Path) -> Result<Vec<String>, SettingsError> {
     let shape = |what: String| SettingsError::UnexpectedShape { path: path.to_owned(), what };
     let mut touched = Vec::new();
     if root.get("hooks").is_none() {
@@ -253,25 +341,31 @@ fn edit(root: &mut Node, command: Option<&str>, on: &[&str], path: &Path) -> Res
     Ok(touched)
 }
 
-fn handler(event: &str, command: &str) -> Node {
+fn handler(event: &str, wanted: &Wanted) -> Node {
     let timeout = if GATE_EVENTS.contains(&event) { GATE_HOOK_TIMEOUT_SECS } else { NOTIFY_HOOK_TIMEOUT_SECS };
-    Node::object([
-        ("type", Node::string("command")),
-        ("command", Node::string(command)),
-        ("timeout", Node::integer(timeout)),
-    ])
+    let mut fields = vec![("type", Node::string("command")), ("command", Node::string(&wanted.command))];
+    if let Some(args) = &wanted.args {
+        fields.push(("args", args.clone()));
+    }
+    fields.push(("timeout", Node::integer(timeout)));
+    Node::object(fields)
 }
 
 fn group_of(handler: Node) -> Node {
     Node::object([("hooks", Node::Array(vec![handler]))])
 }
 
-/// Sets the command and timeout of an existing Latch handler, keeping any
-/// other field the user added to it.
+/// Sets the command, arguments and timeout of an existing Latch handler,
+/// keeping any other field the user added to it. The entry ends up in the
+/// form of `wanted`: `args` is set for the exec form and removed for the
+/// shell form, where `command` holds the arguments already. Leaving a
+/// stale `args` next to a shell-form command, or dropping `args` from an
+/// exec-form one, would each change what Claude Code runs.
 fn bring_up_to_date(existing: &mut Node, wanted: &Node) {
-    // An exec-form entry becomes shell form; see the module text.
-    existing.remove("args");
-    for key in ["command", "timeout"] {
+    if wanted.get("args").is_none() {
+        existing.remove("args");
+    }
+    for key in ["command", "args", "timeout"] {
         if let Some(value) = wanted.get(key) {
             if existing.get(key) != Some(value) {
                 existing.set(key, value.clone());
@@ -360,13 +454,60 @@ mod tests {
     }
 
     #[test]
+    fn the_program_of_a_latch_handler_is_read_from_either_form() {
+        let program = |text: &str| handler_program(&node(text));
+        assert_eq!(
+            program(r#"{"type":"command","command":"'/My Tools/latch' hook claude"}"#).as_deref(),
+            Some("/My Tools/latch")
+        );
+        assert_eq!(
+            program(r#"{"type":"command","command":"C:\\Tools\\latch.exe","args":["hook","claude"]}"#).as_deref(),
+            Some("C:\\Tools\\latch.exe")
+        );
+        assert_eq!(program(r#"{"type":"command","command":"say done"}"#), None);
+        assert_eq!(program(r#"{"type":"command","command":"/usr/bin/latch","args":["hook"]}"#), None);
+    }
+
+    #[test]
+    fn an_update_never_leaves_a_handler_between_the_two_forms() {
+        let path = Path::new(r"C:\Users\dev\.latch\bin\latch.exe");
+        let exec = handler("Stop", &Wanted::new(path, CommandForm::Exec).unwrap());
+        let shell = handler("Stop", &Wanted::new(Path::new("/usr/bin/latch"), CommandForm::Shell).unwrap());
+        assert_eq!(
+            exec,
+            node(
+                r#"{"type":"command","command":"C:\\Users\\dev\\.latch\\bin\\latch.exe","args":["hook","claude"],"timeout":10}"#
+            )
+        );
+
+        // Shell form to exec form: `args` is added, the user's field stays.
+        let mut entry =
+            node(r#"{"type":"command","command":"/old/latch hook claude","timeout":3,"statusMessage":"Latch"}"#);
+        bring_up_to_date(&mut entry, &exec);
+        assert!(is_latch_handler(&entry), "{entry:?}");
+        assert_eq!(entry.get("command"), exec.get("command"));
+        assert_eq!(entry.get("args"), exec.get("args"));
+        assert_eq!(entry.get("statusMessage"), Some(&Node::string("Latch")));
+        // Exec form to exec form, from another path: `args` is not lost.
+        let mut entry = node(r#"{"type":"command","command":"D:\\old\\latch.exe","args":["hook","claude"]}"#);
+        bring_up_to_date(&mut entry, &exec);
+        assert_eq!(entry, exec);
+        // Exec form to shell form: `args` goes, or the arguments would be
+        // given twice.
+        let mut entry = exec.clone();
+        bring_up_to_date(&mut entry, &shell);
+        assert_eq!(entry, shell);
+    }
+
+    #[test]
     fn edit_reports_the_events_it_touched() {
         let mut root =
             node(r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"latch hook claude","timeout":10}]}]}}"#);
         let path = Path::new("settings.json");
-        let touched = edit(&mut root, Some("latch hook claude"), HOOK_EVENTS, path).unwrap();
+        let latch = Wanted::new(Path::new("latch"), CommandForm::Shell).unwrap();
+        let touched = edit(&mut root, Some(&latch), HOOK_EVENTS, path).unwrap();
         assert_eq!(touched, ["PreToolUse", "Notification", "SubagentStop"], "Stop was already up to date");
-        let touched = edit(&mut root, Some("latch hook claude"), HOOK_EVENTS, path).unwrap();
+        let touched = edit(&mut root, Some(&latch), HOOK_EVENTS, path).unwrap();
         assert!(touched.is_empty());
         let touched = edit(&mut root, None, &[], path).unwrap();
         assert_eq!(touched, ["Stop", "PreToolUse", "Notification", "SubagentStop"]);
@@ -380,7 +521,8 @@ mod tests {
         let prompts = events_for(GateOn::PermissionPrompts);
         assert_eq!(prompts, ["PreToolUse", "PermissionRequest", "Notification", "Stop", "SubagentStop"]);
         assert_eq!(events_for(GateOn::EveryToolCall), HOOK_EVENTS);
-        edit(&mut root, Some("latch hook claude"), &prompts, path).unwrap();
+        let latch = Wanted::new(Path::new("latch"), CommandForm::Shell).unwrap();
+        edit(&mut root, Some(&latch), &prompts, path).unwrap();
         let timeout = |root: &Node, event: &str| {
             let handler = &root.get("hooks").unwrap().get(event).unwrap().as_array().unwrap()[0];
             handler.get("hooks").unwrap().as_array().unwrap()[0].get("timeout").cloned()
@@ -389,7 +531,7 @@ mod tests {
         assert_eq!(timeout(&root, "PreToolUse"), Some(Node::integer(GATE_HOOK_TIMEOUT_SECS)));
         assert_eq!(timeout(&root, "Stop"), Some(Node::integer(NOTIFY_HOOK_TIMEOUT_SECS)));
         // Going back to the default removes it, and only it.
-        let touched = edit(&mut root, Some("latch hook claude"), HOOK_EVENTS, path).unwrap();
+        let touched = edit(&mut root, Some(&latch), HOOK_EVENTS, path).unwrap();
         assert_eq!(touched, ["PermissionRequest"]);
         assert!(root.get("hooks").unwrap().get("PermissionRequest").is_none());
     }

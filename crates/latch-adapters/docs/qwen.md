@@ -29,6 +29,7 @@ The public repository `QwenLM/qwen-code` at commit
 | A `PreToolUse` `allow` lets the call continue, but the usual permission checks and prompt still apply |
 | A `PreToolUse` `ask` forces a confirmation, and becomes a refusal in a headless run |
 | `Stop` has `last_assistant_message`; `Notification` has `message`, `title`, `notification_type` (`permission_prompt`, `idle_prompt`, `auth_success`) |
+| `SubagentStop` runs "when subagent stops", with `agent_id`, `agent_type` (for example `Bash`, `Explorer`, `Plan`), `agent_transcript_path`, `last_assistant_message` and `stop_hook_active`; `Stop` "is not automatically remapped" for a subagent |
 | Exit code 0: JSON on standard output decides. Exit code 2: blocking error, standard error goes to the model. Other codes: the call goes on, unless the hook sets `onFailure: "block"` |
 | Tool names: `run_shell_command`, `edit`, `write_file`, `read_file`, `grep_search`, `glob`, `list_directory`, `web_fetch`, `web_search`, `todo_write`, `agent`, `skill`, `exit_plan_mode`, `ask_user_question`, `notebook_edit`, `lsp`; MCP tools are `mcp__<server>__<tool>` |
 
@@ -51,6 +52,9 @@ The design is the same as the Codex adapter's.
   changed arguments prints `allow` with `updatedInput`.
 - **`Stop`** is reported as a finished run with the last message.
   **`Notification`** is reported as "needs attention", except `auth_success`.
+- **`SubagentStop`** is reported as a finished run with the text
+  `Subagent <agent_type> finished: <last message>`, under the session the
+  subagent ran in. This is the wording the Claude Code adapter uses.
 - `ask_user_question` is not gated.
 - Capabilities: block, steer, edit arguments. Not cancel.
 - The hook always exits with 0.
@@ -93,6 +97,10 @@ Any other tool is sent under its own name.
 5. That a `timeout` of 600 seconds is accepted.
 6. That nothing printed, with exit code 0, leaves the dialog to the user.
 7. The implementation: only the documentation was read.
+8. Windows. The installer writes the hook command quoted for a POSIX shell on
+   every system, and nothing was run on Windows. How Qwen Code starts a hook
+   command there is not known. The Claude Code, Codex and Copilot CLI
+   installers write a separate Windows form; this one does not yet.
 
 ## Sample payloads
 
@@ -104,5 +112,6 @@ in `docs/users/features/hooks.md`. None was captured from a running Qwen Code.
 | `permission_request_shell.json`, `permission_request_edit.json` | Fields from the documentation; `tool_input` and `permission_suggestions` content assumed |
 | `pre_tool_use_shell_yolo.json`, `pre_tool_use_shell_default.json`, `pre_tool_use_mcp_yolo.json` | Fields from the documentation; `tool_input` and `tool_use_id` assumed |
 | `stop.json` | Fields from the documentation |
+| `subagent_stop.json` | Fields from the documentation; the values are assumed |
 | `notification_permission.json`, `notification_auth.json` | Fields and types from the documentation; message text assumed |
 | `session_start.json` | Event name from the documentation; the rest assumed |

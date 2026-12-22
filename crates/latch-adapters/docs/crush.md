@@ -55,6 +55,10 @@ The public repository `charmbracelet/crush` at commit
 - **`PermissionRequest`** is reported as "needs attention": it fires when
   Latch gave no answer and Crush is now waiting at the terminal.
   **`TurnEnd`** is reported as a finished run with the last message.
+- **A sub-agent that finishes is not reported: Crush has no such event.**
+  Its turn events (`TurnStart`, `Interrupt`, `TurnEnd`, `StopFailure`) fire
+  only for the top-level agent. A sub-agent's tool calls do reach
+  `PreToolUse` and are gated like any other.
 - Capabilities: block, steer, edit arguments. Not cancel (`halt` exists, but
   the daemon has no verdict that asks for it).
 - The hook always exits with 0, and the entry has no `on_error`, so a hook
@@ -100,6 +104,12 @@ in the older `mcp_<server>_<tool>` form.
    understood by Crush's built-in shell.
 7. Whether a `crushrc` file next to `crush.json` that also defines hooks
    changes which of the two is used.
+8. Windows. The installer writes the hook command quoted for a POSIX shell on
+   every system, and nothing was run on Windows. How Crush starts a hook
+   command there is not known. Its documentation says commands run in a
+   built-in POSIX shell, which would make the quoting right there too. The Claude
+   Code, Codex and Copilot CLI installers write a separate Windows form; this
+   one does not yet.
 
 ## Sample payloads
 

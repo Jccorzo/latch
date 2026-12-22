@@ -24,34 +24,25 @@
 //! The hook never exits with 2, which Claude Code reads as "block".
 
 use std::io::{Read, Write};
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use latch_client::Client;
-use latch_proto::event::{AgentInfo, Capabilities, RunSummary};
-use latch_proto::local::{ActionInput, GateOutcome, Notice, Operation, Outcome, Verdict};
+use latch_proto::event::{Capabilities, RunSummary};
+use latch_proto::local::{ActionInput, GateOutcome, Notice};
 
 use super::input::{Event, HookInput};
 use super::install::{GATE_HOOK_TIMEOUT_SECS, NOTIFY_HOOK_TIMEOUT_SECS};
 use super::output::{permission_request_output, pre_tool_use_output};
-use super::{ADAPTER, HARNESS};
-use crate::failopen::{panic_message, run_with_deadline, Deadline, Guarded};
-use crate::hooklog::{default_log_path, HookLog};
-use crate::repo::repo_info;
+use super::HARNESS;
+use crate::daemon::shorten;
+use crate::hookkit::{self, Decoded, GateCall, GateRequest, Harness};
+use crate::hooklog::default_log_path;
 
 /// The exit code of the hook. It is the same on every path.
 pub const EXIT_OK: i32 = 0;
 
 /// The name this adapter gives in `hello`.
 pub const CLIENT_NAME: &str = concat!("latch-hook-claude/", env!("CARGO_PKG_VERSION"));
-
-/// Longest wait for the daemon's reply to `hello`.
-const HELLO_WAIT: Duration = Duration::from_secs(2);
-
-/// Time kept between the daemon's latest possible answer and the hook's own
-/// deadline, for the reply to travel and be printed.
-const REPLY_MARGIN: Duration = Duration::from_secs(2);
 
 /// Tools whose command line is copied into `ActionInput::command`.
 const SHELL_TOOLS: &[&str] = &["Bash", "PowerShell"];
@@ -64,9 +55,6 @@ const NOT_GATED: &[&str] = &["AskUserQuestion"];
 /// need nothing from them. They are not forwarded.
 const QUIET_NOTIFICATIONS: &[&str] =
     &["auth_success", "elicitation_complete", "elicitation_response", "quota_auto_resume_fired"];
-
-/// Longest text sent in a notice, in characters. The daemon may cut further.
-const MAX_NOTICE_CHARS: usize = 2000;
 
 /// What this adapter can carry out for a pending tool call. It cannot stop a
 /// running session from outside a hook call, so `can_cancel` is false.
@@ -154,198 +142,115 @@ impl HookEnv {
 ///
 /// Nothing but the answer is ever written to `stdout`. Diagnostics go to the
 /// log file named in `env`.
-pub fn run_hook<R, W>(stdin: R, mut stdout: W, env: &HookEnv) -> i32
+///
+/// The reading, the deadlines, the call to the daemon and the log lines are
+/// [`hookkit::run`], shared with every other hook adapter. What is Claude
+/// Code's own stays in this module: which events ask, and how an answer is
+/// printed.
+pub fn run_hook<R, W>(stdin: R, stdout: W, env: &HookEnv) -> i32
 where
     R: Read + Send + 'static,
     W: Write,
 {
-    let log = match &env.log_path {
-        Some(path) => HookLog::new(path, "claude"),
-        None => HookLog::disabled(),
-    };
-    let started = Instant::now();
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        if let Some(mut line) = decide(stdin, env, &log, started) {
-            line.push('\n');
-            if let Err(error) = stdout.write_all(line.as_bytes()).and_then(|()| stdout.flush()) {
-                log.warn(&format!("the answer could not be written to standard output: {error}"));
-            }
-        }
-    }));
-    if let Err(payload) = outcome {
-        log.error(&format!("no decision: panic: {}", panic_message(payload.as_ref())));
-    }
-    EXIT_OK
+    hookkit::run(stdin, stdout, &env.shared(), ClaudeCode { gate_on: env.gate_on })
 }
 
-/// Returns the line to print, or `None` for no answer.
-fn decide<R>(stdin: R, env: &HookEnv, log: &HookLog, started: Instant) -> Option<String>
-where
-    R: Read + Send + 'static,
-{
-    let max_bytes = env.max_input_bytes;
-    let raw = match run_with_deadline(env.input_deadline, move || read_capped(stdin, max_bytes)) {
-        Guarded::Done(Ok(bytes)) => bytes,
-        Guarded::Done(Err(problem)) => {
-            log.warn(&format!("no decision: the hook input could not be read: {problem}"));
-            return None;
-        }
-        Guarded::TimedOut => {
-            log.warn("no decision: the hook input did not arrive in time");
-            return None;
-        }
-        Guarded::Failed(problem) => {
-            log.error(&format!("no decision: reading the hook input failed: {problem}"));
-            return None;
-        }
-    };
-    let input = match HookInput::parse(&raw) {
-        Ok(input) => input,
-        Err(error) => {
-            // Not the error's own text: it can quote parts of the input.
-            log.warn(&format!(
-                "no decision: the hook input is not understood ({:?} error at line {} column {})",
-                error.classify(),
-                error.line(),
-                error.column()
-            ));
-            return None;
-        }
-    };
-    match input.event() {
-        Some(event @ (Event::PreToolUse | Event::PermissionRequest)) => {
-            if event == Event::PreToolUse && env.gate_on == GateOn::PermissionPrompts && !input.bypass_mode() {
-                // Claude Code decides whether to ask; if it does, the
-                // `PermissionRequest` hook is called for the same call.
-                return None;
-            }
-            gate(event, input, env, log, Deadline::after(started, env.gate_deadline))
-        }
-        Some(event @ (Event::Notification | Event::Stop | Event::SubagentStop)) => {
-            notify(event, input, env, log, Deadline::after(started, env.notify_deadline));
-            None
-        }
-        Some(Event::PostToolUse) => None,
-        None => {
-            log.info(&format!("ignored event {}", label(&input.hook_event_name)));
-            None
+impl HookEnv {
+    /// The part of these settings the shared runner uses.
+    fn shared(&self) -> hookkit::HookEnv {
+        hookkit::HookEnv {
+            socket_path: self.socket_path.clone(),
+            log_path: self.log_path.clone(),
+            gate_deadline: self.gate_deadline,
+            notify_deadline: self.notify_deadline,
+            input_deadline: self.input_deadline,
+            max_input_bytes: self.max_input_bytes,
+            harness_version: self.harness_version.clone(),
+            launched_by: self.launched_by.clone(),
         }
     }
 }
 
-fn read_capped<R: Read>(stdin: R, max_bytes: usize) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    stdin.take(max_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if bytes.len() > max_bytes {
-        return Err(format!("it is larger than {max_bytes} bytes"));
-    }
-    Ok(bytes)
+/// Claude Code's side of a hook call.
+struct ClaudeCode {
+    gate_on: GateOn,
 }
 
-/// Asks the daemon about a tool call and builds the line to print.
-fn gate(event: Event, input: HookInput, env: &HookEnv, log: &HookLog, deadline: Deadline) -> Option<String> {
-    let event_name = if event == Event::PermissionRequest { "PermissionRequest" } else { "PreToolUse" };
-    let tool = input.tool_name.clone().filter(|name| !name.is_empty());
-    let Some(tool) = tool else {
-        log.warn(&format!("{event_name}: no decision: the input names no tool"));
-        return None;
-    };
-    if NOT_GATED.contains(&tool.as_str()) {
-        return None;
+impl Harness for ClaudeCode {
+    fn name(&self) -> &'static str {
+        "claude"
     }
-    let tool_input = input.tool_input.clone();
-    let worker_env = env.clone();
-    let asked = Instant::now();
-    let answer = run_with_deadline(deadline.remaining(), move || ask_daemon(&worker_env, &input, deadline));
-    let tool_label = label(&tool);
-    match answer {
-        Guarded::Done(Ok(outcome)) => {
-            let verdict = match outcome.verdict {
-                Verdict::Allow => "allow",
-                Verdict::Deny => "deny",
-                Verdict::Ask => "ask",
-            };
-            log.info(&format!(
-                "{event_name} {tool_label}: {verdict} (decided by {:?}) after {} ms",
-                outcome.decided_by,
-                asked.elapsed().as_millis()
-            ));
-            if event == Event::PermissionRequest {
-                permission_request_output(&tool, tool_input.as_ref(), &outcome)
-            } else {
-                pre_tool_use_output(&tool, tool_input.as_ref(), &outcome)
-            }
-        }
-        Guarded::Done(Err(problem)) => {
-            log.warn(&format!("{event_name} {tool_label}: no decision: {problem}"));
-            None
-        }
-        Guarded::TimedOut => {
-            log.warn(&format!(
-                "{event_name} {tool_label}: no decision: latchd did not answer before the hook's deadline"
-            ));
-            None
-        }
-        Guarded::Failed(problem) => {
-            log.error(&format!("{event_name} {tool_label}: no decision: {problem}"));
-            None
+
+    fn client_name(&self) -> &'static str {
+        CLIENT_NAME
+    }
+
+    fn decode(&self, raw: &[u8], env: &hookkit::HookEnv) -> Result<Decoded, serde_json::Error> {
+        let input = HookInput::parse(raw)?;
+        let Some(event) = input.event() else {
+            return Ok(Decoded::Ignore { event: Some(input.hook_event_name) });
+        };
+        Ok(match event {
+            Event::PreToolUse | Event::PermissionRequest => self.gate(event, input, env),
+            Event::Notification | Event::Stop | Event::SubagentStop => match notice_for(event, &input) {
+                Some(notice) => {
+                    Decoded::Notify { agent: agent_info(env, &input), event: input.hook_event_name, notice }
+                }
+                None => Decoded::Ignore { event: None },
+            },
+            Event::PostToolUse => Decoded::Ignore { event: None },
+        })
+    }
+
+    fn render(&self, call: &GateCall, outcome: &GateOutcome) -> Option<String> {
+        let tool_input = call.request.action.args.as_ref();
+        if call.event == PERMISSION_REQUEST {
+            permission_request_output(&call.native_tool, tool_input, outcome)
+        } else {
+            pre_tool_use_output(&call.native_tool, tool_input, outcome)
         }
     }
 }
 
-fn ask_daemon(env: &HookEnv, input: &HookInput, deadline: Deadline) -> Result<GateOutcome, String> {
-    // Connect first: when the daemon is not running, which is the common
-    // failure, nothing else is done.
-    let mut client = connect(env, deadline)?;
-    let agent = agent_info(env, input);
-    let tool_input = input.tool_input.as_ref();
-    let tool = input.tool_name.clone().unwrap_or_default();
-    let command = if SHELL_TOOLS.contains(&tool.as_str()) {
-        tool_input.and_then(|args| args.get("command")).and_then(|c| c.as_str()).map(str::to_owned)
-    } else {
-        None
-    };
-    let action = ActionInput { tool, command, args: input.tool_input.clone(), cwd: input.cwd.clone() };
+const PERMISSION_REQUEST: &str = "PermissionRequest";
+const PRE_TOOL_USE: &str = "PreToolUse";
 
-    let left = deadline.remaining();
-    let max_wait = left.saturating_sub(REPLY_MARGIN.min(left / 4));
-    if max_wait.is_zero() {
-        return Err("no time left to ask latchd".into());
-    }
-    let operation = Operation::Gate {
-        agent,
-        action,
-        capabilities: CAPABILITIES,
-        diff: None,
-        max_wait_ms: Some(max_wait.as_millis() as u64),
-    };
-    match client.call(operation, left).map_err(|e| e.to_string())? {
-        Outcome::Gate { outcome } => Ok(outcome),
-        Outcome::Error { code, message } => Err(format!("latchd answered with an error ({code:?}): {message}")),
-        _ => Err("latchd sent a reply of the wrong kind".into()),
+impl ClaudeCode {
+    /// What a `PreToolUse` or `PermissionRequest` call turns into.
+    fn gate(&self, event: Event, input: HookInput, env: &hookkit::HookEnv) -> Decoded {
+        if event == Event::PreToolUse && self.gate_on == GateOn::PermissionPrompts && !input.bypass_mode() {
+            // Claude Code decides whether to ask; if it does, the
+            // `PermissionRequest` hook is called for the same call.
+            return Decoded::Ignore { event: None };
+        }
+        let event_name = if event == Event::PermissionRequest { PERMISSION_REQUEST } else { PRE_TOOL_USE };
+        let Some(tool) = input.tool_name.clone().filter(|name| !name.is_empty()) else {
+            return Decoded::NoDecision { event: event_name.to_owned(), why: "the input names no tool" };
+        };
+        if NOT_GATED.contains(&tool.as_str()) {
+            return Decoded::Ignore { event: None };
+        }
+        let agent = agent_info(env, &input);
+        let command = if SHELL_TOOLS.contains(&tool.as_str()) {
+            hookkit::string_field(input.tool_input.as_ref(), "command")
+        } else {
+            None
+        };
+        Decoded::Gate(Box::new(GateCall {
+            event: event_name.to_owned(),
+            native_tool: tool.clone(),
+            request: GateRequest {
+                agent,
+                action: ActionInput { tool, command, args: input.tool_input, cwd: input.cwd },
+                capabilities: CAPABILITIES,
+                diff: None,
+            },
+        }))
     }
 }
 
-/// Tells the daemon about an event that needs no decision.
-fn notify(event: Event, input: HookInput, env: &HookEnv, log: &HookLog, deadline: Deadline) {
-    let Some(notice) = notice_for(event, &input) else { return };
-    let name = label(&input.hook_event_name);
-    let worker_env = env.clone();
-    let sent = run_with_deadline(deadline.remaining(), move || {
-        let mut client = connect(&worker_env, deadline)?;
-        let operation = Operation::Notify { agent: agent_info(&worker_env, &input), notice };
-        match client.call(operation, deadline.remaining()).map_err(|e| e.to_string())? {
-            Outcome::Ok => Ok(()),
-            Outcome::Error { code, message } => Err(format!("latchd answered with an error ({code:?}): {message}")),
-            _ => Err("latchd sent a reply of the wrong kind".to_owned()),
-        }
-    });
-    match sent {
-        Guarded::Done(Ok(())) => log.info(&format!("{name}: sent")),
-        Guarded::Done(Err(problem)) => log.warn(&format!("{name}: not sent: {problem}")),
-        Guarded::TimedOut => log.warn(&format!("{name}: not sent: latchd did not answer before the hook's deadline")),
-        Guarded::Failed(problem) => log.error(&format!("{name}: not sent: {problem}")),
-    }
+fn agent_info(env: &hookkit::HookEnv, input: &HookInput) -> latch_proto::event::AgentInfo {
+    hookkit::agent_info(env, HARNESS, input.session_id.as_deref(), input.cwd.as_deref(), input.bypass_mode())
 }
 
 fn notice_for(event: Event, input: &HookInput) -> Option<Notice> {
@@ -386,45 +291,6 @@ fn notice_for(event: Event, input: &HookInput) -> Option<Notice> {
             })
         }
         Event::PreToolUse | Event::PermissionRequest | Event::PostToolUse => None,
-    }
-}
-
-fn connect(env: &HookEnv, deadline: Deadline) -> Result<Client, String> {
-    Client::connect_and_greet(&env.socket_path, CLIENT_NAME, HELLO_WAIT.min(deadline.remaining()))
-        .map_err(|e| e.to_string())
-}
-
-fn agent_info(env: &HookEnv, input: &HookInput) -> AgentInfo {
-    let repo = input.cwd.as_deref().map(Path::new).filter(|dir| dir.is_absolute()).map(repo_info).unwrap_or_default();
-    AgentInfo {
-        adapter: ADAPTER.into(),
-        harness: HARNESS.into(),
-        version: env.harness_version.clone(),
-        session_id: input.session_id.clone().filter(|id| !id.is_empty()).unwrap_or_else(|| "unknown".into()),
-        repo_name: repo.repo_name.clone(),
-        worktree: repo.worktree_label(),
-        launched_by: env.launched_by.clone(),
-        bypass_mode: input.bypass_mode(),
-    }
-}
-
-/// Cuts text to [`MAX_NOTICE_CHARS`] characters.
-fn shorten(text: &str) -> String {
-    match text.char_indices().nth(MAX_NOTICE_CHARS) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
-    }
-}
-
-/// A name from the input made safe for the log: letters, digits, `_`, `-`,
-/// `.` and `:` only, and at most 64 characters. Tool and event names fit;
-/// anything else is not worth writing down.
-fn label(name: &str) -> String {
-    let cleaned: String = name.chars().filter(|c| c.is_ascii_alphanumeric() || "_-.:".contains(*c)).take(64).collect();
-    if cleaned.is_empty() {
-        "(unnamed)".to_owned()
-    } else {
-        cleaned
     }
 }
 
@@ -481,6 +347,7 @@ mod tests {
 
     #[test]
     fn long_text_is_cut_on_a_character_boundary() {
+        use crate::daemon::MAX_NOTICE_CHARS;
         let long = "é".repeat(MAX_NOTICE_CHARS + 10);
         let cut = shorten(&long);
         assert_eq!(cut.chars().count(), MAX_NOTICE_CHARS + 1);
@@ -491,15 +358,56 @@ mod tests {
 
     #[test]
     fn labels_keep_only_safe_characters() {
+        // The log label is the one every adapter shares. It keeps `/`,
+        // which method names of the protocol bridges need; this adapter's
+        // own label used to drop it.
+        use crate::daemon::label;
         assert_eq!(label("mcp__github__create_issue"), "mcp__github__create_issue");
-        assert_eq!(label("Bash; rm -rf /\n"), "Bashrm-rf");
+        assert_eq!(label("Bash; rm -rf /\n"), "Bashrm-rf/");
         assert_eq!(label("\n"), "(unnamed)");
         assert_eq!(label(&"x".repeat(200)).len(), 64);
     }
 
     #[test]
+    fn what_a_call_turns_into_depends_on_the_event_the_tool_and_the_setting() {
+        let env = HookEnv::for_home(Path::new("/latch-home")).shared();
+        let decode = |gate_on: GateOn, json: &str| ClaudeCode { gate_on }.decode(json.as_bytes(), &env).unwrap();
+        let bash = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
+        let Decoded::Gate(call) = decode(GateOn::EveryToolCall, bash) else { panic!("not a gate") };
+        assert_eq!((call.event.as_str(), call.native_tool.as_str()), ("PreToolUse", "Bash"));
+        assert_eq!(call.request.action.command.as_deref(), Some("ls"));
+        assert_eq!(call.request.capabilities, CAPABILITIES);
+        // With permission prompts gated, PreToolUse asks only in bypass mode.
+        assert_eq!(decode(GateOn::PermissionPrompts, bash), Decoded::Ignore { event: None });
+        let bypass = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","permission_mode":"bypassPermissions"}"#;
+        assert!(matches!(decode(GateOn::PermissionPrompts, bypass), Decoded::Gate(_)));
+        // A call that names no tool cannot be asked about, and that is logged.
+        assert_eq!(
+            decode(GateOn::EveryToolCall, r#"{"hook_event_name":"PermissionRequest","tool_name":""}"#),
+            Decoded::NoDecision { event: "PermissionRequest".into(), why: "the input names no tool" }
+        );
+        // A question to the user is not an action.
+        assert_eq!(
+            decode(GateOn::EveryToolCall, r#"{"hook_event_name":"PreToolUse","tool_name":"AskUserQuestion"}"#),
+            Decoded::Ignore { event: None }
+        );
+        // A command line is copied only for the shell tools.
+        let edit = r#"{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"command":"x"}}"#;
+        let Decoded::Gate(call) = decode(GateOn::EveryToolCall, edit) else { panic!("not a gate") };
+        assert_eq!(call.request.action.command, None);
+        assert_eq!(
+            decode(GateOn::EveryToolCall, r#"{"hook_event_name":"PostToolUse"}"#),
+            Decoded::Ignore { event: None }
+        );
+        assert_eq!(
+            decode(GateOn::EveryToolCall, r#"{"hook_event_name":"SessionStart"}"#),
+            Decoded::Ignore { event: Some("SessionStart".into()) }
+        );
+    }
+
+    #[test]
     fn missing_session_and_relative_directory_still_give_agent_info() {
-        let env = HookEnv::for_home(Path::new("/latch-home"));
+        let env = HookEnv::for_home(Path::new("/latch-home")).shared();
         let agent = agent_info(&env, &input(r#"{"hook_event_name":"PreToolUse","cwd":"relative/dir"}"#));
         assert_eq!(agent.session_id, "unknown");
         assert_eq!(agent.repo_name, None);

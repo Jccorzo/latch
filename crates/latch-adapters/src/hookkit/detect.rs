@@ -2,11 +2,11 @@
 //! configuration directory. Nothing is run unless [`query_version`] is
 //! called.
 
-use std::ffi::{OsStr, OsString};
-use std::io::Read;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use crate::system::{self, find_on_path, looks_like_version};
 
 /// What to look for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,11 +41,7 @@ impl DetectEnv {
             .iter()
             .filter_map(|(name, _)| std::env::var_os(name).map(|value| ((*name).to_owned(), value)))
             .collect();
-        DetectEnv {
-            path: std::env::var_os("PATH"),
-            home: std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from),
-            vars,
-        }
+        DetectEnv { path: std::env::var_os("PATH"), home: system::home_dir(), vars }
     }
 
     /// Where `program` keeps its configuration, whether or not the directory
@@ -97,36 +93,6 @@ pub fn detect_in(program: &Program, env: &DetectEnv) -> Detection {
     }
 }
 
-fn find_on_path(path: &OsStr, names: &[&str]) -> Option<PathBuf> {
-    for dir in std::env::split_paths(path) {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        for name in names {
-            let mut candidates = vec![dir.join(name)];
-            if cfg!(windows) {
-                candidates.insert(0, dir.join(format!("{name}.cmd")));
-                candidates.insert(0, dir.join(format!("{name}.exe")));
-            }
-            if let Some(found) = candidates.into_iter().find(|candidate| is_executable_file(candidate)) {
-                return Some(found);
-            }
-        }
-    }
-    None
-}
-
-#[cfg(unix)]
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false)
-}
-
-#[cfg(not(unix))]
-fn is_executable_file(path: &Path) -> bool {
-    path.is_file()
-}
-
 /// The first word of `output` that looks like a version number, without a
 /// leading `v`. Version commands print lines such as `0.76.0`,
 /// `crush version v0.30.1` or `GitHub Copilot CLI 1.0.129`.
@@ -138,40 +104,12 @@ pub fn version_from_output(output: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn looks_like_version(text: &str) -> bool {
-    let core = text.split(['-', '+']).next().unwrap_or("");
-    let parts: Vec<&str> = core.split('.').collect();
-    parts.len() == 3 && parts.iter().all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
-}
-
-/// Runs `<binary> --version` and reads the version from what it prints.
-/// Gives up after `limit`. This starts the harness's program, so it is for
-/// `latch init` and `latch doctor`, never for the hook.
+/// Runs `<binary> --version` and reads the version from what it writes to
+/// standard output; standard error is thrown away. Gives up after `limit`.
+/// This starts the harness's program, so it is for `latch init` and
+/// `latch doctor`, never for the hook.
 pub fn query_version(binary: &Path, limit: Duration) -> Option<String> {
-    let mut child = Command::new(binary)
-        .arg("--version")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .ok()?;
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return None;
-            }
-        }
-    }
-    // The version line is far smaller than a pipe's buffer, so the program
-    // cannot have been stuck writing it, and reading after exit is safe.
-    let mut output = String::new();
-    child.stdout.take()?.take(4096).read_to_string(&mut output).ok()?;
-    version_from_output(&output)
+    version_from_output(&system::stdout_of(binary, &["--version"], limit)?)
 }
 
 #[cfg(test)]

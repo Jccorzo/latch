@@ -32,10 +32,10 @@ pub const GATE_HOOK_TIMEOUT_SECS: u64 = 600;
 /// The `timeoutSec` written for the hooks that only report.
 pub const NOTIFY_HOOK_TIMEOUT_SECS: u64 = 10;
 
-/// The events Latch installs a hook for. The first two are written in the
-/// spelling that makes Copilot CLI send Claude-Code-style input, with the
-/// event's name in it and Claude Code's tool names.
-pub const HOOK_EVENTS: &[&str] = &["PreToolUse", "Stop", "notification"];
+/// The events Latch installs a hook for. The first three are written in
+/// the spelling that makes Copilot CLI send Claude-Code-style input, with
+/// the event's name in it and Claude Code's tool names.
+pub const HOOK_EVENTS: &[&str] = &["PreToolUse", "Stop", "SubagentStop", "notification"];
 
 /// The name of Latch's own file in Copilot CLI's `hooks` directory.
 pub const HOOKS_FILE_NAME: &str = "latch.json";
@@ -81,11 +81,13 @@ pub const SPEC: Spec = Spec {
     events: &[
         EventSpec { name: "PreToolUse", timeout: GATE_HOOK_TIMEOUT_SECS, matcher: None },
         EventSpec { name: "Stop", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
+        EventSpec { name: "SubagentStop", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
         EventSpec { name: "notification", timeout: NOTIFY_HOOK_TIMEOUT_SECS, matcher: None },
     ],
     entry_fields: &[("type", "command")],
     root_fields: &[("version", 1)],
     guard: true,
+    powershell_key: Some("powershell"),
     off_switch: Some((&["disableAllHooks"], true)),
 };
 
@@ -101,20 +103,30 @@ pub struct HookInput {
     /// configured under their Claude-Code-style names, and for
     /// `notification`.
     pub hook_event_name: String,
-    #[serde(default, alias = "sessionId")]
+    #[serde(default, alias = "sessionId", deserialize_with = "crate::lenient::lenient")]
     pub session_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
     #[serde(default, alias = "toolName")]
     pub tool_name: Option<String>,
     /// The arguments, as an object or as a string holding JSON.
     #[serde(default, alias = "toolArgs")]
     pub tool_input: Option<Value>,
+    /// `SubagentStop`: the subagent's name, for example `explore`.
+    #[serde(default, alias = "agentName", deserialize_with = "crate::lenient::lenient")]
+    pub agent_name: Option<String>,
+    /// `SubagentStop`: the name shown to the user, when there is one.
+    #[serde(default, alias = "agentDisplayName", deserialize_with = "crate::lenient::lenient")]
+    pub agent_display_name: Option<String>,
+    /// `SubagentStop`: the subagent's final text. `response` in Copilot
+    /// CLI's own spelling of the input.
+    #[serde(default, alias = "response", deserialize_with = "crate::lenient::lenient")]
+    pub last_assistant_message: Option<String>,
     /// `notification`: for example `permission_prompt`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub notification_type: Option<String>,
     /// `notification`: the text shown to the user.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub message: Option<String>,
 }
 
@@ -128,7 +140,6 @@ pub fn canonical_tool(native: &str) -> String {
 pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
     let deny = |reason: &str| json!({ "permissionDecision": "deny", "permissionDecisionReason": reason });
     let answer = match (outcome.verdict, &outcome.edited_args) {
-        (Verdict::Ask, _) => return None,
         (Verdict::Deny, _) => deny(&hookkit::deny_reason(outcome)),
         (Verdict::Allow, None) => {
             json!({ "permissionDecision": "allow", "permissionDecisionReason": hookkit::allow_reason(outcome) })
@@ -139,6 +150,8 @@ pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
             "modifiedArgs": args,
         }),
         (Verdict::Allow, Some(_)) => deny(hookkit::EDIT_NOT_APPLIED),
+        // `ask`, and any verdict this build does not know: no opinion.
+        _ => return None,
     };
     Some(hookkit::line(&answer))
 }
@@ -181,6 +194,16 @@ impl Harness for Copilot {
             }
             // The input has no text for a finished turn.
             "Stop" | "agentStop" => Decoded::Notify { event, agent, notice: hookkit::run_complete("completed", None) },
+            // Copilot CLI does not send this for its built-in
+            // `general-purpose` agent.
+            "SubagentStop" | "subagentStop" => Decoded::Notify {
+                event,
+                agent,
+                notice: hookkit::subagent_complete(
+                    input.agent_display_name.as_deref().or(input.agent_name.as_deref()),
+                    input.last_assistant_message.as_deref(),
+                ),
+            },
             "Notification" | "notification" => {
                 let wanted =
                     input.notification_type.as_deref().is_some_and(|kind| ATTENTION_NOTIFICATIONS.contains(&kind));
@@ -221,8 +244,23 @@ pub fn hook_command(latch_binary: &Path) -> Result<String, SettingsError> {
 /// Writes Latch's hooks file at `path`, or brings it up to date. Installing
 /// twice changes nothing the second time. A file that is not valid JSON, or
 /// not laid out as documented, is left untouched.
+///
+/// On Windows each entry also gets `powershell`, the key Copilot CLI reads
+/// there in place of `bash`.
 pub fn install(path: &Path, latch_binary: &Path) -> Result<Change, SettingsError> {
     install::install(&SPEC, path, latch_binary)
+}
+
+/// Like [`install()`], for a named platform and not the one this was built
+/// for.
+pub fn install_for(path: &Path, latch_binary: &Path, windows: bool) -> Result<Change, SettingsError> {
+    install::install_for(&SPEC, path, latch_binary, windows)
+}
+
+/// The command line written under `powershell` on Windows. It ends in
+/// `; exit 0` for the same reason [`hook_command`] ends in `|| true`.
+pub fn powershell_command(latch_binary: &Path) -> Result<String, SettingsError> {
+    install::powershell_command(&SPEC, latch_binary)
 }
 
 /// Removes Latch's hooks from the file at `path`, and the file itself when

@@ -29,6 +29,7 @@ The public repository `Factory-AI/factory` at commit
 | Exit code 0: JSON on standard output decides. Exit code 2: blocks, standard error goes to Droid. Other codes: shown to the user, and the call goes on |
 | `Notification` fires when Droid needs permission, when input has been idle for 60 seconds, and for questions to the user. Its input has `message` |
 | `Stop` input has `stop_hook_active` and no text of the answer |
+| `SubagentStop` "runs when a sub-droid (Task tool call) has finished responding". The documentation gives one input for "Stop and SubagentStop": the common fields and `stop_hook_active`. Nothing names the sub-droid, and there is no text |
 | Tool names: `Execute` (shell), `Create`, `Edit`, `Read`, `Grep`, `Glob`, `FetchUrl`, `WebSearch`, `Task`; MCP tools are `mcp__<server>__<tool>` |
 | All matching hooks run in parallel; identical commands are run once |
 
@@ -42,6 +43,9 @@ The public repository `Factory-AI/factory` at commit
   Droid uses its own prompt.
 - **`Notification`** is reported as "needs attention". **`Stop`** is reported
   as a finished run, without text, because the input has none.
+- **`SubagentStop`** is reported as a finished run with the text
+  `Subagent finished`. The input does not say which sub-droid it was or
+  what it answered.
 - Capabilities: block, steer, edit arguments. Not cancel.
 - The hook always exits with 0.
 - Timeouts written: 600 seconds for `PreToolUse`, 10 for the others.
@@ -84,6 +88,12 @@ every tool, so there may be more that should be mapped.
 7. The exact fallback order between `hooks.json`, `hooks/hooks.json` and
    `settings.json`, and what Droid's own "save" does to a file Latch edited.
 8. Whether hooks run in `droid exec` (the non-interactive mode).
+9. What `session_id` a `SubagentStop` input carries: the parent's or one of
+   the sub-droid's own. The report is filed under whichever it is.
+10. Windows. The installer writes the hook command quoted for a POSIX shell on
+    every system, and nothing was run on Windows. How Droid starts a hook
+    command there is not known. The Claude Code, Codex and Copilot CLI
+    installers write a separate Windows form; this one does not yet.
 
 ## Sample payloads
 
@@ -93,6 +103,7 @@ The files in `tests/fixtures/droid/` follow the examples in
 | File | Basis |
 |:--|:--|
 | `pre_tool_use_create.json`, `post_tool_use.json`, `notification.json`, `stop.json` | The documentation's own examples, with paths shortened |
+| `subagent_stop.json` | The `Stop` example with the event name changed, as the documentation gives one input for both |
 | `pre_tool_use_execute.json`, `pre_tool_use_execute_auto_high.json` | Field names from the documentation; `tool_input` for `Execute` assumed |
 | `pre_tool_use_mcp.json` | Tool name from the documentation; `tool_input` assumed |
 | `pre_tool_use_ask_user.json` | Assumed, see item 4 above |

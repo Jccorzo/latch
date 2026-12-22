@@ -13,7 +13,7 @@ use serde_json::{json, Map, Value};
 use super::protocol::{implementation_name, CallToolParams, ToolAnnotations, META_CLIENT_INFO, META_PROTOCOL_VERSION};
 use super::{ADAPTER, DEFAULT_HARNESS};
 use crate::claude::deny_reason;
-use crate::codex::GateRequest;
+use crate::daemon::GateRequest;
 
 /// The key under which the gate adds what it knows about the call to the
 /// arguments sent to the daemon.
@@ -208,8 +208,10 @@ impl ToolCall {
             }
             (Verdict::Allow, Some(_)) => Decision::Refuse(BAD_EDIT.to_owned()),
             (Verdict::Deny, _) => Decision::Refuse(deny_reason(outcome.decided_by, outcome.reason.as_deref())),
-            (Verdict::Ask, _) if fail_closed => Decision::Refuse(NOT_APPROVED.to_owned()),
-            (Verdict::Ask, _) => Decision::Forward,
+            // `ask`, and any verdict this build does not know: Latch has no
+            // decision, and the setting says what that means.
+            _ if fail_closed => Decision::Refuse(NOT_APPROVED.to_owned()),
+            _ => Decision::Forward,
         }
     }
 }

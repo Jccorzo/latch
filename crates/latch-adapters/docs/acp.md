@@ -221,7 +221,7 @@ The editor still sees every tool call: the agent reports them with
 
 ### Withdrawing a question
 
-One function does this: `withdraw` in `src/acp/bridge/daemon.rs`. Today it
+One function does this: `withdraw` in `src/bridge/daemon.rs`. Today it
 closes the connection the `gate` is waiting on. The daemon withdraws the
 event of a `gate` whose caller went away (see the head of
 `latch-daemon/src/server.rs`), so the phone stops showing it. When the local
@@ -312,6 +312,15 @@ taken from the specification guard the parts that are used.
   Latch answered the old one, and the editor's late answer to the old one is
   still on its way, that answer is taken for the new request. Ids are counted
   up by every implementation known to the author.
+- What the proxy remembers about a request id (that it is a prompt whose
+  answer ends a turn, that Latch answered it) is dropped when a new request
+  with the same id is seen from the same side. An answer to the new request
+  is then read for what it is, and passed on.
+- One odd field does not cost the message. A title, a description, a list
+  of options, a working directory or a version of the wrong type is treated
+  as missing, and the permission request is still sent to `latchd`. The
+  session id and the tool call of a permission request are not treated that
+  way: when they cannot be read, the request is left to the editor.
 - ACP's `elicitation/create` (the agent asks the user for information) is not
   a permission request and passes through.
 - Version 2 is a preview. What is handled is what the documentation said at
@@ -345,7 +354,7 @@ In Zed, following its documentation for custom agents (not tried):
   the adapter names the gate itself (a key chosen by the caller in `gate`),
   or "closing the connection withdraws the event" stays the documented way.
 - `latch_client::Client` has no way to give up a call from another thread.
-  With one, the socket code in `src/acp/bridge/daemon.rs` can go.
+  With one, the socket code in `src/bridge/daemon.rs` can go.
 
 ## To verify
 
@@ -377,8 +386,11 @@ With a real editor and a real agent:
     this was checked on Linux only.
 11. A version 2 editor and agent: the request shapes, and the `state_update`
     that ends a turn.
-12. Windows: the adapter compiles there, but the local socket is not
-    supported yet, so it is a plain pipe.
+12. Windows: the adapter is compiled and linted for it and was never run
+    there. The question to the daemon goes through `latch_client` on
+    Windows, which cannot be interrupted: a question that is taken back is
+    marked and its late answer is not used, but the daemon is not told
+    until its own wait ends, so the phone can keep showing it.
 
 ## Sample messages
 

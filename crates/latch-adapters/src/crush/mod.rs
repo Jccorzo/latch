@@ -71,6 +71,7 @@ pub const SPEC: Spec = Spec {
     entry_fields: &[("name", "latch")],
     root_fields: &[],
     guard: false,
+    powershell_key: None,
     off_switch: None,
 };
 
@@ -87,21 +88,21 @@ pub const PROGRAM: Program = Program {
 pub struct HookInput {
     /// For example `PreToolUse`. Crush sends the name twice, under this key
     /// and under `event`; one of the two must be there.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub hook_event_name: Option<String>,
     /// The same name, under Crush's own key.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub event: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub session_id: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
     #[serde(default)]
     pub tool_name: Option<String>,
     #[serde(default)]
     pub tool_input: Option<Value>,
     /// `TurnEnd`: the model's text for the turn.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub last_assistant_message: Option<String>,
 }
 
@@ -116,13 +117,14 @@ pub fn canonical_tool(native: &str) -> String {
 pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
     let deny = |reason: &str| json!({ "version": 1, "decision": "deny", "reason": reason });
     let answer = match (outcome.verdict, &outcome.edited_args) {
-        (Verdict::Ask, _) => return None,
         (Verdict::Deny, _) => deny(&hookkit::deny_reason(outcome)),
         (Verdict::Allow, None) => json!({ "version": 1, "decision": "allow" }),
         (Verdict::Allow, Some(args)) if args.is_object() => {
             json!({ "version": 1, "decision": "allow", "updated_input": args })
         }
         (Verdict::Allow, Some(_)) => deny(hookkit::EDIT_NOT_APPLIED),
+        // `ask`, and any verdict this build does not know: no opinion.
+        _ => return None,
     };
     Some(hookkit::line(&answer))
 }

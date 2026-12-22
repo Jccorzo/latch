@@ -21,22 +21,20 @@
 //! hook never exits with 2, which Codex reads as "deny".
 
 use std::io::{Read, Write};
-use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use latch_proto::event::{AgentInfo, Capabilities, RunSummary};
-use latch_proto::local::{ActionInput, GateOutcome, Notice, Verdict};
+use latch_proto::local::{ActionInput, GateOutcome, Notice};
 
-use super::daemon::{ask, label, shorten, tell, GateRequest};
 use super::hook_input::{Event, HookInput};
 use super::hook_output::{permission_request_output, pre_tool_use_output};
 use super::install::{GATE_HOOK_TIMEOUT_SECS, NOTIFY_HOOK_TIMEOUT_SECS};
 use super::patch::patch_summary;
-use super::{HARNESS, HOOK_ADAPTER};
-use crate::failopen::{panic_message, run_with_deadline, Deadline, Guarded};
-use crate::hooklog::{default_log_path, HookLog};
-use crate::repo::repo_info;
+use super::HARNESS;
+use crate::daemon::{shorten, GateRequest};
+use crate::hookkit::{self, Decoded, GateCall, Harness};
+use crate::hooklog::default_log_path;
 
 /// The exit code of the hook. It is the same on every path.
 pub const EXIT_OK: i32 = 0;
@@ -112,147 +110,88 @@ impl HookEnv {
 ///
 /// Nothing but the answer is ever written to `stdout`. Diagnostics go to the
 /// log file named in `env`.
-pub fn run_hook<R, W>(stdin: R, mut stdout: W, env: &HookEnv) -> i32
+///
+/// The reading, the deadlines, the call to the daemon and the log lines are
+/// [`hookkit::run`], shared with every other hook adapter. What is Codex's
+/// own stays in this module: which events ask, and how an answer is printed.
+pub fn run_hook<R, W>(stdin: R, stdout: W, env: &HookEnv) -> i32
 where
     R: Read + Send + 'static,
     W: Write,
 {
-    let log = match &env.log_path {
-        Some(path) => HookLog::new(path, "codex"),
-        None => HookLog::disabled(),
-    };
-    let started = Instant::now();
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        if let Some(mut line) = decide(stdin, env, &log, started) {
-            line.push('\n');
-            if let Err(error) = stdout.write_all(line.as_bytes()).and_then(|()| stdout.flush()) {
-                log.warn(&format!("the answer could not be written to standard output: {error}"));
+    hookkit::run(stdin, stdout, &env.shared(), Codex)
+}
+
+impl HookEnv {
+    /// The same settings, as the shared runner takes them.
+    fn shared(&self) -> hookkit::HookEnv {
+        hookkit::HookEnv {
+            socket_path: self.socket_path.clone(),
+            log_path: self.log_path.clone(),
+            gate_deadline: self.gate_deadline,
+            notify_deadline: self.notify_deadline,
+            input_deadline: self.input_deadline,
+            max_input_bytes: self.max_input_bytes,
+            harness_version: self.harness_version.clone(),
+            launched_by: self.launched_by.clone(),
+        }
+    }
+}
+
+/// Codex's side of a hook call.
+struct Codex;
+
+const PERMISSION_REQUEST: &str = "PermissionRequest";
+
+impl Harness for Codex {
+    fn name(&self) -> &'static str {
+        "codex"
+    }
+
+    fn client_name(&self) -> &'static str {
+        CLIENT_NAME
+    }
+
+    fn decode(&self, raw: &[u8], env: &hookkit::HookEnv) -> Result<Decoded, serde_json::Error> {
+        let input = HookInput::parse(raw)?;
+        let Some(event) = input.event() else {
+            return Ok(Decoded::Ignore { event: Some(input.hook_event_name) });
+        };
+        Ok(match event {
+            // Outside bypass mode Codex raises `PermissionRequest` for what
+            // needs approval; asking here too would ask twice.
+            Event::PreToolUse if !input.bypass_mode() || input.review_only == Some(true) => {
+                Decoded::Ignore { event: None }
             }
-        }
-    }));
-    if let Err(payload) = outcome {
-        log.error(&format!("no decision: panic: {}", panic_message(payload.as_ref())));
+            Event::PermissionRequest | Event::PreToolUse => match gate_request(event, &input, env) {
+                Some(request) => Decoded::Gate(Box::new(GateCall {
+                    native_tool: request.action.tool.clone(),
+                    event: input.hook_event_name,
+                    request,
+                })),
+                None => Decoded::NoDecision { event: input.hook_event_name, why: "the input names no tool" },
+            },
+            Event::Stop | Event::SubagentStop => match notice_for(event, &input) {
+                Some(notice) => {
+                    Decoded::Notify { agent: agent_info(env, &input), event: input.hook_event_name, notice }
+                }
+                None => Decoded::Ignore { event: None },
+            },
+            Event::PostToolUse => Decoded::Ignore { event: None },
+        })
     }
-    EXIT_OK
-}
 
-/// Returns the line to print, or `None` for no answer.
-fn decide<R>(stdin: R, env: &HookEnv, log: &HookLog, started: Instant) -> Option<String>
-where
-    R: Read + Send + 'static,
-{
-    let max_bytes = env.max_input_bytes;
-    let raw = match run_with_deadline(env.input_deadline, move || read_capped(stdin, max_bytes)) {
-        Guarded::Done(Ok(bytes)) => bytes,
-        Guarded::Done(Err(problem)) => {
-            log.warn(&format!("no decision: the hook input could not be read: {problem}"));
-            return None;
+    fn render(&self, call: &GateCall, outcome: &GateOutcome) -> Option<String> {
+        if call.event == PERMISSION_REQUEST {
+            permission_request_output(outcome)
+        } else {
+            pre_tool_use_output(outcome)
         }
-        Guarded::TimedOut => {
-            log.warn("no decision: the hook input did not arrive in time");
-            return None;
-        }
-        Guarded::Failed(problem) => {
-            log.error(&format!("no decision: reading the hook input failed: {problem}"));
-            return None;
-        }
-    };
-    let input = match HookInput::parse(&raw) {
-        Ok(input) => input,
-        Err(error) => {
-            // Not the error's own text: it can quote parts of the input.
-            log.warn(&format!(
-                "no decision: the hook input is not understood ({:?} error at line {} column {})",
-                error.classify(),
-                error.line(),
-                error.column()
-            ));
-            return None;
-        }
-    };
-    match input.event() {
-        Some(event @ Event::PermissionRequest) => {
-            gate(event, input, env, log, Deadline::after(started, env.gate_deadline))
-        }
-        Some(event @ Event::PreToolUse) => {
-            if !input.bypass_mode() || input.review_only == Some(true) {
-                return None;
-            }
-            gate(event, input, env, log, Deadline::after(started, env.gate_deadline))
-        }
-        Some(event @ (Event::Stop | Event::SubagentStop)) => {
-            notify(event, input, env, log, Deadline::after(started, env.notify_deadline));
-            None
-        }
-        Some(Event::PostToolUse) => None,
-        None => {
-            log.info(&format!("ignored event {}", label(&input.hook_event_name)));
-            None
-        }
-    }
-}
-
-fn read_capped<R: Read>(stdin: R, max_bytes: usize) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    stdin.take(max_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if bytes.len() > max_bytes {
-        return Err(format!("it is larger than {max_bytes} bytes"));
-    }
-    Ok(bytes)
-}
-
-/// Asks the daemon about an action and builds the line to print.
-fn gate(event: Event, input: HookInput, env: &HookEnv, log: &HookLog, deadline: Deadline) -> Option<String> {
-    let event_name = label(&input.hook_event_name);
-    let Some(request) = gate_request(event, &input, env) else {
-        log.warn(&format!("{event_name}: no decision: the input names no tool"));
-        return None;
-    };
-    let tool_label = label(&request.action.tool);
-    let socket = env.socket_path.clone();
-    let asked = Instant::now();
-    let answer = run_with_deadline(deadline.remaining(), move || ask(&socket, CLIENT_NAME, request, deadline));
-    match answer {
-        Guarded::Done(Ok(outcome)) => {
-            let verdict = match outcome.verdict {
-                Verdict::Allow => "allow",
-                Verdict::Deny => "deny",
-                Verdict::Ask => "ask",
-            };
-            log.info(&format!(
-                "{event_name} {tool_label}: {verdict} (decided by {:?}) after {} ms",
-                outcome.decided_by,
-                asked.elapsed().as_millis()
-            ));
-            output_for(event, &outcome)
-        }
-        Guarded::Done(Err(problem)) => {
-            log.warn(&format!("{event_name} {tool_label}: no decision: {problem}"));
-            None
-        }
-        Guarded::TimedOut => {
-            log.warn(&format!(
-                "{event_name} {tool_label}: no decision: latchd did not answer before the hook's deadline"
-            ));
-            None
-        }
-        Guarded::Failed(problem) => {
-            log.error(&format!("{event_name} {tool_label}: no decision: {problem}"));
-            None
-        }
-    }
-}
-
-fn output_for(event: Event, outcome: &GateOutcome) -> Option<String> {
-    match event {
-        Event::PermissionRequest => permission_request_output(outcome),
-        Event::PreToolUse => pre_tool_use_output(outcome),
-        Event::PostToolUse | Event::Stop | Event::SubagentStop => None,
     }
 }
 
 /// The `gate` request for a hook call. `None` when the input names no tool.
-fn gate_request(event: Event, input: &HookInput, env: &HookEnv) -> Option<GateRequest> {
+fn gate_request(event: Event, input: &HookInput, env: &hookkit::HookEnv) -> Option<GateRequest> {
     let tool = input.tool_name.clone().filter(|name| !name.is_empty())?;
     let text = input.tool_input.as_ref().and_then(|args| args.get("command")).and_then(|c| c.as_str());
     let command = if tool == SHELL_TOOL { text.map(str::to_owned) } else { None };
@@ -263,21 +202,6 @@ fn gate_request(event: Event, input: &HookInput, env: &HookEnv) -> Option<GateRe
         capabilities: if event == Event::PreToolUse { PRE_TOOL_CAPABILITIES } else { PERMISSION_CAPABILITIES },
         diff,
     })
-}
-
-/// Tells the daemon about an event that needs no decision.
-fn notify(event: Event, input: HookInput, env: &HookEnv, log: &HookLog, deadline: Deadline) {
-    let Some(notice) = notice_for(event, &input) else { return };
-    let name = label(&input.hook_event_name);
-    let socket = env.socket_path.clone();
-    let agent = agent_info(env, &input);
-    let sent = run_with_deadline(deadline.remaining(), move || tell(&socket, CLIENT_NAME, agent, notice, deadline));
-    match sent {
-        Guarded::Done(Ok(())) => log.info(&format!("{name}: sent")),
-        Guarded::Done(Err(problem)) => log.warn(&format!("{name}: not sent: {problem}")),
-        Guarded::TimedOut => log.warn(&format!("{name}: not sent: latchd did not answer before the hook's deadline")),
-        Guarded::Failed(problem) => log.error(&format!("{name}: not sent: {problem}")),
-    }
 }
 
 fn notice_for(event: Event, input: &HookInput) -> Option<Notice> {
@@ -298,18 +222,8 @@ fn notice_for(event: Event, input: &HookInput) -> Option<Notice> {
     })
 }
 
-fn agent_info(env: &HookEnv, input: &HookInput) -> AgentInfo {
-    let repo = input.cwd.as_deref().map(Path::new).filter(|dir| dir.is_absolute()).map(repo_info).unwrap_or_default();
-    AgentInfo {
-        adapter: HOOK_ADAPTER.into(),
-        harness: HARNESS.into(),
-        version: env.harness_version.clone(),
-        session_id: input.session_id.clone().filter(|id| !id.is_empty()).unwrap_or_else(|| "unknown".into()),
-        repo_name: repo.repo_name.clone(),
-        worktree: repo.worktree_label(),
-        launched_by: env.launched_by.clone(),
-        bypass_mode: input.bypass_mode(),
-    }
+fn agent_info(env: &hookkit::HookEnv, input: &HookInput) -> AgentInfo {
+    hookkit::agent_info(env, HARNESS, input.session_id.as_deref(), input.cwd.as_deref(), input.bypass_mode())
 }
 
 #[cfg(test)]
@@ -324,6 +238,10 @@ mod tests {
 
     fn env() -> HookEnv {
         HookEnv::for_home(Path::new("/latch-home"))
+    }
+
+    fn shared() -> hookkit::HookEnv {
+        env().shared()
     }
 
     #[test]
@@ -341,7 +259,7 @@ mod tests {
             r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash","cwd":"relative",
                 "tool_input":{"command":"cargo test","description":"run the tests"}}"#,
         );
-        let request = gate_request(Event::PermissionRequest, &shell, &env()).unwrap();
+        let request = gate_request(Event::PermissionRequest, &shell, &shared()).unwrap();
         assert_eq!(request.action.tool, "Bash");
         assert_eq!(request.action.command.as_deref(), Some("cargo test"));
         assert_eq!(request.action.args, Some(json!({"command": "cargo test", "description": "run the tests"})));
@@ -354,7 +272,7 @@ mod tests {
             r#"{"hook_event_name":"PermissionRequest","tool_name":"apply_patch",
                 "tool_input":{"command":"*** Begin Patch\n*** Add File: a.txt\n+one\n*** End Patch\n"}}"#,
         );
-        let request = gate_request(Event::PermissionRequest, &patch, &env()).unwrap();
+        let request = gate_request(Event::PermissionRequest, &patch, &shared()).unwrap();
         // A patch is not a command line.
         assert_eq!(request.action.command, None);
         let diff = request.diff.unwrap();
@@ -362,12 +280,12 @@ mod tests {
 
         let mcp =
             input(r#"{"hook_event_name":"PreToolUse","tool_name":"mcp__db__query","tool_input":{"command":"x"}}"#);
-        let request = gate_request(Event::PreToolUse, &mcp, &env()).unwrap();
+        let request = gate_request(Event::PreToolUse, &mcp, &shared()).unwrap();
         assert_eq!(request.action.command, None);
         assert_eq!(request.capabilities, PRE_TOOL_CAPABILITIES);
 
         let unnamed = input(r#"{"hook_event_name":"PermissionRequest","tool_name":""}"#);
-        assert_eq!(gate_request(Event::PermissionRequest, &unnamed, &env()), None);
+        assert_eq!(gate_request(Event::PermissionRequest, &unnamed, &shared()), None);
     }
 
     #[test]

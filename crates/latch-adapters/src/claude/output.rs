@@ -113,7 +113,6 @@ fn allowed_input(tool_name: &str, tool_input: Option<&Value>, outcome: &GateOutc
 pub fn permission_request_output(tool_name: &str, tool_input: Option<&Value>, outcome: &GateOutcome) -> Option<String> {
     let refuse = |message: String| PermissionDecision { behavior: "deny", message: Some(message), updated_input: None };
     let decision = match outcome.verdict {
-        Verdict::Ask => return None,
         Verdict::Deny => refuse(deny_reason(outcome.decided_by, outcome.reason.as_deref())),
         Verdict::Allow => match allowed_input(tool_name, tool_input, outcome) {
             Input::Unusable => refuse(EDIT_NOT_APPLIED.to_owned()),
@@ -122,6 +121,8 @@ pub fn permission_request_output(tool_name: &str, tool_input: Option<&Value>, ou
             }
             Input::Unchanged => PermissionDecision { behavior: "allow", message: None, updated_input: None },
         },
+        // `ask`, and any verdict this build does not know: no opinion.
+        _ => return None,
     };
     let output = PermissionRequestOutput {
         hook_specific_output: PermissionRequestAnswer { hook_event_name: "PermissionRequest", decision },
@@ -135,7 +136,6 @@ pub fn permission_request_output(tool_name: &str, tool_input: Option<&Value>, ou
 /// `tool_name` and `tool_input` are the ones Claude Code sent.
 pub fn pre_tool_use_output(tool_name: &str, tool_input: Option<&Value>, outcome: &GateOutcome) -> Option<String> {
     let decision = match outcome.verdict {
-        Verdict::Ask => return None,
         Verdict::Deny => deny(deny_reason(outcome.decided_by, outcome.reason.as_deref())),
         Verdict::Allow => {
             let updated_input = match allowed_input(tool_name, tool_input, outcome) {
@@ -149,11 +149,13 @@ pub fn pre_tool_use_output(tool_name: &str, tool_input: Option<&Value>, outcome:
                 // Claude Code writes an allow reason to its debug log only.
                 permission_decision_reason: Some(format!(
                     "Latch: allowed (decided by: {})",
-                    decided_by_label(outcome.decided_by)
+                    crate::daemon::decided_by_word(outcome.decided_by)
                 )),
                 updated_input,
             }
         }
+        // `ask`, and any verdict this build does not know: no opinion.
+        _ => return None,
     };
     Some(to_line(decision))
 }
@@ -188,18 +190,6 @@ pub fn deny_reason(decided_by: DecidedBy, reason: Option<&str>) -> String {
             .to_owned(),
         (_, Some(reason)) => format!("Denied by Latch: {reason}"),
         (_, None) => "Denied by Latch.".to_owned(),
-    }
-}
-
-fn decided_by_label(decided_by: DecidedBy) -> &'static str {
-    match decided_by {
-        DecidedBy::Policy => "policy",
-        DecidedBy::Phone => "phone",
-        DecidedBy::Local => "local",
-        DecidedBy::Present => "present",
-        DecidedBy::Timeout => "timeout",
-        DecidedBy::Offline => "offline",
-        DecidedBy::Quota => "quota",
     }
 }
 

@@ -1,4 +1,5 @@
-//! JSON-RPC 2.0 as ACP and MCP use it: one message per line, no batches.
+//! JSON-RPC 2.0 as ACP and MCP use it, and as the Codex app-server uses it
+//! without the version field: one message per line, no batches.
 //!
 //! A bridge looks at lines and almost never writes any. [`Head`] tells what
 //! kind of message a line is without building its `params` in memory. The
@@ -130,6 +131,12 @@ pub(crate) fn result_line(id: &Id, result: &Value) -> Vec<u8> {
     format!("{{\"jsonrpc\":\"2.0\",\"id\":{},\"result\":{result}}}\n", id.json()).into_bytes()
 }
 
+/// Like [`result_line`], without the `"jsonrpc"` field. The Codex
+/// app-server protocol is JSON-RPC in everything but that field.
+pub(crate) fn bare_result_line(id: &Id, result: &Value) -> Vec<u8> {
+    format!("{{\"id\":{},\"result\":{result}}}\n", id.json()).into_bytes()
+}
+
 /// One line answering with an error, ending in a line break. Without an id
 /// the answer carries `"id": null`, which JSON-RPC uses when the request
 /// could not be read.
@@ -215,6 +222,16 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": "r-1", "result": {"outcome": {"outcome": "cancelled"}}})
         );
         assert_eq!(Head::parse(&line), Some(Head::Response { id: id(json!("r-1")) }));
+
+        // The Codex dialect: the same line without the version field.
+        let line = bare_result_line(&id(json!(12)), &json!({"decision": "accept"}));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&line).unwrap(),
+            json!({"id": 12, "result": {"decision": "accept"}})
+        );
+        assert_eq!(Head::parse(&line), Some(Head::Response { id: id(json!(12)) }));
+        assert_eq!(line.iter().filter(|byte| **byte == b'\n').count(), 1);
+        assert!(!String::from_utf8_lossy(&line).contains("jsonrpc"));
 
         let line = error_line(Some(&id(json!(9))), -32600, "no \"batches\"\n");
         assert_eq!(
