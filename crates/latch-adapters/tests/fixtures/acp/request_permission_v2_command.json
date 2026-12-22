@@ -1,0 +1,28 @@
+{
+  "jsonrpc": "2.0",
+  "id": 5,
+  "method": "session/request_permission",
+  "params": {
+    "sessionId": "sess_abc123def456",
+    "title": "Run the test suite?",
+    "subject": {
+      "type": "command",
+      "command": "cargo test",
+      "cwd": "/work/project",
+      "toolCallId": "call_001",
+      "terminalId": "term_001"
+    },
+    "options": [
+      {
+        "optionId": "allow-once",
+        "name": "Allow once",
+        "kind": "allow_once"
+      },
+      {
+        "optionId": "reject-once",
+        "name": "Reject",
+        "kind": "reject_once"
+      }
+    ]
+  }
+}

@@ -24,10 +24,12 @@
 //! - [`ordered_json`], [`settings_file`], [`shellwords`]: editing a harness's
 //!   JSON settings file safely.
 
+pub mod acp;
 pub mod claude;
 pub mod codex;
 pub mod failopen;
 pub mod hooklog;
+pub mod mcp;
 pub mod ordered_json;
 pub mod repo;
 pub mod settings_file;

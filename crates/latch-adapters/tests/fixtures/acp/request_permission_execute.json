@@ -1,0 +1,40 @@
+{
+  "jsonrpc": "2.0",
+  "id": 6,
+  "method": "session/request_permission",
+  "params": {
+    "sessionId": "sess_abc123def456",
+    "toolCall": {
+      "toolCallId": "call_002",
+      "title": "Run the database migration",
+      "kind": "execute",
+      "status": "pending",
+      "rawInput": {
+        "command": "pnpm prisma migrate deploy",
+        "description": "Apply pending migrations"
+      }
+    },
+    "options": [
+      {
+        "optionId": "allow-always",
+        "name": "Always allow",
+        "kind": "allow_always"
+      },
+      {
+        "optionId": "allow-once",
+        "name": "Allow",
+        "kind": "allow_once"
+      },
+      {
+        "optionId": "reject-once",
+        "name": "Reject",
+        "kind": "reject_once"
+      },
+      {
+        "optionId": "reject-always",
+        "name": "Never allow",
+        "kind": "reject_always"
+      }
+    ]
+  }
+}
