@@ -46,10 +46,6 @@ pub(crate) struct State {
     pub auth_secret: Vec<u8>,
     #[serde(with = "b64")]
     pub decision_secret: Vec<u8>,
-    /// The key that signs decisions marked `biometric`. A real phone keeps
-    /// it behind a biometric check; here it is one more value in the file.
-    #[serde(with = "b64")]
-    pub presence_secret: Vec<u8>,
     /// [`latch_crypto::session::Session::to_bytes`].
     #[serde(with = "b64")]
     pub session: Vec<u8>,
@@ -67,7 +63,7 @@ impl State {
         label: String,
         agreement_private: &[u8; 32],
         auth_secret: &[u8; 32],
-        decision_keys: &latch_crypto::decision::SoftwareDecisionKeys,
+        decision_key: &latch_crypto::decision::SoftwareDecisionKey,
         session: Vec<u8>,
     ) -> Self {
         State {
@@ -80,8 +76,7 @@ impl State {
             label,
             agreement_private: agreement_private.to_vec(),
             auth_secret: auth_secret.to_vec(),
-            decision_secret: decision_keys.decision_key().to_bytes().to_vec(),
-            presence_secret: decision_keys.presence_key().to_bytes().to_vec(),
+            decision_secret: decision_key.to_bytes().to_vec(),
             session,
             last_seq: 0,
             paired: false,

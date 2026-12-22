@@ -340,8 +340,12 @@ fn decide(target: &Target, kind_for: impl Fn(&Event) -> Option<DecisionKind>, mu
     // Sent anyway, so that the workstation's checks can be tested.
     if !event.accepted_decisions().contains(&kind) {
         eprintln!("warning: this event does not accept {}", kind.as_wire());
-    } else if event.requires_biometric(kind) && options.presence != UserPresence::Biometric {
-        eprintln!("warning: the workstation will refuse this without --presence biometric");
+    } else if options.presence < latch_proto::event::required_presence(&event, kind) {
+        let needed = match latch_proto::event::required_presence(&event, kind) {
+            UserPresence::Biometric => "biometric",
+            _ => "unlocked",
+        };
+        eprintln!("warning: the workstation will refuse this without --presence {needed}");
     }
     phone.decide(&event, kind, options)?;
     println!("sent {} for {}", kind.as_wire(), clean(&event.event_id));

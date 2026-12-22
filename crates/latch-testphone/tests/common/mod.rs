@@ -292,11 +292,7 @@ impl Workstation {
 
     pub fn check(&self, event: &Event, decision: &SignedDecision) -> Result<(), DecisionError> {
         let device = &self.peer.as_ref().unwrap().device;
-        let keys = latch_crypto::decision::DecisionKeys {
-            decision_key: &device.decision_key,
-            presence_key: &device.presence_key,
-        };
-        latch_crypto::decision::check(event, decision, &device.device_id, keys, unix_ms())
+        latch_crypto::decision::check(event, decision, &device.device_id, &device.decision_key, unix_ms())
     }
 }
 

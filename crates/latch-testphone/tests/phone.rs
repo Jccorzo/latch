@@ -170,7 +170,7 @@ fn every_decision_kind_passes_the_workstation_check() {
             wks.send(&event);
             assert_eq!(received(&mut phone), std::slice::from_ref(&event.event_id));
             let options = DecideOptions {
-                presence: UserPresence::DeviceUnlocked,
+                presence: latch_proto::event::required_presence(&event, kind),
                 steer_text: text.clone().filter(|_| matches!(kind, Steer | RequestChanges)),
                 pattern_grant: (kind == ApprovePattern).then(|| PatternGrant {
                     pattern: "npm test*".into(),
@@ -178,7 +178,6 @@ fn every_decision_kind_passes_the_workstation_check() {
                     scope: GrantScope::Session,
                 }),
                 edited_args: (kind == EditArgs).then(|| serde_json::json!({"timeout": 5})),
-                sign_with_wrong_key: false,
             };
             let received_event = phone.pending_event(&event.event_id).unwrap().event.clone();
             let sent = phone.decide(&received_event, kind, options.clone()).unwrap();
@@ -211,11 +210,14 @@ fn high_risk_approval_needs_biometric_presence() {
         let decision = wks_one(&mut wks);
         assert_eq!(wks.check(&event, &decision), expected);
     }
-    // Saying "biometric" is not enough: the presence key must have signed.
-    let claimed = DecideOptions { presence: UserPresence::Biometric, sign_with_wrong_key: true, ..Default::default() };
-    phone.decide(&event, DecisionKind::Approve, claimed).unwrap();
-    let decision = wks_one(&mut wks);
-    assert_eq!(wks.check(&event, &decision), Err(DecisionError::BadSignature));
+    // No decision is taken from a locked device, a denial included.
+    for (presence, expected) in
+        [(UserPresence::None, Err(DecisionError::PresenceRequired)), (UserPresence::DeviceUnlocked, Ok(()))]
+    {
+        phone.decide(&event, DecisionKind::Deny, DecideOptions { presence, ..Default::default() }).unwrap();
+        let decision = wks_one(&mut wks);
+        assert_eq!(wks.check(&event, &decision), expected);
+    }
 }
 
 #[test]
