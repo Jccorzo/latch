@@ -1,0 +1,7 @@
+{
+  "id": 9001,
+  "method": "item/holodeck/requestApproval",
+  "params": { "threadId": "019b6f2e-7a41-7c20-9d53-2f6f1c0a4e11", "deck": 4, "nested": { "added": [ "later", null, 1.5 ] } },
+  "trace": { "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01" },
+  "addedLater": true
+}

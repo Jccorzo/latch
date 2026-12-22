@@ -1,0 +1,9 @@
+{
+  "id": 0,
+  "result": {
+    "userAgent": "example-ide/3.4.1 (codex_cli_rs/0.142.0)",
+    "codexHome": "/home/dev/.codex",
+    "platformFamily": "unix",
+    "platformOs": "linux"
+  }
+}
