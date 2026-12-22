@@ -8,28 +8,131 @@ Reference code: `latch_proto::phone`, `latch_proto::relay` (shared types).
 Schemas: `schemas/pair-complete-request.json`, `schemas/push-registration.json`,
 `schemas/device-events-response.json`, `schemas/decision-request.json`,
 `schemas/workstation-message.json`, `schemas/phone-message.json`,
-`schemas/live-activity-state.json`. Vectors: `vectors/phone-request.json`.
+`schemas/live-activity-state.json`, `schemas/error-body.json`. Vectors:
+`vectors/phone-request.json`.
 
 ## Endpoints
 
 Paths are relative to the relay's base URL, which the phone learns from the
 pairing link (parameter `r`).
 
-| Request | Signed | Body | Answer | Purpose |
+| Request | Signed | Body | Answer on success | Purpose |
 |:--|:--|:--|:--|:--|
-| `POST /v1/pair/{slot_id}/complete` | no | `PairCompleteRequest` | not defined | Finish pairing: hand the handshake message to the workstation |
-| `GET /v1/devices/{device_id}/events?after={seq}` | yes | none | `DeviceEventsResponse` | Fetch events that a push did not deliver; learn whether pairing was accepted |
-| `POST /v1/events/{event_id}/decision` | yes | `DecisionRequest` | not defined | Return a sealed decision |
+| `POST /v1/pair/{slot_id}/complete` | no | `PairCompleteRequest` | 204, no body | Finish pairing: hand the handshake message to the workstation |
+| `PUT /v1/devices/{device_id}/push-token` | yes | `PushRegistration` | 204, no body | Replace the device's push registration |
+| `GET /v1/devices/{device_id}/events?after={seq}` | yes | none | 200, `DeviceEventsResponse` | Fetch events that a push did not deliver; learn whether pairing was accepted |
+| `POST /v1/events/{event_id}/decision` | yes | `DecisionRequest` | 204, no body | Return a sealed decision |
+| `GET /v1/blobs/{blob_id}` | yes | none | 200, the stored blob | Download an encrypted diff |
 
-These three are the requests the code names. Two more are planned and have no
-definition in the code yet: registering or replacing push tokens after
-pairing, and downloading a blob. The type `PushRegistration` exists and is
-described below; the requests that would use it and fetch blobs are in
-[open-items.md](open-items.md#n-8-phone-requests-that-are-not-defined). The
-code also defines no response body for the two `POST` requests and no error
-format for any of them.
+Request and response bodies are JSON (`content-type: application/json`),
+except the blob download, whose answer is the blob's bytes.
 
-Bodies are JSON (`content-type: application/json`).
+Every identifier in a path is an identifier as in
+[00-conventions.md](00-conventions.md#identifiers). A phone MUST check an
+identifier with that rule before it puts it in a path, and a relay refuses a
+path segment that fails it.
+
+## Answers
+
+### Success
+
+- A request that changes something (`pair/complete`, `push-token`,
+  `decision`) answers **204** with no body. There is nothing to parse; the
+  status is the answer.
+- `GET .../events` answers **200** with a `DeviceEventsResponse`.
+- `GET /v1/blobs/{blob_id}` answers **200** with the stored blob as the
+  body, exactly the bytes the workstation uploaded (nonce, ciphertext, tag;
+  [03-envelope.md](03-envelope.md#blobs)), and `content-type:
+  application/octet-stream`. It does **not** answer with a redirect: the
+  relay serves the bytes itself, on the same origin, so the phone's request
+  signature and the relay's access check cover the download. A phone MUST NOT
+  follow a redirect from any of these requests.
+
+A phone treats any other 2xx status as a failure of the relay.
+
+### Errors
+
+A refused request is answered with a 4xx or 5xx status and this JSON body:
+
+<!-- include: examples/phone/error.json -->
+```json
+{
+  "code": "not_found",
+  "message": "no pending event with this id for this device"
+}
+```
+
+| Field | Value |
+|:--|:--|
+| `code` | One of the error codes of the `error` frame ([02-relay.md](02-relay.md#errors)) |
+| `message` | Text for a developer's log. Not for parsing, and not for showing to a user |
+
+Reference type: `latch_proto::phone::ErrorBody`. The status for each code is
+fixed (`latch_proto::phone::http_status`):
+
+<!-- include: examples/phone/error-statuses.txt -->
+```text
+code                 status
+bad_request          400
+unauthorized         401
+unsupported_version  400
+not_found            404
+expired              410
+quota_exceeded       429
+rate_limited         429
+too_large            413
+internal             500
+```
+
+What each one means for a phone request:
+
+| Situation | Status | `code` |
+|:--|:--|:--|
+| The body is not the expected JSON, a field is invalid, an identifier in the path is not a valid identifier, `after` is not a whole number | 400 | `bad_request` |
+| **Not authenticated**: a signed request without its three headers, a `Latch-Timestamp` that is not plain digits or is more than five minutes off, a signature that does not verify, a `Latch-Device` that differs from the device in the path | 401 | `unauthorized` |
+| **Not allowed, or revoked**: the device is unknown to the relay, was revoked, or its pairing was rejected | 401 | `unauthorized` |
+| **Unknown**: the slot, event or blob named in the path does not exist for this caller. This includes an event that was resolved, an event that was not delivered to this device, a blob of a workstation the device is not paired with, and a blob that has not been uploaded | 404 | `not_found` |
+| **Gone**: the slot was already answered | 410 | `expired` |
+| **Too large**: the body is over the relay's limit for the request | 413 | `too_large` |
+| **Rate limited**: too many requests, or the relay cannot hold another decision for a workstation that is not connected | 429 | `rate_limited` |
+| **Quota**: the account's quota is used up. No phone request of the reference relay gives this answer today; the status is fixed so that one can | 429 | `quota_exceeded` |
+| The relay failed | 500 | `internal` |
+
+Rules that follow from the table:
+
+- **There is no 403.** A revoked or unknown device gets the same 401 as a bad
+  signature or a wrong clock. The relay does not tell a caller which it was,
+  so a device identifier cannot be probed. The price is that a phone cannot
+  tell from this answer alone that it was revoked; how a phone learns that is
+  still open
+  ([open-items.md](open-items.md#n-8-phone-requests-that-are-not-defined)).
+  A proxy in front of a relay may answer 403; a phone MUST treat 403 as it
+  treats 401.
+- **Unknown and not-yours are the same answer.** A relay MUST NOT answer 404
+  for "does not exist" and something else for "exists, but belongs to another
+  device". Both are 404 `not_found`.
+- **An expired slot or event is 404, not 410.** The relay forgets expired
+  things, so it cannot tell them from things that never existed. 410 is used
+  only for a slot that is still remembered and was already answered.
+- **The two 429 codes differ in what the phone does.** After `rate_limited`
+  it tries again later. After `quota_exceeded` trying again does not help
+  until the period ends.
+- A phone decides by `code` when the body parses as an `ErrorBody`, and by
+  the status alone when it does not (a proxy in front of the relay may answer
+  with its own body).
+- A relay MUST NOT put anything secret in `message`, and MUST NOT echo
+  request headers or bodies in it.
+
+A new error code is an incompatible change
+([README.md](README.md#versioning)): a phone built from the reference types
+cannot read an `ErrorBody` with a code it does not know, and then falls back
+to the status.
+
+The relay conformance suite (`latch-conformance`) checks these answers only as
+far as it did before this table was written: it requires 401 or 403 where
+authentication fails, accepts any 4xx status for the other refusals, and
+does not check the error body. It was not made stricter. A relay SHOULD
+follow the table exactly; the reference relay (`latch-dev-relay`) does.
 
 ## Request signing
 
@@ -38,15 +141,35 @@ Every request marked "signed" carries three headers:
 | Header | Value |
 |:--|:--|
 | `Latch-Device` | The device identifier |
-| `Latch-Timestamp` | The phone's clock, Unix time in milliseconds |
+| `Latch-Timestamp` | The phone's clock, Unix time in milliseconds, as plain decimal digits |
 | `Latch-Signature` | Ed25519 signature over the signing input, base64url without padding |
 
 Header names are not case-sensitive in HTTP. The code holds them in lowercase:
-`latch-device`, `latch-timestamp`, `latch-signature`. The timestamp is written
-as decimal digits with no sign and no leading zeros; the code says "Unix
-milliseconds" without fixing the text form, and this is the reading every
-example here uses
-([open-items.md](open-items.md#n-11-text-form-of-the-request-headers)).
+`latch-device`, `latch-timestamp`, `latch-signature`.
+
+**The text of `Latch-Timestamp`** is one form only:
+
+- the decimal digits `0` to `9` and nothing else: no sign (`+`, `-`), no
+  fraction, no exponent, no digit separators, no white space before or after;
+- no leading zero. The number zero is the single digit `0`;
+- a value of at most 18446744073709551615 (2^64 - 1), so at most 20 digits.
+
+A relay MUST refuse a request whose `Latch-Timestamp` is in any other form,
+with 401, before it looks at the signature. The signature covers the number,
+not its text, so `+1800000031000` and `01800000031000` would otherwise verify
+as the same request; one accepted spelling keeps two relays from disagreeing
+about a request, and keeps a cache or a log from holding two names for one
+request.
+
+Reference code: `latch_proto::phone::parse_timestamp`. A phone writes the
+value with its language's plain integer-to-text conversion.
+`vectors/phone-request.json` lists header values that MUST be read
+(`timestamps`) and values that MUST be refused (`timestamp_rejections`).
+
+`Latch-Device` is an identifier
+([00-conventions.md](00-conventions.md#identifiers)) and `Latch-Signature` is
+strict base64url without padding of exactly 64 bytes. Neither may carry
+surrounding white space.
 
 The key is the device's Ed25519 request key. The relay learned its public
 half, `auth_key`, in the pairing request and keeps it once the workstation
@@ -113,21 +236,24 @@ offset  length  field                        bytes
 ### What the relay checks
 
 1. `Latch-Device` names a device it knows.
-2. `Latch-Timestamp` is within 300000 ms (five minutes) of the relay's clock,
-   earlier or later. This number is `MAX_CLOCK_SKEW_MS`.
+2. `Latch-Timestamp` is in the form above, and is within 300000 ms (five
+   minutes) of the relay's clock, earlier or later. This number is
+   `MAX_CLOCK_SKEW_MS`. Exactly five minutes off is accepted.
 3. The signature verifies, as strict Ed25519, with that device's `auth_key`
    over the input rebuilt from the request it actually received.
 4. The device named in the path, where the path has one, is the device that
    signed.
 
-The code provides the signing input and the limit in step 2. Steps 1, 3 and 4
-are what a relay has to do with them; the code has no relay. There is no
+A request that fails any step is answered with 401 `unauthorized`
+([Errors](#errors)). There is no
 per-request nonce: a request captured in transit could be sent again within
 the five-minute window. TLS is what prevents the capture
 ([open-items.md](open-items.md#r-6-signed-requests-can-be-repeated-for-five-minutes)).
 
 `vectors/phone-request.json` holds three signed requests and seven that MUST
-be refused.
+be refused, and two lists of `Latch-Timestamp` texts: `timestamps`, which a
+relay accepts with the stated value, and `timestamp_rejections`, which it
+refuses.
 
 ## `POST /v1/pair/{slot_id}/complete`
 
@@ -163,6 +289,22 @@ The relay forwards `device` and `handshake` to the workstation in
 `pair.completed`. It cannot read the handshake payload, so it cannot check
 that `device` matches it; the workstation can
 ([01-pairing.md](01-pairing.md#the-relays-part)).
+
+Answers: 204 when the relay took the answer. The phone then learns whether
+the workstation accepted by polling `events` until `paired` is `true`. A slot
+that is unknown or past its time is 404 `not_found`; a slot that was already
+answered is 410 `expired`; a body that is not a `PairCompleteRequest`, or
+whose `device_id` is not a valid identifier, is 400 `bad_request`. A slot is
+answered once: after a 204 the same slot gives 410, so a phone MUST NOT send
+the request twice for one handshake. An answer the relay refuses does not use
+the slot up.
+
+## `PUT /v1/devices/{device_id}/push-token`
+
+Signed. The body is a `PushRegistration`, described next. It replaces the
+whole registration of the device: a field left out is cleared, not kept. The
+answer is 204 with no body. The first registration travels in the pairing
+request (`push`); this request is for a token that changed later.
 
 ### `PushRegistration`
 
@@ -248,9 +390,38 @@ the `event_id` from the path and the `device_id` of the signer. The relay
 cannot check that the envelope really answers that event; the workstation
 does ([04-decisions.md](04-decisions.md)).
 
-A phone that gets no answer SHOULD send the same envelope again, not seal a
-new one. If both copies reach the workstation, the second is refused as a
-replay, which is harmless.
+Answers: 204 when the relay took the decision, whether it forwarded it at
+once or holds it for a workstation that is not connected. 204 does **not**
+mean the workstation accepted the decision; the phone learns the outcome when
+the event is resolved. An event that is unknown, resolved, expired, or was
+not delivered to the signing device is 404 `not_found`, the same answer in
+each case. 429 `rate_limited` means the relay did not take the decision and
+the phone should send it again later.
+
+The phone has already sealed the envelope when it learns that the request
+failed. A phone that gets no answer MUST send the same envelope again, not
+seal a new one: if both copies reach the workstation, the second is refused
+as a replay, which is harmless. What to do after each kind of refusal is in
+[03-envelope.md](03-envelope.md#a-message-that-was-sealed-and-not-sent).
+
+## `GET /v1/blobs/{blob_id}`
+
+Signed. Downloads the encrypted diff an event refers to
+(`diff_summary.external_blob`, [07-events.md](07-events.md#diff_summary)).
+
+The answer is 200 with `content-type: application/octet-stream`, and the
+body is the stored blob: exactly the bytes the workstation uploaded. There is
+no JSON wrapper and no redirect. The phone checks the SHA-256 of the body
+against `ciphertext_sha256` from the event, then decrypts it with the key
+from the event ([03-envelope.md](03-envelope.md#blobs)).
+
+A device may download a blob only if it is paired with the workstation that
+uploaded it. Any other device, a blob that was not uploaded yet, a blob the
+relay has deleted and a blob that never existed all get 404 `not_found`.
+
+How the workstation uploads a blob is in [02-relay.md](02-relay.md) as far as
+it is defined
+([open-items.md](open-items.md#n-6-blobs-associated-data-upload-and-download)).
 
 ## Messages inside envelopes
 

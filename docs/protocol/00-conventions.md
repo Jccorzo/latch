@@ -8,10 +8,12 @@ Rules that every other file relies on.
 - Field names and enumeration values are exactly as shown, case included.
 - **Unknown fields.** A receiver MUST ignore object fields it does not know.
   The reference types do.
-- **Unknown enumeration values and message types.** The reference types refuse
-  a message that holds an enumeration value or a `type`, `op` or `result` they
-  do not know. The whole message fails to parse. This limits how the protocol
-  can grow; see [open-items.md](open-items.md#r-7-unknown-enumeration-values).
+- **Unknown enumeration values and message types.** A receiver refuses a
+  message that holds an enumeration value or a `type`, `op` or `result` it
+  does not know. The whole message fails to parse. A new value is therefore
+  an incompatible change and needs a new protocol version; the rule is in
+  [README.md](README.md#versioning), and a proposal to relax it is in
+  [open-items.md](open-items.md#r-7-unknown-enumeration-values).
 - **Optional fields.** On input, an optional field that is missing and one that
   is `null` mean the same. On output, the reference implementation leaves an
   absent optional field out, with two exceptions that it writes as `null`:
@@ -108,11 +110,34 @@ there is no way to hash a top-level `null`.
 
 ## Identifiers
 
-Identifiers are text. The relay and the receiving side treat them as opaque:
-nothing parses them or checks their shape. An empty device identifier is
-refused during pairing; no other rule is enforced.
+Identifiers are text. They name events, workstations, devices, pairing slots
+and blobs.
 
-The reference implementation creates them as a prefix followed by 26
+**One rule for every identifier.** An identifier is 1 to 64 characters from
+`A-Z a-z 0-9 _ - .`, and is not `.` or `..`. Reference code:
+`latch_proto::ids::is_valid_id`; the limit is `latch_proto::ids::MAX_ID_LEN`.
+
+Every implementation MUST apply this rule to an identifier it receives from
+somewhere else, and refuse the message, link or request that carries a text
+that fails it:
+
+- a phone, to the slot and the workstation identifier of a pairing link
+  ([01-pairing.md](01-pairing.md)), and to an identifier before it puts it in a
+  URL path;
+- a workstation, to the device identifier in a handshake
+  ([01-pairing.md](01-pairing.md));
+- a relay, to the identifiers in frames and in URL paths.
+
+The rule exists because identifiers are used as one segment of a URL path, as
+fields of signing inputs and in log lines. A slash, a space, a percent sign or
+a character outside ASCII in any of those places has been the start of real
+attacks. The two dot-only names are refused because URL libraries read them as
+"this directory" and "the parent directory".
+
+Beyond that rule an identifier is opaque: nothing parses it. Identifiers are
+compared byte for byte, so `Dev_1` and `dev_1` are different.
+
+The reference implementation creates identifiers as a prefix followed by 26
 characters:
 
 | Prefix | Names |
@@ -126,11 +151,16 @@ characters:
 The 26 characters are Crockford base32 (alphabet
 `0123456789ABCDEFGHJKMNPQRSTVWXYZ`) of a 130-bit number, most significant
 character first: two zero bits, 48 bits of Unix time in milliseconds, then 80
-random bits. Identifiers made this way sort by creation time.
+random bits. Identifiers made this way sort by creation time. A receiver MUST
+NOT require this layout or a known prefix: a phone may name itself in another
+way, as long as the name passes the rule above.
 
 Identifiers appear inside length-prefixed fields in signing inputs and in the
-envelope's associated data, as their UTF-8 bytes. Two identifiers that look
-alike but differ in any byte (case, Unicode normalisation) are different.
+envelope's associated data, as their bytes.
+
+`vectors/identifiers.json` holds identifiers built from a stated time and
+stated random bytes, texts that MUST be accepted, and texts that MUST be
+refused.
 
 ## Version numbers
 

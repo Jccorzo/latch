@@ -26,6 +26,15 @@ pub enum EventType {
 }
 
 impl EventType {
+    /// Every type, in the order of the specification's table.
+    pub const ALL: [EventType; 5] = [
+        EventType::ApprovalRequest,
+        EventType::DiffReview,
+        EventType::LoopDetected,
+        EventType::RunComplete,
+        EventType::EventResolved,
+    ];
+
     /// Decisions the workstation accepts for this event type. An adapter's
     /// capabilities narrow the list further; see [`Event::accepted_decisions`].
     pub fn accepted_decisions(self) -> &'static [DecisionKind] {
@@ -188,6 +197,9 @@ pub struct RunSummary {
 /// actions the adapter supports.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct Capabilities {
+    /// The adapter can hold the action until a decision arrives, and stop it.
+    /// Without this an `APPROVAL_REQUEST` is a notice that can only be
+    /// acknowledged; see [`Event::is_acknowledge_only`].
     #[serde(default)]
     pub can_block: bool,
     #[serde(default)]
@@ -243,9 +255,26 @@ impl Event {
         self.action.as_ref().map(|a| a.risk_level).unwrap_or(RiskLevel::Low)
     }
 
+    /// True for an `APPROVAL_REQUEST` whose adapter cannot stop the action
+    /// (`capabilities.can_block` is false). The action does not wait for an
+    /// answer, so the event is a notice: the only decision it accepts is
+    /// `APPROVE`, which then means "seen" and lets nothing run. A phone shows
+    /// it as something to acknowledge, not as something to approve or deny.
+    pub fn is_acknowledge_only(&self) -> bool {
+        self.event_type == EventType::ApprovalRequest && !self.capabilities.can_block
+    }
+
     /// Decisions the workstation will accept for this event: the list for the
     /// event type, narrowed by what the adapter can carry out.
+    ///
+    /// - `STEER` needs `can_steer`, `EDIT_ARGS` needs `can_edit_args`, `KILL`
+    ///   and `PAUSE` need `can_cancel`.
+    /// - An `APPROVAL_REQUEST` whose adapter cannot block keeps `APPROVE`
+    ///   only; see [`Event::is_acknowledge_only`]. `DENY`, `STEER`,
+    ///   `EDIT_ARGS` and `APPROVE_PATTERN` are never offered for an action
+    ///   that nothing holds back.
     pub fn accepted_decisions(&self) -> Vec<DecisionKind> {
+        let acknowledge_only = self.is_acknowledge_only();
         self.event_type
             .accepted_decisions()
             .iter()
@@ -256,6 +285,7 @@ impl Event {
                 DecisionKind::Kill | DecisionKind::Pause => self.capabilities.can_cancel,
                 _ => true,
             })
+            .filter(|kind| !acknowledge_only || *kind == DecisionKind::Approve)
             .collect()
     }
 }
@@ -305,33 +335,89 @@ mod tests {
         assert_eq!(a.digest(), action().digest());
     }
 
-    #[test]
-    fn capabilities_narrow_accepted_decisions() {
-        let mut event = Event {
+    fn event(event_type: EventType, capabilities: Capabilities) -> Event {
+        let action = (event_type == EventType::ApprovalRequest).then(action);
+        Event {
             schema_version: crate::SCHEMA_VERSION.into(),
             event_id: "evt_1".into(),
-            event_type: EventType::ApprovalRequest,
+            event_type,
             workstation: WorkstationRef { id: "wks_1".into(), label: "laptop".into() },
             agent: None,
-            action: Some(action()),
-            diff_summary: None,
-            loop_info: None,
-            run_summary: None,
-            resolves_event_id: None,
-            capabilities: Capabilities { can_block: true, ..Default::default() },
             integrity: Integrity {
-                action_sha256: Some(action().digest()),
+                action_sha256: action.as_ref().map(Action::digest),
                 pre_image_tree_sha256: None,
                 issued_at_unix_ms: 1,
                 expires_at_unix_ms: 2,
             },
-        };
+            action,
+            diff_summary: None,
+            loop_info: None,
+            run_summary: None,
+            resolves_event_id: None,
+            capabilities,
+        }
+    }
+
+    #[test]
+    fn capabilities_narrow_accepted_decisions() {
+        let mut event = event(EventType::ApprovalRequest, Capabilities { can_block: true, ..Default::default() });
         assert_eq!(
             event.accepted_decisions(),
             vec![DecisionKind::Approve, DecisionKind::ApprovePattern, DecisionKind::Deny]
         );
         event.capabilities.can_steer = true;
         assert!(event.accepted_decisions().contains(&DecisionKind::Steer));
+    }
+
+    #[test]
+    fn an_approval_request_that_cannot_block_can_only_be_acknowledged() {
+        let everything_else = Capabilities { can_block: false, can_steer: true, can_edit_args: true, can_cancel: true };
+        let notice = event(EventType::ApprovalRequest, everything_else);
+        assert!(notice.is_acknowledge_only());
+        assert_eq!(notice.accepted_decisions(), vec![DecisionKind::Approve]);
+
+        // No capabilities at all is the default when the field is missing.
+        let bare = event(EventType::ApprovalRequest, Capabilities::default());
+        assert_eq!(bare.accepted_decisions(), vec![DecisionKind::Approve]);
+
+        let blocking = event(EventType::ApprovalRequest, Capabilities { can_block: true, ..everything_else });
+        assert!(!blocking.is_acknowledge_only());
+        assert_eq!(
+            blocking.accepted_decisions(),
+            vec![
+                DecisionKind::Approve,
+                DecisionKind::ApprovePattern,
+                DecisionKind::Deny,
+                DecisionKind::Steer,
+                DecisionKind::EditArgs
+            ]
+        );
+    }
+
+    #[test]
+    fn can_block_only_matters_for_approval_requests() {
+        // The other event types have no pending action to hold back.
+        for can_block in [false, true] {
+            let capabilities = Capabilities { can_block, can_steer: true, can_edit_args: true, can_cancel: true };
+            let diff = event(EventType::DiffReview, capabilities);
+            assert!(!diff.is_acknowledge_only());
+            assert_eq!(
+                diff.accepted_decisions(),
+                vec![DecisionKind::Approve, DecisionKind::RequestChanges, DecisionKind::Revert]
+            );
+            let looping = event(EventType::LoopDetected, capabilities);
+            assert_eq!(
+                looping.accepted_decisions(),
+                vec![DecisionKind::Pause, DecisionKind::Steer, DecisionKind::Kill, DecisionKind::Continue]
+            );
+            assert!(event(EventType::RunComplete, capabilities).accepted_decisions().is_empty());
+            assert!(event(EventType::EventResolved, capabilities).accepted_decisions().is_empty());
+        }
+        let cannot_cancel = Capabilities { can_steer: true, ..Default::default() };
+        assert_eq!(
+            event(EventType::LoopDetected, cannot_cancel).accepted_decisions(),
+            vec![DecisionKind::Steer, DecisionKind::Continue]
+        );
     }
 
     #[test]

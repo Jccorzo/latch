@@ -91,35 +91,91 @@ going by the field names and comments; the code does not enforce it.
 
 ### Accepted decisions
 
-The decisions an event accepts are the list for its type, with some removed
-according to `capabilities`:
+The decisions an event accepts are the list for its type, narrowed by
+`capabilities` in two steps.
+
+**Step 1.** Some kinds need a capability:
 
 | Decision | Kept only if |
 |:--|:--|
 | `STEER` | `capabilities.can_steer` is `true` |
 | `EDIT_ARGS` | `capabilities.can_edit_args` is `true` |
 | `KILL`, `PAUSE` | `capabilities.can_cancel` is `true` |
-| every other kind | always kept |
+| every other kind | kept |
 
-The phone shows only these. The workstation refuses any other with
-`not_accepted` ([04-decisions.md](04-decisions.md#checks-before-a-decision-is-accepted)).
+**Step 2.** An `APPROVAL_REQUEST` whose `capabilities.can_block` is `false`
+keeps `APPROVE` and nothing else. See
+[Events that cannot be blocked](#events-that-cannot-be-blocked).
 
-Examples: an `APPROVAL_REQUEST` whose adapter can only block accepts
-`APPROVE`, `APPROVE_PATTERN` and `DENY`. A `LOOP_DETECTED` whose adapter
-cannot cancel accepts `CONTINUE`, and `STEER` if it can steer.
+The phone shows only the kinds that are left. The workstation refuses any
+other with `not_accepted`
+([04-decisions.md](04-decisions.md#checks-before-a-decision-is-accepted)).
+
+The result for each event type, produced by `Event::accepted_decisions`:
+
+<!-- include: examples/events/accepted-decisions.txt -->
+```text
+event type        capabilities          accepted decisions
+APPROVAL_REQUEST  none                  APPROVE
+APPROVAL_REQUEST  all but can_block     APPROVE
+APPROVAL_REQUEST  can_block             APPROVE, APPROVE_PATTERN, DENY
+APPROVAL_REQUEST  can_block, can_steer  APPROVE, APPROVE_PATTERN, DENY, STEER
+APPROVAL_REQUEST  all                   APPROVE, APPROVE_PATTERN, DENY, STEER, EDIT_ARGS
+DIFF_REVIEW       none                  APPROVE, REQUEST_CHANGES, REVERT
+LOOP_DETECTED     none                  CONTINUE
+LOOP_DETECTED     can_steer             STEER, CONTINUE
+LOOP_DETECTED     all                   PAUSE, STEER, KILL, CONTINUE
+RUN_COMPLETE      all                   (none)
+EVENT_RESOLVED    all                   (none)
+```
+
+### Events that cannot be blocked
+
+Some adapters can report a tool call but cannot hold it back: the agent does
+not wait for an answer. Such an adapter sends `can_block: false`, which is
+also the value when the field is missing.
+
+An `APPROVAL_REQUEST` with `can_block: false` is a **notice**. The action is
+not waiting for the phone: it runs, or has run, whatever the phone answers.
+
+- The only decision it accepts is `APPROVE`. Here `APPROVE` means "seen". It
+  lets nothing run, because nothing is waiting, and the workstation uses it
+  to clear the event on every device.
+- `DENY` is not offered and is refused, because a denial that stops nothing
+  would tell the user something false. The same holds for `STEER`, which
+  stops the pending action before it returns text, for `EDIT_ARGS`, and for
+  `APPROVE_PATTERN`, which would attach a standing rule to something the user
+  could only acknowledge. The other capabilities do not bring them back:
+  `can_steer: true` with `can_block: false` still gives `APPROVE` alone.
+- A phone MUST show such an event as something to acknowledge, not as a
+  question. It MUST NOT show a deny control. `Event::is_acknowledge_only` is
+  the test.
+- The checks on the decision are otherwise unchanged
+  ([04-decisions.md](04-decisions.md#checks-before-a-decision-is-accepted)).
+  In particular a notice about a `HIGH` or `CRITICAL` action still needs
+  `user_presence: biometric` on its `APPROVE`. That is stricter than a notice
+  needs and is left as it is for now
+  ([open-items.md](open-items.md#r-4-what-the-decision-check-leaves-open)).
+
+`can_block` matters only for `APPROVAL_REQUEST`. A `DIFF_REVIEW` and a
+`LOOP_DETECTED` have no pending action to hold back, so their lists do not
+depend on it.
+
+**An adapter that can block MUST say so.** The default is `false`, so an
+adapter that leaves `capabilities` out, or sets only the others, produces
+notices and the user cannot deny anything.
 
 ### `capabilities`
 
 | Field | Default | Meaning |
 |:--|:--|:--|
-| `can_block` | `false` | The adapter can stop the action from running |
+| `can_block` | `false` | The adapter holds the action until a decision arrives and can stop it. Without it an `APPROVAL_REQUEST` can only be acknowledged |
 | `can_steer` | `false` | It can return text to the agent |
 | `can_edit_args` | `false` | It can run the action with changed arguments |
 | `can_cancel` | `false` | It can pause or stop the agent |
 
-`can_block` does not remove any decision from the list. It tells the phone
-whether a denial will actually stop the action
-([open-items.md](open-items.md#g-7-can_block-has-no-effect-on-accepted-decisions)).
+How each one narrows the decisions is in
+[Accepted decisions](#accepted-decisions).
 
 ### `workstation`
 

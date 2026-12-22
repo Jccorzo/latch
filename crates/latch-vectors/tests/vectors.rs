@@ -5,7 +5,7 @@
 use latch_crypto::session::Role;
 use latch_crypto::CryptoError;
 use latch_vectors::parts::unhex;
-use latch_vectors::vectors::{blob, decision, digest, envelope, pairing, signing};
+use latch_vectors::vectors::{blob, decision, digest, envelope, identifiers, pairing, signing};
 use latch_vectors::{docs_dir, fixtures, manual, Vectors};
 
 fn committed() -> Vectors {
@@ -20,6 +20,28 @@ fn pairing_vectors_hold() {
     assert_eq!(file.vectors[0].expected.envelopes.len(), 3);
     assert_eq!(file.vectors[0].expected.code.len(), 6);
     assert!(file.vectors[0].expected.code.bytes().all(|b| b.is_ascii_digit()));
+    // Both public keys of the device description have vectors that must be
+    // refused, and so does the device identifier.
+    let errors: std::collections::BTreeSet<&str> =
+        file.handshake_rejections.iter().map(|r| r.expected_error.as_str()).collect();
+    for required in ["handshake", "pairing_payload", "device_key: decision_key", "device_key: auth_key"] {
+        assert!(errors.contains(required), "no handshake rejection with {required}");
+    }
+    // The link rules each have a refused link.
+    let names: Vec<&str> = file.link_rejections.iter().map(|r| r.name.as_str()).collect();
+    for required in [
+        "relay_http_not_loopback",
+        "relay_with_user_info",
+        "relay_with_query",
+        "relay_with_fragment",
+        "relay_without_host",
+        "empty_slot",
+        "empty_workstation",
+        "slot_with_slash",
+        "web_form_without_host",
+    ] {
+        assert!(names.contains(&required), "no link rejection named {required}");
+    }
 }
 
 #[test]
@@ -52,6 +74,8 @@ fn decision_vectors_hold() {
         "not_accepted",
         "presence_required",
         "incomplete",
+        "unexpected_field",
+        "invalid_grant",
     ] {
         assert!(errors.contains(required), "no rejection with {required}");
     }
@@ -64,7 +88,30 @@ fn digest_vectors_hold() {
 
 #[test]
 fn relay_hello_vectors_hold() {
-    signing::verify_relay_hello(&committed().relay_hello).unwrap();
+    let file = committed().relay_hello;
+    signing::verify_relay_hello(&file).unwrap();
+    assert!(file.signing_hosts.len() >= 10 && file.signing_host_rejections.len() >= 10);
+    // Some URL keeps its port and some URL drops it.
+    assert!(file.signing_hosts.iter().any(|h| h.relay_host.ends_with(":8443")));
+    assert!(file.signing_hosts.iter().any(|h| h.url.contains(":443") && !h.relay_host.contains(':')));
+}
+
+#[test]
+fn identifier_vectors_hold() {
+    let file = committed().identifiers;
+    identifiers::verify(&file).unwrap();
+    assert!(file.generated.len() >= 5 && file.accepted.len() >= 5 && file.refused.len() >= 10);
+    // Every identifier in every other example passes the rule too.
+    for id in [
+        fixtures::workstation_id(),
+        fixtures::device_id(),
+        fixtures::other_device_id(),
+        fixtures::slot_id(),
+        fixtures::event_id(),
+        fixtures::blob_id(),
+    ] {
+        assert!(latch_proto::ids::is_valid_id(&id), "{id}");
+    }
 }
 
 #[test]
@@ -74,6 +121,12 @@ fn phone_request_vectors_hold() {
     // The lower-case method case must really be the same signature.
     assert_eq!(file.vectors[0].signature_hex, file.vectors[1].signature_hex);
     assert_ne!(file.vectors[0].method, file.vectors[1].method);
+    assert!(file.timestamps.len() >= 3 && file.timestamp_rejections.len() >= 10);
+    // What the lenient standard parser would take and the header rule does
+    // not: these are the cases that tell the two apart.
+    let lenient: Vec<&str> =
+        file.timestamp_rejections.iter().map(|r| r.text.as_str()).filter(|text| text.parse::<u64>().is_ok()).collect();
+    assert!(lenient.len() >= 3, "only {lenient:?} separate the rule from a plain integer parse");
 }
 
 #[test]
@@ -128,6 +181,34 @@ fn verification_notices_a_wrong_vector() {
     let mut v = committed();
     v.blob.rejections[0].ciphertext_hex = v.blob.vectors[0].ciphertext_hex.clone();
     assert!(blob::verify(&v.blob).unwrap_err().contains("must be refused"));
+
+    let mut v = committed();
+    v.pairing.link_rejections[0].url = v.pairing.vectors[0].expected.app_url.clone();
+    assert!(pairing::verify(&v.pairing).unwrap_err().contains("must be refused"));
+
+    let mut v = committed();
+    v.relay_hello.signing_hosts[0].relay_host.push_str(":443");
+    assert!(signing::verify_relay_hello(&v.relay_hello).unwrap_err().contains("gives the host"));
+
+    let mut v = committed();
+    v.relay_hello.signing_host_rejections[0].text = "https://relay.example".into();
+    assert!(signing::verify_relay_hello(&v.relay_hello).unwrap_err().contains("must be refused"));
+
+    let mut v = committed();
+    v.phone_request.timestamp_rejections[0].text = "17".into();
+    assert!(signing::verify_phone_request(&v.phone_request).unwrap_err().contains("must be refused"));
+
+    let mut v = committed();
+    v.phone_request.timestamps[0].text.insert(0, '0');
+    assert!(signing::verify_phone_request(&v.phone_request).unwrap_err().contains("refused"));
+
+    let mut v = committed();
+    v.identifiers.generated[0].unix_ms += 1;
+    assert!(identifiers::verify(&v.identifiers).unwrap_err().contains("another identifier"));
+
+    let mut v = committed();
+    v.identifiers.refused[0].text = "dev_1".into();
+    assert!(identifiers::verify(&v.identifiers).unwrap_err().contains("must be refused"));
 }
 
 #[test]
@@ -143,6 +224,7 @@ fn committed_vectors_equal_generated_vectors() {
     assert_eq!(committed.relay_hello, generated.relay_hello, "relay-hello.json");
     assert_eq!(committed.phone_request, generated.phone_request, "phone-request.json");
     assert_eq!(committed.blob, generated.blob, "blob.json");
+    assert_eq!(committed.identifiers, generated.identifiers, "identifiers.json");
 }
 
 /// A phone-side session at position 0 with the envelope file's chain keys.

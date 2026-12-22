@@ -3,8 +3,8 @@
 
 use latch_crypto::keys::{verify_signature, SigningIdentity};
 use latch_proto::encoding::b64_encode;
-use latch_proto::phone::{request_signing_input, HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP};
-use latch_proto::relay::{hello_signing_input, RelayFrame, WorkstationFrame};
+use latch_proto::phone::{parse_timestamp, request_signing_input, HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP};
+use latch_proto::relay::{hello_signing_input, signing_host, RelayFrame, WorkstationFrame};
 use latch_proto::PROTOCOL_VERSION;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -23,6 +23,30 @@ pub struct RelayHelloFile {
     pub vectors: Vec<HelloVector>,
     /// Logins that MUST NOT verify.
     pub rejections: Vec<HelloRejection>,
+    /// Relay URLs and the `relay_host` each one gives.
+    pub signing_hosts: Vec<SigningHost>,
+    /// URLs that have no `relay_host`: a workstation MUST NOT dial them.
+    pub signing_host_rejections: Vec<RefusedText>,
+}
+
+/// A relay URL and the host text that is signed for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SigningHost {
+    /// What the case shows.
+    pub description: String,
+    /// The relay's base URL, or the WebSocket URL the workstation dials.
+    pub url: String,
+    /// The `relay_host` in the signing input.
+    pub relay_host: String,
+}
+
+/// A text that must be refused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RefusedText {
+    /// What is wrong.
+    pub description: String,
+    /// The text.
+    pub text: String,
 }
 
 /// One relay login.
@@ -180,15 +204,75 @@ pub fn generate_relay_hello() -> RelayHelloFile {
         ),
     ];
 
+    let host = |description: &str, url: &str| SigningHost {
+        description: description.into(),
+        url: url.into(),
+        relay_host: signing_host(url).expect("fixture URL has a host"),
+    };
+    let signing_hosts = vec![
+        host("The relay of every example. No port, so the host alone.", fixtures::RELAY_URL),
+        host(
+            "The WebSocket URL the workstation dials for that relay. The path is ignored.",
+            "wss://relay.example/v1/ws",
+        ),
+        host("Upper-case letters in the host are lowered.", "https://Relay.EXAMPLE"),
+        host("Port 443 is the default for https, so it is left out.", "https://relay.example:443"),
+        host("Port 443 is the default for wss as well.", "wss://relay.example:443/v1/ws"),
+        host("A port that is not the default is kept.", "https://relay.example:8443"),
+        host("Port 80 is not the default for https, so it is kept.", "https://relay.example:80"),
+        host("Port 80 is the default for http, so it is left out.", "http://relay.example:80"),
+        host("Port 443 is not the default for http, so it is kept.", "http://relay.example:443"),
+        host("A development relay on this machine.", "http://127.0.0.1:8787"),
+        host("The same relay as the workstation dials it.", "ws://127.0.0.1:8787/v1/ws"),
+        host("A port written with a leading zero is signed without it.", "http://127.0.0.1:08787"),
+        host("localhost is a host name like any other.", "http://LocalHost:8787"),
+        host("An IPv6 address keeps its square brackets.", "ws://[::1]:8787/v1/ws"),
+        host("An IPv6 address with the default port.", "http://[::1]:80"),
+        host(
+            "Letters in an IPv6 address are lowered. The address is not otherwise rewritten.",
+            "https://[2001:DB8:0::1]",
+        ),
+        host("An international name is used in the xn-- form it is written in.", "https://xn--bcher-kva.example"),
+        host("A path, a query and a fragment are ignored.", "https://relay.example/base?x=1#top"),
+    ];
+    let refuse = |description: &str, text: &str| {
+        assert!(signing_host(text).is_err(), "{text} must have no signing host");
+        RefusedText { description: description.into(), text: text.into() }
+    };
+    let signing_host_rejections = vec![
+        refuse("No scheme.", "relay.example"),
+        refuse("A scheme that is not https, wss, http or ws.", "ftp://relay.example"),
+        refuse("The scheme is in upper case.", "HTTPS://relay.example"),
+        refuse("No host.", "https://"),
+        refuse("No host before the port.", "https://:8443"),
+        refuse("A user name before the host.", "https://user@relay.example"),
+        refuse("Port 0.", "https://relay.example:0"),
+        refuse("A port over 65535.", "https://relay.example:65536"),
+        refuse("A port that is not a number.", "https://relay.example:https"),
+        refuse("A colon with no port after it.", "https://relay.example:"),
+        refuse("A host that is not ASCII.", "https://b\u{fc}cher.example"),
+        refuse("A host with an empty label.", "https://relay..example"),
+        refuse("An IPv6 address without square brackets.", "https://::1"),
+        refuse("An IPv6 address with a zone.", "https://[fe80::1%25eth0]"),
+        refuse("An IPv4 address in a short spelling.", "http://127.1:8787"),
+        refuse("A space in the URL.", "https://relay.example/a b"),
+    ];
+
     RelayHelloFile {
         description: "The workstation's login to the relay (docs/protocol/02-relay.md).".into(),
         notes: vec![
             "The signature is Ed25519 (RFC 8032) over the concatenation of signing_input_parts.".into(),
             "Ed25519 signatures are deterministic, so signature_hex can be compared byte for byte.".into(),
+            "signing_hosts gives the relay_host for a relay URL: the host in lower case, then a colon and the port \
+             only when the URL names a port that is not the default of its scheme (443 for https and wss, 80 for \
+             http and ws)."
+                .into(),
             "All keys are fake test values.".into(),
         ],
         vectors: vec![vector],
         rejections,
+        signing_hosts,
+        signing_host_rejections,
     }
 }
 
@@ -231,6 +315,23 @@ pub fn verify_relay_hello(file: &RelayHelloFile) -> Result<(), String> {
             }
         }
     }
+    for v in &file.vectors {
+        if !file.signing_hosts.iter().any(|h| h.relay_host == v.relay_host) {
+            return Err(format!("{}: no URL in signing_hosts gives the host {}", v.name, v.relay_host));
+        }
+    }
+    for h in &file.signing_hosts {
+        match signing_host(&h.url) {
+            Ok(host) if host == h.relay_host => {}
+            Ok(host) => return Err(format!("{}: gives the host {host}, expected {}", h.url, h.relay_host)),
+            Err(e) => return Err(format!("{}: refused: {e}", h.url)),
+        }
+    }
+    for r in &file.signing_host_rejections {
+        if let Ok(host) = signing_host(&r.text) {
+            return Err(format!("{}: gives the host {host}, but must be refused", r.text));
+        }
+    }
     Ok(())
 }
 
@@ -249,6 +350,24 @@ pub struct PhoneRequestFile {
     pub vectors: Vec<RequestVector>,
     /// Requests that MUST NOT verify.
     pub rejections: Vec<RequestRejection>,
+    /// Values of `Latch-Timestamp` that MUST be read, and the number each
+    /// one means.
+    pub timestamps: Vec<TimestampText>,
+    /// Values of `Latch-Timestamp` that MUST be refused, whatever the
+    /// signature.
+    pub timestamp_rejections: Vec<RefusedText>,
+}
+
+/// A value of the `Latch-Timestamp` header.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimestampText {
+    /// What the case shows.
+    pub description: String,
+    /// The header value.
+    pub text: String,
+    /// The number it means. Given as text, because the largest value does
+    /// not fit a JSON number in every language.
+    pub unix_ms: String,
 }
 
 /// One signed request.
@@ -445,11 +564,49 @@ pub fn generate_phone_request(decision_body: &str) -> PhoneRequestFile {
         ),
     ];
 
+    let read = |description: &str, text: &str| TimestampText {
+        description: description.into(),
+        text: text.into(),
+        unix_ms: parse_timestamp(text).expect("fixture timestamp is plain").to_string(),
+    };
+    let timestamps = vec![
+        read("The time of the example requests.", &now.to_string()),
+        read("Zero is the single digit 0.", "0"),
+        read("One digit.", "7"),
+        read("The largest value: 2^64 - 1.", "18446744073709551615"),
+    ];
+    let refuse = |description: &str, text: &str| {
+        assert!(parse_timestamp(text).is_none(), "{text:?} must not be a timestamp");
+        RefusedText { description: description.into(), text: text.into() }
+    };
+    let timestamp_rejections = vec![
+        refuse("Empty.", ""),
+        refuse("A plus sign.", &format!("+{now}")),
+        refuse("A minus sign.", "-1"),
+        refuse("A leading zero.", &format!("0{now}")),
+        refuse("Two zeros.", "00"),
+        refuse("A fraction.", &format!("{now}.0")),
+        refuse("An exponent.", "1.8e12"),
+        refuse("A space before the digits.", &format!(" {now}")),
+        refuse("A space after the digits.", &format!("{now} ")),
+        refuse("Digit separators.", "1_800_000_031_000"),
+        refuse("Hexadecimal.", &format!("{now:#x}")),
+        refuse("Seconds with a unit.", "1800000031s"),
+        refuse("One more than the largest value: 2^64.", "18446744073709551616"),
+        refuse("Twenty-one digits.", "118446744073709551615"),
+        refuse("Digits that are not ASCII (Arabic-Indic one and eight).", "\u{661}\u{668}"),
+        refuse("A date.", "2027-01-15T08:00:31Z"),
+    ];
+
     PhoneRequestFile {
         description: "Signed HTTPS requests from a phone to the relay (docs/protocol/05-phone-api.md).".into(),
         notes: vec![
             "The signature is Ed25519 (RFC 8032) over the concatenation of signing_input_parts.".into(),
-            "The timestamp header is shown as decimal digits and the signature header as base64url without padding."
+            "The timestamp header is plain decimal digits: no sign, no leading zero, no white space. The \
+             signature header is base64url without padding."
+                .into(),
+            "timestamps and timestamp_rejections are about the text of the Latch-Timestamp header only. A relay \
+             refuses a request whose header is in timestamp_rejections before it looks at the signature."
                 .into(),
             "These vectors check the signature only. A relay also rejects a timestamp more than 300000 ms from its \
              own clock."
@@ -460,6 +617,8 @@ pub fn generate_phone_request(decision_body: &str) -> PhoneRequestFile {
         auth_public_hex: hex::encode(auth.public()),
         vectors: vec![get, get_lower, post],
         rejections,
+        timestamps,
+        timestamp_rejections,
     }
 }
 
@@ -489,7 +648,11 @@ pub fn verify_phone_request(file: &PhoneRequestFile) -> Result<(), String> {
                 .map(|h| h.value.clone())
                 .ok_or_else(|| format!("{}: header {name} is missing", v.name))
         };
-        let timestamp: u64 = header(HEADER_TIMESTAMP)?.parse().map_err(|_| format!("{}: bad timestamp", v.name))?;
+        let timestamp =
+            parse_timestamp(&header(HEADER_TIMESTAMP)?).ok_or_else(|| format!("{}: bad timestamp", v.name))?;
+        if timestamp != v.timestamp_unix_ms {
+            return Err(format!("{}: the header holds another time", v.name));
+        }
         let signature = latch_proto::encoding::b64_decode(&header(HEADER_SIGNATURE)?).map_err(|e| e.to_string())?;
         let relay_input =
             request_signing_input(&v.method, &v.path_and_query, timestamp, &header(HEADER_DEVICE)?, v.body.as_bytes());
@@ -505,6 +668,18 @@ pub fn verify_phone_request(file: &PhoneRequestFile) -> Result<(), String> {
             Err(e) => {
                 return Err(format!("{}: failed with {}, expected {}", r.name, crypto_error_name(&e), r.expected_error))
             }
+        }
+    }
+    for t in &file.timestamps {
+        match parse_timestamp(&t.text) {
+            Some(value) if value.to_string() == t.unix_ms => {}
+            Some(value) => return Err(format!("timestamp {:?}: read as {value}, expected {}", t.text, t.unix_ms)),
+            None => return Err(format!("timestamp {:?}: refused", t.text)),
+        }
+    }
+    for r in &file.timestamp_rejections {
+        if let Some(value) = parse_timestamp(&r.text) {
+            return Err(format!("timestamp {:?}: read as {value}, but must be refused", r.text));
         }
     }
     Ok(())

@@ -96,7 +96,7 @@ call.
 | `action.command` | no | The command line, when the tool runs one |
 | `action.args` | no | Structured tool arguments, any JSON |
 | `action.cwd` | no | Working directory |
-| `capabilities` | yes | What the adapter can carry out ([07-events.md](07-events.md#capabilities)) |
+| `capabilities` | yes | What the adapter can carry out ([07-events.md](07-events.md#capabilities)). An adapter that waits for the verdict before it lets the action run MUST send `can_block: true`; with `false`, the phone can only acknowledge the action ([07-events.md](07-events.md#events-that-cannot-be-blocked)) |
 | `diff` | no | A diff summary to show with the request ([07-events.md](07-events.md#diff_summary)) |
 | `max_wait_ms` | no | The longest the caller can wait. The daemon answers `ask` before this passes, so the harness never hangs |
 

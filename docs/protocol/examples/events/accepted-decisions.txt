@@ -1,0 +1,12 @@
+event type        capabilities          accepted decisions
+APPROVAL_REQUEST  none                  APPROVE
+APPROVAL_REQUEST  all but can_block     APPROVE
+APPROVAL_REQUEST  can_block             APPROVE, APPROVE_PATTERN, DENY
+APPROVAL_REQUEST  can_block, can_steer  APPROVE, APPROVE_PATTERN, DENY, STEER
+APPROVAL_REQUEST  all                   APPROVE, APPROVE_PATTERN, DENY, STEER, EDIT_ARGS
+DIFF_REVIEW       none                  APPROVE, REQUEST_CHANGES, REVERT
+LOOP_DETECTED     none                  CONTINUE
+LOOP_DETECTED     can_steer             STEER, CONTINUE
+LOOP_DETECTED     all                   PAUSE, STEER, KILL, CONTINUE
+RUN_COMPLETE      all                   (none)
+EVENT_RESOLVED    all                   (none)

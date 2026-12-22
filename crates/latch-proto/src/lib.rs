@@ -13,6 +13,7 @@ pub mod local;
 pub mod pairing;
 pub mod phone;
 pub mod relay;
+mod url;
 
 /// Version exchanged in the first relay frame. Bumped on any incompatible
 /// change to frames, envelopes or signing inputs.
@@ -27,4 +28,7 @@ pub enum ProtoError {
     PairingLink(String),
     #[error("invalid encoding: {0}")]
     Encoding(String),
+    /// A relay URL that [`relay::signing_host`] cannot use.
+    #[error("invalid relay URL: {0}")]
+    RelayUrl(String),
 }

@@ -1,6 +1,7 @@
 {
   "$defs": {
     "ErrorCode": {
+      "description": "Why the relay refused something. Used in the `error` frame and in the\nbody of a refused phone request ([`crate::phone::ErrorBody`]).",
       "enum": [
         "bad_request",
         "unauthorized",

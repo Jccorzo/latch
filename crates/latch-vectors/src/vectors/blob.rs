@@ -66,12 +66,12 @@ pub const KEY: [u8; 32] = [0x0b; 32];
 
 /// The example blob as stored: nonce, ciphertext, tag.
 pub fn sample_ciphertext() -> Vec<u8> {
-    manual::seal_blob(&KEY, &fixtures::counting(0xc0), fixtures::SAMPLE_DIFF.as_bytes())
+    blob::seal_with(&KEY, &fixtures::counting(0xc0), fixtures::SAMPLE_DIFF.as_bytes()).ciphertext
 }
 
 fn vector(name: &str, description: &str, plaintext: &[u8]) -> BlobVector {
     let nonce: [u8; 24] = fixtures::counting(0xc0);
-    let ciphertext = manual::seal_blob(&KEY, &nonce, plaintext);
+    let ciphertext = blob::seal_with(&KEY, &nonce, plaintext).ciphertext;
     let split = ciphertext.len() - 16;
     let parts = Parts::new()
         .raw("nonce", &ciphertext[..24])
@@ -112,8 +112,8 @@ pub fn generate() -> BlobFile {
             "A stored blob is a 24-byte nonce followed by XChaCha20-Poly1305(key, nonce, plaintext, associated data)."
                 .into(),
             "The associated data is the 13 ASCII bytes `latch/v0/blob`, with no terminating zero byte.".into(),
-            "The library chooses a random key and nonce for every blob and has no entry point that fixes them, so \
-             these blobs are built from the primitive and then opened with the library."
+            "A real blob has a random key and a random nonce. These have fixed ones, so that the ciphertext can be \
+             compared byte for byte."
                 .into(),
             "All keys are fake test values.".into(),
         ],
@@ -147,8 +147,17 @@ pub fn verify(file: &BlobFile) -> Result<(), String> {
         if join(&v.ciphertext_parts)? != ciphertext {
             return Err(format!("{}: parts do not join to the ciphertext", v.name));
         }
-        if manual::seal_blob(&key, &unhex_n(&v.nonce_hex)?, &plaintext) != ciphertext {
-            return Err(format!("{}: ciphertext differs", v.name));
+        let nonce: [u8; 24] = unhex_n(&v.nonce_hex)?;
+        let sealed = blob::seal_with(&key, &nonce, &plaintext);
+        if sealed.ciphertext != ciphertext || sealed.key != key {
+            return Err(format!("{}: the library seals to another ciphertext", v.name));
+        }
+        if hex::encode(sealed.ciphertext_sha256) != v.ciphertext_sha256_hex {
+            return Err(format!("{}: the library gives another hash", v.name));
+        }
+        // The construction in the specification, written a second time.
+        if manual::seal_blob(&key, &nonce, &plaintext) != ciphertext {
+            return Err(format!("{}: the documented construction gives another ciphertext", v.name));
         }
         if unhex(&v.associated_data_hex)? != manual::BLOB_AAD {
             return Err(format!("{}: associated data differs", v.name));
@@ -186,9 +195,10 @@ pub fn verify(file: &BlobFile) -> Result<(), String> {
     {
         return Err("the library's sealed blob does not have the documented shape".into());
     }
-    let nonce: [u8; 24] = sealed.ciphertext[..24].try_into().expect("24 bytes");
-    if manual::seal_blob(&sealed.key, &nonce, b"round trip") != sealed.ciphertext {
-        return Err("the library seals blobs differently from the documented construction".into());
+    // A random key and nonce each time: two blobs never share either.
+    let again = blob::seal(b"round trip");
+    if again.key == sealed.key || again.ciphertext[..24] == sealed.ciphertext[..24] {
+        return Err("the library reused a blob key or nonce".into());
     }
     Ok(())
 }

@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use latch_crypto::decision::{check, verify_signature, SoftwareDecisionKey};
 use latch_proto::decision::{
-    Decision, DecisionKind, DecisionSignature, GrantScope, SignatureAlg, SignedDecision, UserPresence,
+    Decision, DecisionKind, DecisionSignature, GrantScope, PatternGrant, SignatureAlg, SignedDecision, UserPresence,
+    MAX_GRANT_TTL_SECONDS,
 };
 use latch_proto::encoding::canonical_json;
 use latch_proto::event::{Event, RiskLevel};
@@ -202,6 +203,11 @@ pub fn generate() -> DecisionFile {
     b.events.insert("approval_high".into(), high.clone());
     b.events.insert("approval_medium".into(), medium.clone());
     b.events.insert("approval_medium_block_only".into(), no_steer.clone());
+    // An adapter that can report the action but cannot hold it back. Every
+    // other capability is on, to show that they do not matter then.
+    let mut notice = fixtures::approval_event(RiskLevel::Medium);
+    notice.capabilities.can_block = false;
+    b.events.insert("approval_medium_cannot_block".into(), notice.clone());
     b.events.insert("diff_review".into(), diff.clone());
     b.events.insert("loop_detected".into(), looping.clone());
 
@@ -259,6 +265,21 @@ pub fn generate() -> DecisionFile {
         "A loop event has neither hash. Both are signed as absent.",
         "loop_detected",
         decision(&looping, DecisionKind::Kill, UserPresence::DeviceUnlocked),
+    );
+    let mut longest = decision(&medium, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
+    longest.pattern_grant = Some(PatternGrant { ttl_seconds: MAX_GRANT_TTL_SECONDS, ..fixtures::pattern_grant() });
+    b.accept(
+        "approve_pattern_longest_lifetime",
+        "A pattern grant of exactly 28800 seconds, eight hours. That is the longest lifetime accepted.",
+        "approval_medium",
+        longest,
+    );
+    b.accept(
+        "acknowledge_cannot_block",
+        "The event's adapter cannot block, so the action is not waiting. APPROVE is the one decision such an \
+         event accepts; it acknowledges the notice.",
+        "approval_medium_cannot_block",
+        decision(&notice, DecisionKind::Approve, UserPresence::DeviceUnlocked),
     );
     let mut at_expiry = b.vectors[0].clone();
     at_expiry.name = "approve_at_expiry".into();
@@ -496,6 +517,204 @@ pub fn generate() -> DecisionFile {
         "approval_medium",
         signed,
         "incomplete",
+    );
+
+    // A field the kind does not use.
+    let extra_text = |kind: DecisionKind, text: &str| {
+        let mut d = decision(&medium, kind, UserPresence::DeviceUnlocked);
+        d.steer_text = Some(text.into());
+        d
+    };
+    let signed = b.sign(extra_text(DecisionKind::Approve, "Looks fine."));
+    b.reject(
+        "approve_with_steer_text",
+        "A plain APPROVE that carries steer_text. Only STEER and REQUEST_CHANGES take text.",
+        "approval_medium",
+        signed,
+        "unexpected_field",
+    );
+    let signed = b.sign(extra_text(DecisionKind::Approve, ""));
+    b.reject(
+        "approve_with_empty_steer_text",
+        "The text is the empty string. The field is present, and that is enough to refuse.",
+        "approval_medium",
+        signed,
+        "unexpected_field",
+    );
+    let signed = b.sign(extra_text(DecisionKind::Deny, "Do not touch the database."));
+    b.reject(
+        "deny_with_steer_text",
+        "DENY takes no text. A denial with a message for the agent is a STEER.",
+        "approval_medium",
+        signed,
+        "unexpected_field",
+    );
+    let mut d = decision(&medium, DecisionKind::Approve, UserPresence::DeviceUnlocked);
+    d.edited_args = Some(serde_json::json!({"command": "pnpm prisma migrate reset --force"}));
+    let signed = b.sign(d);
+    b.reject(
+        "approve_with_edited_args",
+        "A plain APPROVE that carries edited_args. A workstation that applied them would run something the \
+         phone showed as a plain approval.",
+        "approval_medium",
+        signed,
+        "unexpected_field",
+    );
+    let mut d = decision(&medium, DecisionKind::Approve, UserPresence::DeviceUnlocked);
+    d.pattern_grant = Some(fixtures::pattern_grant());
+    let signed = b.sign(d);
+    b.reject(
+        "approve_with_pattern_grant",
+        "A plain APPROVE that carries a pattern grant. Only APPROVE_PATTERN creates a rule.",
+        "approval_medium",
+        signed,
+        "unexpected_field",
+    );
+    let mut d = decision(&medium, DecisionKind::Deny, UserPresence::DeviceUnlocked);
+    d.pattern_grant = Some(fixtures::pattern_grant());
+    let signed = b.sign(d);
+    b.reject(
+        "deny_with_pattern_grant",
+        "A DENY that carries a pattern grant.",
+        "approval_medium",
+        signed,
+        "unexpected_field",
+    );
+    let mut d = steer.clone();
+    d.edited_args = Some(serde_json::json!({"timeout": 120}));
+    let signed = b.sign(d);
+    b.reject(
+        "steer_with_edited_args",
+        "A complete STEER that also carries edited_args.",
+        "approval_medium",
+        signed,
+        "unexpected_field",
+    );
+    let mut d = decision(&medium, DecisionKind::EditArgs, UserPresence::DeviceUnlocked);
+    d.edited_args = Some(serde_json::json!({"timeout": 120}));
+    d.steer_text = Some("With a longer timeout.".into());
+    let signed = b.sign(d);
+    b.reject(
+        "edit_args_with_steer_text",
+        "A complete EDIT_ARGS that also carries steer_text.",
+        "approval_medium",
+        signed,
+        "unexpected_field",
+    );
+    let mut d = decision(&looping, DecisionKind::Kill, UserPresence::DeviceUnlocked);
+    d.steer_text = Some("Stop.".into());
+    let signed = b.sign(d);
+    b.reject("kill_with_steer_text", "KILL takes no text.", "loop_detected", signed, "unexpected_field");
+    let mut d = decision(&medium, DecisionKind::Steer, UserPresence::DeviceUnlocked);
+    d.edited_args = Some(serde_json::json!({"timeout": 120}));
+    let signed = b.sign(d);
+    b.reject(
+        "steer_without_text_with_edited_args",
+        "Two faults: the STEER has no text, and it carries edited_args. A missing field is checked before an \
+         extra one, so the result is incomplete.",
+        "approval_medium",
+        signed,
+        "incomplete",
+    );
+
+    // The contents of a pattern grant.
+    let with_grant = |pattern: &str, ttl_seconds: u32| {
+        let mut d = decision(&medium, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
+        d.pattern_grant = Some(PatternGrant { pattern: pattern.into(), ttl_seconds, scope: GrantScope::Session });
+        d
+    };
+    let pattern_text = fixtures::pattern_grant().pattern;
+    let signed = b.sign(with_grant(&pattern_text, MAX_GRANT_TTL_SECONDS + 1));
+    b.reject(
+        "pattern_grant_too_long",
+        "The grant asks for 28801 seconds. The longest lifetime is 28800 seconds, eight hours. The workstation \
+         refuses; it does not shorten the grant, because the phone showed the user the longer time.",
+        "approval_medium",
+        signed,
+        "invalid_grant",
+    );
+    let signed = b.sign(with_grant(&pattern_text, u32::MAX));
+    b.reject(
+        "pattern_grant_longest_number",
+        "The grant asks for 4294967295 seconds, the largest value the field can hold.",
+        "approval_medium",
+        signed,
+        "invalid_grant",
+    );
+    let signed = b.sign(with_grant(&pattern_text, 0));
+    b.reject(
+        "pattern_grant_no_lifetime",
+        "The grant's lifetime is 0 seconds.",
+        "approval_medium",
+        signed,
+        "invalid_grant",
+    );
+    let signed = b.sign(with_grant("", 900));
+    b.reject(
+        "pattern_grant_empty_pattern",
+        "The grant's pattern is empty.",
+        "approval_medium",
+        signed,
+        "invalid_grant",
+    );
+    let signed = b.sign(with_grant(" \t", 900));
+    b.reject(
+        "pattern_grant_blank_pattern",
+        "The grant's pattern is only white space.",
+        "approval_medium",
+        signed,
+        "invalid_grant",
+    );
+    let mut d = with_grant("", 900);
+    d.steer_text = Some("Any migration.".into());
+    let signed = b.sign(d);
+    b.reject(
+        "pattern_grant_empty_with_steer_text",
+        "Two faults: an extra field and an empty pattern. The extra field is checked first.",
+        "approval_medium",
+        signed,
+        "unexpected_field",
+    );
+
+    // An event whose adapter cannot block.
+    let signed = b.sign(decision(&notice, DecisionKind::Deny, UserPresence::DeviceUnlocked));
+    b.reject(
+        "deny_cannot_block",
+        "The event's adapter cannot block, so nothing is waiting and nothing can be denied. The workstation \
+         does not offer DENY and refuses one that arrives.",
+        "approval_medium_cannot_block",
+        signed,
+        "not_accepted",
+    );
+    let mut d = decision(&notice, DecisionKind::Steer, UserPresence::DeviceUnlocked);
+    d.steer_text = Some("Use a transaction.".into());
+    let signed = b.sign(d);
+    b.reject(
+        "steer_cannot_block",
+        "The adapter can steer, but it cannot block. STEER stops the pending action first, so it is refused.",
+        "approval_medium_cannot_block",
+        signed,
+        "not_accepted",
+    );
+    let mut d = decision(&notice, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
+    d.pattern_grant = Some(fixtures::pattern_grant());
+    let signed = b.sign(d);
+    b.reject(
+        "approve_pattern_cannot_block",
+        "A rule for later actions cannot be attached to a notice.",
+        "approval_medium_cannot_block",
+        signed,
+        "not_accepted",
+    );
+    let mut d = decision(&notice, DecisionKind::EditArgs, UserPresence::DeviceUnlocked);
+    d.edited_args = Some(serde_json::json!({"timeout": 120}));
+    let signed = b.sign(d);
+    b.reject(
+        "edit_args_cannot_block",
+        "The action already ran or is running with its own arguments.",
+        "approval_medium_cannot_block",
+        signed,
+        "not_accepted",
     );
 
     b.reject(

@@ -3,7 +3,7 @@
   "notes": [
     "A stored blob is a 24-byte nonce followed by XChaCha20-Poly1305(key, nonce, plaintext, associated data).",
     "The associated data is the 13 ASCII bytes `latch/v0/blob`, with no terminating zero byte.",
-    "The library chooses a random key and nonce for every blob and has no entry point that fixes them, so these blobs are built from the primitive and then opened with the library.",
+    "A real blob has a random key and a random nonce. These have fixed ones, so that the ciphertext can be compared byte for byte.",
     "All keys are fake test values."
   ],
   "vectors": [

@@ -39,9 +39,9 @@ A signed decision is one flat JSON object: the decision's fields and a
 | `workstation_id` | yes | The workstation that issued the event |
 | `device_id` | yes | The device that decides |
 | `decision` | yes | One of the kinds below |
-| `steer_text` | for `STEER` and `REQUEST_CHANGES` | Text for the agent |
-| `pattern_grant` | for `APPROVE_PATTERN` | A temporary rule; see below |
-| `edited_args` | for `EDIT_ARGS` | Replacement tool arguments, any JSON value except `null` |
+| `steer_text` | for `STEER` and `REQUEST_CHANGES`; refused on every other kind | Text for the agent |
+| `pattern_grant` | for `APPROVE_PATTERN`; refused on every other kind | A temporary rule; see below |
+| `edited_args` | for `EDIT_ARGS`; refused on every other kind | Replacement tool arguments, any JSON value except `null` |
 | `action_sha256` | must equal the event's | Copied from the event's `integrity.action_sha256`: 64 hex characters, or `null` when the event has none |
 | `pre_image_tree_sha256` | must equal the event's | Copied from the event's `integrity.pre_image_tree_sha256` in the same way |
 | `decided_at_unix_ms` | yes | The phone's clock when the user decided |
@@ -68,6 +68,64 @@ A signed decision is one flat JSON object: the decision's fields and a
 Which kinds an event accepts depends on its type and on what its adapter can
 do ([07-events.md](07-events.md#accepted-decisions)).
 
+### Fields by kind
+
+Three fields are optional in the JSON: `steer_text`, `pattern_grant` and
+`edited_args`. For each kind, each of them is either **required** or
+**refused**. None is merely allowed.
+
+| `decision` | `steer_text` | `pattern_grant` | `edited_args` |
+|:--|:--|:--|:--|
+| `APPROVE` | refused | refused | refused |
+| `APPROVE_PATTERN` | refused | required | refused |
+| `DENY` | refused | refused | refused |
+| `STEER` | required, not blank | refused | refused |
+| `EDIT_ARGS` | refused | refused | required |
+| `REQUEST_CHANGES` | required, not blank | refused | refused |
+| `REVERT` | refused | refused | refused |
+| `PAUSE` | refused | refused | refused |
+| `KILL` | refused | refused | refused |
+| `CONTINUE` | refused | refused | refused |
+
+The same table, produced from the functions the check uses
+(`DecisionKind::takes_steer_text`, `takes_pattern_grant` and
+`takes_edited_args` in `latch_proto::decision`):
+
+<!-- include: examples/decisions/fields-by-kind.txt -->
+```text
+decision         steer_text  pattern_grant  edited_args
+APPROVE          refused     refused        refused
+APPROVE_PATTERN  refused     required       refused
+DENY             refused     refused        refused
+STEER            required    refused        refused
+EDIT_ARGS        refused     refused        required
+REQUEST_CHANGES  required    refused        refused
+REVERT           refused     refused        refused
+PAUSE            refused     refused        refused
+KILL             refused     refused        refused
+CONTINUE         refused     refused        refused
+
+longest pattern grant: 28800 seconds
+```
+
+- **Required** means the field is present. For `steer_text` it also means the
+  text is not blank: text that is empty or only white space counts as
+  missing.
+- **Refused** means the field is absent from the JSON, or `null`. A field
+  that is present with any other value is refused, an empty string and an
+  empty object included.
+- A `DENY` carries no text. A denial with a message for the agent is a
+  `STEER`.
+
+A decision that breaks this table is refused whole; the workstation does not
+drop the extra field and carry on. The reason is that the extra field was
+signed: an `APPROVE` that carries `edited_args` is a message the phone's
+interface should never have produced, and a workstation that "acted only on
+the fields that belong to the kind" would be guessing what the user saw.
+
+A phone MUST build decisions that follow the table. In particular it MUST NOT
+send `steer_text: ""` or an empty `pattern_grant` object as a placeholder.
+
 ### `user_presence`
 
 | Value | Meaning |
@@ -84,11 +142,22 @@ beyond that ([open-items.md](open-items.md#r-5-user_presence-is-self-reported)).
 
 | Field | Value |
 |:--|:--|
-| `pattern` | A command pattern, in the syntax of the workstation's allow rules |
-| `ttl_seconds` | How long the rule lasts, 32-bit unsigned |
+| `pattern` | A command pattern, in the syntax of the workstation's allow rules. MUST NOT be blank (empty or only white space) |
+| `ttl_seconds` | How long the rule lasts, in seconds: from `1` to `28800` (eight hours) |
 | `scope` | `session` or `repository` |
 
-The pattern syntax and any limit on the lifetime are not defined in this
+The longest lifetime is `latch_proto::decision::MAX_GRANT_TTL_SECONDS`,
+28800 seconds. A decision whose grant asks for more, or for 0 seconds, or has
+a blank pattern, is refused (`invalid_grant`). The workstation does not
+shorten a grant that is too long: the phone showed the user a lifetime, the
+user's signature covers it, and a workstation that quietly applied another
+one would make the phone's screen untrue. A phone MUST NOT offer a lifetime
+over eight hours.
+
+The lifetime starts when the workstation accepts the decision, by the
+workstation's clock.
+
+The pattern syntax, and what `repository` covers, are not defined in this
 specification ([open-items.md](open-items.md#n-14-pattern-grants)).
 
 <!-- include: examples/decisions/approve-pattern.json -->
@@ -296,6 +365,12 @@ the first that fails:
 | 6 | The decision's kind is one this event accepts: allowed for the event type and not removed by the adapter's capabilities ([07-events.md](07-events.md#accepted-decisions)) | `not_accepted` |
 | 7 | If the event's risk level is `HIGH` or `CRITICAL` **and** the kind lets the action run (`APPROVE`, `APPROVE_PATTERN`, `EDIT_ARGS`, `CONTINUE`), then `user_presence` is `biometric`. An event without an action counts as `LOW` | `presence_required` |
 | 8 | The nonce is at least 16 bytes, **and** the kind has what it needs: non-blank `steer_text` for `STEER` and `REQUEST_CHANGES` (text that is empty or only white space is blank), a `pattern_grant` for `APPROVE_PATTERN`, `edited_args` for `EDIT_ARGS` | `incomplete` |
+| 9 | The decision carries no field its kind does not use: no `steer_text` unless the kind is `STEER` or `REQUEST_CHANGES`, no `pattern_grant` unless it is `APPROVE_PATTERN`, no `edited_args` unless it is `EDIT_ARGS` ([Fields by kind](#fields-by-kind)) | `unexpected_field` |
+| 10 | A `pattern_grant` has a pattern that is not blank and a `ttl_seconds` from 1 to 28800 | `invalid_grant` |
+
+Checks 9 and 10 come last, so a decision with an extra field and a bad
+signature is reported as `bad_signature`, and one that lacks its own field and
+carries another is reported as `incomplete`.
 
 Denying needs no user presence, even for a critical action.
 
@@ -320,11 +395,11 @@ also make sure that:
 So that nobody assumes otherwise:
 
 - `decided_at_unix_ms` is signed but compared with nothing.
-- Fields that do not belong to the kind are ignored, not refused. An `APPROVE`
-  that also carries `steer_text` or `edited_args` passes. A workstation MUST
-  act only on the fields that belong to the kind.
-- The contents of a `pattern_grant` (its pattern, its lifetime) are not
-  examined here.
+- The syntax of a `pattern_grant`'s pattern is not examined here, only that
+  it is not blank. Whether the pattern is one the workstation is willing to
+  turn into a rule is for the code that applies it.
+- The contents of `edited_args` are not examined here. The code that applies
+  them decides whether they fit the tool.
 - The nonce is checked for length only. Nothing records nonces.
 - `signature.alg` has one possible value; a body with any other value does
   not parse.
@@ -339,8 +414,9 @@ These are listed for review in
 - decisions of each shape with their signing input split into fields, a
   signature that verifies, and the time at which the check passes, including
   one at exactly the expiry time and one with the other value of S;
-- at least one decision refused by each of the eight checks, among them a
-  field altered after signing, a signature by another key, and a signature in
-  the 64-byte form.
+- at least one decision refused by each of the ten checks, among them a
+  field altered after signing, a signature by another key, a signature in
+  the 64-byte form, each kind of extra field, a grant that is one second too
+  long, and decisions for an event whose adapter cannot block.
 
 Each refused entry names the first check that fails.
