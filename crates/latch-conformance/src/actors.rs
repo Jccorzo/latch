@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use latch_crypto::decision::SoftwareDecisionKey;
+use latch_crypto::decision::{DevicePublicKeys, SoftwareDecisionKeys};
 use latch_crypto::keys::{AgreementKeypair, SigningIdentity};
 use latch_crypto::pairing::{self, PairingOffer};
 use latch_crypto::session::Session;
@@ -83,8 +83,8 @@ pub enum SendOutcome {
 pub struct PairedDevice {
     /// The workstation's end of the session.
     pub session: Session,
-    /// The device's P-256 decision key, from inside the pairing handshake.
-    pub decision_key: Vec<u8>,
+    /// The device's two P-256 keys, from inside the pairing handshake.
+    pub keys: DevicePublicKeys,
 }
 
 /// A workstation: an identity key, a WebSocket and its sessions.
@@ -264,7 +264,7 @@ impl Workstation {
         self.send(&WorkstationFrame::PairAccept { slot_id, device: device.clone() }).await?;
         self.devices.insert(
             device.device_id,
-            PairedDevice { session: accepted.session, decision_key: accepted.device.decision_key },
+            PairedDevice { session: accepted.session, keys: DevicePublicKeys::of(&accepted.device) },
         );
         // pair.accept has no answer. A ping shows the relay has handled it.
         let seen = self.frames_until_pong().await?;
@@ -463,7 +463,7 @@ pub struct Phone {
     /// Ed25519 key that signs requests to the relay.
     pub auth: SigningIdentity,
     /// P-256 key that signs decisions.
-    pub decision_key: SoftwareDecisionKey,
+    pub decision_keys: SoftwareDecisionKeys,
     /// X25519 key used in the pairing handshake.
     pub agreement: AgreementKeypair,
     /// The phone's end of the session, once it has answered a link.
@@ -479,7 +479,7 @@ impl Phone {
             device_id: new_id(DEVICE_PREFIX),
             label: "conformance phone".to_owned(),
             auth: SigningIdentity::generate(),
-            decision_key: SoftwareDecisionKey::generate(),
+            decision_keys: SoftwareDecisionKeys::generate(),
             agreement: AgreementKeypair::generate(),
             session: None,
             net: net.clone(),
@@ -490,11 +490,13 @@ impl Phone {
     /// What the phone tells the workstation about itself, inside the
     /// handshake.
     pub fn description(&self) -> DeviceDescription {
+        let keys = self.decision_keys.public();
         DeviceDescription {
             device_id: self.device_id.clone(),
             label: self.label.clone(),
             platform: DevicePlatform::Test,
-            decision_key: self.decision_key.public_sec1(),
+            decision_key: keys.decision_key,
+            presence_key: keys.presence_key,
             auth_key: self.auth.public().to_vec(),
             app_version: None,
         }
@@ -624,7 +626,7 @@ impl Phone {
             nonce: latch_crypto::keys::random_bytes::<16>().to_vec(),
             user_presence: presence,
         };
-        let signed = self.decision_key.sign(decision);
+        let signed = self.decision_keys.sign(decision);
         let message = PhoneMessage::Decision { decision: Box::new(signed.clone()) };
         let session = self.session.as_mut().ok_or("the phone has no session")?;
         let ciphertext = session

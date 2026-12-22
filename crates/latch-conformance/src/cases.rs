@@ -724,8 +724,8 @@ async fn decision_round_trip(context: Context) -> CaseResult {
     ensure!(forwarded == ciphertext, "the decision ciphertext was changed in transit");
     let opened = workstation.open_decision(&device_id, &forwarded)?;
     ensure!(opened == signed, "the workstation opened a different decision than the phone signed");
-    let decision_key = workstation.devices[&device_id].decision_key.clone();
-    latch_crypto::decision::check(&event, &opened, &device_id, &decision_key, workstation.relay_now())
+    let keys = workstation.devices[&device_id].keys.clone();
+    latch_crypto::decision::check(&event, &opened, &device_id, keys.as_keys(), workstation.relay_now())
         .map_err(|e| format!("latch_crypto::decision::check refused the decision: {e}"))?;
 
     workstation.send(&WorkstationFrame::EventResolved { event_id: event.event_id.clone() }).await?;
@@ -757,8 +757,8 @@ async fn decision_held_while_offline(context: Context) -> CaseResult {
     let (device_id, forwarded) = workstation.wait_decision(&event.event_id).await?;
     let opened = workstation.open_decision(&device_id, &forwarded)?;
     ensure!(opened == signed, "the held decision is not the one the phone signed");
-    let decision_key = workstation.devices[&device_id].decision_key.clone();
-    latch_crypto::decision::check(&event, &opened, &device_id, &decision_key, workstation.relay_now())
+    let keys = workstation.devices[&device_id].keys.clone();
+    latch_crypto::decision::check(&event, &opened, &device_id, keys.as_keys(), workstation.relay_now())
         .map_err(|e| format!("latch_crypto::decision::check refused the held decision: {e}"))?;
     Ok("a DENY posted while the workstation was disconnected arrived after it reconnected".to_owned())
 }
@@ -1125,7 +1125,10 @@ async fn oversize_http_body(context: Context) -> CaseResult {
     workstation.frames_until_pong().await?;
     workstation.devices.insert(
         device.device_id,
-        crate::actors::PairedDevice { session: accepted.session, decision_key: accepted.device.decision_key },
+        crate::actors::PairedDevice {
+            session: accepted.session,
+            keys: latch_crypto::decision::DevicePublicKeys::of(&accepted.device),
+        },
     );
 
     // A correctly signed decision with a 4 MiB ciphertext.
