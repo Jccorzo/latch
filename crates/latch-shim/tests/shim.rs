@@ -46,14 +46,23 @@ fn arguments_streams_process_and_status_are_those_of_the_real_program() {
 #[test]
 fn the_environment_is_unchanged() {
     let place = Place::new(OBSERVE);
-    // `env` itself is the real program, so nothing in between adds to it.
     let env = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join("env")).find(|p| p.exists());
     let env = env.unwrap();
-    std::os::unix::fs::symlink(&env, place.path("bin/tool")).unwrap();
+    // Where `env` is its own program it is the real program, so nothing in
+    // between adds to the environment. Where it is one name of a program
+    // that goes by many names, it would not know itself as `tool`, so a
+    // script starts it, both through the shim and directly.
+    let own_program = std::fs::canonicalize(&env).unwrap().file_name() == Some(OsStr::new("env"));
+    let real = place.path("bin/tool");
+    if own_program {
+        std::os::unix::fs::symlink(&env, &real).unwrap();
+    } else {
+        place.script("tool", &format!("exec '{}'", env.display()));
+    }
     let odd = OsStr::from_bytes(b"\xff = x\ny");
     let through = place.command("tool").env("ODD", odd).output().unwrap().stdout;
-    let mut direct = Command::new(&env);
-    direct.env_clear().env("ODD", odd);
+    let mut direct = Command::new(if own_program { &env } else { &real });
+    direct.env_clear().env("ODD", odd).current_dir(place.path("work"));
     for (key, value) in place.command("tool").get_envs() {
         direct.env(key, value.unwrap());
     }
