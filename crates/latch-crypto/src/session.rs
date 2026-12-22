@@ -216,7 +216,7 @@ fn frame(payload: &[u8]) -> Vec<u8> {
 }
 
 fn unframe(mut framed: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
-    if framed.len() < 5 || framed.len() % PAD_BLOCK != 0 {
+    if framed.len() < 5 || !framed.len().is_multiple_of(PAD_BLOCK) {
         return Err(CryptoError::Envelope("bad plaintext framing"));
     }
     if framed[0] != COMPRESSION_NONE {
