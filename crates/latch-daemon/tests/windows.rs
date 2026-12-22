@@ -78,7 +78,7 @@ async fn many_callers_at_once_are_served_by_the_right_daemon() {
     for caller in callers {
         caller.await.unwrap();
     }
-    assert_eq!(second.call(Operation::Away { mode: AwayMode::On }).await, Outcome::Ok);
+    assert_eq!(second.call(Operation::Away { mode: AwayMode::On, duration_ms: None }).await, Outcome::Ok);
     assert!(matches!(first.call(Operation::Status).await, Outcome::Status { status } if status.away));
     for daemon in daemons {
         daemon.shutdown().await;
