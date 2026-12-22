@@ -622,6 +622,7 @@ impl Phone {
             steer_text: (kind == DecisionKind::Steer).then(|| "Run only the unit tests.".to_owned()),
             pattern_grant: None,
             edited_args: None,
+            comments: Vec::new(),
             action_sha256: event.integrity.action_sha256,
             pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
             decided_at_unix_ms: unix_ms(),

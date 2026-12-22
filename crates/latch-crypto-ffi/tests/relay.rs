@@ -252,6 +252,7 @@ async fn the_phones_requests_work_against_the_reference_relay() {
         files_changed: 3,
         insertions: 2_000,
         deletions: 0,
+        paths: Vec::new(),
         inline_hunks: None,
         external_blob: Some(BlobRef {
             blob_id: blob_id.clone(),

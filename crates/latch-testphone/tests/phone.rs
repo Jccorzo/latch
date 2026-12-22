@@ -180,6 +180,7 @@ fn every_decision_kind_passes_the_workstation_check() {
                 }),
                 edited_args: (kind == EditArgs)
                     .then(|| latch_proto::json_text::JsonText::new("{ \"timeout\": 5.0 }").unwrap()),
+                comments: Vec::new(),
             };
             let received_event = phone.pending_event(&event.event_id).unwrap().event.clone();
             let sent = phone.decide(&received_event, kind, options.clone()).unwrap();

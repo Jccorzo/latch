@@ -234,7 +234,13 @@ impl Phone {
 }
 
 pub fn options(presence: UserPresence) -> DecisionOptions {
-    DecisionOptions { user_presence: presence, steer_text: None, pattern_grant: None, edited_args_json: None }
+    DecisionOptions {
+        user_presence: presence,
+        steer_text: None,
+        pattern_grant: None,
+        edited_args_json: None,
+        comments: Vec::new(),
+    }
 }
 
 pub fn grant(pattern: &str, ttl_seconds: u32) -> PatternGrant {

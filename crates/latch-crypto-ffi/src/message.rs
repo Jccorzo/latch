@@ -169,6 +169,15 @@ pub struct EventSummary {
     pub resolves_event_id: Option<String>,
     /// The event's diff, when it is too large to travel inside the event.
     pub blob: Option<BlobSummary>,
+    /// Those of `accepted_decisions` that may carry line comments. Empty
+    /// when the event has no path to comment on.
+    pub comment_decisions: Vec<DecisionKind>,
+    /// The files of the event's diff that a line comment may name, each
+    /// exactly as `LineComment.path` must give it. Empty when the event
+    /// has no diff or lists no paths: offer no line comments then. To let
+    /// the user comment on a file of the patch, match the file's header to
+    /// one of these; a file that matches none takes no comments.
+    pub comment_paths: Vec<String>,
 }
 
 /// Builds the summary, or says why this library will not handle the event.
@@ -194,7 +203,16 @@ pub(crate) fn summarize(event: &Event) -> Result<EventSummary, &'static str> {
         .filter(|kind| event.requires_biometric(**kind))
         .map(|kind| DecisionKind::from_proto(*kind))
         .collect();
+    // Exactly the paths the decision check accepts.
+    let comment_paths: Vec<String> = event.comment_paths().into_iter().map(str::to_owned).collect();
+    let comment_decisions: Vec<DecisionKind> = accepted
+        .iter()
+        .filter(|kind| kind.takes_comments() && !comment_paths.is_empty())
+        .map(|kind| DecisionKind::from_proto(*kind))
+        .collect();
     Ok(EventSummary {
+        comment_decisions,
+        comment_paths,
         event_id: event.event_id.clone(),
         event_type: match event.event_type {
             ProtoEventType::ApprovalRequest => EventType::ApprovalRequest,
@@ -265,6 +283,9 @@ pub enum RefusalReason {
     UnexpectedField,
     /// The pattern grant is not within the limits.
     InvalidGrant,
+    /// A line comment is not about the event's diff, or the comments are
+    /// over a limit.
+    InvalidComments,
 }
 
 impl RefusalReason {
@@ -280,6 +301,7 @@ impl RefusalReason {
             ProtoRefusalReason::Incomplete => RefusalReason::Incomplete,
             ProtoRefusalReason::UnexpectedField => RefusalReason::UnexpectedField,
             ProtoRefusalReason::InvalidGrant => RefusalReason::InvalidGrant,
+            ProtoRefusalReason::InvalidComments => RefusalReason::InvalidComments,
         }
     }
 }

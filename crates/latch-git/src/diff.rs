@@ -187,6 +187,9 @@ impl Diff {
             files_changed: self.files.len() as u32,
             insertions: sum(|f| f.insertions),
             deletions: sum(|f| f.deletions),
+            // The daemon keeps the ones it can list; see
+            // `latch_proto::event::DiffSummary::paths`.
+            paths: self.files.iter().map(|file| file.path.as_str().to_owned()).collect(),
             inline_hunks: None,
             external_blob: None,
             secrets_hidden: self.secrets_hidden,

@@ -89,6 +89,12 @@ pub enum LatchError {
     /// more than `max_grant_ttl_seconds()`.
     #[error("the pattern grant is blank or its lifetime is out of range")]
     InvalidGrant,
+    /// A line comment names a path that is not in
+    /// `EventSummary.comment_paths`, has line 0, has a text that is blank,
+    /// too long or holds a control character, or the comments are over a
+    /// limit of `comment_limits()`.
+    #[error("a line comment is not about this event's diff, or the comments are over a limit")]
+    InvalidComments,
     /// The decision's user presence is weaker than this event and kind
     /// need: `NotVerified` for any decision, or less than `Biometric` for
     /// one of `EventSummary.biometric_decisions`.

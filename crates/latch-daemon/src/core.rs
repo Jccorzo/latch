@@ -357,7 +357,12 @@ impl Core {
                 phone(Verdict::Allow, None)
             }
             DecisionKind::Deny => phone(Verdict::Deny, None),
-            DecisionKind::Steer | DecisionKind::RequestChanges => phone(Verdict::Deny, decision.steer_text.clone()),
+            // The agent is given the text and the line comments as one
+            // text, in the form the protocol fixes.
+            DecisionKind::Steer | DecisionKind::RequestChanges => phone(
+                Verdict::Deny,
+                decision.steer_text.as_deref().map(|text| latch_proto::decision::agent_text(text, &decision.comments)),
+            ),
             DecisionKind::EditArgs => {
                 // The signature was verified over the text. Only now is the
                 // text parsed, to judge the edited action and to hand the
@@ -564,6 +569,7 @@ mod tests {
                 device_id: self.device_id.clone(),
                 decision: kind,
                 steer_text: None,
+                comments: Vec::new(),
                 pattern_grant: None,
                 edited_args: None,
                 action_sha256: event.integrity.action_sha256,
@@ -714,6 +720,59 @@ mod tests {
     }
 
     #[test]
+    fn line_comments_reach_the_agent_in_the_fixed_form_or_not_at_all() {
+        use latch_proto::decision::{DiffSide, LineComment};
+        use latch_proto::event::DiffSummary;
+        let phone = Phone::new("dev_a");
+        let comment = |path: &str, text: &str| LineComment {
+            path: path.into(),
+            side: DiffSide::New,
+            line: 12,
+            text: text.into(),
+        };
+        let with_diff = |event_id: &str| {
+            let mut pending = pending(event_id, RiskLevel::Medium, &["dev_a"], false);
+            pending.event.diff_summary =
+                Some(DiffSummary { files_changed: 1, paths: vec!["src/db.rs".into()], ..DiffSummary::default() });
+            pending
+        };
+        // A comment on a file the event did not list is refused whole: the
+        // agent is told nothing, and the event keeps waiting.
+        let (mut core, event) = core_with(with_diff("evt_1"));
+        let mut steer = phone.decision(&event, DecisionKind::Steer, UserPresence::DeviceUnlocked);
+        steer.steer_text = Some("Use a transaction.".into());
+        steer.comments = vec![comment("src/db.rs", "Open it here."), comment("src/main.rs", "Delete this file.")];
+        let refused =
+            core.decide("dev_a", &phone.public(), &phone.sign(steer.clone()), T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::InvalidComments));
+        assert_eq!(refused.reason(), Some(RefusalReason::InvalidComments));
+        assert!(core.is_pending("evt_1"));
+        // A comment added after the phone signed.
+        steer.comments.pop();
+        let mut signed = phone.sign(steer.clone());
+        signed.decision.comments.push(comment("src/db.rs", "Also drop the table."));
+        let refused = core.decide("dev_a", &phone.public(), &signed, T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::BadSignature));
+        // As signed, the text and the comment go to the agent together.
+        let done = core.decide("dev_a", &phone.public(), &phone.sign(steer), T0 + 10, never_denied).unwrap();
+        assert_eq!(done.outcome.verdict, Verdict::Deny);
+        assert_eq!(
+            done.outcome.reason.as_deref(),
+            Some(
+                "Use a transaction.\n\nComments on lines of the diff (\"old\" is the file before the change, \
+                 \"new\" is the file after it):\n\nsrc/db.rs:12 (new)\n    Open it here."
+            )
+        );
+        // An approval with a comment lets nothing run.
+        let (mut core, event) = core_with(with_diff("evt_2"));
+        let mut approve = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
+        approve.comments = vec![comment("src/db.rs", "Fine.")];
+        let refused = core.decide("dev_a", &phone.public(), &phone.sign(approve), T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::UnexpectedField));
+        assert!(core.is_pending("evt_2"));
+    }
+
+    #[test]
     fn deny_and_steer_block_and_only_steer_carries_text() {
         let phone = Phone::new("dev_a");
         let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
@@ -733,6 +792,7 @@ mod tests {
         steer.steer_text = Some("Use a transaction.".into());
         let done = core.decide("dev_a", &phone.public(), &phone.sign(steer), T0 + 10, never_denied).unwrap();
         assert_eq!(done.outcome.verdict, Verdict::Deny);
+        assert_eq!(done.outcome.reason.as_deref(), Some("Use a transaction."));
         assert_eq!(done.outcome.decided_by, DecidedBy::Phone);
         assert_eq!(done.outcome.reason.as_deref(), Some("Use a transaction."));
     }

@@ -500,14 +500,37 @@ http.send(signRequest(keys.authKey, deviceId, relayUrl, sealed.request))
 
 **Fields by kind.** `DecisionOptions` has three optional fields. For each
 kind, each of them is either needed or refused; none is merely allowed
-(`docs/protocol/04-decisions.md`, "Fields by kind").
+(`docs/protocol/04-decisions.md`, "Fields by kind"). `comments` is a list,
+allowed on two kinds and refused, unless empty, on the others.
 
-| Kind | `steerText` | `patternGrant` | `editedArgsJson` |
-|:--|:--|:--|:--|
-| `steer`, `requestChanges` | needed, not blank | refused | refused |
-| `approvePattern` | refused | needed | refused |
-| `editArgs` | refused | refused | needed |
-| every other kind | refused | refused | refused |
+| Kind | `steerText` | `patternGrant` | `editedArgsJson` | `comments` |
+|:--|:--|:--|:--|:--|
+| `steer`, `requestChanges` | needed, not blank | refused | refused | allowed |
+| `approvePattern` | refused | needed | refused | refused |
+| `editArgs` | refused | refused | needed | refused |
+| every other kind | refused | refused | refused | refused |
+
+**Line comments.** A `steer` or a `requestChanges` may carry comments on
+lines of the event's diff (`docs/protocol/04-decisions.md`, "Line
+comments"). The workstation gives them to the agent after `steerText`.
+
+- Offer line comments only when `summary.commentDecisions` is not empty, and
+  only on the files in `summary.commentPaths`. `LineComment.path` must be
+  one of those strings exactly as given; do not build a path from the patch
+  text. A file of the patch that matches none of them takes no comments.
+- `side` is `.old` for a removed line or a line counted in the file before
+  the change, `.new` for an added line or one counted in the file after it.
+  `line` is the line's number in that file, from 1: the numbers the
+  `@@ -old +new @@` headers of the patch count.
+- `steerText` is still needed. Ask the user for it; do not fill one in.
+- `commentLimits()` gives the limits: 32 comments, 2048 bytes of UTF-8 in
+  one text, 8192 in all. A text must not be blank and must hold no control
+  characters but tab and line ends. Check while the user types.
+- Anything else is `InvalidComments` from `prepareDecision`, before the user
+  is asked for a fingerprint. Comments on another kind are
+  `DecisionUnexpectedField`.
+- The comments are inside the bytes that are signed. Show the user every
+  comment that will be sent on the screen where they confirm.
 
 - A needed field that is missing is `DecisionIncomplete`. Text that is empty
   or only white space counts as missing.
@@ -719,9 +742,10 @@ Names are as Swift and Kotlin spell them.
 | `decodeBase64url` | bytes | `InvalidArgument` |
 | `openEnvelope` | **new state**, and the message: the pairing confirmation, an event, a refused decision, or something this version cannot use | `InvalidState`, `MalformedEnvelope`, `WrongSession`, `UnknownSession`, `AuthenticationFailed`, `Replay`, `TooOld`, `TooFarAhead`, `TooLarge` |
 | `eventSummary` | the summary of stored event JSON | `InvalidArgument` |
-| `prepareDecision` | the bytes to sign, and the prepared decision | `InvalidState`, `InvalidArgument`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant` |
-| `finishDecision` | **new state**, the envelope, the decision request | `InvalidState`, `InvalidArgument`, `InvalidSignature`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `TooLarge` |
+| `prepareDecision` | the bytes to sign, and the prepared decision | `InvalidState`, `InvalidArgument`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `InvalidComments` |
+| `finishDecision` | **new state**, the envelope, the decision request | `InvalidState`, `InvalidArgument`, `InvalidSignature`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `InvalidComments`, `TooLarge` |
 | `maxGrantTtlSeconds` | the longest lifetime of a pattern grant, 28800 | none |
+| `commentLimits` | the limits on line comments: 32 comments, 2048 bytes each, 8192 in all | none |
 | `openBlob` | the decrypted diff | `InvalidArgument`, `BlobMismatch`, `InvalidKey`, `MalformedEnvelope`, `AuthenticationFailed` |
 | `sessionInfo` | device and workstation identifiers, session identifier, the workstation's identity key, decision public key, generation | `InvalidState` |
 | `checkSessionBroken` | who sent a "session broken" notice and when, once it is verified against the state | `NoticeIgnored`, `InvalidState` |
@@ -757,6 +781,7 @@ the current one.
 | `DecisionIncomplete` | `steer` and `requestChanges` need text that is not blank, `approvePattern` needs a grant, `editArgs` needs arguments | Ask the user for the missing part |
 | `DecisionUnexpectedField` | The decision carries steer text, a grant or edited arguments, and its kind does not take that field. An empty text counts | A bug in the app: leave the field out |
 | `InvalidGrant` | The pattern grant has a blank pattern, or a lifetime of zero or of more than `maxGrantTtlSeconds()` | Ask the user for a pattern, or a shorter time |
+| `InvalidComments` | A line comment names a path that is not in `commentPaths`, has line 0, has a text that is blank, too long or holds a control character, or the comments are over a limit of `commentLimits()` | Fix the comment the user wrote, or remove it |
 | `PresenceRequired` | The decision's user presence is too weak: `notVerified` for any decision, or less than `biometric` for one of `biometricDecisions` | Unlock, or ask for biometrics, then prepare again |
 | `InvalidSignature` | The signature is not in the stated encoding, or was not made by the decision key given at pairing over `signingInput` | Check the key and the encoding. If the hardware key was replaced, pair again |
 | `BlobMismatch` | The downloaded bytes are not the blob the event names | Download again |

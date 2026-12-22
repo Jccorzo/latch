@@ -587,6 +587,7 @@ fn a_blob_is_checked_and_opened() {
         files_changed: 1,
         insertions: 200,
         deletions: 0,
+        paths: vec!["src/big.rs".into()],
         inline_hunks: None,
         external_blob: Some(BlobRef {
             blob_id: "blob_01TEST".into(),
@@ -1085,4 +1086,91 @@ fn edited_arguments_are_carried_and_signed_as_the_text_the_app_gave() {
     let value = decision.decision.edited_args.as_ref().unwrap().to_value();
     rewritten.decision.edited_args = Some(latch_proto::json_text::JsonText::from_value(&value).unwrap());
     assert_eq!(workstation.check(&event, &rewritten), Err(latch_crypto::decision::DecisionError::BadSignature));
+}
+
+#[test]
+fn line_comments_are_offered_built_and_checked() {
+    let (mut workstation, mut phone) = pair();
+    let mut event = workstation.event(ProtoRiskLevel::Low);
+    event.diff_summary = Some(DiffSummary {
+        files_changed: 3,
+        // The second cannot be shown on one line and is not offered.
+        paths: vec!["src/a.rs".into(), "src/odd\nname.rs".into(), "docs/caf\u{e9}.md".into()],
+        ..DiffSummary::default()
+    });
+    let (summary, json) = phone.open_event(&workstation.seal_event(&event));
+    assert_eq!(summary.comment_paths, ["src/a.rs", "docs/caf\u{e9}.md"]);
+    assert_eq!(summary.comment_decisions, [DecisionKind::Steer]);
+    let limits = comment_limits();
+    assert_eq!((limits.max_comments, limits.max_text_bytes, limits.max_total_text_bytes), (32, 2048, 8192));
+
+    let comment = |path: &str, side: DiffSide, line: u32, text: &str| LineComment {
+        path: path.into(),
+        side,
+        line,
+        text: text.into(),
+    };
+    let steer = |comments: Vec<LineComment>| DecisionOptions {
+        steer_text: Some("Two things.".into()),
+        comments,
+        ..options(UserPresence::DeviceUnlocked)
+    };
+    // What the workstation would refuse is refused before anything is
+    // signed.
+    let refused = [
+        vec![comment("src/b.rs", DiffSide::New, 1, "text")],
+        vec![comment("src/odd\nname.rs", DiffSide::New, 1, "text")],
+        vec![comment("SRC/a.rs", DiffSide::New, 1, "text")],
+        vec![comment("src/a.rs", DiffSide::New, 0, "text")],
+        vec![comment("src/a.rs", DiffSide::New, 1, " ")],
+        vec![comment("src/a.rs", DiffSide::New, 1, "a\u{1b}[2Jb")],
+        vec![comment("src/a.rs", DiffSide::New, 1, &"x".repeat(limits.max_text_bytes as usize + 1))],
+        (0..=limits.max_comments).map(|n| comment("src/a.rs", DiffSide::New, n + 1, "x")).collect(),
+        vec![comment("src/a.rs", DiffSide::New, 1, "fine"), comment("src/b.rs", DiffSide::New, 1, "text")],
+    ];
+    for (index, comments) in refused.into_iter().enumerate() {
+        let result = phone.prepare(&json, DecisionKind::Steer, steer(comments));
+        assert_eq!(result.err(), Some(LatchError::InvalidComments), "{index}");
+    }
+    let on_approve = DecisionOptions {
+        comments: vec![comment("src/a.rs", DiffSide::New, 1, "text")],
+        ..options(UserPresence::DeviceUnlocked)
+    };
+    assert_eq!(
+        phone.prepare(&json, DecisionKind::Approve, on_approve).err(),
+        Some(LatchError::DecisionUnexpectedField)
+    );
+    // Comments do not stand in for the text.
+    let no_text = DecisionOptions {
+        comments: vec![comment("src/a.rs", DiffSide::New, 1, "text")],
+        ..options(UserPresence::DeviceUnlocked)
+    };
+    assert_eq!(phone.prepare(&json, DecisionKind::Steer, no_text).err(), Some(LatchError::DecisionIncomplete));
+
+    // Two comments, signed and sealed, are what the workstation reads.
+    let comments = vec![
+        comment("src/a.rs", DiffSide::New, 12, "Use the pool here."),
+        comment("docs/caf\u{e9}.md", DiffSide::Old, 3, "Keep this line."),
+    ];
+    let prepared = phone.prepare(&json, DecisionKind::Steer, steer(comments)).unwrap();
+    let sealed = phone.sign_and_finish(&prepared).unwrap();
+    let decision = workstation.open_decision(&sealed.request.body);
+    assert_eq!(workstation.check(&event, &decision), Ok(()));
+    let read = &decision.decision.comments;
+    assert_eq!(read.len(), 2);
+    assert_eq!((read[0].path.as_str(), read[0].line, read[0].text.as_str()), ("src/a.rs", 12, "Use the pool here."));
+    assert_eq!(read[1].side, latch_proto::decision::DiffSide::Old);
+    assert_eq!(
+        latch_proto::decision::agent_text("Two things.", read),
+        "Two things.\n\nComments on lines of the diff (\"old\" is the file before the change, \"new\" is the file \
+         after it):\n\nsrc/a.rs:12 (new)\n    Use the pool here.\n\ndocs/caf\u{e9}.md:3 (old)\n    Keep this line."
+    );
+    // A prepared decision whose comments were changed before `finish` is
+    // not what was signed.
+    let mut value: serde_json::Value = serde_json::from_slice(&prepared.prepared).unwrap();
+    value["decision"]["comments"][0]["text"] = "Remove the pool.".into();
+    let signature = phone.keystore.sign_der(&prepared.signing_input);
+    let changed =
+        finish_decision(phone.state.clone(), serde_json::to_vec(&value).unwrap(), signature, SignatureEncoding::Der);
+    assert_eq!(changed.err(), Some(LatchError::InvalidSignature));
 }

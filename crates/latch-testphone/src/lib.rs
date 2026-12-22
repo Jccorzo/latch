@@ -21,7 +21,7 @@ use latch_crypto::keys::{random_bytes, AgreementKeypair, SigningIdentity};
 use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowed, sign_session_broken};
 use latch_crypto::session::{EnvelopeHeader, Role, Session};
 use latch_crypto::CryptoError;
-use latch_proto::decision::{Decision, DecisionKind, PatternGrant, SignedDecision, UserPresence};
+use latch_proto::decision::{Decision, DecisionKind, LineComment, PatternGrant, SignedDecision, UserPresence};
 use latch_proto::event::{BlobRef, Event, EventType};
 use latch_proto::ids::unix_ms;
 use latch_proto::json_text::JsonText;
@@ -99,6 +99,9 @@ pub struct DecideOptions {
     /// The replacement arguments as JSON text. The decision carries and
     /// signs exactly this text.
     pub edited_args: Option<JsonText>,
+    /// Comments on lines of the event's diff, for `STEER` and
+    /// `REQUEST_CHANGES`.
+    pub comments: Vec<LineComment>,
 }
 
 impl Default for DecideOptions {
@@ -108,6 +111,7 @@ impl Default for DecideOptions {
             steer_text: None,
             pattern_grant: None,
             edited_args: None,
+            comments: Vec::new(),
         }
     }
 }
@@ -418,6 +422,7 @@ impl TestPhone {
             steer_text: options.steer_text,
             pattern_grant: options.pattern_grant,
             edited_args: options.edited_args,
+            comments: options.comments,
             action_sha256: event.integrity.action_sha256,
             pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
             decided_at_unix_ms: unix_ms(),

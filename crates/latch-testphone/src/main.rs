@@ -102,6 +102,11 @@ enum Command {
         #[command(flatten)]
         target: Target,
         text: String,
+        /// A comment on one line of the event's diff, as
+        /// `PATH:SIDE:LINE:TEXT` with SIDE `old` or `new`. May be given
+        /// more than once. PATH is one of the paths `show` lists.
+        #[arg(long = "comment", value_name = "PATH:SIDE:LINE:TEXT")]
+        comments: Vec<String>,
     },
     /// Undo the reviewed changes.
     Revert(Target),
@@ -193,7 +198,14 @@ fn run(command: Command) -> CliResult {
             decide_verb(&target, Verb::Approve, None)
         }
         Command::Deny(target) => decide_verb(&target, Verb::Deny, None),
-        Command::Steer { target, text } => decide_verb(&target, Verb::Steer, Some(text)),
+        Command::Steer { target, text, comments } => {
+            let comments = comments.iter().map(|text| parse_comment(text)).collect::<Result<Vec<_>, _>>()?;
+            decide(
+                &target,
+                |event| Verb::Steer.decision_for(event),
+                DecideOptions { steer_text: Some(text), comments, ..Default::default() },
+            )
+        }
         Command::Revert(target) => decide(&target, |_| Some(DecisionKind::Revert), DecideOptions::default()),
         Command::Kill(target) => decide_verb(&target, Verb::Kill, None),
         Command::Pause(target) => decide_verb(&target, Verb::Pause, None),
@@ -340,6 +352,23 @@ fn find_event(phone: &mut TestPhone, event_id: &str) -> Result<Event, Box<dyn st
     Ok(pending.event.clone())
 }
 
+/// Reads `PATH:SIDE:LINE:TEXT`. The path may hold colons: the three other
+/// parts are taken from the first `:old:` or `:new:` followed by a number.
+fn parse_comment(text: &str) -> Result<latch_proto::decision::LineComment, String> {
+    use latch_proto::decision::{DiffSide, LineComment};
+    let usage = || format!("--comment takes PATH:SIDE:LINE:TEXT, with SIDE old or new; got {text:?}");
+    for (marker, side) in [(":old:", DiffSide::Old), (":new:", DiffSide::New)] {
+        for (at, _) in text.match_indices(marker) {
+            let rest = &text[at + marker.len()..];
+            let Some((line, words)) = rest.split_once(':') else { continue };
+            if let Ok(line) = line.parse::<u32>() {
+                return Ok(LineComment { path: text[..at].to_owned(), side, line, text: words.to_owned() });
+            }
+        }
+    }
+    Err(usage())
+}
+
 fn decide_verb(target: &Target, verb: Verb, text: Option<String>) -> CliResult {
     decide(target, |event| verb.decision_for(event), DecideOptions { steer_text: text, ..Default::default() })
 }
@@ -467,6 +496,9 @@ fn describe(event: &Event) -> String {
     }
     if let Some(d) = &event.diff_summary {
         line("diff", &format!("{} files, +{} -{}", d.files_changed, d.insertions, d.deletions));
+        for path in event.comment_paths() {
+            line("file", path);
+        }
         if d.secrets_hidden > 0 {
             line(
                 "hidden",
@@ -531,6 +563,20 @@ mod tests {
     fn arguments_are_well_formed() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn a_comment_is_read_from_its_four_parts() {
+        use latch_proto::decision::DiffSide;
+        let comment = parse_comment("src/a.rs:new:12:Use the pool: it is there.").unwrap();
+        assert_eq!((comment.path.as_str(), comment.side, comment.line), ("src/a.rs", DiffSide::New, 12));
+        assert_eq!(comment.text, "Use the pool: it is there.");
+        // A path with a colon, and one that holds the word "new".
+        let comment = parse_comment("C:/new:folder/a.rs:old:3:why").unwrap();
+        assert_eq!((comment.path.as_str(), comment.side, comment.line), ("C:/new:folder/a.rs", DiffSide::Old, 3));
+        for bad in ["", "src/a.rs", "src/a.rs:12:text", "src/a.rs:both:12:text", "src/a.rs:new:x:text", "a:new:-1:t"] {
+            assert!(parse_comment(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

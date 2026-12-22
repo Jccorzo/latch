@@ -37,8 +37,8 @@ mod state;
 
 pub use blob::open_blob;
 pub use decision::{
-    finish_decision, max_grant_ttl_seconds, prepare_decision, DecisionOptions, GrantScope, PatternGrant,
-    PreparedDecision, SealedDecision, SignatureEncoding, UserPresence,
+    comment_limits, finish_decision, max_grant_ttl_seconds, prepare_decision, CommentLimits, DecisionOptions, DiffSide,
+    GrantScope, LineComment, PatternGrant, PreparedDecision, SealedDecision, SignatureEncoding, UserPresence,
 };
 pub use error::LatchError;
 pub use keys::{create_device_keys, DeviceKeys};

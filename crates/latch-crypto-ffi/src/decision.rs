@@ -8,8 +8,10 @@
 use latch_crypto::decision::{check, check_unsigned, DecisionError};
 use latch_crypto::keys::random_bytes;
 use latch_proto::decision::{
-    Decision, DecisionSignature, GrantScope as ProtoGrantScope, PatternGrant as ProtoPatternGrant, SignatureAlg,
-    SignedDecision, UserPresence as ProtoUserPresence, MAX_GRANT_TTL_SECONDS,
+    Decision, DecisionSignature, DiffSide as ProtoDiffSide, GrantScope as ProtoGrantScope,
+    LineComment as ProtoLineComment, PatternGrant as ProtoPatternGrant, SignatureAlg, SignedDecision,
+    UserPresence as ProtoUserPresence, MAX_COMMENTS, MAX_COMMENTS_TEXT_BYTES, MAX_COMMENT_TEXT_BYTES,
+    MAX_GRANT_TTL_SECONDS,
 };
 use latch_proto::event::Event;
 use latch_proto::ids::unix_ms;
@@ -69,11 +71,60 @@ pub struct PatternGrant {
     pub scope: GrantScope,
 }
 
+/// Which side of a diff a line number counts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DiffSide {
+    /// The file before the change: a removed line, or context counted in
+    /// the old file.
+    Old,
+    /// The file after the change: an added line, or context counted in the
+    /// new file.
+    New,
+}
+
+/// Words for the agent about one line of the event's diff.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LineComment {
+    /// One of `EventSummary.comment_paths`, exactly as given there.
+    pub path: String,
+    /// The side `line` counts in.
+    pub side: DiffSide,
+    /// The line in the file on that side. The first line is 1.
+    pub line: u32,
+    /// The comment: not blank, at most `CommentLimits.max_text_bytes`
+    /// bytes of UTF-8, and no control characters but tab and line ends.
+    pub text: String,
+}
+
+/// The limits on the line comments of one decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct CommentLimits {
+    /// Most comments in one decision.
+    pub max_comments: u32,
+    /// Longest text of one comment, in bytes of UTF-8.
+    pub max_text_bytes: u32,
+    /// Most text in all comments of one decision together, in bytes of
+    /// UTF-8.
+    pub max_total_text_bytes: u32,
+}
+
+/// The limits on line comments. Check them while the user types;
+/// `prepare_decision` refuses a decision that is over one.
+#[uniffi::export]
+pub fn comment_limits() -> CommentLimits {
+    CommentLimits {
+        max_comments: MAX_COMMENTS as u32,
+        max_text_bytes: MAX_COMMENT_TEXT_BYTES as u32,
+        max_total_text_bytes: MAX_COMMENTS_TEXT_BYTES as u32,
+    }
+}
+
 /// The parts of a decision besides its kind.
 ///
 /// Each of the three optional fields belongs to the kinds named on it. A
 /// kind needs the field it takes, and every other kind must leave it out: a
 /// field that is present on the wrong kind is refused, even an empty text.
+/// `comments` may be given or left empty on the kinds that take it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DecisionOptions {
     /// What the app checked before this decision.
@@ -93,6 +144,12 @@ pub struct DecisionOptions {
     /// than 64 levels is refused with `InvalidArgument`.
     #[uniffi(default = None)]
     pub edited_args_json: Option<String>,
+    /// Comments on lines of the event's diff, for the agent. For `Steer`
+    /// and `RequestChanges` only, next to `steer_text`, which is still
+    /// needed. Empty for none. Each must name one of
+    /// `EventSummary.comment_paths`; see [`comment_limits`].
+    #[uniffi(default = [])]
+    pub comments: Vec<LineComment>,
 }
 
 /// The longest lifetime of a pattern grant, in seconds: eight hours. Do not
@@ -167,6 +224,7 @@ fn refusal(error: DecisionError) -> LatchError {
         DecisionError::Incomplete => LatchError::DecisionIncomplete,
         DecisionError::UnexpectedField => LatchError::DecisionUnexpectedField,
         DecisionError::InvalidGrant => LatchError::InvalidGrant,
+        DecisionError::InvalidComments => LatchError::InvalidComments,
     }
 }
 
@@ -183,7 +241,8 @@ fn refusal(error: DecisionError) -> LatchError {
 /// Errors: `InvalidState`, `InvalidArgument` (the event or the edited
 /// arguments are not valid JSON), `WrongSession` (the event is from another
 /// workstation), `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`,
-/// `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`.
+/// `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`,
+/// `InvalidComments`.
 #[uniffi::export]
 pub fn prepare_decision(
     state: Vec<u8>,
@@ -226,6 +285,19 @@ pub fn prepare_decision(
                 },
             }),
             edited_args,
+            comments: options
+                .comments
+                .into_iter()
+                .map(|comment| ProtoLineComment {
+                    path: comment.path,
+                    side: match comment.side {
+                        DiffSide::Old => ProtoDiffSide::Old,
+                        DiffSide::New => ProtoDiffSide::New,
+                    },
+                    line: comment.line,
+                    text: comment.text,
+                })
+                .collect(),
             action_sha256: event.integrity.action_sha256,
             pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
             decided_at_unix_ms: unix_ms(),

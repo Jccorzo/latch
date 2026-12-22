@@ -17,7 +17,7 @@
 //! sent at all: [`ShowError::CannotScrub`].
 
 use latch_crypto::session::MAX_PAYLOAD;
-use latch_proto::event::{DiffSummary, Event, HunkEncoding, InlineHunks};
+use latch_proto::event::{is_listable_path, DiffSummary, Event, HunkEncoding, InlineHunks, DIFF_PATHS_MAX};
 use latch_proto::json_text::JsonText;
 use latch_proto::local::ActionInput;
 use latch_proto::phone::WorkstationMessage;
@@ -34,6 +34,10 @@ pub const MAX_ARGS_BYTES: usize = 16 * 1024;
 /// Largest inline diff shown, in bytes: the protocol's limit. A larger one
 /// is left out, and the summary says so.
 pub const MAX_HUNK_BYTES: usize = latch_proto::event::INLINE_PATCH_MAX_BYTES;
+/// Most bytes of paths a diff summary lists, all paths together. The
+/// protocol allows more; this keeps an event with a diff small.
+pub const MAX_PATHS_BYTES: usize = 4096;
+
 /// Most nested repositories named in a diff summary.
 pub const MAX_NESTED_REPOSITORIES: usize = 32;
 /// Longest notice text, tool name, directory or agent field shown.
@@ -267,12 +271,29 @@ pub fn show_diff(diff: &DiffSummary, options: Option<&Options>) -> DiffSummary {
         .filter_map(|name| counter.scrub(name).ok())
         .map(|name| show_name(&name))
         .collect();
+    // The paths a comment may name. One that cannot be checked for secrets,
+    // or cannot be listed, is left out; the list stops when it would grow
+    // past its limits.
+    let mut paths: Vec<String> = Vec::new();
+    let mut paths_bytes = 0;
+    for path in &diff.paths {
+        let Ok(shown) = counter.scrub(path) else { continue };
+        if !is_listable_path(&shown) || paths.contains(&shown) {
+            continue;
+        }
+        if paths.len() == DIFF_PATHS_MAX || paths_bytes + shown.len() > MAX_PATHS_BYTES {
+            break;
+        }
+        paths_bytes += shown.len();
+        paths.push(shown);
+    }
     let had_patch = diff.inline_hunks.is_some() || diff.external_blob.is_some();
     let secrets_hidden = diff.secrets_hidden.saturating_add(counter.redactions as u32);
     DiffSummary {
         files_changed: diff.files_changed,
         insertions: diff.insertions,
         deletions: diff.deletions,
+        paths,
         patch_omitted: diff.patch_omitted || (had_patch && hunks.is_none()),
         inline_hunks: hunks,
         external_blob: None,
@@ -311,6 +332,8 @@ pub fn fit_event(event: &mut Event, max_bytes: usize) -> Option<Vec<u8>> {
         if diff.inline_hunks.take().is_some() {
             diff.patch_omitted = true;
         }
+        // Without its paths the event takes no line comments.
+        diff.paths.clear();
     }
     if let Some(action) = event.action.as_mut() {
         action.redacted = true;
@@ -480,6 +503,7 @@ mod tests {
             hidden_by_repository_rules: 9,
             nested_repositories: vec!["vendor/sdk".into(), format!("DB_PASSWORD={secret}"), "x".repeat(5000)],
             patch_omitted: false,
+            paths: Vec::new(),
         };
         let shown = show_diff(&diff, Some(&options()));
         assert_eq!((shown.files_changed, shown.insertions, shown.deletions), (2, 1, 1));
@@ -515,6 +539,50 @@ mod tests {
         let counts = DiffSummary { files_changed: 1, ..DiffSummary::default() };
         assert_eq!(show_diff(&counts, Some(&options())), counts);
         assert!(!diff_is_redacted(&counts));
+    }
+
+    #[test]
+    fn a_diff_lists_only_paths_that_can_be_shown() {
+        let secret = password();
+        let diff = DiffSummary {
+            files_changed: 7,
+            paths: vec![
+                "src/a.rs".into(),
+                "docs/caf\u{e9} menu.md".into(),
+                // Listed twice: once is enough.
+                "src/a.rs".into(),
+                // Cannot be shown on one line.
+                "src/odd\nname.rs".into(),
+                String::new(),
+                "x".repeat(latch_proto::event::DIFF_PATH_MAX_BYTES + 1),
+                // A secret in a path is replaced, as it is in the patch.
+                format!("conf/DB_PASSWORD={secret}.env"),
+            ],
+            ..DiffSummary::default()
+        };
+        let shown = show_diff(&diff, Some(&options()));
+        assert_eq!(shown.files_changed, 7);
+        assert_eq!(shown.paths.len(), 3, "{:?}", shown.paths);
+        assert_eq!(&shown.paths[..2], ["src/a.rs", "docs/caf\u{e9} menu.md"]);
+        assert!(shown.paths[2].starts_with("conf/") && !shown.paths[2].contains(&secret));
+        assert_eq!(shown.secrets_hidden, 1);
+
+        // No more than the protocol's number of paths, nor than this
+        // daemon's own limit on their size.
+        let many = DiffSummary { paths: (0..150).map(|n| format!("f{n}")).collect(), ..DiffSummary::default() };
+        let shown = show_diff(&many, Some(&options()));
+        assert_eq!(shown.paths.len(), DIFF_PATHS_MAX);
+        assert_eq!(shown.paths[99], "f99");
+        let long = DiffSummary { paths: (0..20).map(|n| format!("{n:0>500}")).collect(), ..DiffSummary::default() };
+        let shown = show_diff(&long, Some(&options()));
+        assert_eq!(shown.paths.len(), MAX_PATHS_BYTES / 500);
+
+        // An event that had to be cut to fit loses its paths, and with them
+        // its line comments.
+        let mut large = event("x".repeat(70_000), json!({}));
+        large.diff_summary = Some(DiffSummary { paths: vec!["src/a.rs".into()], ..DiffSummary::default() });
+        assert!(fit_event(&mut large, MAX_PAYLOAD).is_some());
+        assert!(large.diff_summary.unwrap().paths.is_empty());
     }
 
     fn event(command: String, args: Value) -> Event {

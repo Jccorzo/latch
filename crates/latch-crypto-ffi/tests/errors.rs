@@ -434,6 +434,25 @@ fn refused_decisions() {
     let with_null = DecisionOptions { edited_args_json: Some(" null ".into()), ..options(UserPresence::Biometric) };
     assert_eq!(prepare(DecisionKind::Approve, with_null), None);
 
+    // DecisionUnexpectedField and InvalidComments: this event has no diff,
+    // so it has no path a comment could name.
+    assert!(summary.comment_paths.is_empty() && summary.comment_decisions.is_empty());
+    let comment = |path: &str, line: u32, text: &str| LineComment {
+        path: path.into(),
+        side: DiffSide::New,
+        line,
+        text: text.into(),
+    };
+    let commented = |kind: DecisionKind, comments: Vec<LineComment>| {
+        prepare(kind, DecisionOptions { comments, ..options_for(kind, UserPresence::Biometric) })
+    };
+    assert_eq!(commented(DecisionKind::Steer, vec![comment("src/a.rs", 1, "text")]), Some(LatchError::InvalidComments));
+    assert_eq!(
+        commented(DecisionKind::Approve, vec![comment("src/a.rs", 1, "text")]),
+        Some(LatchError::DecisionUnexpectedField)
+    );
+    assert_eq!(commented(DecisionKind::Steer, vec![]), None);
+
     // InvalidGrant: a blank pattern, or a lifetime outside 1 second to eight
     // hours.
     let approve_pattern = |pattern: &str, ttl_seconds: u32| {
@@ -652,6 +671,7 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
                     steer_text: fields.steer_text.map(str::to_owned),
                     pattern_grant: fields.grant.map(|(pattern, ttl_seconds)| grant(pattern, ttl_seconds)),
                     edited_args_json: fields.edited_args.map(str::to_owned),
+                    comments: Vec::new(),
                 },
             )
             .map(|_| ());
@@ -669,6 +689,7 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
                     scope: ProtoGrantScope::Session,
                 }),
                 edited_args: fields.edited_args.map(|text| latch_proto::json_text::JsonText::new(text).unwrap()),
+                comments: Vec::new(),
                 action_sha256: event.integrity.action_sha256,
                 pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
                 decided_at_unix_ms: now,

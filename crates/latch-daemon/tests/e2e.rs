@@ -951,6 +951,51 @@ fn agent() -> AgentInfo {
     }
 }
 
+/// Comments on lines of a diff reach the agent after the text, in the
+/// protocol's fixed form; a comment on a file the event did not list is
+/// refused and the request keeps waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn line_comments_reach_the_hook_with_the_steering_text() {
+    use latch_proto::decision::{DiffSide, LineComment};
+    use latch_proto::event::DiffSummary;
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let mut request = Gate::bash(MEDIUM);
+    request.diff = Some(DiffSummary {
+        files_changed: 2,
+        insertions: 3,
+        deletions: 1,
+        paths: vec!["src/db/pool.rs".into(), "src/odd\nname.rs".into()],
+        ..DiffSummary::default()
+    });
+    let gate = world.gate(request);
+    let event = phone.next_event().await;
+    // The path that cannot be shown on one line was not sent.
+    assert_eq!(event.diff_summary.as_ref().unwrap().paths, ["src/db/pool.rs"]);
+    let comment =
+        |path: &str, text: &str| LineComment { path: path.into(), side: DiffSide::New, line: 42, text: text.into() };
+    let steer = |comments: Vec<LineComment>| DecideOptions {
+        steer_text: Some("Not like this.".into()),
+        comments,
+        ..DecideOptions::default()
+    };
+    let unlisted = steer(vec![comment("src/main.rs", "Delete this file.")]);
+    phone.decide(&event, DecisionKind::Steer, unlisted).await.unwrap();
+    let refusal = phone.wait_refused(&event.event_id).await;
+    assert_eq!(refusal, latch_proto::phone::RefusalReason::InvalidComments);
+    let listed = steer(vec![comment("src/db/pool.rs", "Take the connection from the pool.\nNot a new one.")]);
+    phone.decide(&event, DecisionKind::Steer, listed).await.unwrap();
+    let outcome = answer(gate).await;
+    assert_eq!(verdict(&outcome), (Verdict::Deny, DecidedBy::Phone));
+    assert_eq!(
+        outcome.reason.as_deref(),
+        Some(
+            "Not like this.\n\nComments on lines of the diff (\"old\" is the file before the change, \"new\" is the \
+             file after it):\n\nsrc/db/pool.rs:42 (new)\n    Take the connection from the pool.\n    Not a new one."
+        )
+    );
+}
+
 /// The diff an adapter sends with a gate reaches the phone within the
 /// protocol's inline limit, with what was hidden or left out named.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
