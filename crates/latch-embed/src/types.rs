@@ -223,10 +223,17 @@ pub enum Source {
     Present,
     /// Nobody answered in time.
     Timeout,
-    /// Latch runs but cannot reach a phone: no relay, or no paired device.
+    /// Latch runs but has no connection to its relay.
     Offline,
+    /// No phone is paired.
+    NoDevice,
     /// The account's push quota is used up.
     Quota,
+    /// The request was taken back at the daemon before anyone decided.
+    Withdrawn,
+    /// The daemon did not ask, because it was told that the action cannot be
+    /// held back. This crate never says that.
+    CannotBlock,
     /// Latch could not be asked.
     Unavailable(Unavailable),
     /// The request was cancelled here.
@@ -364,7 +371,7 @@ pub struct PairedDevice {
     pub device_id: String,
     /// Its name, as text chosen on the phone. Treat it as untrusted text.
     pub label: String,
-    /// `ios` or `android`.
+    /// `ios`, `android` or `web`.
     pub platform: String,
 }
 
