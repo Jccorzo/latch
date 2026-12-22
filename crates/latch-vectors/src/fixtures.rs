@@ -3,7 +3,7 @@
 //! Every key here is fake: a single byte repeated. Nothing in this file may be
 //! used outside tests and documentation.
 
-use latch_crypto::decision::SoftwareDecisionKey;
+use latch_crypto::decision::{SoftwareDecisionKey, SoftwareDecisionKeys};
 use latch_crypto::keys::{AgreementKeypair, SigningIdentity};
 use latch_proto::decision::{Decision, DecisionKind, GrantScope, PatternGrant, UserPresence};
 use latch_proto::event::{
@@ -44,8 +44,10 @@ pub const PHONE_AGREEMENT_PRIVATE: [u8; 32] = [0x04; 32];
 pub const PHONE_EPHEMERAL_PRIVATE: [u8; 32] = [0x05; 32];
 /// Ed25519 secret key the phone signs relay requests with.
 pub const PHONE_AUTH_SECRET: [u8; 32] = [0x06; 32];
-/// P-256 secret key the phone signs decisions with.
+/// P-256 secret key the phone signs decisions with while unlocked.
 pub const PHONE_DECISION_SECRET: [u8; 32] = [0x07; 32];
+/// P-256 secret key the phone signs decisions with after a biometric check.
+pub const PHONE_PRESENCE_SECRET: [u8; 32] = [0x0a; 32];
 /// A second P-256 secret key, for "wrong key" cases.
 pub const OTHER_DECISION_SECRET: [u8; 32] = [0x08; 32];
 /// A second Ed25519 secret key, for "wrong key" cases.
@@ -107,6 +109,12 @@ pub fn decision_key() -> SoftwareDecisionKey {
     SoftwareDecisionKey::from_bytes(&PHONE_DECISION_SECRET).expect("fixed scalar is in range")
 }
 
+/// The phone's two signing keys: the decision key and the presence key.
+pub fn decision_keys() -> SoftwareDecisionKeys {
+    SoftwareDecisionKeys::from_bytes(&PHONE_DECISION_SECRET, &PHONE_PRESENCE_SECRET)
+        .expect("fixed scalars are in range")
+}
+
 /// A decision key that is not paired.
 pub fn other_decision_key() -> SoftwareDecisionKey {
     SoftwareDecisionKey::from_bytes(&OTHER_DECISION_SECRET).expect("fixed scalar is in range")
@@ -124,6 +132,7 @@ pub fn device_description() -> DeviceDescription {
         label: DEVICE_LABEL.into(),
         platform: DevicePlatform::Test,
         decision_key: decision_key().public_sec1(),
+        presence_key: decision_keys().public().presence_key,
         auth_key: phone_auth().public().to_vec(),
         app_version: Some("0.0.1".into()),
     }

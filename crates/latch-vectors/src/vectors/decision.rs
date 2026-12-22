@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use latch_crypto::decision::{check, verify_signature, SoftwareDecisionKey};
+use latch_crypto::decision::{check, check_unsigned, verify_signature, DecisionKeys, SoftwareDecisionKeys};
 use latch_proto::decision::{
     Decision, DecisionKind, DecisionSignature, GrantScope, PatternGrant, SignatureAlg, SignedDecision, UserPresence,
     MAX_GRANT_TTL_SECONDS,
@@ -21,10 +21,16 @@ pub struct DecisionFile {
     pub description: String,
     /// Things a reader must know to use the file.
     pub notes: Vec<String>,
-    /// P-256 secret key of the paired device (fake), 32 bytes.
+    /// P-256 secret decision key of the paired device (fake), 32 bytes. It
+    /// signs decisions whose `user_presence` is `none` or `device_unlocked`.
     pub decision_secret_hex: String,
     /// Its public key: SEC1 uncompressed point, 65 bytes.
     pub decision_public_sec1_hex: String,
+    /// P-256 secret presence key of the paired device (fake), 32 bytes. It
+    /// signs decisions whose `user_presence` is `biometric`.
+    pub presence_secret_hex: String,
+    /// Its public key: SEC1 uncompressed point, 65 bytes.
+    pub presence_public_sec1_hex: String,
     /// Identifier of the paired device.
     pub device_id: String,
     /// The events the decisions answer, by name.
@@ -33,6 +39,8 @@ pub struct DecisionFile {
     pub vectors: Vec<DecisionVector>,
     /// Decisions that MUST be refused.
     pub rejections: Vec<DecisionRejection>,
+    /// Decisions without a signature that the unsigned check MUST refuse.
+    pub unsigned_rejections: Vec<UnsignedRejection>,
 }
 
 /// One decision that must be accepted.
@@ -76,7 +84,32 @@ pub struct DecisionRejection {
     pub device_id: String,
     /// The decision key the workstation holds for that device.
     pub decision_key_hex: String,
+    /// The presence key the workstation holds for that device.
+    pub presence_key_hex: String,
     /// The time at which the workstation checks it.
+    pub now_unix_ms: u64,
+    /// The check that fails.
+    pub expected_error: String,
+}
+
+/// One decision that the check without a signature must refuse.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UnsignedRejection {
+    /// Short name.
+    pub name: String,
+    /// What is wrong.
+    pub description: String,
+    /// Name of the event in `events`.
+    pub event: String,
+    /// The decision body, with no signature.
+    pub decision: Decision,
+    /// When true, set `edited_args` to JSON `null` in memory before
+    /// checking. JSON cannot say this itself: a reader takes
+    /// `"edited_args": null` for an absent field.
+    pub set_edited_args_to_null: bool,
+    /// The device that is about to send it.
+    pub device_id: String,
+    /// The time of the check.
     pub now_unix_ms: u64,
     /// The check that fails.
     pub expected_error: String,
@@ -142,7 +175,7 @@ fn pad_r(der: &[u8]) -> Vec<u8> {
 }
 
 struct Builder {
-    key: SoftwareDecisionKey,
+    key: SoftwareDecisionKeys,
     events: BTreeMap<String, Event>,
     vectors: Vec<DecisionVector>,
     rejections: Vec<DecisionRejection>,
@@ -174,12 +207,14 @@ impl Builder {
             event: event.into(),
             signed,
             device_id: fixtures::device_id(),
-            decision_key_hex: hex::encode(self.key.public_sec1()),
+            decision_key_hex: hex::encode(self.key.public().decision_key),
+            presence_key_hex: hex::encode(self.key.public().presence_key),
             now_unix_ms: fixtures::DECIDED_AT + 500,
             expected_error: expected_error.into(),
         });
     }
 
+    /// Signs with the key that goes with the decision's `user_presence`.
     fn sign(&self, decision: Decision) -> SignedDecision {
         self.key.sign(decision)
     }
@@ -189,7 +224,7 @@ impl Builder {
 pub fn generate() -> DecisionFile {
     use fixtures::decision;
 
-    let key = fixtures::decision_key();
+    let key = fixtures::decision_keys();
     let other_key = fixtures::other_decision_key();
     let high = fixtures::approval_event(RiskLevel::High);
     let medium = fixtures::approval_event(RiskLevel::Medium);
@@ -208,6 +243,10 @@ pub fn generate() -> DecisionFile {
     let mut notice = fixtures::approval_event(RiskLevel::Medium);
     notice.capabilities.can_block = false;
     b.events.insert("approval_medium_cannot_block".into(), notice.clone());
+    // The same for a high-risk action.
+    let mut notice_high = fixtures::approval_event(RiskLevel::High);
+    notice_high.capabilities.can_block = false;
+    b.events.insert("approval_high_cannot_block".into(), notice_high.clone());
     b.events.insert("diff_review".into(), diff.clone());
     b.events.insert("loop_detected".into(), looping.clone());
 
@@ -218,11 +257,19 @@ pub fn generate() -> DecisionFile {
         "approval_medium",
         decision(&medium, DecisionKind::Approve, UserPresence::DeviceUnlocked),
     );
-    b.accept(
+    let approve_high = b.accept(
         "approve_high_with_biometric",
-        "A high-risk action is approved with biometric user presence.",
+        "A high-risk action is approved with biometric user presence. Because user_presence is biometric, the \
+         signature is made with the presence key and verified under it.",
         "approval_high",
         decision(&high, DecisionKind::Approve, UserPresence::Biometric),
+    );
+    b.accept(
+        "approve_medium_with_biometric",
+        "Biometric presence is allowed where it is not required. The presence key signs here too: the key \
+         follows user_presence, not the risk level.",
+        "approval_medium",
+        decision(&medium, DecisionKind::Approve, UserPresence::Biometric),
     );
     b.accept(
         "deny_high_without_presence",
@@ -281,6 +328,19 @@ pub fn generate() -> DecisionFile {
         "approval_medium_cannot_block",
         decision(&notice, DecisionKind::Approve, UserPresence::DeviceUnlocked),
     );
+    b.accept(
+        "acknowledge_high_risk_without_biometric",
+        "A notice about a high-risk action. Acknowledging lets nothing run, so it needs no biometric check, \
+         whatever the risk. Here it is sent from a notification, with user_presence none.",
+        "approval_high_cannot_block",
+        decision(&notice_high, DecisionKind::Approve, UserPresence::None),
+    );
+    b.accept(
+        "acknowledge_high_risk_with_biometric",
+        "The same acknowledgement after a biometric check, signed with the presence key. Also accepted.",
+        "approval_high_cannot_block",
+        decision(&notice_high, DecisionKind::Approve, UserPresence::Biometric),
+    );
     let mut at_expiry = b.vectors[0].clone();
     at_expiry.name = "approve_at_expiry".into();
     at_expiry.description =
@@ -327,11 +387,40 @@ pub fn generate() -> DecisionFile {
     altered.decision.user_presence = UserPresence::Biometric;
     b.reject(
         "altered_user_presence",
-        "user_presence was raised after signing.",
+        "user_presence was raised from device_unlocked to biometric after signing. The workstation now verifies \
+         under the presence key, which did not sign.",
         "approval_medium",
         altered,
         "bad_signature",
     );
+    let claimed = b.key.decision_key().sign(decision(&high, DecisionKind::Approve, UserPresence::Biometric));
+    b.reject(
+        "biometric_signed_by_decision_key",
+        "A high-risk approval that says biometric and is signed with the decision key: what an app can produce \
+         without a biometric check. The signing input is correct; the key is the wrong one of the two.",
+        "approval_high",
+        claimed,
+        "bad_signature",
+    );
+    let unlocked = b.key.presence_key().sign(decision(&medium, DecisionKind::Approve, UserPresence::DeviceUnlocked));
+    b.reject(
+        "unlocked_signed_by_presence_key",
+        "A device_unlocked decision signed with the presence key. Each key signs only its own values of \
+         user_presence.",
+        "approval_medium",
+        unlocked,
+        "bad_signature",
+    );
+    b.reject(
+        "keys_swapped_at_the_workstation",
+        "A good biometric approval, checked by a workstation that stored the device's two keys the wrong way \
+         round.",
+        "approval_high",
+        approve_high.clone(),
+        "bad_signature",
+    );
+    let swapped = b.rejections.last_mut().expect("just pushed");
+    std::mem::swap(&mut swapped.decision_key_hex, &mut swapped.presence_key_hex);
     b.reject(
         "signed_by_another_key",
         "A correct decision signed by a key that is not the paired device's.",
@@ -476,7 +565,7 @@ pub fn generate() -> DecisionFile {
     let signed = b.sign(decision(&high, DecisionKind::Approve, UserPresence::DeviceUnlocked));
     b.reject(
         "high_risk_without_biometric",
-        "A high-risk approval with user_presence device_unlocked.",
+        "A high-risk approval with user_presence device_unlocked, correctly signed with the decision key.",
         "approval_high",
         signed,
         "presence_required",
@@ -727,13 +816,74 @@ pub fn generate() -> DecisionFile {
     let stored = b.rejections.last_mut().expect("just pushed");
     stored.decision_key_hex = stored.decision_key_hex[2..].to_owned();
 
+    // Decisions refused before they are signed.
+    let unsigned =
+        |name: &str, description: &str, event: &str, decision: Decision, null: bool, error: &str| UnsignedRejection {
+            name: name.into(),
+            description: description.into(),
+            event: event.into(),
+            decision,
+            set_edited_args_to_null: null,
+            device_id: fixtures::device_id(),
+            now_unix_ms: fixtures::DECIDED_AT + 500,
+            expected_error: error.into(),
+        };
+    let unsigned_rejections = vec![
+        unsigned(
+            "edit_args_null",
+            "EDIT_ARGS whose edited_args is JSON null. null is not arguments, and it does not survive a round \
+             trip: a reader takes it for an absent field.",
+            "approval_medium",
+            decision(&medium, DecisionKind::EditArgs, UserPresence::DeviceUnlocked),
+            true,
+            "incomplete",
+        ),
+        unsigned(
+            "approve_with_null_edited_args",
+            "A plain APPROVE whose edited_args is JSON null. The field is present in memory, so it is an extra \
+             field.",
+            "approval_medium",
+            decision(&medium, DecisionKind::Approve, UserPresence::DeviceUnlocked),
+            true,
+            "unexpected_field",
+        ),
+        unsigned(
+            "high_risk_without_biometric",
+            "The phone learns before asking for a signature that this approval needs a biometric check.",
+            "approval_high",
+            decision(&high, DecisionKind::Approve, UserPresence::DeviceUnlocked),
+            false,
+            "presence_required",
+        ),
+        unsigned(
+            "other_device",
+            "The decision names another device than the one about to send it.",
+            "approval_medium",
+            Decision {
+                device_id: fixtures::other_device_id(),
+                ..decision(&medium, DecisionKind::Approve, UserPresence::DeviceUnlocked)
+            },
+            false,
+            "wrong_target",
+        ),
+    ];
+
     DecisionFile {
         description: "Decision signing and the checks a workstation makes (docs/protocol/04-decisions.md).".into(),
         notes: vec![
             "The signature is ES256: ECDSA over P-256 with SHA-256 of the concatenation of signing_input_parts, \
              encoded as ASN.1 DER."
                 .into(),
-            "Every vector is checked with device_id and decision_public_sec1_hex unless the entry gives its own."
+            "A device has two keys. A decision whose user_presence is biometric is signed with the presence key and \
+             verified under it; every other decision is signed with the decision key and verified under that."
+                .into(),
+            "Every vector is checked with device_id, decision_public_sec1_hex and presence_public_sec1_hex unless \
+             the entry gives its own."
+                .into(),
+            "unsigned_rejections are for the check a phone runs before it signs \
+             (latch_crypto::decision::check_unsigned). That check MUST also accept the body of every entry in \
+             vectors, and MUST give the same error as the full check for every entry in rejections whose error \
+             is not bad_signature."
                 .into(),
             "Signatures made by the software signer here are deterministic (RFC 6979). A platform keystore gives a \
              different, equally valid signature each time; verify it, do not compare it."
@@ -742,49 +892,92 @@ pub fn generate() -> DecisionFile {
             "All keys are fake test values.".into(),
         ],
         decision_secret_hex: hex::encode(fixtures::PHONE_DECISION_SECRET),
-        decision_public_sec1_hex: hex::encode(b.key.public_sec1()),
+        decision_public_sec1_hex: hex::encode(b.key.public().decision_key),
+        presence_secret_hex: hex::encode(fixtures::PHONE_PRESENCE_SECRET),
+        presence_public_sec1_hex: hex::encode(b.key.public().presence_key),
         device_id: fixtures::device_id(),
         events: b.events,
         vectors: b.vectors,
         rejections: b.rejections,
+        unsigned_rejections,
     }
 }
 
 /// Checks every case in the file against the libraries.
 pub fn verify(file: &DecisionFile) -> Result<(), String> {
-    let key = SoftwareDecisionKey::from_bytes(&unhex_n(&file.decision_secret_hex)?).map_err(|e| e.to_string())?;
-    let public = unhex(&file.decision_public_sec1_hex)?;
-    if key.public_sec1() != public {
+    let key =
+        SoftwareDecisionKeys::from_bytes(&unhex_n(&file.decision_secret_hex)?, &unhex_n(&file.presence_secret_hex)?)
+            .map_err(|e| e.to_string())?;
+    let public = key.public();
+    if public.decision_key != unhex(&file.decision_public_sec1_hex)?
+        || public.presence_key != unhex(&file.presence_public_sec1_hex)?
+    {
         return Err("public key differs".into());
     }
     let event = |name: &String| file.events.get(name).ok_or_else(|| format!("no event named {name}"));
     for v in &file.vectors {
-        let input = v.signed.decision.signing_input();
+        let d = &v.signed.decision;
+        let input = d.signing_input();
         if hex::encode(&input) != v.signing_input_hex || join(&v.signing_input_parts)? != input {
             return Err(format!("{}: signing input differs", v.name));
         }
         if hex::encode(&v.signed.signature.sig) != v.signature_der_hex {
             return Err(format!("{}: signature fields disagree", v.name));
         }
-        if v.signature_is_deterministic && key.sign(v.signed.decision.clone()) != v.signed {
+        if v.signature_is_deterministic && key.sign(d.clone()) != v.signed {
             return Err(format!("{}: the software signer gives another signature", v.name));
         }
-        verify_signature(&v.signed, &public).map_err(|e| format!("{}: signature does not verify: {e}", v.name))?;
-        check(event(&v.event)?, &v.signed, &file.device_id, &public, v.now_unix_ms)
+        // The signature is by the key for this user presence, and not by
+        // the other one.
+        let (signer, other) = match d.user_presence {
+            UserPresence::Biometric => (&public.presence_key, &public.decision_key),
+            UserPresence::None | UserPresence::DeviceUnlocked => (&public.decision_key, &public.presence_key),
+        };
+        verify_signature(&v.signed, signer).map_err(|e| format!("{}: signature does not verify: {e}", v.name))?;
+        if verify_signature(&v.signed, other).is_ok() {
+            return Err(format!("{}: the signature verifies under the wrong one of the two keys", v.name));
+        }
+        check(event(&v.event)?, &v.signed, &file.device_id, public.as_keys(), v.now_unix_ms)
             .map_err(|e| format!("{}: refused with {}", v.name, decision_error_name(&e)))?;
+        check_unsigned(event(&v.event)?, d, &file.device_id, v.now_unix_ms)
+            .map_err(|e| format!("{}: the unsigned check refuses with {}", v.name, decision_error_name(&e)))?;
     }
     for r in &file.rejections {
-        match check(event(&r.event)?, &r.signed, &r.device_id, &unhex(&r.decision_key_hex)?, r.now_unix_ms) {
+        let (decision_key, presence_key) = (unhex(&r.decision_key_hex)?, unhex(&r.presence_key_hex)?);
+        let keys = DecisionKeys { decision_key: &decision_key, presence_key: &presence_key };
+        let error = match check(event(&r.event)?, &r.signed, &r.device_id, keys, r.now_unix_ms) {
             Ok(()) => return Err(format!("{}: accepted, but must be refused", r.name)),
-            Err(e) if decision_error_name(&e) == r.expected_error => {}
-            Err(e) => {
-                return Err(format!(
-                    "{}: refused with {}, expected {}",
-                    r.name,
-                    decision_error_name(&e),
-                    r.expected_error
-                ))
+            Err(e) => decision_error_name(&e),
+        };
+        if error != r.expected_error {
+            return Err(format!("{}: refused with {error}, expected {}", r.name, r.expected_error));
+        }
+        // Whatever is wrong besides the signature, the unsigned check finds
+        // the same fault.
+        if r.expected_error != "bad_signature" {
+            let unsigned = check_unsigned(event(&r.event)?, &r.signed.decision, &r.device_id, r.now_unix_ms);
+            if unsigned.as_ref().err().map(decision_error_name) != Some(r.expected_error.as_str()) {
+                return Err(format!("{}: the unsigned check does not give {}", r.name, r.expected_error));
             }
+        }
+    }
+    for r in &file.unsigned_rejections {
+        let mut decision = r.decision.clone();
+        if r.set_edited_args_to_null {
+            decision.edited_args = Some(serde_json::Value::Null);
+        }
+        let error = match check_unsigned(event(&r.event)?, &decision, &r.device_id, r.now_unix_ms) {
+            Ok(()) => return Err(format!("{}: accepted, but must be refused", r.name)),
+            Err(e) => decision_error_name(&e),
+        };
+        if error != r.expected_error {
+            return Err(format!("{}: refused with {error}, expected {}", r.name, r.expected_error));
+        }
+        // The full check gives the same answer once the decision is signed.
+        let signed = key.sign(decision);
+        let full = check(event(&r.event)?, &signed, &r.device_id, public.as_keys(), r.now_unix_ms);
+        if full.as_ref().err().map(decision_error_name) != Some(r.expected_error.as_str()) {
+            return Err(format!("{}: the full check does not give {}", r.name, r.expected_error));
         }
     }
     Ok(())

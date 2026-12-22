@@ -25,9 +25,10 @@ pub enum CryptoError {
     Handshake,
     #[error("pairing payload is malformed")]
     PairingPayload,
-    /// A public key in the phone's device description is not a usable key.
-    /// The text names the field: `decision_key` or `auth_key`.
-    #[error("the device's {0} is not a valid public key")]
+    /// A public key in the phone's device description cannot be used. The
+    /// text names the field: `decision_key`, `presence_key` or `auth_key`.
+    /// For `presence_key` this also covers a key equal to `decision_key`.
+    #[error("the device's {0} is not a usable public key")]
     DeviceKey(&'static str),
     #[error("envelope is malformed: {0}")]
     Envelope(&'static str),

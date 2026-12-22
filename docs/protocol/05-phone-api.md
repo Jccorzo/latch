@@ -209,7 +209,7 @@ POST /v1/events/evt_00000000000000000000000004/decision HTTP/1.1
 content-type: application/json
 latch-device: dev_00000000000000000000000002
 latch-timestamp: 1800000032000
-latch-signature: O_5hKmqEfrO-EOTviquLsdBd7KxRnp21R7BM_6P033epMxvhfN3junjzMdFduP71WPY0VKzj-iXqZ9czJU1ZBA
+latch-signature: BjBosD8W6GAh0d2g5tITZQAvgDSCHFC3GlIr51wKCtq2q7j5iNLWvAbe071-LbLBUQ7T_H3CH-5_88pSyH6mAQ
 ```
 
 <!-- include: examples/phone/request-signing-input.txt -->
@@ -228,8 +228,8 @@ offset  length  field                        bytes
     94       4  device_id: length            00 00 00 1e
     98      30  device_id                    64 65 76 5f 30 30 30 30 30 30 30 30 30 30 30 30
                                              30 30 30 30 30 30 30 30 30 30 30 30 30 32
-   128      32  sha256(body)                 b5 1c 01 39 f7 66 c8 1b dd 0a cd de e3 7e 2a 6c
-                                             6f ed 35 af bf a5 da 0b 92 51 78 15 a7 92 11 da
+   128      32  sha256(body)                 9f d1 a2 54 54 82 67 7f 12 29 6d ec a4 c4 83 cb
+                                             44 56 1b 64 42 04 3c d4 a4 94 a8 91 9f 4a f1 e0
    160          (end)
 ```
 
@@ -268,7 +268,7 @@ the relay.
     "device_id": "dev_00000000000000000000000002",
     "auth_key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc"
   },
-  "handshake": "UKYUCbHd0DJemxa3AOcZ6XcsBwALG9d4bpB8ZT0gSV3Q8bLKnS01daW9NOo7ugykUfjuPsMXjycg7WTSfhwt7QXxQVXIqCSysIa5kI5hmEFdinjqDvL4SvA5-OVqD22MMEccU9uZZVJ2WLflZ2Tu1ORzIVunFlm6MqScgJx5tkG7bq3umxD35ErMcu57We9FlLS-EGk7U6GRY09drMJGE_Dqjn_44OtAXKcMbj_Gf0futJl7fAKvmRT6UNewYDJonOmgRb6_-T0dbaVqOQakBdIT5fh3J54nYGjDQzIGELYiyI1yWiLHTUw6zsQ57yVcd7QqakLn7PdCD13toUItkrKWa3mfV5gEjmlOEWuXJxICe6kV3iUiIBFi7-uGrLKmN7uX2iXGfLdO5EAG_EEwKosSXZcxRyfbSNIQpw6mELRkoMBhkPbKLTprMl14WgZaceG0GWP-ZzUbbh0rcsDladkbbSHxCmbAd9JQUxU",
+  "handshake": "UKYUCbHd0DJemxa3AOcZ6XcsBwALG9d4bpB8ZT0gSV3Q8bLKnS01daW9NOo7ugykUfjuPsMXjycg7WTSfhwt7QXxQVXIqCSysIa5kI5hmEFdinjqDvL4SvA5-OVqD22MMEccU9uZZVJ2WLflZ2Tu1ORzIVunFlm6MqScgJx5tkG7bq3umxD35ErMcu57We9FlLS-EGk7U6GRY09drMJGE_Dqjn_44OtAXKcMbj_Gf0futJl7fAKvmRT6UNewYDJonOmgRb6_-T0dbaVqOQakBdIT5fh3J54nYGjDQzIGELYiyI1yWiLHTUw6zsQ57yVcd7QqakLn7PdCD13toUItkrKWa3mfV5gEjmlOEWuXJwMFarIv2yM-XUAl_6bY6K-UMfGe7RX2S6lNtF40yU0QEZcvV_4jXnz7RecKgxKrIoV46Jwgio3QZRIpDkBFaABeUrmuYRCJZkFIGEk6dY9AD31RloJtRQoqVl1POkcNYzdk0M32YN2YBw0iHaWq0QEs0dZs3_Nq8_PWcXY6MuJp1yjyUac8Z7YsJcfojrau12Ezir5BAMTM3AagKt1NPuSB-JfVUEX5QCCHY1m0JELEGRxCxnIHff0Xhg-ecWeCHN57K0J4Ul8",
   "push": {
     "service": "apns",
     "token": "0000000000000000000000000000000000000000000000000000000000000000",
@@ -336,7 +336,7 @@ Signed. Returns what the relay holds for the device.
       "event_id": "evt_00000000000000000000000004",
       "kind": "alert",
       "expires_at_unix_ms": 1800001800000,
-      "ciphertext": "AQEAAAAAAAAAAAAAAAABcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHqLyIYclUeCD3XWkqI8ECERTwnTFWa5lODqoOo4ZNaHyYl4sqzkBasePMsy_piSfxoa3iyO5W8LLf82jus5qf5O_4gWU5oGvGI2D-7HhA9ja1N3v61bNlg9b6mL8gZwbspguFUXmwkMa_hAz8nX7N1ApfaHSQZjgtOJtXLlrUswCUCtzBGAVfYvkP8UZHZuLNZ1XsjB7oj1c54HtTZc2DhQ9N-xvPpW7mBV2dSBqe69seEmsbrjK2dzhxiYeRpjCc8I0n7IS7osexe8SwVu0YGopwdpY3bxZDMH5U8IFBEw3hLLtdgZufpywzTQJAVV1edNQGq3pbZGuH5U3i14bLjK3pwSdhdtlAmAxdK_dQWvoA9UR_x5yFHSkSgmYHRpgY6jPUfGyLjAfcA5CTk12P-7TLsalXajTUT9fArbgS8o4QbtO2rpLufDu7dv74sdq36O2kyWw6Fx0EdxFM719pLe0Cfta7GQF6ixVhiAZpCAnoVhmT0bvAZk6dP53QugTstBg37erLPAySQgtITSS7cWC2x9Q1J0ixUaJjmUfk6E4Q7ASwA2NAbydubWYb0mgT-v-SXki4PqkbbBmh95IZ14U7S0byMuTa6svj4Xt_sF2dMl-JmKVOISsYowvtDhriY4NmXd_7Q2YQgXKbhk7PSlSSUd5iKpApds2EQFOrfxeTWNWgmd2WY8TIRfB2GvwZHJnXMxVBen5thV6mnF5s8MizWkdZFpUhR9pZJNcOzSZSWOrOQobrxjbveC2yMUmS86GS-q0drmKe6GCFRX4dVhqzm4L4BkxrGnBQvTTryRLkWdyACwUxPT5yCYBQV61brAPP_Dmwjf3Pqi3fZtJNHVR60_PtwfmnuzNAc6V6YJ8ANFAOHaGfZ_iAaShNYzPVbzayND-kcyledKBQc6WhClskW57mu1dY5nZrk5lwWa1QT4bUXNk0051vLxkoLtOV_Kg7ypOr5fhYluJHDd1uGiyB_pW2E7h6wvCtZwLgzVqeJst0rmC5yoz-xKHn04rqXBNN7dewnTY0ZcoapybbDKIXv97rBDW99FXHU-pPR_R8GaqSahC_4OFC7yhu3ZnJm_c2xCoEGEnrLMdyc5Y-0tsGIfWcY5-r_42mDgXQqpPzHjPFf4-45B7a2Q5sTU5U8B_0vZlSU7mRQuzKy9dQXRGuhan2KMuB4W3j8kkNkRbk56L1It2G7bdoA7omutoI6mU7Gev7VLQxhVdJBdHJyjcYdhJHSmk2UWjF-asLs_i53Yscbsx7gJQMVCki6UnmRs6hNbjeTiLU2Tk7MliNNShboRT_wfY6NTro9Ia9fCYQu-tswr8R7hFP4ZbU1l5wLAs7RH_HDRCHWSSBxzMtODNaEVX-KGJo6lgH79wP0zY"
+      "ciphertext": "AQEAAAAAAAAAAAAAAAABcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHD32Jxv0oOO0BqqLvaOaHk3Dehk0JfRdU3hpdoM2AXWVFMMxYuv3UiEd-KJxCHV7J2peVNp5mxutjPUiK0ZOWN7WHeLOuq87OjFJhg8K5LgspZcldEgeeFIrqxhpm-_czsYqcea5oFOVU_On3CFAamAinB21vDhkDbx3CGO3xExU3y3yyumRQ5keg4rT8iZHLB1_hK16kYp377LpVCMyyeS64QGJKPmM7EKSGftETTy9kU6MOmmHT__zZ71gwhf2jFuCpo0NYGlTFpxzlwEOQ4cGXi7qh6yjRuBWRJOsvoqZeb3sYxj67Ixua488ICO0IQSD3h0m36jQR2y8mxuS6Nz8O7XTyewPIs20Xld5vpfix2ilWQZj9KZE061Ings_FRvdHy_-I42kvZmM_66Jb3T57MYrhygoLRWXcRTUzCG8jomEkiFw5nJMogXgIR4HIXCcdY-XFqrjYm3ZicnM1IWqi3jucHaUphxCa1KP5zO2HhqQmfb0QPQ6g6ybYI77ChwVu3hMjIGueZ_SnSifMOqgf4iGRA-JXi3u3eAJSRqP2OAtnWhWwEogoUdfoRJV6AnytEFO8Q4RariVn61oYEeMo_8ieBDalQlLI63sDz5RAei-rvcb1YPcsXZhMsnjxsgCXunsNWiHHF2MHcR03yAEWXyAlkTxT3V9-njeCKdurAffzRqj43ZYUWO4WP7IxYcbJmDwE_Dt12qtY49Wi5J2PcUqy2N8wYcGycIyXm7kpUcjRBb2WiyaCWsJo7O3QFw3UAhs3bU0xZxt0gpYpVSv9Egepzt_7iQlxiqWz7sqEZbTUKUqemFLuL4gyr7Kap-B9W6TqoQwEtTpofKIQRLDjmM8HFRw7fuiQvEhmKXjzuT0WNqwwTp9-StIs7Ur9fxV-q1C_rPV_WrUbFV4etrIhztGSHruWYFe3nvCSj53aZSK2TMwUqyFwpJBz3cNZbW1H6v3KeNfw3Z-CgXo5voX03EXoX0RPxFYA81gYKT811zaudamf2ye6opPjP5vOXe6XREJGMQFxl__z8aeTVo3PJx2Q9eiDDC_NMJTt2MA7y7XlcmG9r4TCze1sedB5lqTtISHh87mouUmeojFmWhgDh4Fj25uTETc3HHPRIsHRl6_wXtpd7jLuXhZ_CTceuimMczQBRcfCiUvyis0ayQQspjuG_ABOHGd0fM4NRlBzDDhAB_SSROj5JYT5Oz76DZC1vvfYTdUJFbWFX5ZWu30P2xu4LlQQNbo4rynWjx9DrjNrJ7z-Rhp-rA5JkHrofAai3wX2xX-AeXtT16WtGhZffPL-uJ9bMKA2-M5FlhdZBq18NDkPwoidyvM2Ihs7G6iQgRJ_jJjAUVlBoSly_FhtFzop0qVaU3HCYkttvQg"
     }
   ],
   "resolved": [
@@ -377,7 +377,7 @@ Signed. The body holds one envelope.
 <!-- include: examples/phone/decision-request.json -->
 ```json
 {
-  "ciphertext": "AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanmMP22k1fiJgMKRDJ46apUEgo4eiilrmbdzfniJbsXHrsQKOwXvqOh7sNqgmujibOuyi_ef5DhMlk4c3zuWp_9pEPxDfKR16_eBg2F6NKS9foZNViE14XFoobHQ9svqjVvVqfY43hrt63fh8N3aVE5oWfu6TDE18u3OcsQtMtP7fuL_qwVGXmkfRIAuUQj2L0bl140WCtrq353OPwS6KNP7uuLWU0jaNj02xfOcxg_cAS-ki_vCYMhkkjYv50jlOfr-bFPNMRR-E-sdckVaAQeVrqwbjsTClYmaUERYNW1D52cVnn4R1--FppUuObeddLHdJ-EnLnwLvV-BkW_VIoyXpX9p8ED1SpRMKvSMspVtAQbf_E7Zl_Jmolff5fk9T8-oqQL9UXM8bQHYP1IIykInoMN6oBJkOzQVI0XkZ609wV1aOiy8WvLyhrZeLwupOzasC49vavx2DnxLRcBAXBKSgb2wsVJvUibPxlrMfBKn18hO32hHzbn-y9LFGsdNsE8wNzvadgiY48X_zxlrNUOv5kBnXYV-VSChTHqjeJ7T10u7tpLYVKo9i361QqfpRQRHdvakjjSB8SG-Zio5j2ZSi5LUB7O3WASMQ3_V45dCoauG0xbOg3IZhTfnWwbjwbpVg7XUbyS-7jzXLTubGuDC2-9ElYhbcs0mV44E2W-1NC_t7v0KBBVQj4N4ILhuQrqbhqiw8uze5YEGc6nQERUvb5wldDntLbFVuQ45NcbNL363E9ZA4kgAgcEEfo8CpO6efkP5S1EHILRF1KrocCDy1ayQGj_Qct7MfevBF03Qo6UeVmBMEYXLYWstEMMZBcpwDbS19bhz6wIwMm7VZL344qXkFT80dlW6VjGQPrOxE66k-zW4EkmKeMgh7Y112lv-L9mCpXwaOz7mfTqjTMssM-w-3haWfWwUtFhkZ1aG-p2-sTHlh0W6G9rGQdauftlzj_AxMeQ68MJTQz9ZCEkiYfn3BkfR1yPGf8jZ2FT18nAZtySKXBRjzxw5wB7YvexvDw5QJXGe_qoBeLPxYq9zgdOtGMBbzUqEUdE0piRHWPMbThJ-A_Fi-SAUUksA1hPwufmUOJom_dcuEOZQfD0mbmSg2dv12FO-cATm_4vgTq87Gui7C8DZLpIjeHvTzM1NoIjZILtu1qn6rUlUTg4CwlMSJ6r2qfIJayze0yGLH66xECqGHBWPXm2szLgnDChxJ13Yimn6WkTqte09GuArlRksrPzQgyhQGgC1YbJrtMcsBWEtb90Aj0TVk_KlkmrSrYwNqXKVCuJ_DBDUVdL_p8cos7fVTgDH0B09JlsEAm6cxn_3BxMH1ey501HnvF12cKFH9aMFFrABX3tGnoW8eN7FgQ-BlBh4aZb1fppBo"
+  "ciphertext": "AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanGPG50onSrdLoVr39DFftyHDcCvObSGMuKflYR2njyW3zTQ_OcwKkNaPrUUCmW-njsG0zJ3Z0-h9bgV43fYeAlx30QVaZYTiWZyCa34JS2q4F9LHgtQWGWKN87qceMICYeBsk3dp_44QPDhzU9652awSLrxGGy0pm5iW3XQlbuH3lmLKSGA9OCrQMYWFjC4MWLzEDeM-gIHo2_ltyJJnk4Df0xfjiO2WIyR08Vrr40O-eB2J80ayyPHtRYm1TakzQsgw3NoCtT2YWWLXqdPm3skBqMFZqLazblmFAEWbu6WnPLxUYPEYP8infj60HTgEp7cRQxcB2S48aw_oEs5ROFpalHxgS3z01kP1zz-ukp52V--zlUqXgSgnfU1dsFje5iynx2rGa1Dk9a3tMS38nc8s79lir6XqDe8z8y_MamGk5clyEZA5OEbtYUx497pwTUSEVChmCgoJCd3k9e8bAh4FTs8MDiNXXiw3jEGTepVi2R0WOvtncoFvytiqvDEcZWKyFt0FBgXprB3Jwcp4UYXpj781d-m-Vts3zNNDwXaPKHZLRjFRpk42oxw9lbzFtdtrE7gCD1ClcfWpU7iMxi8O6iVDf5UftIEIxB4FpkuJtbKheQvs88qey6KUZDeu0F8dIrLsryg13T-pgfR3dz3Nk6feIZswd_EA5eajOXtALGG_HzWJOYyMrOxiX5vS6IH8HVhUab029u9gUu9MPnVDkZBImcLMvP2Q-u7N1RO6CH5l75AdWd1m-VO4WnvGO8vOL898YCZQNVRnHEAXjyeHLBPW7xIqEImXPh963YMlgae5JUSULEJ66qsv_sGjONxIxF3T2uXqMnjyczsQcEa-NevtYbUjgLD8WlDPXs3Jl-TwLwzN5o-4ky4jgBgulCB3OlRRSRuOxKfIN9vZJiXLFKYcRC2mUi6SoN75cxW6IiyF6ltGCeU1LezHaGRCfajn315qR3qqTsRitx4ShOWIHOYPxSM5ZVUjQ5BFzOVDVVkpRwsSnNYnWPzNZny5uJ-AHnMKDzm5zSAy47Vtu6NxH-B5jv0UU1HKBdbwkeHQoXgns9UG3A8SV-QQmIYKHKc9mnO911bxV6qLjR2EzrSAtYjwjFHMpcI-HFajcUKdriQ6Qt1HkmNUBvBiFwu_Y2NaJ-E-aZHbqFOtzvvckN90tEjjtlT2ZI2y883wN7Zh20Buw4jfgePu9CfhNf5EAyP804cPBTNtaQDOLxH1CTdqZjggElMRlh-heQ9v3zAUz4nhtHHF6TUHejRzW-wHirvPFFuN4LFqxAlorFHvR6HfLH7zZKI5PZmtgku-rT0l47IlUgs-H3zwSnXx2mF05Wj17QPdriBwQiRv1kIA6ZJ4Y4kFkM9MpmlZaZ51JgHk"
 }
 ```
 
@@ -435,6 +435,7 @@ not matter to the reader.
 |:--|:--|:--|
 | `paired` | `workstation_id`, `workstation_label` | The first message of a session. Confirms that the workstation accepted the pairing |
 | `event` | `event` | An event ([07-events.md](07-events.md)) |
+| `decision_refused` | `event_id`, `reason` | The workstation read a decision from this device and did not accept it. `reason` is one of `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant` ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)) |
 
 <!-- include: examples/phone/workstation-message-paired.json -->
 ```json
@@ -492,6 +493,17 @@ not matter to the reader.
   }
 }
 ```
+
+A `decision_refused` message travels like `paired`: as an `event.send` with
+an event identifier of its own, which names no event the phone can answer.
+The phone reads `event_id` inside the message to know which decision was
+refused. A phone that receives one shows the reason next to the event and
+lets the user decide again if the event is still waiting.
+
+There is no message that says "this event is over". The relay's cleartext
+`resolved` list in the answer to the events request already says so, and an
+`EVENT_RESOLVED` event says so end to end
+([open-items.md](open-items.md#n-13-two-ways-to-clear-an-event)).
 
 How the workstation delivers the `paired` message, which has no event
 identifier of its own, is not fixed by the code

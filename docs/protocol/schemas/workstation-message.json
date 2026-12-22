@@ -407,6 +407,61 @@
         }
       ]
     },
+    "RefusalReason": {
+      "description": "Why a workstation did not accept a decision. One value for each check of\n`latch_crypto::decision::check`, in the order the checks run.",
+      "oneOf": [
+        {
+          "const": "wrong_target",
+          "description": "The decision names another event, workstation or device.",
+          "type": "string"
+        },
+        {
+          "const": "bad_signature",
+          "description": "The signature does not verify under the key that must sign a decision\nwith this `user_presence`.",
+          "type": "string"
+        },
+        {
+          "const": "action_changed",
+          "description": "`action_sha256` is not the event's, or the action the workstation\nholds is no longer the one the event described.",
+          "type": "string"
+        },
+        {
+          "const": "files_changed",
+          "description": "`pre_image_tree_sha256` is not the event's.",
+          "type": "string"
+        },
+        {
+          "const": "expired",
+          "description": "The event's time to answer was over when the decision arrived.",
+          "type": "string"
+        },
+        {
+          "const": "not_accepted",
+          "description": "The event does not accept this kind of decision.",
+          "type": "string"
+        },
+        {
+          "const": "presence_required",
+          "description": "The decision needed `user_presence: biometric` and did not have it.",
+          "type": "string"
+        },
+        {
+          "const": "incomplete",
+          "description": "A field the kind needs is missing.",
+          "type": "string"
+        },
+        {
+          "const": "unexpected_field",
+          "description": "A field the kind does not use is present.",
+          "type": "string"
+        },
+        {
+          "const": "invalid_grant",
+          "description": "The pattern grant is blank or its lifetime is out of range.",
+          "type": "string"
+        }
+      ]
+    },
     "RiskLevel": {
       "enum": [
         "LOW",
@@ -495,6 +550,29 @@
       "required": [
         "type",
         "event"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The workstation read a decision from this device and did not accept\nit. The event is still waiting unless something else ended it; the\nphone may send another decision.",
+      "properties": {
+        "event_id": {
+          "description": "The event the refused decision named.",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/RefusalReason",
+          "description": "Why. One of a fixed list; there is no free text."
+        },
+        "type": {
+          "const": "decision_refused",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "event_id",
+        "reason"
       ],
       "type": "object"
     }

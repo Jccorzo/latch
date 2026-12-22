@@ -150,12 +150,13 @@ not waiting for the phone: it runs, or has run, whatever the phone answers.
 - A phone MUST show such an event as something to acknowledge, not as a
   question. It MUST NOT show a deny control. `Event::is_acknowledge_only` is
   the test.
-- The checks on the decision are otherwise unchanged
+- **Acknowledging needs no biometrics, whatever the risk level.** The
+  `APPROVE` of a notice lets nothing run, so the presence rule does not
+  apply to it: a notice about a `HIGH` or `CRITICAL` action is acknowledged
+  with any `user_presence`. `Event::requires_biometric` is the test a phone
+  uses to decide whether to ask for a fingerprint. The other checks on the
+  decision are unchanged
   ([04-decisions.md](04-decisions.md#checks-before-a-decision-is-accepted)).
-  In particular a notice about a `HIGH` or `CRITICAL` action still needs
-  `user_presence: biometric` on its `APPROVE`. That is stricter than a notice
-  needs and is left as it is for now
-  ([open-items.md](open-items.md#r-4-what-the-decision-check-leaves-open)).
 
 `can_block` matters only for `APPROVAL_REQUEST`. A `DIFF_REVIEW` and a
 `LOOP_DETECTED` have no pending action to hold back, so their lists do not
@@ -209,8 +210,10 @@ How each one narrows the decisions is in
 | `risk_reasons` | default: empty | no | Short names of why the level was chosen |
 
 The risk level of an **event** is its action's `risk_level`, or `LOW` when it
-has no action. `HIGH` and `CRITICAL` need biometric user presence to approve
-([04-decisions.md](04-decisions.md)).
+has no action. `HIGH` and `CRITICAL` need biometric user presence to approve,
+which means a signature by the phone's presence key
+([04-decisions.md](04-decisions.md#user_presence)). An acknowledge-only event
+is the exception: see above.
 
 ### `diff_summary`
 

@@ -31,7 +31,7 @@
       "type": "string"
     },
     "decision_key": {
-      "description": "P-256 public key that signs decisions: SEC1 uncompressed point, 65\nbytes, base64url.",
+      "description": "P-256 public key that signs decisions made with the device unlocked\n(`user_presence` is `none` or `device_unlocked`): SEC1 uncompressed\npoint, 65 bytes, base64url.",
       "type": "string"
     },
     "device_id": {
@@ -42,6 +42,10 @@
     },
     "platform": {
       "$ref": "#/$defs/DevicePlatform"
+    },
+    "presence_key": {
+      "description": "P-256 public key that signs decisions whose `user_presence` is\n`biometric`: SEC1 uncompressed point, 65 bytes, base64url. The phone\ncreates this key with an access rule that makes its hardware ask for\na biometric check on every use. It must differ from `decision_key`.",
+      "type": "string"
     }
   },
   "required": [
@@ -49,6 +53,7 @@
     "label",
     "platform",
     "decision_key",
+    "presence_key",
     "auth_key"
   ],
   "title": "DeviceDescription",

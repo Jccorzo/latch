@@ -488,6 +488,13 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         &serde_json::from_str::<WorkstationMessage>(&envelopes[1].payload).expect("vector payload parses"),
     );
     out.json(
+        "phone/workstation-message-decision-refused.json",
+        &WorkstationMessage::DecisionRefused {
+            event_id: fixtures::event_id(),
+            reason: latch_proto::phone::RefusalReason::PresenceRequired,
+        },
+    );
+    out.json(
         "phone/phone-message-decision.json",
         &serde_json::from_str::<PhoneMessage>(&envelopes[2].payload).expect("vector payload parses"),
     );

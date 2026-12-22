@@ -264,6 +264,16 @@ impl Event {
         self.event_type == EventType::ApprovalRequest && !self.capabilities.can_block
     }
 
+    /// True when a decision of this kind on this event must carry
+    /// `user_presence: biometric`, and so must be signed by the device's
+    /// presence key: the event is high or critical risk, the kind lets the
+    /// action run, and the event is not acknowledge-only. Acknowledging a
+    /// notice lets nothing run, so it never needs biometrics, whatever the
+    /// risk.
+    pub fn requires_biometric(&self, kind: DecisionKind) -> bool {
+        self.risk_level().requires_biometric() && kind.allows_action() && !self.is_acknowledge_only()
+    }
+
     /// Decisions the workstation will accept for this event: the list for the
     /// event type, narrowed by what the adapter can carry out.
     ///

@@ -46,7 +46,7 @@ A signed decision is one flat JSON object: the decision's fields and a
 | `pre_image_tree_sha256` | must equal the event's | Copied from the event's `integrity.pre_image_tree_sha256` in the same way |
 | `decided_at_unix_ms` | yes | The phone's clock when the user decided |
 | `nonce` | yes | At least 16 random bytes, base64url |
-| `user_presence` | yes | How the phone knows its owner decided; see below |
+| `user_presence` | yes | How the phone knows its owner decided. It also selects the key that signs; see below |
 | `signature.alg` | yes | `ES256`. No other value is defined |
 | `signature.sig` | yes | The signature, ASN.1 DER, base64url |
 
@@ -114,6 +114,13 @@ longest pattern grant: 28800 seconds
 - **Refused** means the field is absent from the JSON, or `null`. A field
   that is present with any other value is refused, an empty string and an
   empty object included.
+- **`edited_args` is never JSON `null`.** In JSON, `"edited_args": null` and
+  no field at all read as the same thing, so a `null` cannot be told from
+  "absent" after one round trip, while the signing input of the two differs.
+  A phone MUST NOT build a decision whose `edited_args` is `null`. The check
+  refuses one that is built in memory: as `incomplete` on `EDIT_ARGS`, as
+  `unexpected_field` on any other kind. `false`, `0`, `""`, `[]` and `{}` are
+  values like any other.
 - A `DENY` carries no text. A denial with a message for the agent is a
   `STEER`.
 
@@ -128,15 +135,55 @@ send `steer_text: ""` or an empty `pattern_grant` object as a placeholder.
 
 ### `user_presence`
 
-| Value | Meaning |
-|:--|:--|
-| `none` | Decided from a notification action, without unlocking |
-| `device_unlocked` | The device was unlocked |
-| `biometric` | Face, fingerprint or device passcode was checked for this decision |
+| Value | Meaning | Signed with |
+|:--|:--|:--|
+| `none` | Decided from a notification action, without unlocking | the decision key |
+| `device_unlocked` | The device was unlocked | the decision key |
+| `biometric` | The phone's hardware checked a fingerprint or a face for this one decision | the presence key |
 
-The value is what the phone app reports about itself. It is covered by the
-signature, so the relay cannot change it, but the workstation cannot verify it
-beyond that ([open-items.md](open-items.md#r-5-user_presence-is-self-reported)).
+**The value selects the key.** A device has two signing keys
+([below](#the-two-signing-keys)). A decision whose `user_presence` is
+`biometric` MUST be signed with the presence key, and any other decision with
+the decision key. The workstation verifies each decision under the key that
+belongs to the value it carries, and under no other.
+
+So `biometric` is not only what the app says about itself. The presence key
+is created with a rule, enforced by the phone's secure hardware, that the key
+signs only after a biometric check, one check for one signature. An app that
+did not get a fingerprint or a face cannot produce the signature.
+
+The value is covered by the signature, so nobody can change it afterwards:
+raising `device_unlocked` to `biometric` on a signed decision makes the
+workstation verify under the presence key, and the signature fails.
+
+#### What this proves, and what it does not
+
+It proves that the key the phone registered as its presence key signed this
+exact decision.
+
+It proves a biometric check only as far as the phone can be trusted to have
+made the key the way this specification says. That rests on three things the
+workstation cannot see:
+
+- **The phone's secure hardware** (Secure Enclave, StrongBox or a trusted
+  execution environment) holds the key and enforces the rule.
+- **The phone's operating system** runs the biometric check and tells the
+  hardware the result. A phone whose operating system is compromised can lie
+  to the hardware on some devices, or show the user one decision and sign
+  another.
+- **The app made the key with the rule.** At pairing the workstation receives
+  two public keys and nothing that shows how either was made. A changed or
+  dishonest app can register a presence key with no rule at all. There is no
+  attestation of the key in this version of the protocol.
+
+It also says nothing about *what the user saw*. The signature covers the
+event identifier and the action's digest, not the pixels.
+
+What the two keys do remove is the cheap failure: an honest app with a bug, a
+notification action that approves in the background, or code injected into
+the app's process on an otherwise sound phone cannot turn "no check
+happened" into an accepted high-risk approval, because none of them can make
+the hardware sign.
 
 ### `pattern_grant`
 
@@ -323,16 +370,55 @@ decisions never give the same bytes.
   deterministic (RFC 6979), which is the only reason the vector signatures can
   be compared at all.
 
-## The decision key
+## The two signing keys
 
-The phone's decision key is an ECDSA P-256 key. On a real phone it lives in
-the Secure Enclave or the Android keystore and is not exportable. Its public
-half reaches the workstation once, encrypted, in the pairing handshake payload
-([01-pairing.md](01-pairing.md#the-payload-the-device-description)).
+A phone has two ECDSA P-256 signing keys for each pairing. On a real phone
+both are made in the Secure Enclave or the Android keystore and cannot be
+exported.
 
-**Encoding:** the uncompressed SEC1 point, 65 bytes: `04`, then the X
+| Key | Name in the device description | Signs | Access rule on the phone |
+|:--|:--|:--|:--|
+| Decision key | `decision_key` | Decisions whose `user_presence` is `none` or `device_unlocked` | Usable while the device is unlocked |
+| Presence key | `presence_key` | Decisions whose `user_presence` is `biometric` | Every single use needs a biometric check, enforced by the hardware |
+
+Their public halves reach the workstation once, encrypted, in the pairing
+handshake payload
+([01-pairing.md](01-pairing.md#the-payload-the-device-description)). The
+workstation refuses a pairing in which either key is not a valid key, or in
+which the two are the same key: with one key in both places, a signature
+would say nothing about a biometric check.
+
+**Encoding of each:** the uncompressed SEC1 point, 65 bytes: `04`, then the X
 coordinate, then the Y coordinate, each 32 bytes big-endian. In JSON it is
 base64url without padding (87 characters). Pairing accepts only this length.
+
+**The access rule of the presence key.** The phone app MUST create the
+presence key so that the hardware asks for a biometric check for every
+signature: no time window in which the key stays usable after one check, and
+no use while the device is merely unlocked. A key made that way must also
+stop working when the set of enrolled fingerprints or faces changes, so that
+someone who adds their own fingerprint does not inherit the key.
+
+To verify, on each platform, before the apps rely on it:
+
+- iOS: a Secure Enclave key created with an access control object of
+  `kSecAttrAccessibleWhenUnlockedThisDeviceOnly` and the flags
+  `.privateKeyUsage` and `.biometryCurrentSet` is expected to behave this
+  way.
+- Android: a keystore key built with `setUserAuthenticationRequired(true)`,
+  `setUserAuthenticationParameters(0, KeyProperties.AUTH_BIOMETRIC_STRONG)`
+  and `setInvalidatedByBiometricEnrollment(true)`, used through a
+  `BiometricPrompt` with a `CryptoObject`, is expected to behave this way.
+  `setIsStrongBoxBacked(true)` puts it in a separate secure element where the
+  device has one.
+
+Whether the device passcode may stand in for a fingerprint or a face (for a
+user who cannot use biometrics) is not decided
+([open-items.md](open-items.md#r-5-what-is-left-of-user-presence)).
+
+A phone that loses its presence key (the user changed their enrolled
+biometrics) cannot approve high-risk actions any more. It pairs again; there
+is no message that replaces one key of a pairing.
 
 ## How a decision travels
 
@@ -344,13 +430,15 @@ session for the workstation, and posts it to the relay
 
 Two layers protect it. The envelope shows that the message came from the
 paired phone's session and hides it from the relay. The signature shows that
-the phone's hardware-held decision key approved these exact fields.
+one of the phone's two hardware-held signing keys approved these exact
+fields, and which of the two says whether a biometric check was made.
 
 ## Checks before a decision is accepted
 
 The workstation opens the envelope with the session of the device named in the
-relay's frame. That device's identifier and stored decision key are the
-`device_id` and `decision_key` used below. `now` is the workstation's clock.
+relay's frame. That device's identifier and its two stored keys are the
+`device_id`, `decision_key` and `presence_key` used below. `now` is the
+workstation's clock.
 
 `latch_crypto::decision::check` applies these checks in this order and reports
 the first that fails:
@@ -358,13 +446,13 @@ the first that fails:
 | # | Check | Error |
 |--:|:--|:--|
 | 1 | `decision.event_id` equals the pending event's `event_id`, **and** `decision.workstation_id` equals the event's `workstation.id`, **and** `decision.device_id` equals the device whose session delivered it | `wrong_target` |
-| 2 | The signature verifies over the signing input with that device's decision key. A key that is not a valid SEC1 point, or a signature that is not strict DER, fails here | `bad_signature` |
+| 2 | The signature verifies over the signing input with that device's **presence key when `user_presence` is `biometric`, and with its decision key otherwise**. A signature made with the other one of the two keys fails. So does a key that is not a valid SEC1 point, or a signature that is not strict DER | `bad_signature` |
 | 3 | `decision.action_sha256` equals the event's `integrity.action_sha256`. Both absent is equal; one absent is not | `action_changed` |
 | 4 | `decision.pre_image_tree_sha256` equals the event's `integrity.pre_image_tree_sha256`, in the same way | `files_changed` |
 | 5 | `now <= integrity.expires_at_unix_ms`. The event is still valid at exactly its expiry time | `expired` |
 | 6 | The decision's kind is one this event accepts: allowed for the event type and not removed by the adapter's capabilities ([07-events.md](07-events.md#accepted-decisions)) | `not_accepted` |
-| 7 | If the event's risk level is `HIGH` or `CRITICAL` **and** the kind lets the action run (`APPROVE`, `APPROVE_PATTERN`, `EDIT_ARGS`, `CONTINUE`), then `user_presence` is `biometric`. An event without an action counts as `LOW` | `presence_required` |
-| 8 | The nonce is at least 16 bytes, **and** the kind has what it needs: non-blank `steer_text` for `STEER` and `REQUEST_CHANGES` (text that is empty or only white space is blank), a `pattern_grant` for `APPROVE_PATTERN`, `edited_args` for `EDIT_ARGS` | `incomplete` |
+| 7 | If the event's risk level is `HIGH` or `CRITICAL` **and** the kind lets the action run (`APPROVE`, `APPROVE_PATTERN`, `EDIT_ARGS`, `CONTINUE`) **and** the event is not acknowledge-only, then `user_presence` is `biometric`. An event without an action counts as `LOW` (`Event::requires_biometric`) | `presence_required` |
+| 8 | The nonce is at least 16 bytes, **and** the kind has what it needs: non-blank `steer_text` for `STEER` and `REQUEST_CHANGES` (text that is empty or only white space is blank), a `pattern_grant` for `APPROVE_PATTERN`, `edited_args` that is not `null` for `EDIT_ARGS` | `incomplete` |
 | 9 | The decision carries no field its kind does not use: no `steer_text` unless the kind is `STEER` or `REQUEST_CHANGES`, no `pattern_grant` unless it is `APPROVE_PATTERN`, no `edited_args` unless it is `EDIT_ARGS` ([Fields by kind](#fields-by-kind)) | `unexpected_field` |
 | 10 | A `pattern_grant` has a pattern that is not blank and a `ttl_seconds` from 1 to 28800 | `invalid_grant` |
 
@@ -372,7 +460,59 @@ Checks 9 and 10 come last, so a decision with an extra field and a bad
 signature is reported as `bad_signature`, and one that lacks its own field and
 carries another is reported as `incomplete`.
 
+Checks 2 and 7 together are the presence rule: **a high-risk approval is
+valid only when it was signed by the key that the phone's hardware releases
+after a biometric check.** Check 7 demands the value `biometric`; check 2
+demands the presence key's signature for that value.
+
 Denying needs no user presence, even for a critical action.
+
+**Acknowledging a notice needs no biometrics, whatever the risk.** An
+acknowledge-only event ([07-events.md](07-events.md#events-that-cannot-be-blocked))
+describes an action that nothing holds back. Its one accepted decision,
+`APPROVE`, means "seen" and lets nothing run, so check 7 does not apply to
+it. The phone may send it with any `user_presence`, signed with the key that
+goes with the value.
+
+### The check without the signature
+
+`latch_crypto::decision::check_unsigned(event, decision, device_id, now)`
+runs checks 1 and 3 to 10, in that order, on a decision that has no signature
+yet. `check` is built on it: target, then signature, then `check_unsigned`.
+
+A phone runs `check_unsigned` before it asks its hardware to sign, so that a
+decision the workstation would refuse is refused before the user is asked for
+a fingerprint. A workstation never accepts a decision on `check_unsigned`
+alone.
+
+### Telling the phone that a decision was refused
+
+When `check` refuses a decision, or the action the workstation holds no
+longer matches the event, the workstation sends the device that made the
+decision a `decision_refused` message
+([05-phone-api.md](05-phone-api.md#messages-inside-envelopes)):
+
+<!-- include: examples/phone/workstation-message-decision-refused.json -->
+```json
+{
+  "type": "decision_refused",
+  "event_id": "evt_00000000000000000000000004",
+  "reason": "presence_required"
+}
+```
+
+`reason` is one of the ten error names in the table above
+(`latch_proto::phone::RefusalReason`). There is no free text. The event is
+still waiting unless something else ended it, and the phone may send another
+decision.
+
+The message goes to that one device, sealed with its session, as an
+`event.send` of kind `background` with an event identifier of its own. The
+workstation sends none when it could not open the envelope or read a decision
+in it (it then does not know what to answer), and none when the decision was
+for an event that is no longer waiting: the phone learns that an event is
+over from the relay's `resolved` list
+([05-phone-api.md](05-phone-api.md#get-v1deviceevents)).
 
 ### Two checks the caller must make
 
@@ -417,6 +557,14 @@ These are listed for review in
 - at least one decision refused by each of the ten checks, among them a
   field altered after signing, a signature by another key, a signature in
   the 64-byte form, each kind of extra field, a grant that is one second too
-  long, and decisions for an event whose adapter cannot block.
+  long, and decisions for an event whose adapter cannot block;
+- the presence rule from both sides: a `biometric` approval signed with the
+  decision key, a `device_unlocked` decision signed with the presence key,
+  and a workstation that holds the two keys the wrong way round;
+- an acknowledgement of a high-risk notice without biometrics, which is
+  accepted;
+- `edited_args` that is JSON `null`, checked on the unsigned decision
+  (`unsigned_rejections`), since it cannot be written to a file as a signed
+  decision and read back.
 
 Each refused entry names the first check that fails.

@@ -15,11 +15,9 @@ files when the code defines it, and is then listed under
 - [Planned](#planned): decided, and not built in this version
 - [Settled](#settled): items from the parts above that have been decided
 
-The findings that most need a decision before anyone builds further:
+The finding that most needs a decision before anyone builds further:
 
-1. [R-5](#r-5-user_presence-is-self-reported): the biometric requirement for
-   high-risk approvals rests on a value the phone app reports about itself.
-2. [N-4](#n-4-events-are-not-signed-by-the-workstation) with
+1. [N-4](#n-4-events-are-not-signed-by-the-workstation) with
    [R-9](#r-9-no-recovery-after-a-key-is-copied): events are authenticated
    only by a symmetric key that the phone must be able to read while locked,
    and a session cannot heal after its keys were copied (re-keying is
@@ -426,13 +424,6 @@ sent, and carry them as a string?
   needs biometrics once and creates a rule that then approves matching actions
   with no one present, for up to eight hours. The lifetime is bounded now; the
   pattern's reach is not examined (N-14).
-- **A notice needs presence like an approval.** An `APPROVAL_REQUEST` whose
-  adapter cannot block accepts only `APPROVE`, as an acknowledgement
-  ([07-events.md](07-events.md#events-that-cannot-be-blocked)). The presence
-  rule does not know that: acknowledging a notice about a high-risk action
-  still needs `user_presence: biometric`. Should an acknowledgement be exempt,
-  or should it be its own decision kind in the next version? A separate kind
-  would be clearer and is an incompatible change (R-7).
 - **`decided_at_unix_ms` and `nonce` do nothing.** One is never compared; the
   other is only measured. Single use comes from the event being answered once
   and from the envelope's sequence number. Either give them a job (refuse a
@@ -443,23 +434,26 @@ sent, and carry them as a string?
 - **No decision by a device after it is revoked** is the caller's job too: the
   check takes whatever key it is given.
 
-### R-5. `user_presence` is self-reported
+### R-5. What is left of user presence
 
-High and critical approvals need `user_presence: biometric`. That value is a
-field the phone app fills in, signed by the one decision key the device has.
-The same key signs `none` decisions from a notification action, so the key
-itself cannot require a biometric check for every use.
+The presence rule is now enforced by a second hardware key
+([Settled](#settled)). Three points are left:
 
-So the workstation learns "the app says a biometric check happened", not "the
-hardware enforced one". Code running as the app, without the user, can claim
-`biometric`.
-
-A stronger design: two decision keys per device. One has no access control
-and may sign only low and medium decisions. The other is created with a
-biometric requirement in the Secure Enclave or keystore, so the hardware will
-not sign without a fresh check; the workstation accepts high and critical
-approvals only under that key. Then the level of presence is shown by *which
-key signed*, not by a field.
+- **No attestation.** The workstation receives two public keys at pairing
+  and nothing that shows how either was made. An app that was changed, or
+  that has a bug in how it creates the key, can register a presence key with
+  no biometric rule. Both platforms can attest a hardware key (App Attest and
+  DeviceCheck on iOS, key attestation on Android). Checking an attestation
+  needs the platform vendors' certificate chains on the workstation, or a
+  relay that vouches; neither is designed.
+- **Passcode as a fallback.** Should the presence key accept the device
+  passcode where the user cannot use biometrics? The specification says
+  "biometric check" and the reference value is named `biometric`; a passcode
+  can be watched over a shoulder. Not decided.
+- **A changed enrolment ends the key.** A user who adds a fingerprint loses
+  the presence key and has to pair again. A message that replaces one key of
+  a pairing, authorised by the other key, would avoid that; it needs a
+  design.
 
 ### R-6. Signed requests can be repeated for five minutes
 
@@ -659,4 +653,9 @@ it is written.
 | N-1. Re-keying | Decided, not built: no re-keying in this version. Forward secrecy comes from the hash ratchet; recovery after a key compromise needs a new pairing; `epoch` is reserved and must be 0. An asymmetric ratchet is listed under [Planned](#planned) | [03-envelope.md](03-envelope.md#epoch) |
 | R-8. A long gap no longer ends a session | A receiver accepts an envelope up to 65536 numbers ahead (`MAX_GAP`) and keeps keys for the 256 highest skipped numbers (`MAX_SKIP_STORED`). An older skipped envelope fails with `too_old` and the session carries on. A jump costs at most about 66,000 HMAC computations | [03-envelope.md](03-envelope.md#sequence-numbers-late-messages-and-limits) |
 | R-8. Sealing without committing | `Session::prepare_seal` builds an envelope without changing the session; `Session::commit_seal` advances the chain and refuses an envelope that is not the next one (`not_next`). A sender commits only after the relay took the message and sends the same bytes again until then. `seal` is prepare and commit together | [03-envelope.md](03-envelope.md#when-to-commit) |
+| R-5. Biometric presence is enforced by a second hardware key | A device has two P-256 keys. `decision_key` signs decisions with `user_presence` `none` or `device_unlocked`; `presence_key`, which the phone's hardware releases only after a biometric check, signs `biometric` ones. Pairing validates both and refuses equal keys. `check` verifies each decision under the key for its value, so a high-risk approval is valid only under the presence key. What is left is the new R-5 above | [04-decisions.md](04-decisions.md#user_presence) |
+| R-4 (part). Acknowledging a notice | The `APPROVE` of an acknowledge-only event never needs `biometric`, whatever the risk (`Event::requires_biometric`) | [07-events.md](07-events.md#events-that-cannot-be-blocked) |
+| R-4 (part). `edited_args: null` | Refused by the check: `incomplete` on `EDIT_ARGS`, `unexpected_field` elsewhere. It does not survive a round trip through JSON | [04-decisions.md](04-decisions.md#fields-by-kind) |
+| A check without the signature | `decision::check_unsigned(event, decision, device_id, now)` runs every rule but the signature; `check` is built on it, and the phone binding uses it before asking for a signature | [04-decisions.md](04-decisions.md#the-check-without-the-signature) |
+| The phone learns that its decision was refused | `WorkstationMessage::DecisionRefused { event_id, reason }`, with `reason` one of the ten check names. No `resolved` message was added: the relay's `resolved` list and `EVENT_RESOLVED` already say that an event is over (N-13) | [04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused) |
 | Identifiers (was "nothing checks their shape") | One rule for every identifier: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, not `.` or `..`. Exported as `latch_proto::ids::is_valid_id` and applied by the link parser, the workstation, the reference relay and the test phone | [00-conventions.md](00-conventions.md#identifiers) |

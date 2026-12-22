@@ -167,6 +167,66 @@ pub struct DeviceEventsResponse {
     pub paired: bool,
 }
 
+/// Why a workstation did not accept a decision. One value for each check of
+/// `latch_crypto::decision::check`, in the order the checks run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RefusalReason {
+    /// The decision names another event, workstation or device.
+    WrongTarget,
+    /// The signature does not verify under the key that must sign a decision
+    /// with this `user_presence`.
+    BadSignature,
+    /// `action_sha256` is not the event's, or the action the workstation
+    /// holds is no longer the one the event described.
+    ActionChanged,
+    /// `pre_image_tree_sha256` is not the event's.
+    FilesChanged,
+    /// The event's time to answer was over when the decision arrived.
+    Expired,
+    /// The event does not accept this kind of decision.
+    NotAccepted,
+    /// The decision needed `user_presence: biometric` and did not have it.
+    PresenceRequired,
+    /// A field the kind needs is missing.
+    Incomplete,
+    /// A field the kind does not use is present.
+    UnexpectedField,
+    /// The pattern grant is blank or its lifetime is out of range.
+    InvalidGrant,
+}
+
+impl RefusalReason {
+    pub const ALL: [RefusalReason; 10] = [
+        RefusalReason::WrongTarget,
+        RefusalReason::BadSignature,
+        RefusalReason::ActionChanged,
+        RefusalReason::FilesChanged,
+        RefusalReason::Expired,
+        RefusalReason::NotAccepted,
+        RefusalReason::PresenceRequired,
+        RefusalReason::Incomplete,
+        RefusalReason::UnexpectedField,
+        RefusalReason::InvalidGrant,
+    ];
+
+    /// The name on the wire, which is also the name the vector files use.
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            RefusalReason::WrongTarget => "wrong_target",
+            RefusalReason::BadSignature => "bad_signature",
+            RefusalReason::ActionChanged => "action_changed",
+            RefusalReason::FilesChanged => "files_changed",
+            RefusalReason::Expired => "expired",
+            RefusalReason::NotAccepted => "not_accepted",
+            RefusalReason::PresenceRequired => "presence_required",
+            RefusalReason::Incomplete => "incomplete",
+            RefusalReason::UnexpectedField => "unexpected_field",
+            RefusalReason::InvalidGrant => "invalid_grant",
+        }
+    }
+}
+
 /// Body of `POST /v1/events/{event_id}/decision`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DecisionRequest {
@@ -188,6 +248,15 @@ pub enum WorkstationMessage {
     Event {
         event: Box<Event>,
     },
+    /// The workstation read a decision from this device and did not accept
+    /// it. The event is still waiting unless something else ended it; the
+    /// phone may send another decision.
+    DecisionRefused {
+        /// The event the refused decision named.
+        event_id: String,
+        /// Why. One of a fixed list; there is no free text.
+        reason: RefusalReason,
+    },
 }
 
 /// Plaintext of an envelope from phone to workstation.
@@ -200,6 +269,19 @@ pub enum PhoneMessage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refusal_reasons_are_written_as_their_wire_names() {
+        for reason in RefusalReason::ALL {
+            assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_wire());
+        }
+        let message =
+            WorkstationMessage::DecisionRefused { event_id: "evt_1".into(), reason: RefusalReason::PresenceRequired };
+        assert_eq!(
+            serde_json::to_value(&message).unwrap(),
+            serde_json::json!({"type": "decision_refused", "event_id": "evt_1", "reason": "presence_required"})
+        );
+    }
 
     #[test]
     fn request_input_binds_every_part() {

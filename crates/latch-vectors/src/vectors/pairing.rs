@@ -375,6 +375,19 @@ pub fn generate() -> PairingFile {
         change(&mut other);
         respond(&link, &other)
     };
+    let changed_payload = |change: &dyn Fn(&mut serde_json::Value)| {
+        let mut payload = serde_json::to_value(&base.device).expect("device serialises");
+        change(&mut payload);
+        latch_crypto::pairing::respond_with_raw_payload(
+            &link,
+            &serde_json::to_vec(&payload).expect("JSON serialises"),
+            &base.device.device_id,
+            &fixtures::PHONE_AGREEMENT_PRIVATE,
+            &fixtures::PHONE_EPHEMERAL_PRIVATE,
+        )
+        .expect("the phone side always produces a message")
+        .handshake
+    };
     let flipped = |index: usize| {
         let mut bad = good.clone();
         bad[index] ^= 0x01;
@@ -453,6 +466,49 @@ pub fn generate() -> PairingFile {
             "decision_key_all_zero",
             "The decision key is 65 zero bytes.",
             changed_device(&|d| d.decision_key = vec![0; 65]),
+            "device_key: decision_key",
+        ),
+        reject(
+            "presence_key_wrong_length",
+            "The handshake is sound, but the device description's presence key is 64 bytes, not 65.",
+            changed_device(&|d| d.presence_key.truncate(64)),
+            "device_key: presence_key",
+        ),
+        reject(
+            "presence_key_compressed",
+            "The presence key is the right point in its compressed form.",
+            changed_device(&|d| d.presence_key = compressed(&d.presence_key)),
+            "device_key: presence_key",
+        ),
+        reject(
+            "presence_key_not_on_curve",
+            "One bit of the presence key's y coordinate is flipped, so the point is not on the P-256 curve.",
+            changed_device(&|d| d.presence_key[64] ^= 0x01),
+            "device_key: presence_key",
+        ),
+        reject(
+            "presence_key_same_as_decision_key",
+            "Both fields hold the decision key. Each is a valid key, but a device needs two different ones: with \
+             one key in both places a signature would say nothing about a biometric check.",
+            changed_device(&|d| d.presence_key = d.decision_key.clone()),
+            "device_key: presence_key",
+        ),
+        reject(
+            "presence_key_missing",
+            "The device description has no presence_key field, as a phone of protocol version 0 sends it. The \
+             payload is then not a device description.",
+            changed_payload(&|payload| {
+                payload.as_object_mut().expect("the description is an object").remove("presence_key");
+            }),
+            "pairing_payload",
+        ),
+        reject(
+            "decision_and_presence_key_both_bad",
+            "Two faults. The decision key is checked first.",
+            changed_device(&|d| {
+                d.decision_key = vec![0; 65];
+                d.presence_key = vec![0; 65];
+            }),
             "device_key: decision_key",
         ),
         reject(

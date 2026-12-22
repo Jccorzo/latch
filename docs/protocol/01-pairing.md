@@ -49,7 +49,8 @@ in [05-phone-api.md](05-phone-api.md).
 | Pairing secret | 32 random bytes | Workstation | One pairing attempt | The Noise pre-shared key. In the link |
 | Phone agreement key | X25519 | Phone | Long-term | The phone's static key in the handshake. Sent encrypted |
 | Phone ephemeral key | X25519 | Phone | One handshake | The Noise ephemeral key |
-| Phone decision key | ECDSA P-256 | Phone | Long-term | Signs decisions. Public half sent in the handshake payload |
+| Phone decision key | ECDSA P-256 | Phone | Long-term | Signs decisions made with the device unlocked. Public half sent in the handshake payload |
+| Phone presence key | ECDSA P-256 | Phone | Long-term | Signs decisions made after a biometric check; the phone's hardware asks for one on every use ([04-decisions.md](04-decisions.md#the-two-signing-keys)). Public half sent in the handshake payload |
 | Phone request key | Ed25519 | Phone | Long-term | Signs HTTPS requests to the relay. Public half sent in the handshake payload and, in clear, to the relay |
 
 The workstation generates a new pairing key and a new pairing secret for every
@@ -258,10 +259,10 @@ offset  length  field                                                     bytes
     32      48  s: the phone's agreement public key, encrypted, with tag  d0 f1 b2 ca 9d 2d 35 75 a5 bd 34 ea 3b ba 0c a4
                                                                           51 f8 ee 3e c3 17 8f 27 20 ed 64 d2 7e 1c 2d ed
                                                                           05 f1 41 55 c8 a8 24 b2 b0 86 b9 90 8e 61 98 41
-    80     285  payload: the device description, encrypted, with tag      5d 8a 78 ea 0e f2 f8 4a f0 39 f8 e5 6a 0f 6d 8c
+    80     390  payload: the device description, encrypted, with tag      5d 8a 78 ea 0e f2 f8 4a f0 39 f8 e5 6a 0f 6d 8c
                                                                           30 47 1c 53 db 99 65 52 76 58 b7 e5 67 64 ee d4
-                                                                          ... 253 more bytes
-   365          (end)
+                                                                          ... 358 more bytes
+   470          (end)
 ```
 
 The message is 96 bytes longer than the payload. A message longer than 4096
@@ -330,6 +331,7 @@ The payload is one JSON object, as UTF-8 text.
   "label": "Test phone",
   "platform": "test",
   "decision_key": "BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM",
+  "presence_key": "BJ00aqvhRm21AGdJrlJR91kSojNrUCJUDynx29yY6jI2LBKWtwJ7tZIU1ZcXe3zJDsxyrr6icpsWGAu6ich8h1c",
   "auth_key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc",
   "app_version": "0.0.1"
 }
@@ -340,7 +342,8 @@ The payload is one JSON object, as UTF-8 text.
 | `device_id` | yes | The identifier the phone chose for itself. An identifier as in [00-conventions.md](00-conventions.md#identifiers) |
 | `label` | yes | A name for the phone, shown on the workstation |
 | `platform` | yes | `ios`, `android` or `test` (the command-line test phone) |
-| `decision_key` | yes | P-256 public key that signs decisions: uncompressed SEC1 point, exactly 65 bytes that start with `04`, base64url |
+| `decision_key` | yes | P-256 public key that signs decisions whose `user_presence` is `none` or `device_unlocked`: uncompressed SEC1 point, exactly 65 bytes that start with `04`, base64url |
+| `presence_key` | yes | P-256 public key that signs decisions whose `user_presence` is `biometric`, in the same form. Not the same key as `decision_key` |
 | `auth_key` | yes | Ed25519 public key that signs the phone's requests to the relay: exactly 32 bytes, base64url |
 | `app_version` | no | Version of the app |
 
@@ -366,7 +369,11 @@ before it accepts anything. In this order:
      satisfy the curve equation. The point at infinity has no such encoding
      and cannot appear. P-256 has cofactor 1, so every point on the curve is
      a valid public key and no subgroup check is needed.
-4. `auth_key` is a usable Ed25519 public key, or the pairing is refused as
+4. `presence_key` is a P-256 public key in the same form, **and is not equal
+   to `decision_key`**, or the pairing is refused as
+   `device_key: presence_key`. A description without the field (a phone of
+   protocol version 0) is not this JSON and is refused at step 1.
+5. `auth_key` is a usable Ed25519 public key, or the pairing is refused as
    `device_key: auth_key`:
    - exactly 32 bytes;
    - they decode to a point on the curve;
@@ -375,7 +382,12 @@ before it accepts anything. In this order:
      signature "made" by such a key verifies for almost any message, so a
      device that registered one could not be told apart from an attacker.
 
-Reference code: `latch_crypto::decision::validate_decision_key` and
+The workstation cannot check how the phone made either key. In particular
+nothing at pairing shows that the presence key is held in hardware behind a
+biometric rule; [04-decisions.md](04-decisions.md#what-this-proves-and-what-it-does-not)
+says what follows from that.
+
+Reference code: `latch_crypto::decision::validate_device_keys` and
 `latch_crypto::keys::validate_auth_key`; `PairingOffer::accept` calls both.
 A relay SHOULD make the same check on `auth_key` before it stores a device,
 and MUST refuse a signature made by a small-order key in any case
@@ -443,7 +455,7 @@ The workstation learns, from `PairingOffer::accept`:
 
 | Item | Kept for |
 |:--|:--|
-| The device description (`device_id`, `label`, `platform`, `decision_key`, `auth_key`, `app_version`) | `decision_key` verifies every decision. `auth_key` and `device_id` go to the relay in `pair.accept` |
+| The device description (`device_id`, `label`, `platform`, `decision_key`, `presence_key`, `auth_key`, `app_version`) | `decision_key` and `presence_key` verify every decision, each for its own values of `user_presence`. `auth_key` and `device_id` go to the relay in `pair.accept` |
 | The session | Sealing events and opening decisions |
 | The phone's agreement public key | Nothing in version 0 uses it after pairing |
 | The code | Shown once, not kept |
@@ -476,8 +488,8 @@ The relay:
    `pair.reject`, forgets it.
 
 The relay learns the device identifier, the device's request key and its push
-tokens from the request body. It does not learn the decision key, the label or
-the platform, which are inside the encrypted payload.
+tokens from the request body. It does not learn the decision key, the presence
+key, the label or the platform, which are inside the encrypted payload.
 
 The `device` object the relay forwards in `pair.completed` is **not
 authenticated**: the relay could change it. The authenticated copy of
@@ -503,6 +515,8 @@ MUST refuse:
 | The message is longer than 4096 bytes | `handshake` |
 | The payload is not a device description, or the device identifier is not a valid identifier | `pairing_payload` |
 | `decision_key` is not 65 bytes, does not start with `04`, or is not a point on the curve | `device_key: decision_key` |
+| `presence_key` fails the same checks, or is the same key as `decision_key` | `device_key: presence_key` |
+| The payload has no `presence_key` | `pairing_payload` |
 | `auth_key` is not 32 bytes, is not a point on the curve, or is a point of small order | `device_key: auth_key` |
 
 A failed handshake creates no session and no device on the workstation, and
