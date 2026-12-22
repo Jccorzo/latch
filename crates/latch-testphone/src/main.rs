@@ -405,6 +405,10 @@ fn describe(event: &Event) -> String {
     if let Some(agent) = &event.agent {
         let repo = agent.repo_name.as_deref().map(|r| format!(" in {r}")).unwrap_or_default();
         line("agent", &format!("{}{repo}", agent.harness));
+        if agent.agent_id.is_some() || agent.agent_type.is_some() {
+            let kind = agent.agent_type.as_deref().unwrap_or("of unknown kind");
+            line("sub-agent", &format!("{} ({kind})", agent.agent_id.as_deref().unwrap_or("unnamed")));
+        }
     }
     if let Some(action) = &event.action {
         line("tool", &action.tool);
@@ -422,9 +426,30 @@ fn describe(event: &Event) -> String {
             let _ = write!(risk, " ({})", action.risk_reasons.join(", "));
         }
         line("risk", &risk);
+        if action.redacted {
+            line("note", "the action shown is not the exact one that runs: secrets were hidden or text was cut");
+        }
     }
     if let Some(d) = &event.diff_summary {
         line("diff", &format!("{} files, +{} -{}", d.files_changed, d.insertions, d.deletions));
+        if d.secrets_hidden > 0 {
+            line(
+                "hidden",
+                &format!(
+                    "{} secrets, {} of them by rules from the repository",
+                    d.secrets_hidden, d.hidden_by_repository_rules
+                ),
+            );
+        }
+        if !d.nested_repositories.is_empty() {
+            line("not in this diff", &format!("changes inside {}", d.nested_repositories.join(", ")));
+        }
+        if d.patch_omitted {
+            line("patch", "not sent; look at it on the workstation");
+        }
+    }
+    if let Some(a) = &event.attention {
+        line("needs you", &a.message);
     }
     if let Some(l) = &event.loop_info {
         line("loop", &l.detail);

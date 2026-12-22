@@ -42,7 +42,7 @@ impl Verb {
     /// be carried out.
     pub fn decision_for(self, event: &Event) -> Option<DecisionKind> {
         let kind = match (self, event.event_type) {
-            (_, EventType::RunComplete | EventType::EventResolved) => return None,
+            (_, EventType::RunComplete | EventType::EventResolved | EventType::Attention) => return None,
             (Verb::Approve, EventType::LoopDetected) => DecisionKind::Continue,
             (Verb::Approve, _) => DecisionKind::Approve,
             (Verb::Deny, EventType::ApprovalRequest) => DecisionKind::Deny,
