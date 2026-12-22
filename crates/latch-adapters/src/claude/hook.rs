@@ -273,6 +273,7 @@ fn ask_daemon(env: &HookEnv, input: &HookInput, deadline: Deadline) -> Result<Ga
         capabilities: CAPABILITIES,
         diff: None,
         max_wait_ms: Some(max_wait.as_millis() as u64),
+        mode: Default::default(),
     };
     match client.call(operation, left).map_err(|e| e.to_string())? {
         Outcome::Gate { outcome } => Ok(outcome),
@@ -288,7 +289,8 @@ fn notify(event: Event, input: HookInput, env: &HookEnv, log: &HookLog, deadline
     let worker_env = env.clone();
     let sent = run_with_deadline(deadline.remaining(), move || {
         let mut client = connect(&worker_env, deadline)?;
-        let operation = Operation::Notify { agent: agent_info(&worker_env, &input), notice };
+        let operation =
+            Operation::Notify { agent: agent_info(&worker_env, &input), notice, capabilities: Default::default() };
         match client.call(operation, deadline.remaining()).map_err(|e| e.to_string())? {
             Outcome::Ok => Ok(()),
             Outcome::Error { code, message } => Err(format!("latchd answered with an error ({code:?}): {message}")),

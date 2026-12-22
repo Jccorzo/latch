@@ -116,6 +116,9 @@ fn decided_by_label(decided_by: DecidedBy) -> &'static str {
         DecidedBy::Timeout => "timeout",
         DecidedBy::Offline => "offline",
         DecidedBy::Quota => "quota",
+        DecidedBy::CannotBlock => "cannot_block",
+        DecidedBy::NoDevice => "no_device",
+        DecidedBy::Withdrawn => "withdrawn",
     }
 }
 
@@ -126,7 +129,14 @@ mod tests {
     use super::*;
 
     fn outcome(verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>, edited: Option<Value>) -> GateOutcome {
-        GateOutcome { verdict, decided_by, reason: reason.map(str::to_owned), edited_args: edited, event_id: None }
+        GateOutcome {
+            verdict,
+            decided_by,
+            reason: reason.map(str::to_owned),
+            edited_args: edited,
+            event_id: None,
+            stop_run: false,
+        }
     }
 
     #[test]

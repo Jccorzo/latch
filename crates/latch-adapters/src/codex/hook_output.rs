@@ -72,7 +72,14 @@ mod tests {
     use super::*;
 
     fn outcome(verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>, edited: Option<Value>) -> GateOutcome {
-        GateOutcome { verdict, decided_by, reason: reason.map(str::to_owned), edited_args: edited, event_id: None }
+        GateOutcome {
+            verdict,
+            decided_by,
+            reason: reason.map(str::to_owned),
+            edited_args: edited,
+            event_id: None,
+            stop_run: false,
+        }
     }
 
     #[test]

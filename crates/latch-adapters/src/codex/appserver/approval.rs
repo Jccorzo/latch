@@ -242,6 +242,7 @@ mod tests {
             reason: reason.map(str::to_owned),
             edited_args: edited,
             event_id: None,
+            stop_run: false,
         }
     }
 

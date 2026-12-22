@@ -56,6 +56,7 @@ fn outcome(verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>) -> Gat
         reason: reason.map(str::to_owned),
         edited_args: None,
         event_id: Some("evt_0001".into()),
+        stop_run: false,
     }
 }
 
@@ -102,7 +103,7 @@ fn allow_prints_the_allow_decision_and_sends_the_full_action() {
         requests[0].operation,
         Operation::Hello { client: CLIENT_NAME.into(), local_protocol_version: LOCAL_PROTOCOL_VERSION }
     );
-    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms } = &requests[1].operation else {
+    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms, .. } = &requests[1].operation else {
         panic!("expected gate, got {:?}", requests[1].operation);
     };
     assert_eq!(
@@ -294,7 +295,7 @@ fn notification_is_forwarded_as_attention() {
     assert_silent(&result);
     let operations = daemon.operations();
     assert_eq!(operations.len(), 1);
-    let Operation::Notify { agent, notice } = &operations[0] else { panic!("{operations:?}") };
+    let Operation::Notify { agent, notice, .. } = &operations[0] else { panic!("{operations:?}") };
     assert_eq!(notice, &Notice::Attention { message: "Claude needs your permission to use Bash".into() });
     assert_eq!(agent.session_id, SESSION);
     assert_eq!(agent.repo_name.as_deref(), Some("orders-api"));

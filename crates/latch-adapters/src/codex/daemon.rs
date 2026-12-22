@@ -52,6 +52,7 @@ pub(crate) fn ask(
         capabilities: request.capabilities,
         diff: request.diff,
         max_wait_ms: Some(max_wait.as_millis() as u64),
+        mode: Default::default(),
     };
     match client.call(operation, left).map_err(|e| e.to_string())? {
         Outcome::Gate { outcome } => Ok(outcome),
@@ -69,7 +70,10 @@ pub(crate) fn tell(
     deadline: Deadline,
 ) -> Result<(), String> {
     let mut client = connect(socket, client_name, deadline)?;
-    match client.call(Operation::Notify { agent, notice }, deadline.remaining()).map_err(|e| e.to_string())? {
+    match client
+        .call(Operation::Notify { agent, notice, capabilities: Default::default() }, deadline.remaining())
+        .map_err(|e| e.to_string())?
+    {
         Outcome::Ok => Ok(()),
         Outcome::Error { code, message } => Err(format!("latchd answered with an error ({code:?}): {message}")),
         _ => Err("latchd sent a reply of the wrong kind".into()),
