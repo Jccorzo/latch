@@ -12,9 +12,7 @@ pub fn b64_encode(bytes: &[u8]) -> String {
 }
 
 pub fn b64_decode(text: &str) -> Result<Vec<u8>, ProtoError> {
-    URL_SAFE_NO_PAD
-        .decode(text)
-        .map_err(|e| ProtoError::Encoding(format!("base64url: {e}")))
+    URL_SAFE_NO_PAD.decode(text).map_err(|e| ProtoError::Encoding(format!("base64url: {e}")))
 }
 
 /// Serde adapter: `Vec<u8>` as base64url without padding.
@@ -116,17 +114,13 @@ fn write_canonical(value: &serde_json::Value, out: &mut Vec<u8>) {
                 if i > 0 {
                     out.push(b',');
                 }
-                out.extend_from_slice(
-                    serde_json::to_string(key).expect("string serialises").as_bytes(),
-                );
+                out.extend_from_slice(serde_json::to_string(key).expect("string serialises").as_bytes());
                 out.push(b':');
                 write_canonical(&map[key], out);
             }
             out.push(b'}');
         }
-        scalar => out.extend_from_slice(
-            serde_json::to_string(scalar).expect("scalar serialises").as_bytes(),
-        ),
+        scalar => out.extend_from_slice(serde_json::to_string(scalar).expect("scalar serialises").as_bytes()),
     }
 }
 

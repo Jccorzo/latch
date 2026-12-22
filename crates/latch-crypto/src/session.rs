@@ -333,8 +333,7 @@ impl Session {
             return Err(CryptoError::WrongSession);
         }
         let header_bytes: [u8; HEADER_LEN] = envelope[..HEADER_LEN].try_into().expect("checked length");
-        let nonce: [u8; NONCE_LEN] =
-            envelope[HEADER_LEN..HEADER_LEN + NONCE_LEN].try_into().expect("checked length");
+        let nonce: [u8; NONCE_LEN] = envelope[HEADER_LEN..HEADER_LEN + NONCE_LEN].try_into().expect("checked length");
         let nonce = XNonce::from(nonce);
         let body = &envelope[HEADER_LEN + NONCE_LEN..];
         if body.len() > MAX_PAYLOAD + PAD_BLOCK + TAG_LEN {
@@ -505,7 +504,9 @@ pub(crate) mod tests {
         // the earlier message: the key that opened it no longer exists.
         let mut later = Session::from_bytes(&phone.to_bytes()).unwrap();
         assert_eq!(later.open(&first), Err(CryptoError::Replay(0)));
-        assert!(!String::from_utf8(phone.to_bytes()).unwrap().contains(&latch_proto::encoding::b64_encode(&[0x11; 32])));
+        assert!(!String::from_utf8(phone.to_bytes())
+            .unwrap()
+            .contains(&latch_proto::encoding::b64_encode(&[0x11; 32])));
     }
 
     #[test]

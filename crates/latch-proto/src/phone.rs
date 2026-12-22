@@ -121,8 +121,13 @@ pub struct DecisionRequest {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WorkstationMessage {
     /// First message of a session. Confirms that pairing was accepted.
-    Paired { workstation_id: String, workstation_label: String },
-    Event { event: Box<Event> },
+    Paired {
+        workstation_id: String,
+        workstation_label: String,
+    },
+    Event {
+        event: Box<Event>,
+    },
 }
 
 /// Plaintext of an envelope from phone to workstation.

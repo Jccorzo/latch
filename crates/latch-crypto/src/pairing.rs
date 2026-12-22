@@ -166,10 +166,8 @@ impl PairingOffer {
         if device.decision_key.len() != 65 || device.auth_key.len() != 32 || device.device_id.is_empty() {
             return Err(CryptoError::PairingPayload);
         }
-        let device_agreement_key: [u8; 32] = state
-            .get_remote_static()
-            .and_then(|k| k.try_into().ok())
-            .ok_or(CryptoError::Handshake)?;
+        let device_agreement_key: [u8; 32] =
+            state.get_remote_static().and_then(|k| k.try_into().ok()).ok_or(CryptoError::Handshake)?;
         let derived = derive(&mut state);
         let session = Session::new(
             Role::Workstation,

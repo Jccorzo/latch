@@ -44,10 +44,16 @@ pub enum AwayMode {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Notice {
-    RunComplete { summary: RunSummary },
-    LoopDetected { info: LoopInfo },
+    RunComplete {
+        summary: RunSummary,
+    },
+    LoopDetected {
+        info: LoopInfo,
+    },
     /// The harness is waiting for input or has something to say.
-    Attention { message: String },
+    Attention {
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]

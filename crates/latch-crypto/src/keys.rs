@@ -51,8 +51,7 @@ pub fn verify_signature(public: &[u8], message: &[u8], signature: &[u8]) -> Resu
     let public: &[u8; 32] = public.try_into().map_err(|_| CryptoError::Key)?;
     let signature: &[u8; 64] = signature.try_into().map_err(|_| CryptoError::Signature)?;
     let key = VerifyingKey::from_bytes(public).map_err(|_| CryptoError::Key)?;
-    key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(signature))
-        .map_err(|_| CryptoError::Signature)
+    key.verify_strict(message, &ed25519_dalek::Signature::from_bytes(signature)).map_err(|_| CryptoError::Signature)
 }
 
 /// An X25519 key pair.
@@ -104,8 +103,10 @@ mod tests {
     #[test]
     fn x25519_public_matches_rfc7748() {
         // RFC 7748 section 6.1, Alice's key pair.
-        let private: [u8; 32] =
-            hex::decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a").unwrap().try_into().unwrap();
+        let private: [u8; 32] = hex::decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a")
+            .unwrap()
+            .try_into()
+            .unwrap();
         let pair = AgreementKeypair::from_private(private);
         assert_eq!(hex::encode(pair.public), "8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98eaa9b4e6a");
     }

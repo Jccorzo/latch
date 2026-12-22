@@ -1,0 +1,13 @@
+[package]
+name = "latch-client"
+description = "Client for the local latchd socket, used by hooks, adapters and the CLI"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+latch-proto.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true

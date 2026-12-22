@@ -13,8 +13,7 @@ pub fn verify_signature(signed: &SignedDecision, decision_key: &[u8]) -> Result<
     let SignatureAlg::Es256 = signed.signature.alg;
     let key = VerifyingKey::from_sec1_bytes(decision_key).map_err(|_| CryptoError::Key)?;
     let signature = DerSignature::from_bytes(&signed.signature.sig).map_err(|_| CryptoError::Signature)?;
-    key.verify(&signed.decision.signing_input(), &signature)
-        .map_err(|_| CryptoError::Signature)
+    key.verify(&signed.decision.signing_input(), &signature).map_err(|_| CryptoError::Signature)
 }
 
 /// Why a decision was not accepted.
@@ -245,11 +244,17 @@ mod tests {
         let mut changed_action = event.clone();
         changed_action.action.as_mut().unwrap().command = Some("rm -rf /".into());
         changed_action.integrity.action_sha256 = Some(changed_action.action.as_ref().unwrap().digest());
-        assert_eq!(check(&changed_action, &signed, "dev_1", &key.public_sec1(), 1_500), Err(DecisionError::ActionChanged));
+        assert_eq!(
+            check(&changed_action, &signed, "dev_1", &key.public_sec1(), 1_500),
+            Err(DecisionError::ActionChanged)
+        );
 
         let mut changed_files = event.clone();
         changed_files.integrity.pre_image_tree_sha256 = Some([8; 32]);
-        assert_eq!(check(&changed_files, &signed, "dev_1", &key.public_sec1(), 1_500), Err(DecisionError::FilesChanged));
+        assert_eq!(
+            check(&changed_files, &signed, "dev_1", &key.public_sec1(), 1_500),
+            Err(DecisionError::FilesChanged)
+        );
     }
 
     #[test]
@@ -293,7 +298,8 @@ mod tests {
         let pattern = key.sign(decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked));
         assert_eq!(check(&event, &pattern, "dev_1", &pk, 1_500), Err(DecisionError::Incomplete));
         let mut d = decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
-        d.pattern_grant = Some(PatternGrant { pattern: "npm test*".into(), ttl_seconds: 900, scope: GrantScope::Session });
+        d.pattern_grant =
+            Some(PatternGrant { pattern: "npm test*".into(), ttl_seconds: 900, scope: GrantScope::Session });
         assert_eq!(check(&event, &key.sign(d), "dev_1", &pk, 1_500), Ok(()));
 
         let mut d = decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);

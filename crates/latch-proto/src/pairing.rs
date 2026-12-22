@@ -122,9 +122,7 @@ impl PairingLink {
 
 fn key32(text: &str) -> Result<[u8; 32], ProtoError> {
     let bytes = b64_decode(text)?;
-    bytes
-        .try_into()
-        .map_err(|_| ProtoError::PairingLink("key is not 32 bytes".into()))
+    bytes.try_into().map_err(|_| ProtoError::PairingLink("key is not 32 bytes".into()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
