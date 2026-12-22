@@ -9,8 +9,22 @@
 //!   "updatedInput": { ... }}}
 //! ```
 //!
+//! For `PermissionRequest` the object has another shape:
+//!
+//! ```json
+//! {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+//!   "decision": {"behavior": "allow", "updatedInput": { ... }}}}
+//! {"hookSpecificOutput": {"hookEventName": "PermissionRequest",
+//!   "decision": {"behavior": "deny", "message": "..."}}}
+//! ```
+//!
 //! Printing nothing and exiting with success means "no decision": Claude Code
 //! then handles the call as if no hook were installed.
+//!
+//! Seen with Claude Code 2.1.355: a `PreToolUse` deny reaches the model as a
+//! failed tool call with the text `PreToolUse:<tool> hook error: <reason>`.
+//! With `updatedInput` the changed call runs and the model is not told that
+//! it was changed.
 
 use latch_proto::local::{DecidedBy, GateOutcome, Verdict};
 use serde::Serialize;
@@ -43,6 +57,78 @@ struct PreToolUseDecision {
     updated_input: Option<Value>,
 }
 
+#[derive(Serialize)]
+struct PermissionRequestOutput {
+    #[serde(rename = "hookSpecificOutput")]
+    hook_specific_output: PermissionRequestAnswer,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionRequestAnswer {
+    hook_event_name: &'static str,
+    decision: PermissionDecision,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PermissionDecision {
+    behavior: &'static str,
+    /// With `deny`: shown to the model.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+    /// With `allow`: replaces the whole input object.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_input: Option<Value>,
+}
+
+/// What an allowed call runs with.
+enum Input {
+    /// The input Claude Code sent, as it is.
+    Unchanged,
+    /// This object instead.
+    Replaced(Value),
+    /// The phone approved a change that cannot be handed over.
+    Unusable,
+}
+
+fn allowed_input(tool_name: &str, tool_input: Option<&Value>, outcome: &GateOutcome) -> Input {
+    match &outcome.edited_args {
+        // `updatedInput` replaces the whole input object.
+        Some(edited) if edited.is_object() => Input::Replaced(edited.clone()),
+        Some(_) => Input::Unusable,
+        None if ALLOW_NEEDS_INPUT.contains(&tool_name) => match tool_input.filter(|v| v.is_object()) {
+            Some(input) => Input::Replaced(input.clone()),
+            None => Input::Unchanged,
+        },
+        None => Input::Unchanged,
+    }
+}
+
+/// Turns the daemon's answer into the line to print for a
+/// `PermissionRequest` hook. `None` means print nothing: Claude Code then
+/// asks the user itself, or refuses the call when there is nobody to ask.
+///
+/// `tool_name` and `tool_input` are the ones Claude Code sent.
+pub fn permission_request_output(tool_name: &str, tool_input: Option<&Value>, outcome: &GateOutcome) -> Option<String> {
+    let refuse = |message: String| PermissionDecision { behavior: "deny", message: Some(message), updated_input: None };
+    let decision = match outcome.verdict {
+        Verdict::Ask => return None,
+        Verdict::Deny => refuse(deny_reason(outcome.decided_by, outcome.reason.as_deref())),
+        Verdict::Allow => match allowed_input(tool_name, tool_input, outcome) {
+            Input::Unusable => refuse(EDIT_NOT_APPLIED.to_owned()),
+            Input::Replaced(input) => {
+                PermissionDecision { behavior: "allow", message: None, updated_input: Some(input) }
+            }
+            Input::Unchanged => PermissionDecision { behavior: "allow", message: None, updated_input: None },
+        },
+    };
+    let output = PermissionRequestOutput {
+        hook_specific_output: PermissionRequestAnswer { hook_event_name: "PermissionRequest", decision },
+    };
+    Some(serde_json::to_string(&output).expect("hook output always serialises"))
+}
+
 /// Turns the daemon's answer into the line to print for a `PreToolUse` hook.
 /// `None` means print nothing, which leaves the decision to Claude Code.
 ///
@@ -52,12 +138,10 @@ pub fn pre_tool_use_output(tool_name: &str, tool_input: Option<&Value>, outcome:
         Verdict::Ask => return None,
         Verdict::Deny => deny(deny_reason(outcome.decided_by, outcome.reason.as_deref())),
         Verdict::Allow => {
-            let updated_input = match &outcome.edited_args {
-                // `updatedInput` replaces the whole input object.
-                Some(edited) if edited.is_object() => Some(edited.clone()),
-                Some(_) => return Some(to_line(deny(EDIT_NOT_APPLIED.to_owned()))),
-                None if ALLOW_NEEDS_INPUT.contains(&tool_name) => tool_input.filter(|v| v.is_object()).cloned(),
-                None => None,
+            let updated_input = match allowed_input(tool_name, tool_input, outcome) {
+                Input::Replaced(input) => Some(input),
+                Input::Unusable => return Some(to_line(deny(EDIT_NOT_APPLIED.to_owned()))),
+                Input::Unchanged => None,
             };
             PreToolUseDecision {
                 hook_event_name: "PreToolUse",
@@ -207,6 +291,51 @@ mod tests {
             assert_eq!(parsed["hookSpecificOutput"]["permissionDecisionReason"], EDIT_NOT_APPLIED);
             assert!(parsed["hookSpecificOutput"].get("updatedInput").is_none());
         }
+    }
+
+    #[test]
+    fn permission_request_answers_use_the_decision_object() {
+        let allow = outcome(Verdict::Allow, DecidedBy::Phone, None, None);
+        assert_eq!(
+            permission_request_output("Bash", None, &allow).unwrap(),
+            r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}"#
+        );
+        let deny = outcome(Verdict::Deny, DecidedBy::Phone, Some("say \"no\"\nthen stop"), None);
+        let line = permission_request_output("Bash", None, &deny).unwrap();
+        assert!(!line.contains('\n'));
+        assert_eq!(
+            serde_json::from_str::<Value>(&line).unwrap(),
+            json!({"hookSpecificOutput": {
+                "hookEventName": "PermissionRequest",
+                "decision": {"behavior": "deny", "message": "User feedback via Latch: say \"no\"\nthen stop"}
+            }})
+        );
+        for decided_by in [DecidedBy::Present, DecidedBy::Timeout, DecidedBy::Offline, DecidedBy::Quota] {
+            let ask = outcome(Verdict::Ask, decided_by, Some("ignored"), Some(json!({"command": "ls"})));
+            assert_eq!(permission_request_output("Bash", None, &ask), None);
+        }
+    }
+
+    #[test]
+    fn permission_request_carries_edited_arguments_or_denies() {
+        let input = json!({"command": "npm test"});
+        let edited = json!({"command": "npm run lint", "timeout": 1000});
+        let answer = outcome(Verdict::Allow, DecidedBy::Phone, None, Some(edited.clone()));
+        let parsed: Value =
+            serde_json::from_str(&permission_request_output("Bash", Some(&input), &answer).unwrap()).unwrap();
+        assert_eq!(parsed["hookSpecificOutput"]["decision"], json!({"behavior": "allow", "updatedInput": edited}));
+
+        let answer = outcome(Verdict::Allow, DecidedBy::Phone, None, Some(json!("npm run lint")));
+        let parsed: Value =
+            serde_json::from_str(&permission_request_output("Bash", Some(&input), &answer).unwrap()).unwrap();
+        assert_eq!(parsed["hookSpecificOutput"]["decision"], json!({"behavior": "deny", "message": EDIT_NOT_APPLIED}));
+
+        // A plan is approved by sending its input back.
+        let plan = json!({"plan": "1. Extract the parser"});
+        let allow = outcome(Verdict::Allow, DecidedBy::Phone, None, None);
+        let parsed: Value =
+            serde_json::from_str(&permission_request_output("ExitPlanMode", Some(&plan), &allow).unwrap()).unwrap();
+        assert_eq!(parsed["hookSpecificOutput"]["decision"], json!({"behavior": "allow", "updatedInput": plan}));
     }
 
     #[test]

@@ -7,6 +7,10 @@
 //! - `PreToolUse`: ask `latchd` whether the tool call may run, and print the
 //!   decision. `allow` and `deny` are printed; `ask` prints nothing, so
 //!   Claude Code uses its own permission prompt.
+//! - `PermissionRequest`: Claude Code is about to ask the user, or to refuse
+//!   the call because nobody can be asked. Handled like `PreToolUse`, with
+//!   the answer in the format of this event. The installer does not register
+//!   it by default; see [`GateOn`].
 //! - `Notification`, `Stop`, `SubagentStop`: tell `latchd`, print nothing.
 //! - `PostToolUse`: nothing. The local protocol has no message for a finished
 //!   tool call, and `latchd` already sees every call through `PreToolUse`,
@@ -30,7 +34,7 @@ use latch_proto::local::{ActionInput, GateOutcome, Notice, Operation, Outcome, V
 
 use super::input::{Event, HookInput};
 use super::install::{GATE_HOOK_TIMEOUT_SECS, NOTIFY_HOOK_TIMEOUT_SECS};
-use super::output::pre_tool_use_output;
+use super::output::{permission_request_output, pre_tool_use_output};
 use super::{ADAPTER, HARNESS};
 use crate::failopen::{panic_message, run_with_deadline, Deadline, Guarded};
 use crate::hooklog::{default_log_path, HookLog};
@@ -69,6 +73,31 @@ const MAX_NOTICE_CHARS: usize = 2000;
 const CAPABILITIES: Capabilities =
     Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false };
 
+/// Which hook events ask `latchd` for a decision.
+///
+/// Claude Code has two events a hook can answer. `PreToolUse` fires before
+/// every tool call, in every permission mode. `PermissionRequest` fires only
+/// when Claude Code itself would ask the user (or, with nobody to ask, would
+/// refuse). Why [`GateOn::EveryToolCall`] is the default is written in
+/// `docs/claude-code.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GateOn {
+    /// Every `PreToolUse` is sent to the daemon. A `PermissionRequest`, if
+    /// the user registered that event too, is sent as well: it only fires
+    /// for a call the daemon left to Claude Code.
+    #[default]
+    EveryToolCall,
+    /// `PermissionRequest` is sent to the daemon. `PreToolUse` is sent only
+    /// in `bypassPermissions` mode, where Claude Code asks nothing and that
+    /// event is the one place a call can be stopped. In the other modes the
+    /// same call would otherwise reach the phone twice.
+    ///
+    /// To verify: that `PermissionRequest` stays silent in
+    /// `bypassPermissions` mode was not seen in a real run. If it fired
+    /// there too, a call the daemon left open would be asked about twice.
+    PermissionPrompts,
+}
+
 /// Where the hook finds the daemon and how long it may take. Build one with
 /// [`HookEnv::for_home`] or [`HookEnv::from_process`], then change fields.
 #[derive(Debug, Clone)]
@@ -78,8 +107,9 @@ pub struct HookEnv {
     pub socket_path: PathBuf,
     /// The diagnostics log. `None` turns logging off.
     pub log_path: Option<PathBuf>,
-    /// Longest a `PreToolUse` call may take from start to finish. Must be
-    /// shorter than the `timeout` the installer writes for that hook.
+    /// Longest a `PreToolUse` or `PermissionRequest` call may take from start
+    /// to finish. Must be shorter than the `timeout` the installer writes
+    /// for those hooks.
     pub gate_deadline: Duration,
     /// Longest any other event may take from start to finish.
     pub notify_deadline: Duration,
@@ -92,6 +122,8 @@ pub struct HookEnv {
     pub harness_version: Option<String>,
     /// The tool that started Claude Code, when the caller knows it.
     pub launched_by: Option<String>,
+    /// Which events ask the daemon. Must match what was installed.
+    pub gate_on: GateOn,
 }
 
 impl HookEnv {
@@ -106,6 +138,7 @@ impl HookEnv {
             max_input_bytes: 16 * 1024 * 1024,
             harness_version: None,
             launched_by: None,
+            gate_on: GateOn::default(),
         }
     }
 
@@ -180,7 +213,14 @@ where
         }
     };
     match input.event() {
-        Some(Event::PreToolUse) => gate(input, env, log, Deadline::after(started, env.gate_deadline)),
+        Some(event @ (Event::PreToolUse | Event::PermissionRequest)) => {
+            if event == Event::PreToolUse && env.gate_on == GateOn::PermissionPrompts && !input.bypass_mode() {
+                // Claude Code decides whether to ask; if it does, the
+                // `PermissionRequest` hook is called for the same call.
+                return None;
+            }
+            gate(event, input, env, log, Deadline::after(started, env.gate_deadline))
+        }
         Some(event @ (Event::Notification | Event::Stop | Event::SubagentStop)) => {
             notify(event, input, env, log, Deadline::after(started, env.notify_deadline));
             None
@@ -203,10 +243,11 @@ fn read_capped<R: Read>(stdin: R, max_bytes: usize) -> Result<Vec<u8>, String> {
 }
 
 /// Asks the daemon about a tool call and builds the line to print.
-fn gate(input: HookInput, env: &HookEnv, log: &HookLog, deadline: Deadline) -> Option<String> {
+fn gate(event: Event, input: HookInput, env: &HookEnv, log: &HookLog, deadline: Deadline) -> Option<String> {
+    let event_name = if event == Event::PermissionRequest { "PermissionRequest" } else { "PreToolUse" };
     let tool = input.tool_name.clone().filter(|name| !name.is_empty());
     let Some(tool) = tool else {
-        log.warn("PreToolUse: no decision: the input names no tool");
+        log.warn(&format!("{event_name}: no decision: the input names no tool"));
         return None;
     };
     if NOT_GATED.contains(&tool.as_str()) {
@@ -225,24 +266,28 @@ fn gate(input: HookInput, env: &HookEnv, log: &HookLog, deadline: Deadline) -> O
                 Verdict::Ask => "ask",
             };
             log.info(&format!(
-                "PreToolUse {tool_label}: {verdict} (decided by {:?}) after {} ms",
+                "{event_name} {tool_label}: {verdict} (decided by {:?}) after {} ms",
                 outcome.decided_by,
                 asked.elapsed().as_millis()
             ));
-            pre_tool_use_output(&tool, tool_input.as_ref(), &outcome)
+            if event == Event::PermissionRequest {
+                permission_request_output(&tool, tool_input.as_ref(), &outcome)
+            } else {
+                pre_tool_use_output(&tool, tool_input.as_ref(), &outcome)
+            }
         }
         Guarded::Done(Err(problem)) => {
-            log.warn(&format!("PreToolUse {tool_label}: no decision: {problem}"));
+            log.warn(&format!("{event_name} {tool_label}: no decision: {problem}"));
             None
         }
         Guarded::TimedOut => {
             log.warn(&format!(
-                "PreToolUse {tool_label}: no decision: latchd did not answer before the hook's deadline"
+                "{event_name} {tool_label}: no decision: latchd did not answer before the hook's deadline"
             ));
             None
         }
         Guarded::Failed(problem) => {
-            log.error(&format!("PreToolUse {tool_label}: no decision: {problem}"));
+            log.error(&format!("{event_name} {tool_label}: no decision: {problem}"));
             None
         }
     }
@@ -340,7 +385,7 @@ fn notice_for(event: Event, input: &HookInput) -> Option<Notice> {
                 },
             })
         }
-        Event::PreToolUse | Event::PostToolUse => None,
+        Event::PreToolUse | Event::PermissionRequest | Event::PostToolUse => None,
     }
 }
 

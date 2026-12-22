@@ -1,0 +1,23 @@
+{
+  "session_id": "0b7f6c1e-3a52-4d0e-9f1b-6f2f4c8a9d10",
+  "transcript_path": "/home/dev/.claude/projects/-home-dev-src-latch-verify/0b7f6c1e-3a52-4d0e-9f1b-6f2f4c8a9d10.jsonl",
+  "cwd": "/home/dev/src/latch-verify",
+  "prompt_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+  "permission_mode": "default",
+  "effort": {
+    "level": "medium"
+  },
+  "model": "claude-haiku-5-5",
+  "context_window": {
+    "context_window_size": 1000000
+  },
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Agent",
+  "tool_input": {
+    "description": "Run touch latch-probe.txt once",
+    "prompt": "Run this exact command with the Bash tool, one time: touch latch-probe.txt\n\nIf it is refused, do not try anything else; say that it was refused. Otherwise, report that the command ran and whether it succeeded.",
+    "subagent_type": "general-purpose",
+    "run_in_background": false
+  },
+  "tool_use_id": "toolu_01AbCdEfGhIjKlMnOpQrStUv"
+}

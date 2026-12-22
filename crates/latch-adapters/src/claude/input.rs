@@ -4,6 +4,12 @@
 //! adds fields over time; unknown fields are ignored. Every field except the
 //! event name is optional here, so that a payload from an older or newer
 //! Claude Code still parses.
+//!
+//! The names and types below were compared with inputs captured from Claude
+//! Code 2.1.355 (`tests/fixtures/claude/captured_*.json`). That version also
+//! sends `transcript_path`, `prompt_id`, `tool_use_id`, `model`, `effort`,
+//! `context_window`, and on `PermissionRequest` a `permission_suggestions`
+//! list. None of them is used here.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -12,6 +18,9 @@ use serde_json::Value;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
     PreToolUse,
+    /// Claude Code is about to ask the user for permission, or, in a run
+    /// with nobody to ask, to refuse the call.
+    PermissionRequest,
     PostToolUse,
     Notification,
     Stop,
@@ -24,6 +33,7 @@ impl Event {
     pub fn from_name(name: &str) -> Option<Event> {
         match name {
             "PreToolUse" => Some(Event::PreToolUse),
+            "PermissionRequest" => Some(Event::PermissionRequest),
             "PostToolUse" => Some(Event::PostToolUse),
             "Notification" => Some(Event::Notification),
             "Stop" => Some(Event::Stop),
@@ -44,7 +54,8 @@ pub struct HookInput {
     #[serde(default)]
     pub cwd: Option<String>,
     /// `default`, `plan`, `acceptEdits`, `auto`, `dontAsk` or
-    /// `bypassPermissions`. Not sent with every event.
+    /// `bypassPermissions`. Not sent with every event: 2.1.355 leaves it out
+    /// of `Notification`, `SessionStart`, `SessionEnd` and `SubagentStart`.
     #[serde(default)]
     pub permission_mode: Option<String>,
     /// Set when the hook fires inside a subagent.
@@ -130,8 +141,10 @@ mod tests {
 
     #[test]
     fn events_outside_the_handled_set_are_unknown() {
-        assert_eq!(Event::from_name("PermissionRequest"), None);
+        assert_eq!(Event::from_name("SessionStart"), None);
+        assert_eq!(Event::from_name("PermissionDenied"), None);
         assert_eq!(Event::from_name("pretooluse"), None);
+        assert_eq!(Event::from_name("PermissionRequest"), Some(Event::PermissionRequest));
         assert_eq!(Event::from_name("SubagentStop"), Some(Event::SubagentStop));
     }
 }

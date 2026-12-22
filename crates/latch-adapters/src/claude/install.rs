@@ -15,7 +15,8 @@
 //!
 //! Latch adds one group with no `matcher` (so it runs for every tool and
 //! every notification type) to each event in [`HOOK_EVENTS`], after any
-//! groups the user already has. Nothing else in the file is changed: other
+//! groups the user already has. [`install_with`] can add `PermissionRequest`
+//! as well. Nothing else in the file is changed: other
 //! keys, other events and the user's own handlers stay as they are, in the
 //! same order.
 //!
@@ -31,18 +32,25 @@
 
 use std::path::{Path, PathBuf};
 
+use super::hook::GateOn;
 use crate::ordered_json::Node;
 use crate::settings_file::{load, save, SettingsError};
 use crate::shellwords;
 
-/// The events Latch registers a hook for. `PostToolUse` is left out on
-/// purpose; see the hook module.
+/// The events Latch registers a hook for by default. `PostToolUse` is left
+/// out on purpose; see the hook module.
 pub const HOOK_EVENTS: &[&str] = &["PreToolUse", "Notification", "Stop", "SubagentStop"];
 
-/// The `timeout`, in seconds, written for the `PreToolUse` hook. This is how
-/// long Claude Code lets the hook wait for a decision from the phone. It is
-/// the default Claude Code documents for command hooks, written out so the
-/// hook's own deadline can be set just below it.
+/// The event [`install_with`] adds for [`GateOn::PermissionPrompts`].
+pub const PERMISSION_EVENT: &str = "PermissionRequest";
+
+/// The events whose hook waits for a decision.
+const GATE_EVENTS: &[&str] = &["PreToolUse", PERMISSION_EVENT];
+
+/// The `timeout`, in seconds, written for the hooks that wait for a
+/// decision. This is how long Claude Code lets the hook wait for the phone.
+/// It is the default Claude Code documents for command hooks, written out so
+/// the hook's own deadline can be set just below it.
 pub const GATE_HOOK_TIMEOUT_SECS: u64 = 600;
 
 /// The `timeout`, in seconds, written for the hooks that only report.
@@ -98,8 +106,27 @@ pub fn hook_command(latch_binary: &Path) -> Result<String, SettingsError> {
 /// A file that is not valid JSON, or that has `hooks` in a shape Claude Code
 /// does not document, is left untouched and an error is returned.
 pub fn install(settings_path: &Path, latch_binary: &Path) -> Result<Change, SettingsError> {
+    install_with(settings_path, latch_binary, GateOn::EveryToolCall)
+}
+
+/// Like [`install`], for a chosen way of asking. With
+/// [`GateOn::PermissionPrompts`] the `PermissionRequest` event gets a hook
+/// too. With [`GateOn::EveryToolCall`] a Latch hook on that event is
+/// removed. The hook has to run with the same choice
+/// ([`HookEnv::gate_on`](super::HookEnv)).
+pub fn install_with(settings_path: &Path, latch_binary: &Path, gate_on: GateOn) -> Result<Change, SettingsError> {
     let command = hook_command(latch_binary)?;
-    apply(settings_path, Some(&command))
+    apply(settings_path, Some((&command, events_for(gate_on))))
+}
+
+/// The events that get a hook for `gate_on`, in the order they are written.
+pub fn events_for(gate_on: GateOn) -> Vec<&'static str> {
+    let mut events = HOOK_EVENTS.to_vec();
+    if gate_on == GateOn::PermissionPrompts {
+        // Next to `PreToolUse`, the other event that waits for a decision.
+        events.insert(1, PERMISSION_EVENT);
+    }
+    events
 }
 
 /// Removes every Latch hook from the settings file at `settings_path`, and
@@ -129,10 +156,14 @@ pub fn installed_events(settings_path: &Path) -> Result<Vec<String>, SettingsErr
     Ok(found)
 }
 
-fn apply(settings_path: &Path, command: Option<&str>) -> Result<Change, SettingsError> {
+fn apply(settings_path: &Path, wanted: Option<(&str, Vec<&'static str>)>) -> Result<Change, SettingsError> {
     let loaded = load(settings_path)?;
     let mut root = loaded.root.clone();
-    let events = edit(&mut root, command, settings_path)?;
+    let (command, on) = match &wanted {
+        Some((command, on)) => (Some(*command), on.as_slice()),
+        None => (None, &[][..]),
+    };
+    let events = edit(&mut root, command, on, settings_path)?;
     let hooks_disabled = root.get("disableAllHooks") == Some(&Node::Bool(true));
     if root == loaded.root {
         return Ok(Change {
@@ -149,9 +180,9 @@ fn apply(settings_path: &Path, command: Option<&str>) -> Result<Change, Settings
 }
 
 /// Changes `root` so that it has exactly one up-to-date Latch handler on
-/// each event in [`HOOK_EVENTS`] (`command` is `Some`), or none anywhere
-/// (`command` is `None`). Returns the events that changed.
-fn edit(root: &mut Node, command: Option<&str>, path: &Path) -> Result<Vec<String>, SettingsError> {
+/// each event in `on` (`command` is `Some`), or none anywhere (`command` is
+/// `None`). Returns the events that changed.
+fn edit(root: &mut Node, command: Option<&str>, on: &[&str], path: &Path) -> Result<Vec<String>, SettingsError> {
     let shape = |what: String| SettingsError::UnexpectedShape { path: path.to_owned(), what };
     let mut touched = Vec::new();
     if root.get("hooks").is_none() {
@@ -166,9 +197,10 @@ fn edit(root: &mut Node, command: Option<&str>, path: &Path) -> Result<Vec<Strin
         .ok_or_else(|| shape("`hooks` is not a JSON object".into()))?;
 
     for (event, groups) in events.iter_mut() {
-        // Events Latch no longer uses, for example one registered by an
-        // older version, are cleaned the same way as on uninstall.
-        let wanted = command.filter(|_| HOOK_EVENTS.contains(&event.as_str())).map(|c| handler(event, c));
+        // Events that are not asked for, for example one registered by an
+        // older version or for another `GateOn`, are cleaned the same way
+        // as on uninstall.
+        let wanted = command.filter(|_| on.contains(&event.as_str())).map(|c| handler(event, c));
         let Some(groups) = groups.as_array_mut() else {
             if wanted.is_some() {
                 return Err(shape(format!("`hooks.{event}` is not a JSON array")));
@@ -209,7 +241,7 @@ fn edit(root: &mut Node, command: Option<&str>, path: &Path) -> Result<Vec<Strin
     events.retain(|(event, groups)| !(touched.contains(event) && groups.as_array().is_some_and(Vec::is_empty)));
 
     if let Some(command) = command {
-        for event in HOOK_EVENTS {
+        for event in on {
             if !events.iter().any(|(name, _)| name == event) {
                 events.push(((*event).to_owned(), Node::Array(vec![group_of(handler(event, command))])));
                 touched.push((*event).to_owned());
@@ -222,7 +254,7 @@ fn edit(root: &mut Node, command: Option<&str>, path: &Path) -> Result<Vec<Strin
 }
 
 fn handler(event: &str, command: &str) -> Node {
-    let timeout = if event == "PreToolUse" { GATE_HOOK_TIMEOUT_SECS } else { NOTIFY_HOOK_TIMEOUT_SECS };
+    let timeout = if GATE_EVENTS.contains(&event) { GATE_HOOK_TIMEOUT_SECS } else { NOTIFY_HOOK_TIMEOUT_SECS };
     Node::object([
         ("type", Node::string("command")),
         ("command", Node::string(command)),
@@ -331,12 +363,34 @@ mod tests {
     fn edit_reports_the_events_it_touched() {
         let mut root =
             node(r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"latch hook claude","timeout":10}]}]}}"#);
-        let touched = edit(&mut root, Some("latch hook claude"), Path::new("settings.json")).unwrap();
+        let path = Path::new("settings.json");
+        let touched = edit(&mut root, Some("latch hook claude"), HOOK_EVENTS, path).unwrap();
         assert_eq!(touched, ["PreToolUse", "Notification", "SubagentStop"], "Stop was already up to date");
-        let touched = edit(&mut root, Some("latch hook claude"), Path::new("settings.json")).unwrap();
+        let touched = edit(&mut root, Some("latch hook claude"), HOOK_EVENTS, path).unwrap();
         assert!(touched.is_empty());
-        let touched = edit(&mut root, None, Path::new("settings.json")).unwrap();
+        let touched = edit(&mut root, None, &[], path).unwrap();
         assert_eq!(touched, ["Stop", "PreToolUse", "Notification", "SubagentStop"]);
         assert_eq!(root, node("{}"));
+    }
+
+    #[test]
+    fn the_permission_event_is_added_and_removed_with_the_way_of_asking() {
+        let path = Path::new("settings.json");
+        let mut root = node("{}");
+        let prompts = events_for(GateOn::PermissionPrompts);
+        assert_eq!(prompts, ["PreToolUse", "PermissionRequest", "Notification", "Stop", "SubagentStop"]);
+        assert_eq!(events_for(GateOn::EveryToolCall), HOOK_EVENTS);
+        edit(&mut root, Some("latch hook claude"), &prompts, path).unwrap();
+        let timeout = |root: &Node, event: &str| {
+            let handler = &root.get("hooks").unwrap().get(event).unwrap().as_array().unwrap()[0];
+            handler.get("hooks").unwrap().as_array().unwrap()[0].get("timeout").cloned()
+        };
+        assert_eq!(timeout(&root, "PermissionRequest"), Some(Node::integer(GATE_HOOK_TIMEOUT_SECS)));
+        assert_eq!(timeout(&root, "PreToolUse"), Some(Node::integer(GATE_HOOK_TIMEOUT_SECS)));
+        assert_eq!(timeout(&root, "Stop"), Some(Node::integer(NOTIFY_HOOK_TIMEOUT_SECS)));
+        // Going back to the default removes it, and only it.
+        let touched = edit(&mut root, Some("latch hook claude"), HOOK_EVENTS, path).unwrap();
+        assert_eq!(touched, ["PermissionRequest"]);
+        assert!(root.get("hooks").unwrap().get("PermissionRequest").is_none());
     }
 }

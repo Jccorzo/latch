@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use common::Scratch;
 use latch_adapters::claude::{
-    detect_in, install, installed_events, uninstall, ChangeKind, DetectEnv, Detection, GATE_HOOK_TIMEOUT_SECS,
-    HOOK_EVENTS, NOTIFY_HOOK_TIMEOUT_SECS,
+    detect_in, events_for, install, install_with, installed_events, uninstall, ChangeKind, DetectEnv, Detection,
+    GateOn, GATE_HOOK_TIMEOUT_SECS, HOOK_EVENTS, NOTIFY_HOOK_TIMEOUT_SECS, PERMISSION_EVENT,
 };
 use latch_adapters::ordered_json::Node;
 use latch_adapters::settings_file::SettingsError;
@@ -156,6 +156,59 @@ fn installing_into_an_empty_file_or_empty_object_gives_the_same_result() {
         assert_eq!(backup, scratch.path.join("settings.json.latch-backup"));
         assert_eq!(read(&backup), original);
     }
+}
+
+#[test]
+fn the_permission_request_hook_is_installed_only_when_asked_for() {
+    let scratch = Scratch::new();
+    let path = scratch.write(".claude/settings.json", r#"{"model": "opus"}"#);
+
+    // The default leaves the event alone.
+    install(&path, Path::new(LATCH)).unwrap();
+    assert!(read_json(&path)["hooks"].get(PERMISSION_EVENT).is_none());
+    assert_eq!(installed_events(&path).unwrap(), HOOK_EVENTS);
+
+    // Asking on permission prompts adds it, with the long timeout.
+    let change = install_with(&path, Path::new(LATCH), GateOn::PermissionPrompts).unwrap();
+    assert_eq!(change.kind, ChangeKind::Updated);
+    assert_eq!(change.events, [PERMISSION_EVENT]);
+    let after = read_json(&path);
+    assert_eq!(after["hooks"][PERMISSION_EVENT], json!([latch_entry(GATE_HOOK_TIMEOUT_SECS)]));
+    assert_eq!(after["hooks"]["PreToolUse"], json!([latch_entry(GATE_HOOK_TIMEOUT_SECS)]), "kept for bypass mode");
+    let mut installed = installed_events(&path).unwrap();
+    installed.sort_unstable();
+    let mut expected = events_for(GateOn::PermissionPrompts);
+    expected.sort_unstable();
+    assert_eq!(installed, expected);
+    let again = install_with(&path, Path::new(LATCH), GateOn::PermissionPrompts).unwrap();
+    assert_eq!(again.kind, ChangeKind::Unchanged);
+
+    // The user's own hook on that event is never touched, in either direction.
+    let mut with_own = read_json(&path);
+    with_own["hooks"][PERMISSION_EVENT]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"matcher": "Bash", "hooks": [{"type": "command", "command": "/opt/own/ask.sh"}]}));
+    std::fs::write(&path, serde_json::to_string_pretty(&with_own).unwrap()).unwrap();
+    let change = install(&path, Path::new(LATCH)).unwrap();
+    assert_eq!(change.events, [PERMISSION_EVENT]);
+    let after = read_json(&path);
+    assert_eq!(
+        after["hooks"][PERMISSION_EVENT],
+        json!([{"matcher": "Bash", "hooks": [{"type": "command", "command": "/opt/own/ask.sh"}]}])
+    );
+    assert!(!installed_events(&path).unwrap().iter().any(|event| event == PERMISSION_EVENT));
+    assert_eq!(installed_events(&path).unwrap().len(), HOOK_EVENTS.len());
+
+    // Uninstall removes Latch from every event, this one included.
+    install_with(&path, Path::new(LATCH), GateOn::PermissionPrompts).unwrap();
+    uninstall(&path).unwrap();
+    let after = read_json(&path);
+    assert_eq!(after["model"], "opus");
+    assert_eq!(
+        after["hooks"],
+        json!({ PERMISSION_EVENT: [{"matcher": "Bash", "hooks": [{"type": "command", "command": "/opt/own/ask.sh"}]}] })
+    );
 }
 
 #[test]

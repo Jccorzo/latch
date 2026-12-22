@@ -113,6 +113,55 @@ about stability is not known. That is item 1 under [To verify](#to-verify).
 | `codex app-server generate-json-schema` and `generate-ts` write the schema files this adapter's types are based on. | cli |
 | The app-server daemon is "experimental and its lifecycle contract may change". | daemon |
 
+### Checked with a real Codex binary, without an account
+
+Everything above was read in the source. The rows below were run instead:
+Codex CLI 0.179.0 from the npm package `@openai/codex`, on Linux x86_64, on
+2026-12-22, with `CODEX_HOME` set to a new temporary directory. Nobody was
+signed in and no sign-in was tried, so no turn was run: no model was called,
+no hook was called and no approval was requested. What needs a turn is still
+under [To verify](#to-verify).
+
+| What was run | What happened |
+|:--|:--|
+| `codex --version` | Standard output is one line, `codex-cli 0.179.0`. With `CODEX_HOME` under the system's temporary directory, a warning about "PATH aliases" goes to standard error first. A caller that reads both streams together would not find the version on the first line. |
+| `codex features list` | Has the line `hooks  stable  true`. |
+| `codex exec --help` | Lists `--dangerously-bypass-hook-trust` and `--dangerously-bypass-approvals-and-sandbox`. |
+| `codex app-server --help` | `--listen` takes `stdio://` (default), `unix://`, `unix://PATH`, `ws://IP:PORT`, `off`. Subcommands: `daemon`, `proxy`, `generate-ts`, `generate-json-schema`. |
+| `codex app-server`, then one line `{"id":1,"method":"initialize","params":{"clientInfo":{...}}}` | Starts without an account. Answers in under a second with `{"id":1,"result":{"userAgent":...,"codexHome":...,"platformFamily":"unix","platformOs":"linux"}}`: one line, no `jsonrpc` field, the four fields named above and no others. |
+| the same server, after `initialized` | Sends the notifications `configWarning` and `remoteControl/status/changed` before any thread exists. |
+| a request with a method that does not exist, with a string `id` | `{"error":{"code":-32600,"message":"Invalid request: unknown variant ..."},"id":"s-3"}`. The `id` keeps its type. |
+| closing the server's standard input | The server exits with code 0 in under a second. |
+| `hooks/list` with `{"cwds":[<directory>]}`, and a `hooks.json` in `CODEX_HOME` holding the four groups Latch's installer writes | Lists four handlers with `handlerType: "command"`, the command line as written, `timeoutSec` 600, 600, 10 and 10, `source: "user"`, `enabled: true`, `trustStatus: "untrusted"`, and empty `warnings` and `errors`. So the file the installer writes is accepted as it is, and a new handler is not trusted. |
+| the `key` and `currentHash` of each listed handler | The key is `<path of hooks.json>:<event>:<group index>:<handler index>` with the event in snake case: `pre_tool_use`, `permission_request`, `stop`, `subagent_stop`. The hash is `sha256:<64 hex digits>`. |
+| `[hooks.state."<key>"]` with `trusted_hash = "<currentHash>"` written to `config.toml` | That handler is listed with `trustStatus: "trusted"`. |
+| the trusted handler's `timeout` changed from 600 to 599 | `trustStatus: "modified"`. |
+| another group put in front of the trusted one, so that it moves from index 0 to 1 | The handler at the new index is `untrusted`, and the other handler, now at the trusted key, is `modified`. Trust belongs to the position and the content together. Adding a group at the end, as the installer does, keeps the keys of the groups already there. Removing a group changes the keys of the groups after it in the same event. |
+| `hooks.json` with one more top-level key (`"version": 1`) | No hook from the file is loaded. `warnings` has `failed to parse hooks config <path>: unknown field ...`. |
+| `hooks.json` that is not valid JSON | The same: no hooks, and a `failed to parse hooks config` warning. |
+| an event name Codex does not have (`Notification`), and an unknown field inside a handler | Accepted without a warning or an error. The unknown event's handlers are not listed. |
+| hooks in both `hooks.json` and a `[hooks]` table in `config.toml` | Both are loaded, with the warning `loading hooks from both <path> and <path>; prefer a single representation for this layer`. |
+| `codex app-server generate-json-schema --out DIR` and `generate-ts --out DIR` | Both work without an account: 333 schema files and 843 TypeScript files. |
+| each file in `tests/fixtures/codex/appserver/` except `future_message.json`, checked against the generated JSON Schema of its message, and as a whole message against `ServerRequest.json`, `ServerNotification.json` or `ClientRequest.json` | All valid. |
+| the answers the proxy writes (`accept`, `decline`, `approved`, `{"denied":{"rejection":...}}` under `decision`), checked against the generated response schemas | All valid. A bare `"denied"` is not valid for the older requests; the proxy does not write it. |
+| `run_codex_server` in front of the real `codex app-server`, from a throwaway program, with no daemon running | `initialize`, `hooks/list`, the two notifications and the error answer passed through unchanged in both directions. When the front end closed its side the proxy ended with code 0 and logged `ended: ClientClosed`. The server's standard error passed through. |
+
+Not possible with the binary alone: Codex 0.179.0 has no command that prints
+the JSON Schemas of hook input and output. The files under
+`tests/fixtures/codex/hooks/` could therefore not be checked this way.
+
+Where the generated schema of 0.179.0 has more than the tables above say.
+None of these breaks the adapter, which ignores fields it does not know:
+
+| Message | In the generated schema of 0.179.0 |
+|:--|:--|
+| `item/commandExecution/requestApproval` params | Also `environmentId`. `itemId`, `startedAtMs`, `threadId` and `turnId` are required. |
+| `execCommandApproval` params | `callId`, `command`, `conversationId`, `cwd` and `parsedCmd` are required. |
+| `turn/completed`, `turn` | Also `clientTurnId`, `completedAt`, `itemsView`, `rootTurnId`, `startedAt`. `durationMs` is a signed 64-bit integer or null. `error` also has `additionalDetails`, `codexErrorInfo` and `misalignment`. |
+| `initialize` params | `clientInfo.version` is required, and `clientInfo` has an optional `title`. `capabilities` also has `explicitGatewayOauth`, `extensions`, `mcpServerOpenaiFormElicitation`, `optOutNotificationMethods` and `requestAttestation`. |
+| requests a client can send | 110 methods, `hooks/list` among them. |
+| notifications the server sends | 88 methods, among them `hook/started` and `hook/completed`. |
+
 ## The design, and why
 
 The blueprint for Latch described the Codex adapter as a JSON-RPC proxy in
@@ -332,7 +381,9 @@ phone a second time.
 
 ## To verify
 
-Each of these needs a real Codex, or the published documentation.
+Each of these needs a real Codex with a signed-in account, or the published
+documentation. What could be run without an account is under
+[Checked with a real Codex binary, without an account](#checked-with-a-real-codex-binary-without-an-account).
 
 1. **To verify:** what the published documentation says about hooks and the
    app-server, and what it promises about their stability. Only the source
@@ -344,7 +395,10 @@ Each of these needs a real Codex, or the published documentation.
    `never`.
 3. **To verify:** how the user reviews and approves a new hook in Codex (the
    screen or command), what Codex shows while a hook is not yet approved, and
-   whether an `exec` run says that it skipped one.
+   whether an `exec` run says that it skipped one. Checked without an
+   account: a new handler is listed as `untrusted` by `hooks/list`, and a
+   `trusted_hash` in `config.toml` makes it `trusted`. Not checked: that an
+   untrusted handler is skipped in a turn, and what the user is shown.
 4. **To verify:** an `allow` from the hook runs the action with no prompt, a
    `deny` message reaches the model in a form it acts on, and printing
    nothing leads to the normal prompt.
@@ -366,11 +420,14 @@ Each of these needs a real Codex, or the published documentation.
     POSIX quoting the installer uses. On Windows it is not: the installer
     does not write `commandWindows`, and the daemon client has no named-pipe
     transport yet, so the hook always fails open there.
-12. **To verify:** `codex --version` prints the version as a word like
-    `1.2.3` on its first line.
+12. Checked with 0.179.0: `codex --version` prints `codex-cli 0.179.0` as
+    the first line of standard output. **To verify:** the same for other
+    versions and for builds that are not from npm.
 13. **To verify (proxy):** front ends that start `codex app-server` over
     standard input and output can be pointed at another command, and keep
-    working behind the proxy.
+    working behind the proxy. Checked without an account: the handshake and
+    a `hooks/list` request pass through the proxy to a real app-server and
+    back unchanged. Not checked: any real front end, and any turn.
 14. **To verify (proxy):** front ends other than the terminal UI dismiss
     their approval prompt when they receive `serverRequest/resolved` for a
     request they did not answer themselves. The source shows the server

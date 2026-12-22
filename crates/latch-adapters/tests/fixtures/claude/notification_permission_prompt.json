@@ -1,8 +1,0 @@
-{
-  "session_id": "0b7f6c1e-3a52-4d0e-9f1b-6f2f4c8a9d10",
-  "transcript_path": "/home/dev/.claude/projects/-home-dev-src-orders-api/0b7f6c1e-3a52-4d0e-9f1b-6f2f4c8a9d10.jsonl",
-  "cwd": "/home/dev/src/orders-api",
-  "hook_event_name": "Notification",
-  "message": "Claude needs your permission to use Bash",
-  "notification_type": "permission_prompt"
-}

@@ -94,6 +94,25 @@ jobs:
         if: runner.os != 'Windows'
         run: cargo test --workspace --locked
 
+      # The macOS presence source reads `ioreg`. Its parsers are otherwise
+      # tested only with text written from documentation. The tests in
+      # crates/latch-afk/tests/macos_ioreg.rs run the real program, and they
+      # are compiled on macOS only, so on any other system that file passes
+      # with no test in it. This step runs the file again on its own, shows
+      # what this Mac answered, and fails if no test in it ran.
+      #
+      # To verify: this step has not yet run on a Mac. The test file was
+      # type-checked and linted for a macOS target from Linux.
+      - name: The macOS presence source answers on a real Mac
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          cargo test -p latch-afk --test macos_ioreg --locked -- --nocapture 2>&1 | tee "$RUNNER_TEMP/macos-ioreg.log"
+          if ! grep -Eq 'test result: ok\. [1-9][0-9]* passed' "$RUNNER_TEMP/macos-ioreg.log"; then
+            echo "::error::no test in crates/latch-afk/tests/macos_ioreg.rs ran"
+            exit 1
+          fi
+
       # Windows. What this step covers, and what it does not:
       #
       # - Every crate in the workspace is built and its tests are run. No
@@ -140,3 +159,114 @@ jobs:
             target
           key: spec-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
       - run: cargo run --locked -p latch-vectors -- --check
+
+  bindings:
+    # Generates the Swift and Kotlin sources for the phone apps from the
+    # built library, compiles the Swift source and runs the Swift smoke test
+    # against the example workstation. The smoke test uses CryptoKit, so it
+    # needs macOS.
+    #
+    # The script skips what the machine cannot do and still exits with 0.
+    # The last step therefore fails the job when the Swift part was skipped.
+    #
+    # Not checked here: the Kotlin source is generated but not compiled. That
+    # needs a JNA jar, which this job does not download.
+    #
+    # To verify: this job has not yet run. On Linux the script was run as far
+    # as generating both sources; the Swift part has never run anywhere.
+    name: Phone bindings (Swift)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: bindings-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Generate and check the bindings
+        shell: bash
+        run: |
+          swiftc --version
+          crates/latch-crypto-ffi/scripts/check-bindings.sh 2>&1 | tee "$RUNNER_TEMP/bindings.log"
+      - name: The Swift part was not skipped
+        shell: bash
+        run: |
+          if ! grep -Fq 'Swift source compiles and the Swift smoke test passes' "$RUNNER_TEMP/bindings.log"; then
+            echo "::error::check-bindings.sh did not compile the Swift source and run the Swift smoke test"
+            grep -F 'Swift compile and smoke test:' "$RUNNER_TEMP/bindings.log" || true
+            exit 1
+          fi
+
+  compat:
+    # The compat lab: compat/matrix.csv and the result files under
+    # compat/results. This job fails when an entry or a result file breaks
+    # the lab's rules, for example a status that no result file supports.
+    name: Compat lab is consistent
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: compat-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - run: cargo run --locked -p latch-compat -- check
+
+  msrv:
+    # Builds every crate with the oldest Rust the workspace says it supports:
+    # `rust-version` in the root Cargo.toml. The version is read from that
+    # file, so the two cannot drift apart. Tests are not built: test-only
+    # dependencies may need a newer Rust.
+    name: Builds with the minimum Rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the minimum Rust
+        id: rust
+        shell: bash
+        run: |
+          version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [ -z "$version" ]; then
+            echo "::error::no rust-version in Cargo.toml"
+            exit 1
+          fi
+          rustup toolchain install "$version" --profile minimal --no-self-update
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: msrv-${{ steps.rust.outputs.version }}-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: Build
+        shell: bash
+        env:
+          MSRV: ${{ steps.rust.outputs.version }}
+        run: |
+          cargo "+$MSRV" --version
+          cargo "+$MSRV" build --workspace --locked
