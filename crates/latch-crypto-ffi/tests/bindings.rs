@@ -1,0 +1,124 @@
+//! The Swift and Kotlin sources can be written from the built library, and
+//! they hold the whole surface.
+//!
+//! This checks that generation works and what it names. It does not compile
+//! the generated sources: `scripts/check-bindings.sh` does that where a
+//! compiler is installed.
+
+use std::env::consts::{DLL_PREFIX, DLL_SUFFIX};
+use std::path::PathBuf;
+
+use uniffi::{GenerateOptions, TargetLanguage};
+
+/// Every exported function, as Swift and Kotlin spell it.
+const FUNCTIONS: [&str; 15] = [
+    "versions",
+    "createDeviceKeys",
+    "parsePairingLink",
+    "respondToPairing",
+    "signRequest",
+    "eventsRequest",
+    "pushTokenRequest",
+    "parseEventsResponse",
+    "decodeBase64url",
+    "openEnvelope",
+    "eventSummary",
+    "prepareDecision",
+    "finishDecision",
+    "openBlob",
+    "sessionInfo",
+];
+
+/// Every case of `LatchError`.
+const ERRORS: [&str; 18] = [
+    "InvalidPairingLink",
+    "InvalidKey",
+    "InvalidState",
+    "InvalidArgument",
+    "PairingFailed",
+    "MalformedEnvelope",
+    "WrongSession",
+    "AuthenticationFailed",
+    "Replay",
+    "TooFarAhead",
+    "TooLarge",
+    "EventExpired",
+    "DecisionNotAccepted",
+    "DecisionIncomplete",
+    "BiometricRequired",
+    "InvalidSignature",
+    "BlobMismatch",
+    "Internal",
+];
+
+/// The library this test binary was built against. Cargo builds every crate
+/// type of the library in one step, so the shared library sits next to the
+/// test binary.
+fn built_library() -> PathBuf {
+    let test_binary = std::env::current_exe().unwrap();
+    let library = test_binary.parent().unwrap().join(format!("{DLL_PREFIX}latch_crypto_ffi{DLL_SUFFIX}"));
+    assert!(library.exists(), "{} is missing", library.display());
+    library
+}
+
+fn generate() -> PathBuf {
+    let out_dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("generated-bindings");
+    let _ = std::fs::remove_dir_all(&out_dir);
+    uniffi::generate(GenerateOptions {
+        languages: vec![TargetLanguage::Swift, TargetLanguage::Kotlin],
+        source: built_library().try_into().unwrap(),
+        out_dir: out_dir.clone().try_into().unwrap(),
+        // Says where this crate's `uniffi.toml` is.
+        config_override: Some(concat!(env!("CARGO_MANIFEST_DIR"), "/scripts/bindgen.toml").into()),
+        // No formatter is needed to check the sources.
+        format: false,
+        ..GenerateOptions::default()
+    })
+    .expect("generating the bindings failed");
+    out_dir
+}
+
+#[test]
+fn swift_and_kotlin_sources_are_generated_with_the_whole_surface() {
+    let out_dir = generate();
+    let read = |path: &str| {
+        std::fs::read_to_string(out_dir.join(path)).unwrap_or_else(|e| panic!("{path} was not generated: {e}"))
+    };
+    let swift = read("LatchCrypto.swift");
+    let header = read("LatchCryptoFFI.h");
+    let modulemap = read("LatchCryptoFFI.modulemap");
+    let kotlin = read("latch/crypto/latch_crypto_ffi.kt");
+
+    assert!(modulemap.contains("module LatchCryptoFFI"));
+    assert!(header.contains("RustBuffer"));
+    assert!(kotlin.contains("package latch.crypto"));
+    assert!(kotlin.contains("\"latch_crypto_ffi\""), "the Kotlin source loads another library name");
+
+    for function in FUNCTIONS {
+        assert!(swift.contains(&format!("public func {function}(")), "Swift lacks {function}");
+        assert!(kotlin.contains(&format!("fun `{function}`(")), "Kotlin lacks {function}");
+    }
+    assert!(swift.contains("enum LatchError: Swift.Error"));
+    assert!(kotlin.contains("sealed class LatchException"));
+    for error in ERRORS {
+        assert!(swift.contains(&format!("case {error}(message: String)")), "Swift lacks LatchError.{error}");
+        assert!(kotlin.contains(&format!("class {error}(message: String)")), "Kotlin lacks LatchException.{error}");
+    }
+
+    // The surface is functions and values only: nothing with a lifetime the
+    // app would have to manage.
+    assert!(!swift.contains("open class"), "the Swift source defines an object");
+    assert!(!kotlin.contains("AutoCloseable"), "the Kotlin source defines an object");
+}
+
+#[test]
+fn the_guide_names_every_function_and_error() {
+    let guide = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/bindings.md");
+    let guide = std::fs::read_to_string(&guide).unwrap_or_else(|e| panic!("{}: {e}", guide.display()));
+    for function in FUNCTIONS {
+        assert!(guide.contains(&format!("`{function}`")), "docs/bindings.md does not describe {function}");
+    }
+    for error in ERRORS {
+        assert!(guide.contains(&format!("`{error}`")), "docs/bindings.md does not describe LatchError.{error}");
+    }
+}

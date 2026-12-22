@@ -1,0 +1,136 @@
+//! The one error type that crosses the boundary.
+
+use latch_crypto::CryptoError;
+
+/// Why a call failed.
+///
+/// Swift sees an enum that conforms to `Error`; Kotlin sees a sealed class
+/// `LatchException`. Each case carries a short English message for logs. A
+/// message never holds a key, a signature, a session state or any text from
+/// a message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+#[uniffi(flat_error)]
+pub enum LatchError {
+    /// The text is not a Latch pairing link, or is a version this library
+    /// does not read.
+    #[error("the pairing link is not valid")]
+    InvalidPairingLink,
+    /// A key has the wrong length or is not a valid key of its kind.
+    #[error("a key has the wrong length or is not a valid key")]
+    InvalidKey,
+    /// The session state is damaged, or another version wrote it.
+    #[error("the session state is damaged or from another version")]
+    InvalidState,
+    /// An argument other than a key or the state is malformed.
+    #[error("an argument is not valid: {0}")]
+    InvalidArgument(&'static str),
+    /// The pairing handshake message could not be built. The device
+    /// description (label and app version) must fit in one message.
+    #[error("the pairing handshake could not be built")]
+    PairingFailed,
+    /// The envelope is too short, or has a version or layout this library
+    /// does not read. The session state is unchanged.
+    #[error("the envelope is malformed: {0}")]
+    MalformedEnvelope(&'static str),
+    /// The envelope, event or prepared decision belongs to another session.
+    #[error("this does not belong to the session")]
+    WrongSession,
+    /// Decryption failed: the data was changed, or was made with another
+    /// key. The session state is unchanged.
+    #[error("the data could not be authenticated")]
+    AuthenticationFailed,
+    /// This envelope was already opened, or is older than the session
+    /// remembers. Drop it. The session state is unchanged.
+    #[error("the envelope was already opened or is too old")]
+    Replay,
+    /// The envelope is more than 256 messages ahead of the last one opened.
+    /// The session cannot catch up; the user has to pair again.
+    #[error("the envelope is too far ahead of the last one opened")]
+    TooFarAhead,
+    /// The message does not fit in one envelope.
+    #[error("the message is too large for one envelope")]
+    TooLarge,
+    /// The event's time to answer is over.
+    #[error("the event has expired")]
+    EventExpired,
+    /// The event does not take this kind of decision.
+    #[error("the event does not accept this decision")]
+    DecisionNotAccepted,
+    /// The decision lacks a field its kind needs: text for `Steer` and
+    /// `RequestChanges`, a grant for `ApprovePattern`, arguments for
+    /// `EditArgs`.
+    #[error("the decision is missing a field its kind needs")]
+    DecisionIncomplete,
+    /// The event is high or critical risk and the decision would let the
+    /// action run, so it must carry `UserPresence.Biometric`.
+    #[error("this decision needs biometric confirmation")]
+    BiometricRequired,
+    /// The signature is not in the stated encoding, or was not made by the
+    /// decision key given at pairing over the signing input. Nothing was
+    /// sealed and the session state is unchanged.
+    #[error("the signature is malformed or does not verify")]
+    InvalidSignature,
+    /// The downloaded blob is not the one the event names.
+    #[error("the blob does not match the hash in its event")]
+    BlobMismatch,
+    /// A bug in this library. The call changed nothing.
+    #[error("internal error")]
+    Internal,
+}
+
+impl From<CryptoError> for LatchError {
+    fn from(error: CryptoError) -> Self {
+        match error {
+            CryptoError::Handshake | CryptoError::PairingPayload => LatchError::PairingFailed,
+            CryptoError::Envelope(what) => LatchError::MalformedEnvelope(what),
+            CryptoError::WrongSession => LatchError::WrongSession,
+            CryptoError::Authentication => LatchError::AuthenticationFailed,
+            CryptoError::Replay(_) => LatchError::Replay,
+            CryptoError::TooFarAhead => LatchError::TooFarAhead,
+            CryptoError::TooLarge => LatchError::TooLarge,
+            CryptoError::Key => LatchError::InvalidKey,
+            CryptoError::Signature => LatchError::InvalidSignature,
+            CryptoError::State => LatchError::InvalidState,
+        }
+    }
+}
+
+/// Runs one exported call. A panic inside becomes [`LatchError::Internal`],
+/// so nothing unwinds into Swift or Kotlin. The panic text is not passed on.
+pub(crate) fn guard<T>(call: impl FnOnce() -> Result<T, LatchError>) -> Result<T, LatchError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).unwrap_or(Err(LatchError::Internal))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_panic_becomes_an_internal_error() {
+        let result: Result<(), LatchError> = guard(|| panic!("a detail that must not cross"));
+        assert_eq!(result, Err(LatchError::Internal));
+        assert_eq!(LatchError::Internal.to_string(), "internal error");
+        assert_eq!(guard(|| Ok(7)), Ok(7));
+    }
+
+    #[test]
+    fn every_crypto_error_has_a_case() {
+        use CryptoError::*;
+        let table = [
+            (Handshake, LatchError::PairingFailed),
+            (PairingPayload, LatchError::PairingFailed),
+            (Envelope("too short"), LatchError::MalformedEnvelope("too short")),
+            (WrongSession, LatchError::WrongSession),
+            (Authentication, LatchError::AuthenticationFailed),
+            (Replay(3), LatchError::Replay),
+            (TooFarAhead, LatchError::TooFarAhead),
+            (TooLarge, LatchError::TooLarge),
+            (Key, LatchError::InvalidKey),
+            (Signature, LatchError::InvalidSignature),
+            (State, LatchError::InvalidState),
+        ];
+        for (from, to) in table {
+            assert_eq!(LatchError::from(from), to);
+        }
+    }
+}

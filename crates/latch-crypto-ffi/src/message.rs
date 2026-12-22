@@ -1,0 +1,290 @@
+//! Opening envelopes from the workstation, and the typed view of an event.
+//!
+//! An event crosses the boundary twice over: as JSON text, and as an
+//! [`EventSummary`]. The JSON is the event exactly as this library read it,
+//! written out again from the checked type, so the app can show any field
+//! without a second hand-written model. The summary holds the fields the
+//! app's logic depends on, as real types, so that logic does not parse
+//! strings.
+
+use latch_proto::decision::DecisionKind as ProtoDecisionKind;
+use latch_proto::event::{Event, EventType as ProtoEventType, RiskLevel as ProtoRiskLevel};
+use latch_proto::phone::WorkstationMessage;
+use zeroize::Zeroizing;
+
+use crate::error::{guard, LatchError};
+use crate::relay::{path_segment, RelayRequest};
+use crate::state::PhoneState;
+
+/// What an event is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum EventType {
+    /// A tool call needs a decision.
+    ApprovalRequest,
+    /// A diff is ready for review.
+    DiffReview,
+    /// The loop, hang or burn detector fired.
+    LoopDetected,
+    /// The agent stopped. Takes no decision.
+    RunComplete,
+    /// An earlier event was decided elsewhere. Takes no decision.
+    EventResolved,
+}
+
+/// How risky the pending action is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
+pub enum RiskLevel {
+    /// Low.
+    Low,
+    /// Medium.
+    Medium,
+    /// High. A decision that lets the action run needs biometrics.
+    High,
+    /// Critical. A decision that lets the action run needs biometrics.
+    Critical,
+}
+
+/// What the user can answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+pub enum DecisionKind {
+    /// Let the action run, or accept the diff.
+    Approve,
+    /// Approve, and allow matching actions for a limited time. Needs a
+    /// pattern grant.
+    ApprovePattern,
+    /// Block the action.
+    Deny,
+    /// Deny, and return text to the agent. Needs steer text.
+    Steer,
+    /// Approve with changed tool arguments. Needs edited arguments.
+    EditArgs,
+    /// Needs steer text.
+    RequestChanges,
+    /// Undo the diff.
+    Revert,
+    /// Hold the agent.
+    Pause,
+    /// Stop the agent.
+    Kill,
+    /// Let the agent go on.
+    Continue,
+}
+
+impl DecisionKind {
+    pub(crate) fn from_proto(kind: ProtoDecisionKind) -> Self {
+        match kind {
+            ProtoDecisionKind::Approve => DecisionKind::Approve,
+            ProtoDecisionKind::ApprovePattern => DecisionKind::ApprovePattern,
+            ProtoDecisionKind::Deny => DecisionKind::Deny,
+            ProtoDecisionKind::Steer => DecisionKind::Steer,
+            ProtoDecisionKind::EditArgs => DecisionKind::EditArgs,
+            ProtoDecisionKind::RequestChanges => DecisionKind::RequestChanges,
+            ProtoDecisionKind::Revert => DecisionKind::Revert,
+            ProtoDecisionKind::Pause => DecisionKind::Pause,
+            ProtoDecisionKind::Kill => DecisionKind::Kill,
+            ProtoDecisionKind::Continue => DecisionKind::Continue,
+        }
+    }
+
+    pub(crate) fn into_proto(self) -> ProtoDecisionKind {
+        match self {
+            DecisionKind::Approve => ProtoDecisionKind::Approve,
+            DecisionKind::ApprovePattern => ProtoDecisionKind::ApprovePattern,
+            DecisionKind::Deny => ProtoDecisionKind::Deny,
+            DecisionKind::Steer => ProtoDecisionKind::Steer,
+            DecisionKind::EditArgs => ProtoDecisionKind::EditArgs,
+            DecisionKind::RequestChanges => ProtoDecisionKind::RequestChanges,
+            DecisionKind::Revert => ProtoDecisionKind::Revert,
+            DecisionKind::Pause => ProtoDecisionKind::Pause,
+            DecisionKind::Kill => ProtoDecisionKind::Kill,
+            DecisionKind::Continue => ProtoDecisionKind::Continue,
+        }
+    }
+}
+
+/// A diff stored encrypted on the relay.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct BlobSummary {
+    /// The blob's identifier on the relay.
+    pub blob_id: String,
+    /// Size the event states, in bytes.
+    pub size: u64,
+    /// The request that downloads it. Sign it, send it, and give the answer
+    /// to `open_blob` together with the event.
+    pub request: RelayRequest,
+}
+
+/// The fields of an event that the app's logic depends on.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct EventSummary {
+    /// The event's identifier.
+    pub event_id: String,
+    /// What the event is about.
+    pub event_type: EventType,
+    /// The workstation that sent the event. Always the session's own.
+    pub workstation_id: String,
+    /// The workstation's name for itself.
+    pub workstation_label: String,
+    /// Risk of the pending action; `Low` when the event has none.
+    pub risk_level: RiskLevel,
+    /// The decisions the workstation will take for this event. Offer only
+    /// these. Empty for an event that only informs.
+    pub accepted_decisions: Vec<DecisionKind>,
+    /// Those of `accepted_decisions` that must carry
+    /// `UserPresence.Biometric`: the ones that let a high or critical action
+    /// run. Empty at lower risk.
+    pub biometric_decisions: Vec<DecisionKind>,
+    /// When the workstation sent the event.
+    pub issued_at_unix_ms: u64,
+    /// After this time, by the workstation's clock, no decision is taken.
+    pub expires_at_unix_ms: u64,
+    /// For `EventResolved`: the event that was decided elsewhere.
+    pub resolves_event_id: Option<String>,
+    /// The event's diff, when it is too large to travel inside the event.
+    pub blob: Option<BlobSummary>,
+}
+
+/// Builds the summary, or says why this library will not handle the event.
+pub(crate) fn summarize(event: &Event) -> Result<EventSummary, &'static str> {
+    // Identifiers end up in request paths.
+    if path_segment(&event.event_id).is_none() {
+        return Err("the event identifier is not valid");
+    }
+    let blob = match event.diff_summary.as_ref().and_then(|d| d.external_blob.as_ref()) {
+        None => None,
+        Some(blob) => {
+            let id = path_segment(&blob.blob_id).ok_or("the blob identifier is not valid")?;
+            Some(BlobSummary {
+                blob_id: blob.blob_id.clone(),
+                size: blob.size,
+                request: RelayRequest { method: "GET".into(), path: format!("/v1/blobs/{id}"), body: Vec::new() },
+            })
+        }
+    };
+    let accepted = event.accepted_decisions();
+    let biometric: Vec<DecisionKind> = accepted
+        .iter()
+        .filter(|kind| event.risk_level().requires_biometric() && kind.allows_action())
+        .map(|kind| DecisionKind::from_proto(*kind))
+        .collect();
+    Ok(EventSummary {
+        event_id: event.event_id.clone(),
+        event_type: match event.event_type {
+            ProtoEventType::ApprovalRequest => EventType::ApprovalRequest,
+            ProtoEventType::DiffReview => EventType::DiffReview,
+            ProtoEventType::LoopDetected => EventType::LoopDetected,
+            ProtoEventType::RunComplete => EventType::RunComplete,
+            ProtoEventType::EventResolved => EventType::EventResolved,
+        },
+        workstation_id: event.workstation.id.clone(),
+        workstation_label: event.workstation.label.clone(),
+        risk_level: match event.risk_level() {
+            ProtoRiskLevel::Low => RiskLevel::Low,
+            ProtoRiskLevel::Medium => RiskLevel::Medium,
+            ProtoRiskLevel::High => RiskLevel::High,
+            ProtoRiskLevel::Critical => RiskLevel::Critical,
+        },
+        accepted_decisions: accepted.into_iter().map(DecisionKind::from_proto).collect(),
+        biometric_decisions: biometric,
+        issued_at_unix_ms: event.integrity.issued_at_unix_ms,
+        expires_at_unix_ms: event.integrity.expires_at_unix_ms,
+        resolves_event_id: event.resolves_event_id.clone(),
+        blob,
+    })
+}
+
+/// Reads event JSON that an earlier call returned.
+pub(crate) fn parse_event(event_json: &str) -> Result<Event, LatchError> {
+    serde_json::from_str(event_json).map_err(|_| LatchError::InvalidArgument("the text is not an event"))
+}
+
+/// Builds the summary of an event from its JSON, for an event the app
+/// stored earlier.
+///
+/// Errors: `InvalidArgument` (the text is not an event this library reads).
+#[uniffi::export]
+pub fn event_summary(event_json: String) -> Result<EventSummary, LatchError> {
+    guard(|| summarize(&parse_event(&event_json)?).map_err(LatchError::InvalidArgument))
+}
+
+/// What an envelope held.
+// One value is made per envelope and handed straight to the caller, so the
+// size difference between the cases costs nothing worth a `Box`.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum IncomingMessage {
+    /// The workstation accepted the pairing. The first message of a session.
+    Paired {
+        /// The session's workstation.
+        workstation_id: String,
+        /// The workstation's name for itself.
+        workstation_label: String,
+    },
+    /// An event.
+    Event {
+        /// The fields the app's logic depends on.
+        summary: EventSummary,
+        /// The whole event as JSON, in the protocol's event schema.
+        event_json: String,
+    },
+    /// The envelope was authentic, but this version of the library cannot
+    /// use what was inside. The session moved all the same: store
+    /// `new_state`, then ignore the message.
+    Unsupported {
+        /// A fixed English sentence for logs.
+        reason: String,
+    },
+}
+
+/// The result of opening an envelope.
+#[derive(uniffi::Record)]
+pub struct OpenedEnvelope {
+    /// **Store this in place of the state passed in, before using
+    /// `message`.**
+    pub new_state: Vec<u8>,
+    /// What the envelope held.
+    pub message: IncomingMessage,
+}
+
+fn read_message(plaintext: &[u8], workstation_id: &str) -> IncomingMessage {
+    let unsupported = |reason: &str| IncomingMessage::Unsupported { reason: reason.to_owned() };
+    match serde_json::from_slice::<WorkstationMessage>(plaintext) {
+        Err(_) => unsupported("the message is not one this version reads"),
+        Ok(WorkstationMessage::Paired { workstation_id: id, workstation_label }) => {
+            if id != workstation_id {
+                return unsupported("the message names another workstation");
+            }
+            IncomingMessage::Paired { workstation_id: id, workstation_label }
+        }
+        Ok(WorkstationMessage::Event { event }) => {
+            if event.workstation.id != workstation_id {
+                return unsupported("the message names another workstation");
+            }
+            match (summarize(&event), serde_json::to_string(&event)) {
+                (Ok(summary), Ok(event_json)) => IncomingMessage::Event { summary, event_json },
+                (Err(reason), _) => unsupported(reason),
+                (_, Err(_)) => unsupported("the event could not be written as JSON"),
+            }
+        }
+    }
+}
+
+/// Opens one envelope from the workstation.
+///
+/// On success the session has moved: store `new_state` before doing
+/// anything with the message. On an error the session has not moved: keep
+/// the state you have. An envelope that fails will fail every time, so do
+/// not ask the relay for it again.
+///
+/// Errors: `InvalidState`, `MalformedEnvelope`, `WrongSession`,
+/// `AuthenticationFailed`, `Replay`, `TooFarAhead`, `TooLarge`.
+#[uniffi::export]
+pub fn open_envelope(state: Vec<u8>, envelope: Vec<u8>) -> Result<OpenedEnvelope, LatchError> {
+    guard(|| {
+        let mut state = PhoneState::from_bytes(state)?;
+        let plaintext = Zeroizing::new(state.session.open(&envelope)?);
+        state.advance();
+        let message = read_message(&plaintext, state.session.workstation_id());
+        Ok(OpenedEnvelope { new_state: state.to_bytes(), message })
+    })
+}

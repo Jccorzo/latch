@@ -1,0 +1,60 @@
+[package]
+name = "latch-crypto-ffi"
+description = "Swift and Kotlin bindings to the Latch protocol and cryptography, for the phone apps"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "latch_crypto_ffi"
+# `lib` for Rust tests, `staticlib` for iOS, `cdylib` for Android and for
+# generating the Swift and Kotlin sources from the built library.
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[features]
+default = []
+# Builds the `uniffi-bindgen` programs that write the Swift and Kotlin
+# sources. The library itself does not need it. UniFFI's `cargo-metadata`
+# feature is left out on purpose: it needs a newer Rust than this workspace
+# asks for, and `scripts/bindgen.toml` tells the generator what it would
+# have looked up.
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[[bin]]
+name = "uniffi-bindgen-swift"
+path = "src/bin/uniffi-bindgen-swift.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+latch-proto.workspace = true
+# Not `workspace = true`: the workspace entry turns on `software-signer`, a
+# decision key held in process memory, and a member cannot turn a workspace
+# default off. A phone signs in its hardware keystore, so this build leaves
+# the software signer out.
+latch-crypto = { path = "../latch-crypto", version = "0.0.1", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+p256.workspace = true
+uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"] }
+
+[dev-dependencies]
+# The tests and the example play the workstation and a second, software
+# phone to compare against.
+latch-crypto = { path = "../latch-crypto", version = "0.0.1", features = ["software-signer"] }
+# The generator as a library, to check in a test that Swift and Kotlin
+# sources can be written from the built library.
+uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding", "bindgen"] }
+# `pkcs8` writes a public key in the X.509 form, as Android does.
+p256 = { workspace = true, features = ["pkcs8"] }
+hex.workspace = true
+http = "1"

@@ -1,0 +1,14 @@
+# Names used in the generated Swift and Kotlin sources. The generator finds
+# this file through `scripts/bindgen.toml`, which also says how an app
+# overrides a name.
+
+[bindings.swift]
+module_name = "LatchCrypto"
+ffi_module_name = "LatchCryptoFFI"
+ffi_module_filename = "LatchCryptoFFI"
+generate_immutable_records = true
+
+[bindings.kotlin]
+package_name = "latch.crypto"
+cdylib_name = "latch_crypto_ffi"
+generate_immutable_records = true

@@ -1,0 +1,11 @@
+# Passed to the generator with `--config`. It says where the crate's own
+# settings file, `uniffi.toml`, is: the path is relative to this file.
+#
+# To change a name for your app, copy this file, keep the path pointing at
+# the crate, and add for example:
+#
+#   [crates.latch_crypto_ffi.bindings.kotlin]
+#   package_name = "com.example.latch"
+
+[crate-roots]
+latch_crypto_ffi = ".."

@@ -1,0 +1,151 @@
+//! A workstation to test generated bindings against.
+//!
+//! It plays the workstation's side with `latch-crypto` directly and talks
+//! over standard input and output, one line each way, bytes as hex. A smoke
+//! test written in Swift or Kotlin starts it, plays the phone through the
+//! generated binding, and so checks the binding end to end.
+//!
+//! On start it prints `link <pairing link>`. Then, per input line:
+//!
+//! | Input | Output |
+//! |:--|:--|
+//! | `accept <handshake>` | `code <six digits> <device id> <decision key>` |
+//! | `paired` | `envelope <bytes>`: the pairing confirmation |
+//! | `event <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request |
+//! | `decision <request body>` | `accepted <kind> <presence>` or `refused <why>` |
+//!
+//! Anything that goes wrong is answered with `error <why>`.
+
+use std::io::{BufRead, Write};
+
+use latch_crypto::keys::SigningIdentity;
+use latch_crypto::pairing::{AcceptedPairing, PairingOffer};
+use latch_proto::event::{Action, Capabilities, Event, EventType, Integrity, RiskLevel, WorkstationRef};
+use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
+use latch_proto::phone::{DecisionRequest, PhoneMessage, WorkstationMessage};
+
+struct Workstation {
+    offer: PairingOffer,
+    pairing: Option<AcceptedPairing>,
+    event: Option<Event>,
+}
+
+impl Workstation {
+    fn seal(&mut self, message: &WorkstationMessage) -> Result<String, String> {
+        let pairing = self.pairing.as_mut().ok_or("not paired yet")?;
+        let plaintext = serde_json::to_vec(message).map_err(|e| e.to_string())?;
+        let envelope = pairing.session.seal(&plaintext).map_err(|e| e.to_string())?;
+        Ok(format!("envelope {}", hex::encode(envelope)))
+    }
+
+    fn event(&self, risk: RiskLevel) -> Event {
+        let action = Action {
+            tool: "bash".into(),
+            command: Some("rm -rf build".into()),
+            args: None,
+            cwd: Some("/src/app".into()),
+            risk_level: risk,
+            risk_reasons: vec![],
+        };
+        let now = unix_ms();
+        Event {
+            schema_version: latch_proto::SCHEMA_VERSION.into(),
+            event_id: new_id(EVENT_PREFIX),
+            event_type: EventType::ApprovalRequest,
+            workstation: WorkstationRef { id: self.offer.link().workstation_id.clone(), label: "Smoke test".into() },
+            agent: None,
+            integrity: Integrity {
+                action_sha256: Some(action.digest()),
+                pre_image_tree_sha256: Some([7; 32]),
+                issued_at_unix_ms: now,
+                expires_at_unix_ms: now + 60_000,
+            },
+            action: Some(action),
+            diff_summary: None,
+            loop_info: None,
+            run_summary: None,
+            resolves_event_id: None,
+            capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: false, can_cancel: true },
+        }
+    }
+
+    fn answer(&mut self, line: &str) -> Result<String, String> {
+        let (command, argument) = line.split_once(' ').unwrap_or((line, ""));
+        match command {
+            "accept" => {
+                let handshake = hex::decode(argument).map_err(|e| e.to_string())?;
+                let accepted = self.offer.accept(&handshake).map_err(|e| e.to_string())?;
+                let answer = format!(
+                    "code {} {} {}",
+                    accepted.code,
+                    accepted.device.device_id,
+                    hex::encode(&accepted.device.decision_key)
+                );
+                self.pairing = Some(accepted);
+                Ok(answer)
+            }
+            "paired" => {
+                let link = self.offer.link();
+                let message = WorkstationMessage::Paired {
+                    workstation_id: link.workstation_id.clone(),
+                    workstation_label: link.workstation_label.clone(),
+                };
+                self.seal(&message)
+            }
+            "event" => {
+                let risk = serde_json::from_value(serde_json::Value::String(argument.to_owned()))
+                    .map_err(|_| "the risk is LOW, MEDIUM, HIGH or CRITICAL")?;
+                let event = self.event(risk);
+                self.event = Some(event.clone());
+                self.seal(&WorkstationMessage::Event { event: Box::new(event) })
+            }
+            "decision" => {
+                let body = hex::decode(argument).map_err(|e| e.to_string())?;
+                let request: DecisionRequest = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+                let pairing = self.pairing.as_mut().ok_or("not paired yet")?;
+                let event = self.event.as_ref().ok_or("no event was sent")?;
+                let plaintext = pairing.session.open(&request.ciphertext).map_err(|e| e.to_string())?;
+                let PhoneMessage::Decision { decision } =
+                    serde_json::from_slice(&plaintext).map_err(|e| e.to_string())?;
+                // The same check the daemon runs before it lets an action go.
+                match latch_crypto::decision::check(
+                    event,
+                    &decision,
+                    &pairing.device.device_id,
+                    &pairing.device.decision_key,
+                    unix_ms(),
+                ) {
+                    Ok(()) => Ok(format!(
+                        "accepted {} {}",
+                        decision.decision.decision.as_wire(),
+                        decision.decision.user_presence.as_wire()
+                    )),
+                    Err(why) => Ok(format!("refused {why}")),
+                }
+            }
+            _ => Err("unknown command".into()),
+        }
+    }
+}
+
+fn main() {
+    let offer = PairingOffer::new(
+        "https://relay.example",
+        &new_id(SLOT_PREFIX),
+        &new_id(WORKSTATION_PREFIX),
+        "Smoke test",
+        SigningIdentity::generate().public(),
+        None,
+    );
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "link {}", offer.link().to_app_url());
+    let _ = out.flush();
+    let mut workstation = Workstation { offer, pairing: None, event: None };
+    for line in std::io::stdin().lock().lines() {
+        let Ok(line) = line else { break };
+        let answer = workstation.answer(line.trim()).unwrap_or_else(|why| format!("error {why}"));
+        if writeln!(out, "{answer}").and_then(|()| out.flush()).is_err() {
+            break;
+        }
+    }
+}
