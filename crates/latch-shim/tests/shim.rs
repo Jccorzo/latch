@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::{daemon, gates, script, Answer, Place, BINARY, CLOSED, GUARD, OBSERVE};
-use latch_proto::local::{Operation, Verdict};
+use latch_proto::local::{GateMode, Operation, Verdict};
 
 const PRINT_ARGUMENTS: &str = r#"printf '%s\0' "$@""#;
 
@@ -149,11 +149,12 @@ fn observe_runs_the_command_whatever_the_daemon_says_and_reports_it() {
         let out = place.command("tool").args(["--force", "a b"]).output().unwrap();
         assert_eq!((out.stdout.as_slice(), out.stderr.as_slice()), (b"ran\n".as_slice(), b"".as_slice()));
         assert!(started.elapsed() < Duration::from_secs(1));
-        let Operation::Gate { agent, action, capabilities, .. } = gates(&seen).remove(0) else { unreachable!() };
+        let Operation::Gate { agent, action, capabilities, mode, .. } = gates(&seen).remove(0) else { unreachable!() };
         assert_eq!(action.command.as_deref(), Some("tool --force 'a b'"));
         assert_eq!(action.cwd.as_deref(), place.path("work").canonicalize().unwrap().to_str());
         assert_eq!((agent.harness.as_str(), agent.session_id.as_str()), ("aider", "s-1"));
-        assert!(!capabilities.can_block, "a report must not look like something that waits");
+        assert_eq!(mode, GateMode::ObserveOnly, "a report must not look like something that waits");
+        assert!(!capabilities.can_block);
     }
 }
 
@@ -181,7 +182,8 @@ fn guard_stops_on_deny_and_on_nothing_else() {
         } else {
             assert_eq!((out.stdout.as_slice(), out.status.code()), (b"".as_slice(), Some(126)));
             assert!(stderr.contains("`tool` was not run: denied by the user, on the phone. It said: not today"));
-            let Operation::Gate { capabilities, .. } = gates(&seen.unwrap()).remove(0) else { unreachable!() };
+            let Operation::Gate { capabilities, mode, .. } = gates(&seen.unwrap()).remove(0) else { unreachable!() };
+            assert_eq!(mode, GateMode::Decide);
             assert!(capabilities.can_block);
         }
         // A stuck daemon is noticed long before the wait for a person ends
