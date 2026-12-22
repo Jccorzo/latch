@@ -22,6 +22,8 @@
 //!   drops the editor's own answer to that request if one still comes.
 //! - When the editor answers first, the question to `latchd` is withdrawn.
 //! - After `session/cancel`, Latch answers nothing more for that session.
+//! - When the user stops the run on the phone, the proxy sends the agent
+//!   `session/cancel` itself.
 //! - Traffic never waits for `latchd` longer than the window above. Each
 //!   question to it runs on its own thread.
 //! - When the agent closes, the proxy ends. When the editor closes, the
@@ -37,7 +39,7 @@ use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use latch_proto::event::{AgentInfo, RunSummary};
-use latch_proto::local::Notice;
+use latch_proto::local::{Notice, Verdict};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -795,6 +797,9 @@ fn spawn_gate(shared: &Arc<Shared>, pending: Pending) {
         let asked = Instant::now();
         let socket = worker.env.socket_path.clone();
         let answer = catch_unwind(AssertUnwindSafe(|| ask(&socket, CLIENT_NAME, gate, deadline, &question)));
+        if matches!(&answer, Ok(Ok(outcome)) if outcome.stop_run && outcome.verdict == Verdict::Deny) {
+            return stop_turn(&worker, request.session_id());
+        }
         let (decision, note) = match answer {
             Ok(Ok(outcome)) => {
                 let decision = request.answer(&outcome);
@@ -826,6 +831,64 @@ fn spawn_gate(shared: &Arc<Shared>, pending: Pending) {
     }
 }
 
+/// Stops the turn of a session, because the user asked for that on the
+/// phone. The agent is sent `session/cancel`, as the editor would send it,
+/// and every open permission request of the session is then answered
+/// `cancelled`, as the protocol asks of whoever cancels. The editor did not
+/// cancel anything, so the prompts it shows are taken back.
+fn stop_turn(shared: &Shared, session_id: &str) {
+    let mut state = lock(&shared.state);
+    state.gates_running = state.gates_running.saturating_sub(1);
+    let ids: Vec<Id> =
+        state.gates.iter().filter(|(_, gate)| gate.session_id == session_id).map(|(id, _)| id.clone()).collect();
+    let mut prompts = Vec::new();
+    for id in &ids {
+        let Some(gate) = state.gates.remove(id) else { continue };
+        withdraw(&gate.question);
+        if claim_answer(&mut state, id, gate.phase) {
+            prompts.push(cancel_request_line(id));
+        }
+    }
+    drop(state);
+    shared.held.notify_all();
+    let mut delivered =
+        write_line(&shared.to_agent, &notification_line(SESSION_CANCEL, &json!({"sessionId": session_id})));
+    for id in &ids {
+        delivered &= write_line(&shared.to_agent, &result_line(id, &protocol::cancelled_result()));
+    }
+    for line in prompts {
+        write_line(&shared.to_client, &line);
+    }
+    if delivered {
+        shared.log.info("session/request_permission: the user stopped the run; the turn was cancelled");
+    } else {
+        shared.log.warn("session/request_permission: the user stopped the run: not delivered: the agent is gone");
+    }
+}
+
+/// Notes that Latch, and not the editor, answers a request that was taken
+/// out of `gates`. True when the editor shows a prompt that must be taken
+/// back once the agent has the answer.
+fn claim_answer(state: &mut State, id: &Id, phase: Phase) -> bool {
+    match phase {
+        Phase::Held => {
+            state.ended_early.insert(id.clone(), Early::Answered);
+        }
+        // From here on the editor's answer to this request is dropped, so
+        // exactly one answer reaches the agent.
+        Phase::Forwarding | Phase::Forwarded => {
+            if state.latch_answered.len() >= MAX_REMEMBERED_ANSWERS {
+                state.latch_answered.pop_front();
+            }
+            state.latch_answered.push_back(id.clone());
+            if phase == Phase::Forwarding {
+                state.cancel_owed.insert(id.clone());
+            }
+        }
+    }
+    phase == Phase::Forwarded
+}
+
 /// Uses the daemon's answer, if it is still wanted.
 fn finish_gate(shared: &Shared, id: &Id, decision: Option<Answer>, note: &str) {
     let info = |what: &str| {
@@ -847,29 +910,14 @@ fn finish_gate(shared: &Shared, id: &Id, decision: Option<Answer>, note: &str) {
         drop(state);
         return info("");
     };
-    match gate.phase {
-        Phase::Held => {
-            state.ended_early.insert(id.clone(), Early::Answered);
-            shared.held.notify_all();
-        }
-        // From here on the editor's answer to this request is dropped, so
-        // exactly one answer reaches the agent.
-        Phase::Forwarding | Phase::Forwarded => {
-            if state.latch_answered.len() >= MAX_REMEMBERED_ANSWERS {
-                state.latch_answered.pop_front();
-            }
-            state.latch_answered.push_back(id.clone());
-            if gate.phase == Phase::Forwarding {
-                state.cancel_owed.insert(id.clone());
-            }
-        }
-    }
+    let prompt_shown = claim_answer(&mut state, id, gate.phase);
     drop(state);
+    shared.held.notify_all();
     if !write_line(&shared.to_agent, &result_line(id, &answer.result())) {
         shared.log.warn("session/request_permission: not delivered: the agent is gone");
         return;
     }
-    if gate.phase == Phase::Forwarded {
+    if prompt_shown {
         // The editor is showing a prompt nobody needs any more.
         write_line(&shared.to_client, &cancel_request_line(id));
     }
@@ -899,7 +947,8 @@ fn report_turn(shared: &Arc<Shared>, turn: Turn) {
     let _ = std::thread::Builder::new().name("latch-acp-notify".into()).spawn(move || {
         let deadline = Deadline::after(Instant::now(), worker.env.notify_deadline);
         let notice = Notice::RunComplete { summary: turn.summary };
-        match catch_unwind(AssertUnwindSafe(|| tell(&worker.env.socket_path, CLIENT_NAME, agent, notice, deadline))) {
+        let (socket, capabilities) = (&worker.env.socket_path, PermissionRequest::capabilities());
+        match catch_unwind(AssertUnwindSafe(|| tell(socket, CLIENT_NAME, agent, notice, capabilities, deadline))) {
             Ok(Ok(())) => worker.log.info("end of turn: sent"),
             Ok(Err(problem)) => worker.log.warn(&format!("end of turn: not sent: {problem}")),
             Err(payload) => {

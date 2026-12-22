@@ -29,6 +29,11 @@ const SHELL_TOOL: &str = "Bash";
 /// The tool name given to file edits, as in Codex's hooks.
 const PATCH_TOOL: &str = "apply_patch";
 
+/// What the adapter can carry out for a current approval request. The older
+/// ones can also steer; see [`ApprovalRequest::capabilities`].
+pub(super) const CAPABILITIES: Capabilities =
+    Capabilities { can_block: true, can_steer: false, can_edit_args: false, can_cancel: true };
+
 /// What Latch knows about the Codex it is in front of.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Session {
@@ -103,12 +108,10 @@ impl ApprovalRequest {
     /// - Steer: only the older requests, whose denial carries text. The
     ///   current ones answer with a bare `decline`.
     /// - Edit arguments: never. No approval answer can change the action.
-    /// - Cancel: the protocol can interrupt the turn (`cancel`, `abort`),
-    ///   but a `gate` answer has no verdict that asks for it, so this is
-    ///   reported as false.
+    /// - Cancel: always. `cancel` and the older `abort` interrupt the turn.
     pub fn capabilities(&self) -> Capabilities {
         let can_steer = matches!(self, ApprovalRequest::ExecCommandV1(_) | ApprovalRequest::ApplyPatchV1(_));
-        Capabilities { can_block: true, can_steer, can_edit_args: false, can_cancel: false }
+        Capabilities { can_steer, ..CAPABILITIES }
     }
 
     /// The `gate` request for this approval. `fallback_cwd` is used for the
@@ -187,6 +190,10 @@ impl ApprovalRequest {
             _ => return None,
         };
         let older = matches!(self, ApprovalRequest::ExecCommandV1(_) | ApprovalRequest::ApplyPatchV1(_));
+        if outcome.stop_run && !allow {
+            // Declines the action and interrupts the turn. Neither carries text.
+            return Some(json!({"decision": if older { "abort" } else { "cancel" }}));
+        }
         let decision = match (older, allow) {
             (false, true) => json!("accept"),
             // The turn goes on, and the model sees that the action was declined.
@@ -294,8 +301,15 @@ mod tests {
         assert_eq!(request.response(&edited), Some(json!({"decision": "decline"})));
         assert_eq!(
             request.capabilities(),
-            Capabilities { can_block: true, can_steer: false, can_edit_args: false, can_cancel: false }
+            Capabilities { can_block: true, can_steer: false, can_edit_args: false, can_cancel: true }
         );
+    }
+
+    #[test]
+    fn a_stopped_run_interrupts_the_turn() {
+        let stop = GateOutcome { stop_run: true, ..outcome(Verdict::Deny, Some("enough"), None) };
+        assert_eq!(command().response(&stop), Some(json!({"decision": "cancel"})));
+        assert_eq!(exec_v1().response(&stop), Some(json!({"decision": "abort"})));
     }
 
     #[test]

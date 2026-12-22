@@ -24,7 +24,7 @@ use common::{hello, FakeDaemon, Fate, Reply, Scratch};
 use latch_adapters::mcp::call::{NOT_APPROVED, NO_DECISION, TOO_MANY};
 use latch_adapters::mcp::{run_gate, run_mcp_gate, GateEnd, GateEnv, CLIENT_NAME, EXIT_NOT_STARTED};
 use latch_proto::event::Capabilities;
-use latch_proto::local::{DecidedBy, GateOutcome, Operation, Outcome, Verdict};
+use latch_proto::local::{DecidedBy, GateMode, GateOutcome, Operation, Outcome, Verdict};
 use serde_json::{json, Value};
 
 fn mcp(name: &str) -> Vec<u8> {
@@ -169,7 +169,7 @@ fn an_allowed_call_is_sent_on_as_it_came() {
     assert_eq!(text(&rig.client_hears()), text(&mcp("tools_call_response.json")));
 
     let seen = operations(&daemon, 1);
-    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms } = &seen[0] else { panic!("{seen:?}") };
+    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode } = &seen[0] else { panic!("{seen:?}") };
     assert_eq!(agent.adapter, "A4");
     assert_eq!(agent.harness, "ExampleClient");
     assert_eq!(agent.version.as_deref(), Some("1.0.0"));
@@ -193,6 +193,7 @@ fn an_allowed_call_is_sent_on_as_it_came() {
         Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false }
     );
     assert_eq!(*diff, None);
+    assert_eq!(*mode, GateMode::Decide);
     assert!(max_wait_ms.is_some_and(|wait| wait > 0 && wait < 10_000), "{max_wait_ms:?}");
     let greeting = daemon.requests().into_iter().find_map(|request| match request.operation {
         Operation::Hello { client, .. } => Some(client),

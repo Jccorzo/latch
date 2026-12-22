@@ -141,7 +141,7 @@ For each permission request, one `gate` operation:
 | `action.args` | The `rawInput` object as it is, so that rules find commands and paths where they look for them, plus one key, `_acp`, with `toolCallId`, `kind`, `title`, `description`, `locations`, `diffs`, and `rawInput` when it is not an object. |
 | `action.cwd` | The command subject's `cwd`, or the session's directory. |
 | `diff` | Counts from the diff content: files, added and removed lines. An estimate. |
-| `capabilities` | `can_block` only. See below. |
+| `capabilities` | `can_block` and `can_cancel`. See below. |
 
 Reading `rawInput.command` as the command line is a convention of the agents
 whose tool input is known to the author, not part of the protocol. An agent
@@ -155,7 +155,7 @@ whole `rawInput` in `args` instead.
 | `can_block` | true | Latch selects a `reject_once` option, or answers `cancelled`. |
 | `can_steer` | **false** | The answer selects an option. It has no field for text, so words from the user cannot reach the agent. A denial with a reason is delivered as a plain rejection. |
 | `can_edit_args` | false | The answer cannot change the tool call. An approval that comes with changed arguments is treated as a denial, because running the unchanged action would not be what was approved. |
-| `can_cancel` | false | The protocol can stop a turn (`session/cancel`), but a `gate` answer has no verdict that asks for it. |
+| `can_cancel` | true | When the user stops the run on the phone, the agent is sent `session/cancel` for the session, and then `cancelled` for every open permission request of it. The editor's prompts for those are taken back with `$/cancel_request`. The editor learns of the stop from the agent, when the turn ends. |
 
 ### How a verdict becomes an answer
 
@@ -348,11 +348,11 @@ In Zed, following its documentation for custom agents (not tried):
 
 ## Wanted from the local protocol
 
-- A planned `withdraw { event_id }` operation cannot be used by an adapter as
-  it stands: the adapter learns the `event_id` only from the `gate` outcome,
-  which is exactly what it does not have while the gate is pending. Either
-  the adapter names the gate itself (a key chosen by the caller in `gate`),
-  or "closing the connection withdraws the event" stays the documented way.
+- The `withdraw` operation takes an `event_id`, which the adapter learns only
+  from the `gate` outcome: exactly what it does not have while the gate is
+  pending. So the bridge withdraws by closing the connection the `gate` is
+  on, which the protocol documents. A key chosen by the caller in `gate`
+  would let `withdraw` be used here.
 - `latch_client::Client` has no way to give up a call from another thread.
   With one, the socket code in `src/bridge/daemon.rs` can go.
 

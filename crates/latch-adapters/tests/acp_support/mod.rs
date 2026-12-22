@@ -52,7 +52,14 @@ pub fn parsed(line: &[u8]) -> Value {
 }
 
 pub fn outcome(verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>) -> GateOutcome {
-    GateOutcome { verdict, decided_by, reason: reason.map(str::to_owned), edited_args: None, event_id: None }
+    GateOutcome {
+        verdict,
+        decided_by,
+        reason: reason.map(str::to_owned),
+        edited_args: None,
+        event_id: None,
+        stop_run: false,
+    }
 }
 
 /// Sends every line read from `reader` down a channel, with its line break.

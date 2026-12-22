@@ -298,7 +298,14 @@ mod tests {
     }
 
     fn outcome(verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>) -> GateOutcome {
-        GateOutcome { verdict, decided_by, reason: reason.map(str::to_owned), edited_args: None, event_id: None }
+        GateOutcome {
+            verdict,
+            decided_by,
+            reason: reason.map(str::to_owned),
+            edited_args: None,
+            event_id: None,
+            stop_run: false,
+        }
     }
 
     fn peers() -> Peers {

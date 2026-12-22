@@ -243,8 +243,15 @@ with the real daemon, relay and test phone.
   types, known or new, are sent as `attention`.
 - **`SubagentStop`** is sent as `run_complete` with the message starting
   `Subagent <type> finished`. Events with an empty `agent_type` are dropped.
-  The local protocol has no way to mark an event as coming from a subagent,
-  so the daemon can tell the two apart only by that message.
+- **Subagents.** Events raised inside a subagent carry its `agent_id` and
+  `agent_type`, under the main session's id. A session that itself runs as a
+  named agent has an `agent_type` and no `agent_id`; it is not marked.
+- **Stopping the run.** When the user stops a run on the phone, the daemon
+  says so in the answer to the session's next call. The hook then denies the
+  call and ends the turn: `"continue": false` with `stopReason` for
+  `PreToolUse`, `"interrupt": true` for `PermissionRequest`. Inside a
+  subagent this ends the subagent only (hooks, "JSON output"). **To verify**
+  with a real Claude Code, both forms.
 - **The log.** `<latch home>/logs/hooks.log`, readable by the user only,
   rotated to `hooks.log.1` at 1 MiB. It holds the event, the tool name, the
   verdict and errors. It never holds commands, arguments, reasons or message
@@ -313,9 +320,10 @@ the phone is asked.
 **To verify, and the next step:** the arrangement that fits both jobs is
 `PreToolUse` for policy only (deny what the policy denies, never send to the
 phone) and `PermissionRequest` for the phone. The local protocol cannot
-express the first half today: a `gate` operation always may go to the phone.
-It needs a way to ask "what does the policy alone say". Until then
-`PermissionPrompts` is the closest, with the gap named in reason 2.
+express the first half: a `gate` that waits may go to the phone, and an
+`observe_only` one, which never does, must not be used by an adapter that can
+hold the call back. It needs a way to ask "what does the policy alone say".
+Until then `PermissionPrompts` is the closest, with the gap named in reason 2.
 
 ## To verify
 

@@ -299,7 +299,7 @@ fn allow_answers_codex_and_tells_the_front_end_it_is_resolved() {
     assert_eq!(action.cwd.as_deref(), cwd.to_str());
     assert_eq!(
         capabilities,
-        &Capabilities { can_block: true, can_steer: false, can_edit_args: false, can_cancel: false }
+        &Capabilities { can_block: true, can_steer: false, can_edit_args: false, can_cancel: true }
     );
     assert_eq!(diff, &None);
     assert!(max_wait_ms.is_some_and(|ms| ms > 5_000 && ms < 10_000), "{max_wait_ms:?}");

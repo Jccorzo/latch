@@ -230,7 +230,8 @@ mod hook {
 
     fn run_complete(operations: &[Operation]) -> (String, Option<String>) {
         match operations {
-            [Operation::Notify { agent, notice: Notice::RunComplete { summary } }] => {
+            [Operation::Notify { agent, notice: Notice::RunComplete { summary }, capabilities }] => {
+                assert_eq!(*capabilities, FULL);
                 assert_eq!(agent.harness, "copilot");
                 assert_eq!(agent.adapter, "A1");
                 (summary.outcome.clone(), summary.message.clone())
@@ -359,6 +360,8 @@ mod hook {
             run_complete(&operations),
             ("completed".to_owned(), Some("Subagent explore finished: Found three call sites.".to_owned()))
         );
+        let [Operation::Notify { agent, .. }] = operations.as_slice() else { panic!("{operations:?}") };
+        assert_eq!((agent.agent_id.as_deref(), agent.agent_type.as_deref()), (Some("agent-7"), Some("explore")));
         // The name shown to the user is preferred when there is one.
         let mut named = fixture("subagent_stop.json");
         named["agent_display_name"] = json!("Explore agent");

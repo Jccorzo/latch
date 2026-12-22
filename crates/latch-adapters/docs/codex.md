@@ -392,9 +392,9 @@ An approval with changed arguments is answered as a denial, as in the hook.
 
 Capabilities sent with each `gate` from the proxy: `can_block` yes;
 `can_steer` only for the two older requests, whose answer can carry text;
-`can_edit_args` no; `can_cancel` no. The protocol can interrupt the turn
-(`cancel`, or `abort` in the older answers), but a `gate` answer has no
-verdict that asks for it, so the proxy never sends those. Events carry
+`can_edit_args` no; `can_cancel` yes. When the user stops the run on the
+phone, the next request is answered `cancel`, or `abort` for the older ones,
+which interrupts the turn. Neither carries text. Events carry
 `adapter: "A2"`, and `tool` is `Bash` or `apply_patch`, the names the hooks
 use, so one policy rule covers both parts. The thread id is the session id.
 `launched_by` is the name the front end gives in `initialize`.
@@ -415,8 +415,7 @@ Known limits:
 - When the front end answers first, the proxy does not take its question
   back from `latchd`. The phone keeps showing the approval until it is
   answered or times out, and that late answer is used for nothing. The
-  local protocol has no operation to withdraw a `gate`; the ACP and MCP
-  bridges get the same effect by closing the connection the question is
+  ACP and MCP bridges take a question back by closing the connection it is
   on (`bridge::daemon::withdraw`), and this proxy could do the same. It
   does not yet.
 - A current file change request says nothing about the change, so the phone

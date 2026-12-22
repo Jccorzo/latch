@@ -118,6 +118,10 @@ impl Harness for Cursor {
         CLIENT_NAME
     }
 
+    fn capabilities(&self) -> Capabilities {
+        CAPABILITIES
+    }
+
     fn decode(&self, raw: &[u8], env: &HookEnv) -> Result<Decoded, serde_json::Error> {
         let input: HookInput = serde_json::from_slice(raw)?;
         // The working directory can arrive empty; the first workspace root

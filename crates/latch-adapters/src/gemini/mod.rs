@@ -58,7 +58,7 @@ const NOT_GATED: &[&str] = &["ask_user"];
 
 /// What the `BeforeTool` hook can do.
 pub const CAPABILITIES: Capabilities =
-    Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false };
+    Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true };
 
 /// How the hooks are written in `settings.json`.
 pub const SPEC: Spec = Spec {
@@ -131,6 +131,12 @@ pub fn canonical_tool(native: &str, mcp: Option<&McpContext>) -> String {
 /// The line printed for a `BeforeTool` verdict, or `None` for no opinion.
 pub fn before_tool_output(outcome: &GateOutcome) -> Option<String> {
     match (outcome.verdict, &outcome.edited_args) {
+        // `continue: false` ends the agent's loop, not only this call.
+        (Verdict::Deny, _) if outcome.stop_run => {
+            let reason = hookkit::deny_reason(outcome);
+            let answer = json!({ "decision": "deny", "reason": reason, "continue": false, "stopReason": reason });
+            Some(hookkit::line(&answer))
+        }
         (Verdict::Deny, _) => Some(deny(&hookkit::deny_reason(outcome))),
         (Verdict::Allow, Some(args)) if args.is_object() => Some(hookkit::line(&json!({
             "decision": "allow",
@@ -157,6 +163,10 @@ impl Harness for Gemini {
 
     fn client_name(&self) -> &'static str {
         CLIENT_NAME
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        CAPABILITIES
     }
 
     fn decode(&self, raw: &[u8], env: &HookEnv) -> Result<Decoded, serde_json::Error> {
