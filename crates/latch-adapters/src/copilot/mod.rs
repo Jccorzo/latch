@@ -86,6 +86,7 @@ pub const SPEC: Spec = Spec {
     entry_fields: &[("type", "command")],
     root_fields: &[("version", 1)],
     guard: true,
+    powershell_key: Some("powershell"),
     off_switch: Some((&["disableAllHooks"], true)),
 };
 
@@ -221,8 +222,23 @@ pub fn hook_command(latch_binary: &Path) -> Result<String, SettingsError> {
 /// Writes Latch's hooks file at `path`, or brings it up to date. Installing
 /// twice changes nothing the second time. A file that is not valid JSON, or
 /// not laid out as documented, is left untouched.
+///
+/// On Windows each entry also gets `powershell`, the key Copilot CLI reads
+/// there in place of `bash`.
 pub fn install(path: &Path, latch_binary: &Path) -> Result<Change, SettingsError> {
     install::install(&SPEC, path, latch_binary)
+}
+
+/// Like [`install`], for a named platform and not the one this was built
+/// for.
+pub fn install_for(path: &Path, latch_binary: &Path, windows: bool) -> Result<Change, SettingsError> {
+    install::install_for(&SPEC, path, latch_binary, windows)
+}
+
+/// The command line written under `powershell` on Windows. It ends in
+/// `; exit 0` for the same reason [`hook_command`] ends in `|| true`.
+pub fn powershell_command(latch_binary: &Path) -> Result<String, SettingsError> {
+    install::powershell_command(&SPEC, latch_binary)
 }
 
 /// Removes Latch's hooks from the file at `path`, and the file itself when

@@ -56,6 +56,7 @@ pub const SPEC: Spec = Spec {
     entry_fields: &[],
     root_fields: &[("version", 1)],
     guard: false,
+    powershell_key: None,
     off_switch: None,
 };
 

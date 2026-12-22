@@ -74,6 +74,7 @@ pub const SPEC: Spec = Spec {
     entry_fields: &[("type", "command"), ("name", "latch")],
     root_fields: &[],
     guard: false,
+    powershell_key: None,
     off_switch: Some((&["hooksConfig", "enabled"], false)),
 };
 

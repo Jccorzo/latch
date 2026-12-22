@@ -73,6 +73,10 @@ pub struct Spec {
     /// Whether ` || true` is added to the command. Needed where the harness
     /// blocks the tool call when the hook command cannot be started.
     pub guard: bool,
+    /// A second key for the command line on Windows, written in
+    /// PowerShell's syntax, where the harness has one (`powershell` in
+    /// Copilot CLI). It is written only when installing on Windows.
+    pub powershell_key: Option<&'static str>,
     /// Where the file can turn all hooks off: the path of a true-or-false
     /// setting, and the value that means "off".
     pub off_switch: Option<(&'static [&'static str], bool)>,
@@ -95,14 +99,46 @@ pub struct Change {
     pub hooks_disabled: bool,
 }
 
-/// The command line written into the configuration file for `latch_binary`.
-pub fn hook_command(spec: &Spec, latch_binary: &Path) -> Result<String, SettingsError> {
-    let text = latch_binary
+fn binary_text(latch_binary: &Path) -> Result<&str, SettingsError> {
+    latch_binary
         .to_str()
         .filter(|text| !text.is_empty())
-        .ok_or_else(|| SettingsError::BadArgument("the path of the latch binary is empty or not UTF-8".into()))?;
+        .ok_or_else(|| SettingsError::BadArgument("the path of the latch binary is empty or not UTF-8".into()))
+}
+
+/// The command line written into the configuration file for `latch_binary`,
+/// quoted for a POSIX shell.
+pub fn hook_command(spec: &Spec, latch_binary: &Path) -> Result<String, SettingsError> {
     let guard = if spec.guard { " || true" } else { "" };
-    Ok(format!("{} hook {}{guard}", shellwords::quote(text), spec.harness))
+    Ok(format!("{} hook {}{guard}", shellwords::quote(binary_text(latch_binary)?), spec.harness))
+}
+
+/// The command line for PowerShell, written under
+/// [`Spec::powershell_key`] on Windows: `& '<path>' hook <harness>`, with
+/// `; exit 0` where the POSIX command has `|| true`.
+///
+/// The path is in single quotes, where PowerShell expands nothing; a `'`
+/// in it is doubled. `&` is PowerShell's way to run a quoted path.
+///
+/// To verify: this follows PowerShell's documented quoting and was not
+/// run. In particular it is assumed, not checked, that the hook's
+/// standard input reaches a program started this way.
+pub fn powershell_command(spec: &Spec, latch_binary: &Path) -> Result<String, SettingsError> {
+    let text = binary_text(latch_binary)?;
+    if text.chars().any(char::is_control) {
+        return Err(SettingsError::BadArgument("the path of the latch binary holds a control character".into()));
+    }
+    let guard = if spec.guard { "; exit 0" } else { "" };
+    Ok(format!("& '{}' hook {}{guard}", text.replace('\'', "''"), spec.harness))
+}
+
+/// The command lines of one install.
+#[derive(Debug, Clone, Copy)]
+struct Commands<'a> {
+    /// For the main command key.
+    line: &'a str,
+    /// For the PowerShell key, when there is one to write.
+    powershell: Option<(&'static str, &'a str)>,
 }
 
 /// Adds Latch's hooks to the file at `path`, or brings existing Latch
@@ -111,8 +147,20 @@ pub fn hook_command(spec: &Spec, latch_binary: &Path) -> Result<String, Settings
 /// `latch_binary` should be an absolute path: the hook runs with whatever
 /// `PATH` the harness was started with.
 pub fn install(spec: &Spec, path: &Path, latch_binary: &Path) -> Result<Change, SettingsError> {
-    let command = hook_command(spec, latch_binary)?;
-    apply(spec, path, Some(&command))
+    install_for(spec, path, latch_binary, cfg!(windows))
+}
+
+/// Like [`install`], for a named platform and not the one this was built
+/// for. With `windows`, a harness that has a key for a PowerShell command
+/// gets that as well ([`powershell_command`]).
+pub fn install_for(spec: &Spec, path: &Path, latch_binary: &Path, windows: bool) -> Result<Change, SettingsError> {
+    let line = hook_command(spec, latch_binary)?;
+    let powershell = match spec.powershell_key.filter(|_| windows) {
+        Some(key) => Some((key, powershell_command(spec, latch_binary)?)),
+        None => None,
+    };
+    let commands = Commands { line: &line, powershell: powershell.as_ref().map(|(key, text)| (*key, text.as_str())) };
+    apply(spec, path, Some(commands))
 }
 
 /// Removes every Latch hook from the file at `path`, and the groups, event
@@ -172,7 +220,7 @@ pub fn is_latch_command(harness: &str, command: &str) -> bool {
         [] => return false,
     };
     let name = program.rsplit(['/', '\\']).next().unwrap_or(program);
-    if name != "latch" && name != "latch.exe" {
+    if name != "latch" && !name.eq_ignore_ascii_case("latch.exe") {
         return false;
     }
     rest == ["hook", harness] || rest == ["hook", harness, "||", "true"]
@@ -182,7 +230,7 @@ fn is_latch_entry(spec: &Spec, entry: &Node) -> bool {
     entry.get(spec.command_key).and_then(Node::as_str).is_some_and(|command| is_latch_command(spec.harness, command))
 }
 
-fn apply(spec: &Spec, path: &Path, command: Option<&str>) -> Result<Change, SettingsError> {
+fn apply(spec: &Spec, path: &Path, command: Option<Commands<'_>>) -> Result<Change, SettingsError> {
     let loaded = load(path)?;
     let mut root = loaded.root.clone();
     let events = edit(spec, &mut root, command, path)?;
@@ -208,7 +256,12 @@ fn apply(spec: &Spec, path: &Path, command: Option<&str>) -> Result<Change, Sett
 }
 
 /// Edits `root` in place and returns the events that were touched.
-fn edit(spec: &Spec, root: &mut Node, command: Option<&str>, path: &Path) -> Result<Vec<String>, SettingsError> {
+fn edit(
+    spec: &Spec,
+    root: &mut Node,
+    command: Option<Commands<'_>>,
+    path: &Path,
+) -> Result<Vec<String>, SettingsError> {
     let shape = |what: &str| SettingsError::UnexpectedShape { path: path.to_owned(), what: what.to_owned() };
     if root.as_object().is_none() {
         return Err(shape("the top level is not a JSON object"));
@@ -304,7 +357,7 @@ fn sweep(
     spec: &Spec,
     entries: &mut Vec<Node>,
     want: Option<&EventSpec>,
-    command: Option<&str>,
+    command: Option<Commands<'_>>,
     kept_one: &mut bool,
 ) -> bool {
     let mut changed = false;
@@ -329,28 +382,36 @@ fn sweep(
     changed
 }
 
-fn bring_up_to_date(spec: &Spec, entry: &mut Node, want: &EventSpec, command: &str) -> bool {
+/// Brings an existing Latch entry up to date. A PowerShell command that is
+/// there is left alone when this install has none to write.
+fn bring_up_to_date(spec: &Spec, entry: &mut Node, want: &EventSpec, command: Commands<'_>) -> bool {
     let before = entry.clone();
     for (key, value) in spec.entry_fields {
         if entry.get(key).is_none() {
             entry.set(key, Node::string(*value));
         }
     }
-    entry.set(spec.command_key, Node::string(command));
+    entry.set(spec.command_key, Node::string(command.line));
+    if let Some((key, powershell)) = command.powershell {
+        entry.set(key, Node::string(powershell));
+    }
     entry.set(spec.timeout_key, Node::integer(want.timeout));
     *entry != before
 }
 
-fn new_entry(spec: &Spec, want: &EventSpec, command: &str) -> Node {
+fn new_entry(spec: &Spec, want: &EventSpec, command: Commands<'_>) -> Node {
     let mut fields: Vec<(String, Node)> =
         spec.entry_fields.iter().map(|(key, value)| ((*key).to_owned(), Node::string(*value))).collect();
-    fields.push((spec.command_key.to_owned(), Node::string(command)));
+    fields.push((spec.command_key.to_owned(), Node::string(command.line)));
+    if let Some((key, powershell)) = command.powershell {
+        fields.push((key.to_owned(), Node::string(powershell)));
+    }
     fields.push((spec.timeout_key.to_owned(), Node::integer(want.timeout)));
     Node::Object(fields)
 }
 
 /// A new item for an event's list: the entry itself, or a group around it.
-fn new_item(spec: &Spec, want: &EventSpec, command: &str) -> Node {
+fn new_item(spec: &Spec, want: &EventSpec, command: Commands<'_>) -> Node {
     let entry = new_entry(spec, want, command);
     match spec.layout {
         Layout::Flat => match want.matcher {
@@ -388,6 +449,7 @@ mod tests {
         entry_fields: &[("type", "command")],
         root_fields: &[],
         guard: false,
+        powershell_key: None,
         off_switch: Some((&["disableAllHooks"], true)),
     };
 
@@ -400,11 +462,13 @@ mod tests {
         entry_fields: &[("type", "command")],
         root_fields: &[("version", 1)],
         guard: true,
+        powershell_key: Some("powershell"),
         off_switch: None,
     };
 
     fn edited(spec: &Spec, text: &str, command: Option<&str>) -> (String, Vec<String>) {
         let mut root = Node::parse(text).unwrap();
+        let command = command.map(|line| Commands { line, powershell: None });
         let events = edit(spec, &mut root, command, Path::new("settings.json")).unwrap();
         (root.to_pretty_string(), events)
     }
@@ -433,6 +497,61 @@ mod tests {
         ] {
             assert!(!is_latch_command("example", no), "{no}");
         }
+    }
+
+    #[test]
+    fn the_powershell_command_quotes_the_path_and_cannot_fail_where_guarded() {
+        let path = Path::new(r"C:\Users\dev\AppData\Local\Latch\latch.exe");
+        assert_eq!(
+            powershell_command(&FLAT, path).unwrap(),
+            r"& 'C:\Users\dev\AppData\Local\Latch\latch.exe' hook flat; exit 0"
+        );
+        assert_eq!(
+            powershell_command(&GROUPS, Path::new(r"C:\Users\O'Brien\my tools\latch.exe")).unwrap(),
+            r"& 'C:\Users\O''Brien\my tools\latch.exe' hook example"
+        );
+        // Inside single quotes PowerShell expands nothing, so these are safe.
+        assert_eq!(
+            powershell_command(&GROUPS, Path::new(r"C:\$env:TEMP\`a\latch.exe")).unwrap(),
+            r"& 'C:\$env:TEMP\`a\latch.exe' hook example"
+        );
+        let broken = Path::new("C:\\a\nb\\latch.exe");
+        assert!(matches!(powershell_command(&FLAT, broken), Err(SettingsError::BadArgument(_))));
+        assert!(matches!(powershell_command(&FLAT, Path::new("")), Err(SettingsError::BadArgument(_))));
+    }
+
+    #[test]
+    fn the_powershell_key_is_written_on_windows_only_and_kept_afterwards() {
+        let line = "'C:\\Tools\\latch.exe' hook flat || true";
+        let powershell = "& 'C:\\Tools\\latch.exe' hook flat; exit 0";
+        let on_windows = Commands { line, powershell: Some(("powershell", powershell)) };
+        let elsewhere = Commands { line: "/usr/bin/latch hook flat || true", powershell: None };
+        let path = Path::new("latch.json");
+
+        let mut root = Node::parse("{}").unwrap();
+        edit(&FLAT, &mut root, Some(on_windows), path).unwrap();
+        let entry = |root: &Node| root.get("hooks").unwrap().get("preToolUse").unwrap().as_array().unwrap()[0].clone();
+        let written = entry(&root);
+        assert_eq!(written.get("bash"), Some(&Node::string(line)));
+        assert_eq!(written.get("powershell"), Some(&Node::string(powershell)));
+        assert_eq!(written.get("timeoutSec"), Some(&Node::integer(600)));
+        assert_eq!(written.as_object().unwrap().len(), 4, "{written:?}");
+        // The same again changes nothing.
+        assert!(edit(&FLAT, &mut root, Some(on_windows), path).unwrap().is_empty());
+        // An install without a PowerShell command leaves the one there.
+        edit(&FLAT, &mut root, Some(elsewhere), path).unwrap();
+        assert_eq!(entry(&root).get("bash"), Some(&Node::string("/usr/bin/latch hook flat || true")));
+        assert_eq!(entry(&root).get("powershell"), Some(&Node::string(powershell)));
+        // An entry from before the key existed gets it.
+        let mut old = Node::parse(
+            r#"{"hooks":{"preToolUse":[{"type":"command","bash":"/old/latch hook flat","timeoutSec":5}]}}"#,
+        )
+        .unwrap();
+        edit(&FLAT, &mut old, Some(on_windows), path).unwrap();
+        assert_eq!(entry(&old).get("powershell"), Some(&Node::string(powershell)));
+        // Uninstall removes the entry, both commands with it.
+        edit(&FLAT, &mut root, None, path).unwrap();
+        assert!(root.get("hooks").is_none());
     }
 
     #[test]
@@ -520,7 +639,8 @@ mod tests {
             ["[]", r#"{"hooks":[]}"#, r#"{"hooks":{"PreToolUse":{}}}"#, r#"{"hooks":{"PreToolUse":[{"hooks":"x"}]}}"#]
         {
             let mut root = Node::parse(bad).unwrap();
-            let result = edit(&GROUPS, &mut root, Some("/opt/latch hook example"), Path::new("s.json"));
+            let command = Commands { line: "/opt/latch hook example", powershell: None };
+            let result = edit(&GROUPS, &mut root, Some(command), Path::new("s.json"));
             assert!(matches!(result, Err(SettingsError::UnexpectedShape { .. })), "{bad}");
         }
         // Uninstalling from a file without hooks does nothing.
