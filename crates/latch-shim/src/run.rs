@@ -113,13 +113,24 @@ fn check(session: &Session, dir: Option<&Path>, name: &OsStr, arguments: &[OsStr
     }
 }
 
-/// Sends the report and does not wait for the reply: `exec` closes the
-/// connection. The daemon still handles a request it has read when the caller
-/// is gone, for about a tenth of a second, and scoring needs far less.
+/// Sends the report. On Linux it does not wait for the reply: `exec` closes
+/// the connection, and the daemon still handles a request it has read when
+/// the caller is gone, for about a tenth of a second; scoring needs far less.
+///
+/// Elsewhere it waits a moment for the reply. macOS can no longer tell the
+/// daemon who the caller was once the caller has closed the connection, and
+/// the daemon refuses a caller it cannot identify, so a report that did not
+/// wait would be lost.
 fn report(socket: &Path, agent: AgentInfo, action: ActionInput) -> std::io::Result<()> {
     let gate = gate_operation(agent, action, Purpose::ObserveOnly, PROMPT_ANSWER);
-    // A daemon that does not read must not hold the command up for long.
-    Connection::open(socket)?.send(vec![gate], Duration::from_millis(50))?;
+    // A daemon that does not read or answer must not hold the command up
+    // for long.
+    let limit = Duration::from_millis(50);
+    let mut connection = Connection::open(socket)?;
+    let ids = connection.send(vec![gate], limit)?;
+    if cfg!(not(target_os = "linux")) {
+        let _ = connection.receive(&ids[0], limit);
+    }
     Ok(())
 }
 
