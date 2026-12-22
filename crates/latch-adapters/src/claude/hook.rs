@@ -360,6 +360,8 @@ fn agent_info(env: &HookEnv, input: &HookInput) -> AgentInfo {
         worktree: repo.worktree_label(),
         launched_by: env.launched_by.clone(),
         bypass_mode: input.bypass_mode(),
+        agent_id: None,
+        agent_type: None,
     }
 }
 

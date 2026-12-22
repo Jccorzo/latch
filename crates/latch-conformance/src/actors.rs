@@ -344,6 +344,7 @@ impl Workstation {
             cwd: Some("/work/project".to_owned()),
             risk_level: risk,
             risk_reasons: Vec::new(),
+            redacted: false,
         };
         let now = self.relay_now();
         Event {
@@ -360,6 +361,8 @@ impl Workstation {
                 worktree: None,
                 launched_by: None,
                 bypass_mode: false,
+                agent_id: None,
+                agent_type: None,
             }),
             integrity: Integrity {
                 action_sha256: Some(action.digest()),
@@ -373,6 +376,8 @@ impl Workstation {
             run_summary: None,
             resolves_event_id: None,
             capabilities: Capabilities { can_block: true, can_steer: true, ..Capabilities::default() },
+            attention: None,
+            redacted: false,
         }
     }
 

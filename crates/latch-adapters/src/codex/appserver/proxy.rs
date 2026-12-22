@@ -649,6 +649,8 @@ fn report_turn(shared: &Arc<Shared>, params: TurnCompletedParams) {
             worktree: repo.worktree_label(),
             launched_by: state.session.launched_by.clone(),
             bypass_mode: false,
+            agent_id: None,
+            agent_type: None,
         }
     };
     let worker = Arc::clone(shared);

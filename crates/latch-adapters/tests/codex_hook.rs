@@ -140,6 +140,8 @@ fn allow_prints_the_allow_decision_and_sends_the_full_action() {
             worktree: Some("fix/retry-backoff".into()),
             launched_by: Some("example-wrapper".into()),
             bypass_mode: false,
+            agent_id: None,
+            agent_type: None,
         }
     );
     assert_eq!(
