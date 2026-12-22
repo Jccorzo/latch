@@ -263,7 +263,7 @@ fn keys_and_output_do_not_wait_for_the_daemon() {
         rustix::process::kill_process_group(pid, Signal::KILL).unwrap();
         ends(pid);
     }
-    let measure = |name: &str, socket: Option<&Daemon>| {
+    let measure = |name: &str, socket: Option<&Daemon>, answers: bool| {
         let user = User::new();
         let controller = latch_pty::Controller::default();
         let running = user.runs(script, |o| {
@@ -277,13 +277,15 @@ fn keys_and_output_do_not_wait_for_the_daemon() {
         user.waits_for("Overwrite?");
         let (median, worst) = round_trips(&user, KEYS);
         println!("{name}: median {median:?}, worst {worst:?} for {KEYS} keys");
+        if let Some(daemon) = socket.filter(|_| answers) {
+            // The keys can keep the screen from being quiet until they end.
+            assert!(!daemon.notices(1).is_empty());
+        }
         controller.request(latch_pty::Control::Stop);
         running.ends();
         assert!(median < Duration::from_millis(50) && worst < Duration::from_millis(400), "{name}");
     };
-    measure("daemon absent", None);
-    let answering = Daemon::start(true);
-    measure("daemon answering", Some(&answering));
-    assert!(!answering.notices(1).is_empty());
-    measure("daemon stuck", Some(&Daemon::silent()));
+    measure("daemon absent", None, false);
+    measure("daemon answering", Some(&Daemon::start(true)), true);
+    measure("daemon stuck", Some(&Daemon::silent()), false);
 }
