@@ -35,6 +35,11 @@ webpki-roots = "1"
 toml = { version = "1.2", default-features = false, features = ["std", "parse", "serde"] }
 fs4 = "1.1"
 
+# Constants and one structure for the pipe's access rules, and keeping the
+# background process from inheriting handles.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
+
 [dev-dependencies]
 latch-dev-relay = { path = "../latch-dev-relay" }
 latch-testphone = { path = "../latch-testphone" }

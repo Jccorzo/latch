@@ -9,6 +9,11 @@
 //!   state.json            the manual away mode and revocations not yet sent
 //! ```
 //!
+//! On Windows there are no modes. The home directory gets access rules that let
+//! in only the user, the system and the administrators, unless the rules it
+//! inherits already say that, and the files inherit them. While a daemon runs,
+//! Windows lets no other process read or write the content of `latchd.lock`.
+//!
 //! Every file is JSON with a `version` field, has mode `0600`, and is replaced
 //! by writing a temporary file, syncing it, and renaming it over the old one,
 //! so after a crash a file holds either the old content or the new, never a
@@ -292,6 +297,30 @@ fn private_file(options: &mut OpenOptions) -> &mut OpenOptions {
     options
 }
 
+/// Renames a file over another.
+///
+/// On Windows this fails while another program, such as a virus scanner, has
+/// the old file open without allowing that. Such programs let go soon, so it
+/// is tried again for a short while.
+pub(crate) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    for wait_ms in [2, 5, 10, 20, 50, 100] {
+        match fs::rename(from, to) {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::PermissionDenied || e.raw_os_error() == Some(SHARING_VIOLATION) =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(wait_ms));
+            }
+            done => return done,
+        }
+    }
+    fs::rename(from, to)
+}
+
+/// `ERROR_SHARING_VIOLATION`: another program has the file open.
+#[cfg(windows)]
+const SHARING_VIOLATION: i32 = 32;
+
 impl Store {
     /// Prepares and locks the home directory.
     ///
@@ -311,6 +340,9 @@ impl Store {
                 fs::set_permissions(home, fs::Permissions::from_mode(0o700)).map_err(io(home))?;
             }
         }
+        #[cfg(windows)]
+        latch_client::windows::make_private(home)
+            .map_err(|e| StoreError::Home { path: home.to_owned(), reason: e.to_string() })?;
 
         let lock_path = home.join(LOCK_FILE);
         let lock = private_file(OpenOptions::new().create(true).truncate(false).write(true))
@@ -382,7 +414,7 @@ impl Store {
             let _ = fs::remove_file(&temp);
             return Err(io(&temp)(e));
         }
-        if let Err(e) = fs::rename(&temp, path) {
+        if let Err(e) = rename(&temp, path) {
             let _ = fs::remove_file(&temp);
             return Err(io(path)(e));
         }
