@@ -65,8 +65,10 @@
 //! # Limits
 //!
 //! - Unix only. On other systems [`run`] answers that it is not supported.
-//!   To verify: macOS. The code is type-checked for it and was run on Linux
-//!   only.
+//!   On macOS the tests run in CI and pass, except one: a program that
+//!   stops itself (Ctrl-Z in most full-screen programs) is not noticed there,
+//!   so the shell does not get the terminal back. Known fault, not yet fixed;
+//!   its test is ignored on macOS.
 //! - When standard input or output is not a terminal, the program gets the
 //!   standard streams directly and nothing is watched. Only the marker, the
 //!   exit status and [`Controller`] remain. When only standard error is

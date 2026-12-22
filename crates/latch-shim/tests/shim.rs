@@ -50,13 +50,14 @@ fn the_environment_is_unchanged() {
     let env = env.unwrap();
     // Where `env` is its own program it is the real program, so nothing in
     // between adds to the environment. Where it is one name of a program
-    // that goes by many names, it would not know itself as `tool`, so a
+    // that goes by many names, it does not know itself as `tool`, so a
     // script starts it, both through the shim and directly.
-    let own_program = std::fs::canonicalize(&env).unwrap().file_name() == Some(OsStr::new("env"));
     let real = place.path("bin/tool");
-    if own_program {
-        std::os::unix::fs::symlink(&env, &real).unwrap();
-    } else {
+    std::os::unix::fs::symlink(&env, &real).unwrap();
+    let probe = Command::new(&real).env_clear().env("PROBE", "1").output();
+    let own_program = probe.is_ok_and(|out| out.stdout == b"PROBE=1\n");
+    if !own_program {
+        std::fs::remove_file(&real).unwrap();
         place.script("tool", &format!("exec '{}'", env.display()));
     }
     let odd = OsStr::from_bytes(b"\xff = x\ny");
