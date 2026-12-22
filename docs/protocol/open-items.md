@@ -123,8 +123,6 @@ request, the error body, the push-token request and the blob download (see
 - how a phone learns it was revoked, and how a phone removes itself. A revoked
   device gets 401 `unauthorized`, the same answer as a bad signature or a
   wrong clock, so the answer alone does not tell it;
-- any request a phone would need to pair with a second workstation while
-  keeping one device identifier (G-6);
 - the size limits of the request bodies. The reference relay has numbers
   (N-12); the specification has none;
 - whether a phone request should ever be answered `quota_exceeded`. The
@@ -328,19 +326,6 @@ control characters in both, and cap the whole link at 2048 bytes. Until then a
 phone app SHOULD cut the label for display and MUST NOT show control or
 text-direction characters from it.
 
-### G-6. A queued event does not name its workstation
-
-`QueuedEvent` has `seq`, `event_id`, `kind`, `expires_at_unix_ms` and
-`ciphertext`. The envelope names no workstation either. A phone paired with
-two workstations under one device identifier cannot tell which session an
-entry belongs to, except by trying each. Trying is safe (a failed `open`
-changes nothing) and wasteful.
-
-A phone can avoid this by choosing a new device identifier for each pairing,
-which the protocol allows and nothing requires.
-
-*Suggested:* add `workstation_id` to `QueuedEvent`. The relay knows it.
-
 ### G-8. `schema_version` is written and never read
 
 `Event.schema_version` is a free string. No code compares it with
@@ -389,23 +374,6 @@ Questions:
   terminal say so?
 - Six digits from 32 bits by `mod 1000000` has a bias of under one part in
   four thousand; it does not matter here.
-
-### R-2. The relay's copy of the device is not authenticated
-
-`pair.completed.device` and `pair.accept.device` are cleartext. The same two
-values are inside the authenticated handshake payload. The types do not link
-them. A relay could tell the workstation one `device_id` while the payload
-holds another; the session's associated data uses the payload's value and
-routing uses the relay's.
-
-The request key only protects the phone's access to the relay, and a hostile
-relay can ignore it anyway, so the damage is limited to confusion. Still:
-
-- the workstation should build `pair.accept.device` only from the payload;
-- `pair.completed.device` could be removed, or defined as a hint;
-- the workstation must refuse a `device_id` that is already paired. The
-  identifier is chosen by the phone, and a second phone that claims an
-  existing identifier must not replace the first one's keys.
 
 ### R-3. Canonical JSON depends on float formatting
 
@@ -568,14 +536,6 @@ signed state would not help, because no app code runs to verify it.
   key and the phone its ephemeral key. That is why an offer is single use
   (see [Settled](#settled)).
 
-### R-14. Device identifiers are chosen by phones
-
-`device_id` comes from the phone, inside the handshake payload. Nothing makes
-it unique. The workstation must refuse one it already knows (R-2), and the
-relay must scope identifiers to an account or refuse duplicates; otherwise one
-phone's registration could displace another's push tokens. Should the
-workstation or the relay assign the identifier instead?
-
 ### R-15. The relay decides who is revoked on its side
 
 `device.revoked` and the `devices` list in `hello_ack` come from the relay.
@@ -629,6 +589,7 @@ it is written.
 | What presence each decision needs | One function, `latch_proto::event::required_presence(event, kind)`: at least `device_unlocked` for every decision, `biometric` for `REVERT` and for a kind that lets an action of risk `HIGH` or above run (no risk level counts as `HIGH`, an unknown level as above `CRITICAL`); an acknowledgement needs `device_unlocked` only. One decision key per device signs every decision; that presence is the app's own claim stays a known limit, R-5 above | [04-decisions.md](04-decisions.md#user_presence) |
 | R-4 (part). Acknowledging a notice | The `APPROVE` of an acknowledge-only event never needs `biometric`, whatever the risk (`Event::requires_biometric`) | [07-events.md](07-events.md#events-that-cannot-be-blocked) |
 | R-4 (part). `edited_args: null` | Refused by the check: `incomplete` on `EDIT_ARGS`, `unexpected_field` elsewhere. It does not survive a round trip through JSON | [04-decisions.md](04-decisions.md#fields-by-kind) |
+| R-14, R-2, G-6. Device identifiers | A device identifier is derived from the device's `auth_key` (`dev_` and 40 hex characters of a labelled SHA-256), and a phone makes a new key for every pairing. The workstation, the relay and the phone each check an identifier against its key wherever they learn both; a mismatch is refused (`device_id` at pairing, `bad_request` at the relay). A relay refuses an identifier it already has, so a device's queue belongs to one workstation. The workstation refuses a pairing whose relay copy differs from the payload. `replaces_device_id` lets a phone that pairs again have its earlier entry removed, after the user confirms | [00-conventions.md](00-conventions.md#device-identifiers), [01-pairing.md](01-pairing.md#pairing-again) |
 | A check without the signature | `decision::check_unsigned(event, decision, device_id, now)` runs every rule but the signature; `check` is built on it, and the phone binding uses it before asking for a signature | [04-decisions.md](04-decisions.md#the-check-without-the-signature) |
 | The phone learns that its decision was refused | `WorkstationMessage::DecisionRefused { event_id, reason }`, with `reason` one of the ten check names. No `resolved` message was added: the relay's `resolved` list and `EVENT_RESOLVED` already say that an event is over (N-13) | [04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused) |
 | Identifiers (was "nothing checks their shape") | One rule for every identifier: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, not `.` or `..`. Exported as `latch_proto::ids::is_valid_id` and applied by the link parser, the workstation, the reference relay and the test phone | [00-conventions.md](00-conventions.md#identifiers) |

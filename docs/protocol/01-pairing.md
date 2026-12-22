@@ -50,7 +50,7 @@ in [05-phone-api.md](05-phone-api.md).
 | Phone agreement key | X25519 | Phone | Long-term | The phone's static key in the handshake. Sent encrypted |
 | Phone ephemeral key | X25519 | Phone | One handshake | The Noise ephemeral key |
 | Phone decision key | ECDSA P-256 | Phone | Long-term | Signs every decision of this device. Public half sent in the handshake payload |
-| Phone request key | Ed25519 | Phone | Long-term | Signs HTTPS requests to the relay. Public half sent in the handshake payload and, in clear, to the relay |
+| Phone request key (`auth_key`) | Ed25519 | Phone | One pairing: made new for every pairing, kept for as long as the pairing lasts | Signs HTTPS requests to the relay. Public half sent in the handshake payload and, in clear, to the relay. The device identifier is derived from it |
 
 The workstation generates a new pairing key and a new pairing secret for every
 attempt with the operating system's random source. Both are **single-use**:
@@ -258,10 +258,10 @@ offset  length  field                                                     bytes
     32      48  s: the phone's agreement public key, encrypted, with tag  d0 f1 b2 ca 9d 2d 35 75 a5 bd 34 ea 3b ba 0c a4
                                                                           51 f8 ee 3e c3 17 8f 27 20 ed 64 d2 7e 1c 2d ed
                                                                           05 f1 41 55 c8 a8 24 b2 b0 86 b9 90 8e 61 98 41
-    80     285  payload: the device description, encrypted, with tag      5d 8a 78 ea 0e f2 f8 4a f0 39 f8 e5 6a 0f 6d 8c
-                                                                          30 47 1c 53 db 99 65 52 76 58 b7 e5 67 64 ee d4
-                                                                          ... 253 more bytes
-   365          (end)
+    80     299  payload: the device description, encrypted, with tag      5d 8a 78 ea 0e f2 f8 4a f0 39 f8 e5 6a 0f 6d 8c
+                                                                          30 47 14 52 8a 91 65 03 7e 5f b3 e3 65 37 b8 d1
+                                                                          ... 267 more bytes
+   379          (end)
 ```
 
 The message is 96 bytes longer than the payload. A message longer than 4096
@@ -326,7 +326,7 @@ The payload is one JSON object, as UTF-8 text.
 <!-- include: examples/pairing/device-description.json -->
 ```json
 {
-  "device_id": "dev_00000000000000000000000002",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
   "label": "Test phone",
   "platform": "test",
   "decision_key": "BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM",
@@ -337,12 +337,13 @@ The payload is one JSON object, as UTF-8 text.
 
 | Field | Required | Value |
 |:--|:--|:--|
-| `device_id` | yes | The identifier the phone chose for itself. An identifier as in [00-conventions.md](00-conventions.md#identifiers) |
+| `device_id` | yes | The identifier that `auth_key` gives: `dev_` and 40 lowercase hexadecimal characters ([00-conventions.md](00-conventions.md#device-identifiers)). The phone does not choose it |
 | `label` | yes | A name for the phone, shown on the workstation |
 | `platform` | yes | `ios`, `android`, `web` (a browser) or `test` (the command-line test phone). The device's own word, for display. An open enumeration: a value the workstation does not know is kept and shown as its text, if that text is an identifier ([00-conventions.md](00-conventions.md#open-enumerations)) |
 | `decision_key` | yes | P-256 public key that signs every decision of this device: uncompressed SEC1 point, exactly 65 bytes that start with `04`, base64url |
 | `auth_key` | yes | Ed25519 public key that signs the phone's requests to the relay: exactly 32 bytes, base64url |
 | `app_version` | no | Version of the app |
+| `replaces_device_id` | no | The device identifier this phone had in an earlier pairing with the same workstation. See [Pairing again](#pairing-again) |
 
 The reference implementation writes the object compactly, with the fields in
 this order. The order and spacing do not matter to the reader.
@@ -374,14 +375,33 @@ before it accepts anything. In this order:
      the identity (`01` followed by 31 zero bytes) and the all-zero key. A
      signature "made" by such a key verifies for almost any message, so a
      device that registered one could not be told apart from an attacker.
+5. `device_id` is exactly the identifier that `auth_key` gives
+   ([00-conventions.md](00-conventions.md#device-identifiers)), or the
+   pairing is refused as `device_id`.
+6. `replaces_device_id`, when present, is an identifier and is not
+   `device_id` itself, or the pairing is refused as `pairing_payload`.
+
+After these checks, the workstation compares the description with the copy
+the relay sent next to the handshake (`pair.completed`,
+[02-relay.md](02-relay.md)): the relay's `device_id` and `auth_key` MUST
+equal the ones in the payload, or the pairing is refused. The workstation
+MUST also refuse a pairing whose `device_id` it already has: a phone that
+pairs again comes with a new key, and so with a new identifier.
+
+A phone applies checks 2 to 6 to its own description before it sends it
+(`latch_crypto::pairing::check_description`, which `respond` calls), so a
+phone cannot produce a message that names it with any identifier but the one
+its key gives.
 
 The workstation cannot check how the phone made either key or where it keeps
 it. A device has one decision key, and it signs every decision: nothing at
 pairing, and nothing later, proves that a biometric check stands behind a
 signature ([04-decisions.md](04-decisions.md#user_presence)).
 
-Reference code: `latch_crypto::decision::validate_decision_key` and
-`latch_crypto::keys::validate_auth_key`; `PairingOffer::accept` calls both.
+Reference code: `latch_crypto::pairing::check_description`, which calls
+`latch_crypto::decision::validate_decision_key`,
+`latch_crypto::keys::validate_auth_key` and
+`latch_proto::ids::device_id_matches_key`; `PairingOffer::accept` calls it.
 A relay SHOULD make the same check on `auth_key` before it stores a device,
 and MUST refuse a signature made by a small-order key in any case
 ([05-phone-api.md](05-phone-api.md)).
@@ -389,6 +409,45 @@ and MUST refuse a signature made by a small-order key in any case
 `vectors/pairing.json`, `handshake_rejections`, has a handshake for each of
 these cases. Each is a sound handshake, made with the right pairing secret:
 only the payload is wrong.
+
+### Pairing again
+
+A phone that pairs with a workstation it is already paired with (after the
+app was installed again, after its session was lost, or because the user
+wants to) makes new keys, as for any pairing, and so gets a new device
+identifier. Without more, the workstation would keep both: the old entry,
+which nothing can use any more, and the new one.
+
+The phone therefore puts the identifier it had before into
+`replaces_device_id`, if it still knows it. The field is inside the encrypted
+payload: the relay cannot see, add or change it.
+
+The workstation removes the earlier device only when all of these hold:
+
+1. the new pairing passed every check above;
+2. `replaces_device_id` names a device that is paired with this workstation
+   at that moment. An identifier the workstation does not have is ignored: it
+   is not an error, and nothing is removed;
+3. the user confirmed the new pairing by comparing the six-digit codes, and
+   the pairing was completed (the relay took `pair.accept` and the first
+   envelope).
+
+It then removes the earlier device exactly as a revocation does: it deletes
+the device's keys and session, ends what is still waiting for that device, and
+sends `device.revoke` for the earlier identifier ([02-relay.md](02-relay.md)).
+A workstation SHOULD show the user, next to the six-digit code, which device
+the pairing will replace (the local protocol's `pair.code` carries it,
+[06-local.md](06-local.md)).
+
+Notes:
+
+- The field does not prove that the new phone is the old one. It does not
+  have to: the only one who can use it is a device the user has just
+  confirmed at the workstation, and such a device is trusted with more than
+  removing a stale entry. A pairing the user does not confirm removes
+  nothing.
+- A phone that no longer knows its earlier identifier leaves the field out.
+  The old entry then stays until the user revokes it (`latch devices`).
 
 ## Key derivation
 
@@ -448,7 +507,7 @@ The workstation learns, from `PairingOffer::accept`:
 
 | Item | Kept for |
 |:--|:--|
-| The device description (`device_id`, `label`, `platform`, `decision_key`, `auth_key`, `app_version`) | `decision_key` verifies every decision. `auth_key` and `device_id` go to the relay in `pair.accept` |
+| The device description (`device_id`, `label`, `platform`, `decision_key`, `auth_key`, `app_version`, `replaces_device_id`) | `decision_key` verifies every decision. `auth_key` and `device_id` go to the relay in `pair.accept`. `replaces_device_id` is used once, after the user confirms |
 | The session | Sealing events and opening decisions |
 | The phone's agreement public key | Nothing in version 0 uses it after pairing |
 | The code | Shown once, not kept |
@@ -484,12 +543,18 @@ The relay learns the device identifier, the device's request key and its push
 tokens from the request body. It does not learn the decision key, the label or
 the platform, which are inside the encrypted payload.
 
+The relay checks that the `device_id` in the request is the identifier that
+the `auth_key` next to it gives, and refuses the request otherwise
+([05-phone-api.md](05-phone-api.md)). It also refuses a `device_id` it
+already has: a device identifier belongs to one pairing with one workstation.
+
 The `device` object the relay forwards in `pair.completed` is **not
 authenticated**: the relay could change it. The authenticated copy of
 `device_id` and `auth_key` is the one inside the handshake payload. A
-workstation SHOULD refuse a pairing in which the two differ, and SHOULD send
-the authenticated values in `pair.accept`. The types do not enforce this
-([open-items.md](open-items.md#r-2-the-relays-copy-of-the-device-is-not-authenticated)).
+workstation MUST refuse a pairing in which the two differ, and MUST send
+the authenticated values in `pair.accept`. A relay that swapped in a key of
+its own would also have to swap the identifier, since the two are tied
+together, and the workstation would see both differ from the payload.
 
 How long a slot lives, how many slots a workstation may hold and how requests
 to a slot are rate-limited are relay policy and are not fixed here
@@ -510,6 +575,8 @@ MUST refuse:
 | `decision_key` is not 65 bytes, does not start with `04`, or is not a point on the curve | `device_key: decision_key` |
 | The payload has no `decision_key` | `pairing_payload` |
 | `auth_key` is not 32 bytes, is not a point on the curve, or is a point of small order | `device_key: auth_key` |
+| `device_id` is not the identifier that `auth_key` gives: a chosen name, the identifier of another key, another spelling of the right one | `device_id` |
+| `replaces_device_id` is not an identifier, or is the device's own identifier | `pairing_payload` |
 
 A failed handshake creates no session and no device on the workstation, and
 it uses up the offer: the workstation discards the pairing key and the pairing

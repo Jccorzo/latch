@@ -67,14 +67,16 @@ pub fn workstation_id() -> String {
     id(latch_proto::ids::WORKSTATION_PREFIX, 1)
 }
 
-/// The phone in every example.
+/// The phone in every example: the identifier its request-signing key
+/// gives.
 pub fn device_id() -> String {
-    id(latch_proto::ids::DEVICE_PREFIX, 2)
+    latch_proto::ids::device_id_for_key(&phone_auth().public())
 }
 
-/// A second phone, for "wrong device" cases.
+/// A second phone, for "wrong device" cases: the identifier of
+/// [`OTHER_SIGNING_SECRET`]'s public key.
 pub fn other_device_id() -> String {
-    id(latch_proto::ids::DEVICE_PREFIX, 9)
+    latch_proto::ids::device_id_for_key(&SigningIdentity::from_bytes(&OTHER_SIGNING_SECRET).public())
 }
 
 /// The pairing slot in every example.
@@ -120,12 +122,13 @@ pub fn phone_agreement() -> AgreementKeypair {
 /// What the phone says about itself during pairing.
 pub fn device_description() -> DeviceDescription {
     DeviceDescription {
-        device_id: device_id(),
-        label: DEVICE_LABEL.into(),
-        platform: DevicePlatform::Test,
-        decision_key: decision_key().public_sec1(),
-        auth_key: phone_auth().public().to_vec(),
         app_version: Some("0.0.1".into()),
+        ..DeviceDescription::new(
+            DEVICE_LABEL,
+            DevicePlatform::Test,
+            decision_key().public_sec1(),
+            &phone_auth().public(),
+        )
     }
 }
 
@@ -472,10 +475,17 @@ mod tests {
 
     #[test]
     fn identifiers_have_the_documented_shape() {
-        for value in [workstation_id(), device_id(), slot_id(), event_id(), blob_id()] {
+        for value in [workstation_id(), slot_id(), event_id(), blob_id()] {
             let (_, tail) = value.split_once('_').expect("prefix");
             assert_eq!(tail.len(), 26, "{value}");
             assert!(tail.bytes().all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b)), "{value}");
         }
+        // Device identifiers come from a key: 40 lowercase hex characters.
+        for value in [device_id(), other_device_id()] {
+            let tail = value.strip_prefix("dev_").expect("prefix");
+            assert_eq!(tail.len(), 40, "{value}");
+            assert!(tail.bytes().all(|b| b"0123456789abcdef".contains(&b)), "{value}");
+        }
+        assert_ne!(device_id(), other_device_id());
     }
 }

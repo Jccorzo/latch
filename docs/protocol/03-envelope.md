@@ -80,15 +80,17 @@ offset  length  field            bytes
     39     512  ciphertext       fa 99 1f 84 55 90 c2 38 6b b5 79 c9 19 b6 a2 39
                                  90 24 59 c0 e4 bc ab 82 2d 4c 12 bc 9c b7 6d da
                                  ... 480 more bytes
-   551      16  tag              59 ef dd d0 fe e3 d4 b3 aa 58 f7 39 ce af 54 4f
+   551      16  tag              77 e2 32 7f d4 ab c5 a3 b5 eb 9b f0 34 82 df 45
    567          (end)
 ```
 
 The envelope does not name the workstation or the device. The receiver has to
 know which session to use from where the envelope arrived. The workstation
-knows it from the `device_id` of the relay's `decision` frame. For a phone
-paired with more than one workstation the types give no such field
-([open-items.md](open-items.md#g-6-a-queued-event-does-not-name-its-workstation)).
+knows it from the `device_id` of the relay's `decision` frame. A phone knows
+it from the device identifier whose queue it read: a phone has one device
+identifier for each workstation it is paired with
+([00-conventions.md](00-conventions.md#device-identifiers)), so a queue holds
+the envelopes of one session.
 Opening an envelope with the wrong session fails authentication and changes
 nothing.
 
@@ -113,10 +115,11 @@ offset  length  field                   bytes
     15       4  workstation_id: length  00 00 00 1e
     19      30  workstation_id          77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
                                         30 30 30 30 30 30 30 30 30 30 30 30 30 31
-    49       4  device_id: length       00 00 00 1e
-    53      30  device_id               64 65 76 5f 30 30 30 30 30 30 30 30 30 30 30 30
-                                        30 30 30 30 30 30 30 30 30 30 30 30 30 32
-    83          (end)
+    49       4  device_id: length       00 00 00 2c
+    53      44  device_id               64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
+                                        66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
+                                        33 61 65 30 37 65 30 61 34 34 62 38
+    97          (end)
 ```
 
 Because the header is authenticated, no header byte can be changed without
@@ -402,7 +405,7 @@ stored session, such as an app and its notification extension.
 <!-- include: examples/envelope/session-state.json -->
 ```json
 {
-  "device_id": "dev_00000000000000000000000002",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
   "epoch": 0,
   "recv": {
     "key": "NKPuqdBEu4uX8DQF0T-oh8EKBAzYsYeBNb0rZaE8C5w",

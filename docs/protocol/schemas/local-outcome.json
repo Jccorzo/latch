@@ -560,6 +560,17 @@
           "$ref": "#/$defs/DevicePlatform",
           "description": "What kind of device answered, as the device says."
         },
+        "replaces": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The paired device that this pairing will remove when it is\nconfirmed: the phone said it replaces it. Absent when the phone\nnamed none, or one that is not paired here."
+        },
         "result": {
           "const": "pair.code",
           "type": "string"
@@ -581,6 +592,13 @@
       "properties": {
         "device": {
           "$ref": "#/$defs/DeviceSummary"
+        },
+        "replaced_device_id": {
+          "description": "The device that was removed because the new one replaces it.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "result": {
           "const": "pair.done",

@@ -3,7 +3,8 @@
   "notes": [
     "A generated identifier is a prefix and 26 Crockford base32 characters (alphabet 0123456789ABCDEFGHJKMNPQRSTVWXYZ). The characters hold one 128-bit number, most significant bit first: 48 bits of Unix milliseconds, then 80 random bits.",
     "A received identifier does not have to be laid out like that. It has to be 1 to 64 characters from A-Z a-z 0-9 _ - . and not `.` or `..`. Every implementation applies this one rule to an identifier it receives, and refuses the message otherwise.",
-    "Identifiers are compared byte for byte. Letter case matters."
+    "Identifiers are compared byte for byte. Letter case matters.",
+    "A device identifier is not generated. It is `dev_` and 40 lowercase hexadecimal characters: the first 20 bytes of SHA-256 over the label `latch/v1/device-id`, a zero byte, and the 32-byte auth_key with its four-byte length. Whoever learns a device identifier together with its auth_key computes the identifier from the key and refuses the pair when the two differ."
   ],
   "generated": [
     {
@@ -19,13 +20,6 @@
       "unix_ms": 1800000000000,
       "random_hex": "10111213141516171819",
       "id": "wks_01MCC5RM00208H44RM2MB1E60S"
-    },
-    {
-      "description": "A device identifier.",
-      "prefix": "dev_",
-      "unix_ms": 1800000000000,
-      "random_hex": "10111213141516171819",
-      "id": "dev_01MCC5RM00208H44RM2MB1E60S"
     },
     {
       "description": "A slot identifier.",
@@ -168,6 +162,115 @@
     {
       "description": "A full-width digit.",
       "text": "dev_１"
+    }
+  ],
+  "device_ids": [
+    {
+      "description": "The phone in every example.",
+      "auth_key_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "hash_input_parts": [
+        {
+          "field": "label, with its zero byte",
+          "hex": "6c617463682f76312f6465766963652d696400"
+        },
+        {
+          "field": "auth_key: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "auth_key",
+          "hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17"
+        }
+      ],
+      "sha256_hex": "81a80a87462cf5ae638f924c48d53ae07e0a44b8f6646ed7ecf507ceda88f5aa",
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8"
+    },
+    {
+      "description": "The second phone of the examples.",
+      "auth_key_hex": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618",
+      "hash_input_parts": [
+        {
+          "field": "label, with its zero byte",
+          "hex": "6c617463682f76312f6465766963652d696400"
+        },
+        {
+          "field": "auth_key: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "auth_key",
+          "hex": "fd1724385aa0c75b64fb78cd602fa1d991fdebf76b13c58ed702eac835e9f618"
+        }
+      ],
+      "sha256_hex": "22f2a1cdaf3ceb36496a0fdba841cbb5b3d58084cd3fe92e127c3855e9e8be92",
+      "device_id": "dev_22f2a1cdaf3ceb36496a0fdba841cbb5b3d58084"
+    },
+    {
+      "description": "The function is defined for any 32 bytes. Whether the bytes are a usable key is a separate check.",
+      "auth_key_hex": "0000000000000000000000000000000000000000000000000000000000000000",
+      "hash_input_parts": [
+        {
+          "field": "label, with its zero byte",
+          "hex": "6c617463682f76312f6465766963652d696400"
+        },
+        {
+          "field": "auth_key: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "auth_key",
+          "hex": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ],
+      "sha256_hex": "5494c485f3658ea6999fb4524d29a3de70dc764fd20dd2b048e8d05cb87bdbb0",
+      "device_id": "dev_5494c485f3658ea6999fb4524d29a3de70dc764f"
+    }
+  ],
+  "device_id_mismatches": [
+    {
+      "description": "The identifier of another key.",
+      "auth_key_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "device_id": "dev_22f2a1cdaf3ceb36496a0fdba841cbb5b3d58084"
+    },
+    {
+      "description": "An identifier in the generated shape: a prefix and 26 Crockford base32 characters.",
+      "auth_key_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "device_id": "dev_00000000000000000000000002"
+    },
+    {
+      "description": "A name the device chose.",
+      "auth_key_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "device_id": "dev_my-phone"
+    },
+    {
+      "description": "The right characters in capital letters.",
+      "auth_key_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "device_id": "dev_81A80A87462CF5AE638F924C48D53AE07E0A44B8"
+    },
+    {
+      "description": "The right identifier without its prefix.",
+      "auth_key_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "device_id": "81a80a87462cf5ae638f924c48d53ae07e0a44b8"
+    },
+    {
+      "description": "The right identifier cut to 32 hexadecimal characters.",
+      "auth_key_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae0"
+    },
+    {
+      "description": "The whole hash, 64 hexadecimal characters, in place of the first 40.",
+      "auth_key_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8f6646ed7ecf507ceda88f5aa"
+    },
+    {
+      "description": "The key is 31 bytes. A key that is not 32 bytes matches no identifier.",
+      "auth_key_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f",
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8"
+    },
+    {
+      "description": "The key and the identifier are both empty.",
+      "auth_key_hex": "",
+      "device_id": ""
     }
   ]
 }

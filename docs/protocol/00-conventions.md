@@ -109,8 +109,19 @@ says where they are.
 Every hash input, signing input and key derivation starts with, or uses, a
 label that no other use shares.
 
+**The label scheme.** A label is the ASCII text `latch/v<n>/<name>`. `<name>`
+says what the bytes are for. `<n>` is a number that belongs to that one label,
+not to the protocol: it is raised by one every time the bytes that follow the
+label, or what they mean, change in any way, so that nothing hashed, signed or
+derived under one layout can ever be read under another. A label that has
+never changed keeps the number it was first given. An implementation MUST use
+exactly the labels in this table, and there is no fallback to an earlier
+number: bytes made under `latch/v0/decision`, for example, verify under no
+rule of this document.
+
 | Label (ASCII) | Zero byte after it | Used for |
 |:--|:--|:--|
+| `latch/v1/device-id` | yes | Device identifier, from the device's `auth_key` ([Device identifiers](#device-identifiers)) |
 | `latch/v0/action` | yes | Action digest ([07-events.md](07-events.md)) |
 | `latch/v0/decision` | yes | Decision signing input ([04-decisions.md](04-decisions.md)) |
 | `latch/v0/relay-hello` | yes | Workstation login signature ([02-relay.md](02-relay.md)) |
@@ -175,7 +186,7 @@ that fails it:
 - a phone, to the slot and the workstation identifier of a pairing link
   ([01-pairing.md](01-pairing.md)), and to an identifier before it puts it in a
   URL path;
-- a workstation, to the device identifier in a handshake
+- a workstation, to the device identifiers in a handshake
   ([01-pairing.md](01-pairing.md));
 - a relay, to the identifiers in frames and in URL paths.
 
@@ -188,14 +199,16 @@ attacks. The two dot-only names are refused because URL libraries read them as
 Beyond that rule an identifier is opaque: nothing parses it. Identifiers are
 compared byte for byte, so `Dev_1` and `dev_1` are different.
 
-The reference implementation creates identifiers as a prefix followed by 26
-characters:
+A device identifier is the one identifier that is not chosen by whoever
+creates it: see [Device identifiers](#device-identifiers) below.
+
+The reference implementation creates the other identifiers as a prefix
+followed by 26 characters:
 
 | Prefix | Names |
 |:--|:--|
 | `evt_` | An event |
 | `wks_` | A workstation |
-| `dev_` | A device (a phone) |
 | `slot_` | A pairing slot |
 | `blob_` | A stored blob |
 
@@ -203,8 +216,8 @@ The 26 characters are Crockford base32 (alphabet
 `0123456789ABCDEFGHJKMNPQRSTVWXYZ`) of a 130-bit number, most significant
 character first: two zero bits, 48 bits of Unix time in milliseconds, then 80
 random bits. Identifiers made this way sort by creation time. A receiver MUST
-NOT require this layout or a known prefix: a phone may name itself in another
-way, as long as the name passes the rule above.
+NOT require this layout or a known prefix for an event, a workstation, a slot
+or a blob.
 
 Identifiers appear inside length-prefixed fields in signing inputs and in the
 envelope's associated data, as their bytes.
@@ -212,6 +225,63 @@ envelope's associated data, as their bytes.
 `vectors/identifiers.json` holds identifiers built from a stated time and
 stated random bytes, texts that MUST be accepted, and texts that MUST be
 refused.
+
+### Device identifiers
+
+A device identifier is derived from the device's `auth_key`, the Ed25519
+public key that signs the phone's requests to the relay
+([01-pairing.md](01-pairing.md)):
+
+```text
+device_id = "dev_" || lowercase_hex( SHA-256( "latch/v1/device-id" || 0x00 || field(auth_key) )[0..20] )
+```
+
+`field` is the length-prefixed form above, so the hash input is the 19 bytes
+of the label and its zero byte, the four bytes `00 00 00 20`, and the 32 bytes
+of the key: 55 bytes. The identifier is `dev_` and 40 characters from
+`0-9 a-f`, 44 characters in all. It passes the rule for identifiers.
+Reference code: `latch_proto::ids::device_id_for_key`.
+
+Rules:
+
+- **A new key for every pairing.** A phone MUST create a new `auth_key` each
+  time it pairs. A phone that is paired with two workstations therefore has
+  two device identifiers, and a device identifier belongs to exactly one
+  pairing with exactly one workstation. The queue a relay keeps for a device
+  identifier holds the events of that one workstation and nothing else.
+- **Whoever learns an identifier together with its key checks the pair.** The
+  check is: compute the identifier from the key and compare byte for byte
+  (`latch_proto::ids::device_id_matches_key`). A key that is not 32 bytes
+  matches nothing. This is done by:
+  - the workstation, on the device description it decrypts from a pairing
+    message, and on the copy the relay sends with it
+    ([01-pairing.md](01-pairing.md));
+  - a relay, when a device registers with `pair/complete`
+    ([05-phone-api.md](05-phone-api.md)) and when a workstation names a
+    device with its key in `pair.accept` ([02-relay.md](02-relay.md));
+  - a phone, when it builds its own description and when it signs a request
+    with a key and an identifier it was given.
+  A pair that does not match is refused. Nothing accepts a device identifier
+  that somebody chose.
+- A device identifier that arrives **without** its key (in an envelope's
+  associated data, in a decision, in a URL path) is looked up, not derived:
+  the receiver already holds the key it belongs to.
+
+Notes on the choice:
+
+- The identifier is a hash of the key and not the key itself so that it keeps
+  one short, fixed form (it is a URL path segment and a field of every signed
+  decision) whatever key type a later version uses for `auth_key`.
+- 160 bits are kept. Finding a second key for a given identifier takes about
+  2^160 hash computations; finding any two keys with one identifier takes
+  about 2^80. Neither helps an attacker much, since a relay keeps the first
+  key it saw for an identifier and never replaces it, but 128 bits would have
+  left the second number at 2^64.
+- Lowercase hexadecimal, because every language produces it the same way.
+
+`vectors/identifiers.json` holds device identifiers with the key, the hash
+input and the hash of each (`device_ids`), and pairs of an identifier and a
+key that MUST be refused (`device_id_mismatches`).
 
 ## Version numbers
 

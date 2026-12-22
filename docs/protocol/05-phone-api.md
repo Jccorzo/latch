@@ -207,9 +207,9 @@ The headers and signing input of the example decision request:
 ```text
 POST /v1/events/evt_00000000000000000000000004/decision HTTP/1.1
 content-type: application/json
-latch-device: dev_00000000000000000000000002
+latch-device: dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8
 latch-timestamp: 1800000032000
-latch-signature: O_5hKmqEfrO-EOTviquLsdBd7KxRnp21R7BM_6P033epMxvhfN3junjzMdFduP71WPY0VKzj-iXqZ9czJU1ZBA
+latch-signature: A5kE44gX5iT4dshwt5t8LumQ6yDiiYnW2PruU0ZEQW5FgqnLB6r4VFV6AGJjV0U_Zd2bbyMfY0Re0iBq57aeBQ
 ```
 
 <!-- include: examples/phone/request-signing-input.txt -->
@@ -225,12 +225,13 @@ offset  length  field                        bytes
                                              30 30 30 30 30 30 30 30 34 2f 64 65 63 69 73 69
                                              6f 6e
     86       8  timestamp_unix_ms            00 00 01 a3 18 5c cd 00
-    94       4  device_id: length            00 00 00 1e
-    98      30  device_id                    64 65 76 5f 30 30 30 30 30 30 30 30 30 30 30 30
-                                             30 30 30 30 30 30 30 30 30 30 30 30 30 32
-   128      32  sha256(body)                 b5 1c 01 39 f7 66 c8 1b dd 0a cd de e3 7e 2a 6c
-                                             6f ed 35 af bf a5 da 0b 92 51 78 15 a7 92 11 da
-   160          (end)
+    94       4  device_id: length            00 00 00 2c
+    98      44  device_id                    64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
+                                             66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
+                                             33 61 65 30 37 65 30 61 34 34 62 38
+   142      32  sha256(body)                 c3 b2 95 77 f1 b4 9b 42 b3 1b a5 bb 33 86 3b 69
+                                             9b 42 b2 48 33 c6 5f 1d 14 82 51 06 a2 21 9e a4
+   174          (end)
 ```
 
 ### What the relay checks
@@ -265,10 +266,10 @@ the relay.
 ```json
 {
   "device": {
-    "device_id": "dev_00000000000000000000000002",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
     "auth_key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc"
   },
-  "handshake": "UKYUCbHd0DJemxa3AOcZ6XcsBwALG9d4bpB8ZT0gSV3Q8bLKnS01daW9NOo7ugykUfjuPsMXjycg7WTSfhwt7QXxQVXIqCSysIa5kI5hmEFdinjqDvL4SvA5-OVqD22MMEccU9uZZVJ2WLflZ2Tu1ORzIVunFlm6MqScgJx5tkG7bq3umxD35ErMcu57We9FlLS-EGk7U6GRY09drMJGE_Dqjn_44OtAXKcMbj_Gf0futJl7fAKvmRT6UNewYDJonOmgRb6_-T0dbaVqOQakBdIT5fh3J54nYGjDQzIGELYiyI1yWiLHTUw6zsQ57yVcd7QqakLn7PdCD13toUItkrKWa3mfV5gEjmlOEWuXJxICe6kV3iUiIBFi7-uGrLKmN7uX2iXGfLdO5EAG_EEwKosSXZcxRyfbSNIQpw6mELRkoMBhkPbKLTprMl14WgZaceG0GWP-ZzUbbh0rcsDladkbbSHxCmbAd9JQUxU",
+  "handshake": "UKYUCbHd0DJemxa3AOcZ6XcsBwALG9d4bpB8ZT0gSV3Q8bLKnS01daW9NOo7ugykUfjuPsMXjycg7WTSfhwt7QXxQVXIqCSysIa5kI5hmEFdinjqDvL4SvA5-OVqD22MMEcUUoqRZQN-X7PjZTe40bUmJ1ivQFC4NveYitpgp0y_PP_niUvhhE2HJOIpXeFJlPqwCDsDV6aDLE1Y4ZYBRbm7ijG1tulKTaNdPXLcRV__75djOiWOxD7GRua6bwJm_ev1Vpjl6DArQYp7KC7eWsQ6uaNvSZgYV27kcUcZKKJvjZozaybPClluw4864jp2ZPYncFKB_oN3Y2zkvmINw6ShTm-8dbUyp3ZwJj3fZhYHS4Yl7CkZdWANpKjAq5iqaZ6U-Rq8I-YW6nsV8n9UB7U7KJctfiLwVOAOhgqpMJMlyNdTx56lSBR8FFp4dwYZdva5GXX-NmtbH1psfbZtE2sK3tJrAll0FCh1FI6CgsqIjwTbUVy_Rs6UnQ",
   "push": {
     "service": "apns",
     "token": "0000000000000000000000000000000000000000000000000000000000000000",
@@ -280,21 +281,37 @@ the relay.
 
 | Field | Required | Value |
 |:--|:--|:--|
-| `device.device_id` | yes | The device identifier, the same as in the handshake payload |
+| `device.device_id` | yes | The device identifier, the same as in the handshake payload: the identifier that `device.auth_key` gives ([00-conventions.md](00-conventions.md#device-identifiers)) |
 | `device.auth_key` | yes | The device's Ed25519 request key, 32 bytes, base64url; the same as in the handshake payload |
 | `handshake` | yes | The Noise handshake message ([01-pairing.md](01-pairing.md)), base64url |
 | `push` | no | A `PushRegistration` |
 
+The relay MUST check the two values against each other before it does
+anything else with the request: it computes the device identifier from
+`device.auth_key` and compares it, byte for byte, with `device.device_id`. A
+request in which they differ is 400 `bad_request` and changes nothing: no
+device is stored, nothing is forwarded, and the slot stays open. A device can
+therefore not register under an identifier that somebody chose, and nobody
+can register a second key under an identifier that exists.
+
+A device identifier belongs to one pairing. A request whose `device_id` the
+relay already has, waiting on another slot or paired, with this workstation
+or with any other, is 400 `bad_request`: a phone makes a new key, and so a
+new identifier, for every pairing. The queue, the event counter and the push
+registration of a device identifier therefore belong to exactly one
+workstation.
+
 The relay forwards `device` and `handshake` to the workstation in
 `pair.completed`. It cannot read the handshake payload, so it cannot check
-that `device` matches it; the workstation can
+that `device` matches it; the workstation does
 ([01-pairing.md](01-pairing.md#the-relays-part)).
 
 Answers: 204 when the relay took the answer. The phone then learns whether
 the workstation accepted by polling `events` until `paired` is `true`. A slot
 that is unknown or past its time is 404 `not_found`; a slot that was already
 answered is 410 `expired`; a body that is not a `PairCompleteRequest`, or
-whose `device_id` is not a valid identifier, is 400 `bad_request`. A slot is
+whose `device_id` is not a valid identifier, is not the identifier its
+`auth_key` gives, or is already registered, is 400 `bad_request`. A slot is
 answered once: after a 204 the same slot gives 410, so a phone MUST NOT send
 the request twice for one handshake. An answer the relay refuses does not use
 the slot up.
@@ -336,7 +353,7 @@ Signed. Returns what the relay holds for the device.
       "event_id": "evt_00000000000000000000000004",
       "kind": "alert",
       "expires_at_unix_ms": 1800001800000,
-      "ciphertext": "AQEAAAAAAAAAAAAAAAABcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHqLyIYclUeCD3XWkqI8ECERTwnTFWa5lODqoOo4ZNaHyYl4sqzkBasePMsy_piSfxoa3iyO5W8LLf82jus5qf5O_4gWU5oGvGI2D-7HhA9ja1N3v61bNlg9b6mL8gZwbspguFUXmwkMa_hAz8nX7N1ApfaHSQZjgtOJtXLlrUswCUCtzBGAVfYvkP8UZHZuLNZ1XsjB7oj1c54HtTZc2DhQ9N-xvPpW7mBV2dSBqe69seEmsbrjK2dzhxiYeRpjCc8I0n7IS7osexe8SwVu0YGopwdpY3bxZDMH5U8IFBEw3hLLtdgZufpywzTQJAVV1edNQGq3pbZGuH5U3i14bLjK3pwSdhdtlAmAxdK_dQWvoA9UR_x5yFHSkSgmYHRpgY6jPUfGyLjAfcA5CTk12P-7TLsalXajTUT9fArbgS8o4QbtO2rpLufDu7dv74sdq36O2kyWw6Fx0EdxFM719pLe0Cfta7GQF6ixVhiAZpCAnoVhmT0bvAZk6dP53QugTstBg37erLPAySQgtITSS7cWC2x9Q1J0ixUaJjmUfk6E4Q7ASwA2NAbydubWYb0mgT-v-SXki4PqkbbBmh95IZ14U7S0byMuTa6svj4Xt_sF2dMl-JmKVOISsYowvtDhriY4NmXd_7Q2YQgXKbhk7PSlSSUd5iKpApds2EQFOrfxeTWNWgmd2WY8TIRfB2GvwZHJnXMxVBen5thV6mnF5s8MizWkdZFpUhR9pZJNcOzSZSWOrOQobrxjbveC2yMUmS86GS-q0drmKe6GCFRX4dVhqzm4L4BkxrGnBQvTTryRLkWdyACwUxPT5yCYBQV61brAPP_Dmwjf3Pqi3fZtJNHVR60_PtwfmnuzNAc6V6YJ8ANFAOHaGfZ_iAaShNYzPVbzayND-kcyledKBQc6WhClskW57mu1dY5nZrk5lwWa1QT4bUXNk0051vLxkoLtOV_Kg7ypOr5fhYluJHDd1uGiyB_pW2E7h6wvCtZwLgzVqeJst0rmC5yoz-xKHn04rqXBNN7dewnTY0ZcoapybbDKIXv97rBDW99FXHU-pPR_R8GaqSahC_4OFC7yhu3ZnJm_c2xCoEGEnrLMdyc5Y-0tsGIfWcY5-r_42mDgXQqpPzHjPFf4-45B7a2Q5sTU5U8B_0vZlSU7mRQuzKy9dQXRGuhan2KMuB4W3j8kkNkRbk56L1It2G7bdoA7omutoI6mU7Gev7VLQxhVdJBdHJyjcYdhJHSmk2UWjF-asLs_i53Yscbsx7gJQMVCki6UnmRs6hNbjeTiLU2Tk7MliNNShboRT_wfY6NTro9Ia9fCYQu-tswr8R7hFP4ZbU1l5wLAs7RH_HDRCHWSSBxzMtODNaEVX-KGJo6lgH79wP0zY"
+      "ciphertext": "AQEAAAAAAAAAAAAAAAABcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHKu4WVx6MAd2eIfrtoKJiHRNm7pkfWU2wYGZye_3kzeq2-hXGC0t-EHFNrDqPjoq1nRfMEGDXcwHA-MQurNJGLrj4oxGOUu4qJS7hI9mr82QoDi0h9VNcsHHzDpXFXIySW0IjRvGmzRV0R66t7qfp3CJarKY37fQODpd6jyjC5cXUIB6aMrSU07eNC6m1VgItZwlE3Yin9y90CQg75vq5Mh25RK7BbDaF-JqH1N1QISi7SiLPZRMlwzg9fMQw-vPX6EFm3_twLTVfODzWvyMjn3hknFtdPJkJ9ZU908W6hcmNoUex8M6hQGI0oppTFsXNf4HNgo-2qXwp9lltFUFcz28x7tViDZGHi95YUGYnHkYJ9kUExgGtQmdwirmHdIHdhYunMe10YN5iGEVftVItbnjcEYdojkyxQwRaDPzGZA2lqbYu4KA_GqqOy_vqFKC0cIjkRyGFnN3jTpbBIEJUhcxtwQ5vSScYFj1we8pIgKEZzBfapnW7kZdc7XPRQh_tKXzLvs73KtYdrbiPkrC7uISZHk7cjWEFOrvMC_vWUFVFY55e-x3BZxNI1-PYQHOLlwUdRWYD-f9EYiXzG_cxeNsEEwoT8PjRrN2xV2_cnnE3FfPtPPsRMOHXyjX1oiHDo0gPLzkPInCUP4_3E1TekLfNUNSBGf4Mema3kp2NXOBwuB8x6WvvvmYtPpBaO7Wmp-zWcBnPUErUkuzpV-llw5q82bt0wAl_7t_inFfK5wvhRT6Ef7Ki5YyTNDO6zRyX_UdaM8uuZNZ0ONQSoXcPvHLitJMvR6cQVViCikeV1_8794m6kQ-tKZcq-F7piHoIyD20lLlEsDipCLGr6lmFP9_4cuoGPGOvhVDH7qv-Hsxvcwhtv2KwyXe_bs_Ef2Z6JEHUC16rk35ZoBwODrK49JECF_hwjcVUssw24VNVvds16DkY1PMb5560gF6JVAFxz-YTacXQfGmuk1Mvo90UC1vHLzkvi69CizsH4uHG1IG5cn5AgVC01105uMqdGAA4qAYoqWatqaLeiiYPgAxSU83SETOFk70-VxH47A3v3wbLJ3tQ_Cux0H0gIG5tUmbbLyAgWlTtrmT-50n1fevA0CzkC1hKN_sB4Yh-9P0bixRuhxBx8_IOJLZ-1mp3wEAoT2utoadREpEJK8SfMfuldRUUXRupfCEAKfBLXe3LafBstE-ZEJCTSVNsC5gIKpaE2hBbaf-RqVmVSN804J2zwi7U51NAlwGXRPree99TwGeTDU_TfyPR7INUjgLMrGhpRWVevlNkjiYIMo-TtWAkWDgtq2RUXEBsGifJPMBdWgmyxq99vGPIGmqqtoMlb8zz582Iv8B8Ni2IoQ6v8hLxBxpVdaOz-CrgU948spD4sbk"
     }
   ],
   "resolved": [
@@ -377,7 +394,7 @@ Signed. The body holds one envelope.
 <!-- include: examples/phone/decision-request.json -->
 ```json
 {
-  "ciphertext": "AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanmMP22k1fiJgMKRDJ46apUEgo4eiilrmbdzfniJbsXHrsQKOwXvqOh7sNqgmujibOuyi_ef5DhMlk4c3zuWp_9pEPxDfKR16_eBg2F6NKS9foZNViE14XFoobHQ9svqjVvVqfY43hrt63fh8N3aVE5oWfu6TDE18u3OcsQtMtP7fuL_qwVGXmkfRIAuUQj2L0bl140WCtrq353OPwS6KNP7uuLWU0jaNj02xfOcxg_cAS-ki_vCYMhkkjYv50jlOfr-bFPNMRR-E-sdckVaAQeVrqwbjsTClYmaUERYNW1D52cVnn4R1--FppUuObeddLHdJ-EnLnwLvV-BkW_VIoyXpX9p8ED1SpRMKvSMspVtAQbf_E7Zl_Jmolff5fk9T8-oqQL9UXM8bQHYP1IIykInoMN6oBJkOzQVI0XkZ609wV1aOiy8WvLyhrZeLwupOzasC49vavx2DnxLRcBAXBKSgb2wsVJvUibPxlrMfBKn18hO32hHzbn-y9LFGsdNsE8wNzvadgiY48X_zxlrNUOv5kBnXYV-VSChTHqjeJ7T10u7tpLYVKo9i361QqfpRQRHdvakjjSB8SG-Zio5j2ZSi5LUB7O3WASMQ3_V45dCoauG0xbOg3IZhTfnWwbjwbpVg7XUbyS-7jzXLTubGuDC2-9ElYhbcs0mV44E2W-1NC_t7v0KBBVQj4N4ILhuQrqbhqiw8uze5YEGc6nQERUvb5wldDntLbFVuQ45NcbNL363E9ZA4kgAgcEEfo8CpO6efkP5S1EHILRF1KrocCDy1ayQGj_Qct7MfevBF03Qo6UeVmBMEYXLYWstEMMZBcpwDbS19bhz6wIwMm7VZL344qXkFT80dlW6VjGQPrOxE66k-zW4EkmKeMgh7Y112lv-L9mCpXwaOz7mfTqjTMssM-w-3haWfWwUtFhkZ1aG-p2-sTHlh0W6G9rGQdauftlzj_AxMeQ68MJTQz9ZCEkiYfn3BkfR1yPGf8jZ2FT18nAZtySKXBRjzxw5wB7YvexvDw5QJXGe_qoBeLPxYq9zgdOtGMBbzUqEUdE0piRHWPMbThJ-A_Fi-SAUUksA1hPwufmUOJom_dcuEOZQfD0mbmSg2dv12FO-cATm_4vgTq87Gui7C8DZLpIjeHvTzM1NoIjZILtu1qn6rUlUTg4CwlMSJ6r2qfIJayze0yGLH66xECqGHBWPXm2szLgnDChxJ13Yimn6WkTqte09GuArlRksrPzQgyhQGgC1YbJrtMcsBWEtb90Aj0TVk_KlkmrSrYwNqXKVCuJ_DBDUVdL_p8cos7fVTgDH0B09JlsEAm6cxn_3BxMH1ey501HnvF12cKFH9aMFFrABX3tGnoW8eN7FgQ-BlBh4aZb1fppBo"
+  "ciphertext": "AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanJJ5t9V4k4GPIjymD5REjP1zRhEAlbCrTPc-CAEpQgbQHJjcCIEIcqRMeh5g7htQ-RS-cEt2vtwjUy2FTPUQxIy6sPFbjQRLxMhN_RwkpymfbQaK9NldR93oXl_E-77MBTp4zAWcYRmNR_9ZLQOU_OUBLP9-VL8_nTNO7LZTiDLj0wgaLPD7IRH4Y_Z6BFifkyvvWxXvgoLPeCNtPVHv28OW2TNXjDUBbfOTtzuJ7rDsW3d90VPoX6SL9Or2F1jNIIANS_YqKSHkN5hP-_KTfhrghcaPM0xoQzQ2NfXNOdQr4F6m8ZK8_NTtGhEFxVHVHBuwvAl31TKYnpFCRI085EGGqMlxwg9qRSZxmzd6w7p125R6bntu3sAy2cKqT082uAuGVsvSWyyPcvg5rjQ-AI2xhKpc8DYaVEPzb5zjeuvVMzttJqeBqOg696uiwf-SwTAI-PBoWGOxI-k8OqRz-S5YpARca8gbtWgjNDa68-12KhS1U7cuxdb4F8j6Bv7pClnb1J8sSqE2TKVr5qGrRN-OpPzXwLgMwdHD-TV9vemkDWysqk0zIgkvUz9hp23IBTUbp2hb52IVNJvRWYDRHQslmOYSEauCHhfSoMiM3Q8wy6ptKImC2PXVonNq_vQwNuDGxxjKj8qfMTYKha8wARNzStA9T0AgFpOa88rPL7lMgz5drlvn0ZCCn-hdRXnImlyXSwUczOatXRQVFpppWfcCL78zCQdrN9YCmvgB8jNsDjNMrhE-8jvEXfrSNwcZSm7irXzYjiNf9YH_RTEWrLCWMOGRAYEdY0IYdiCNU7WkkPZEZamo7XtYKo1-GhPmFg2-lRUJ2TkeBjpb8h4Y4zfKit0SFBPKW8GatciQQe-o2KTIgUjWFacWU5f58IoiVdD8TOoJV5YxNarnC4ylOzwFnm2YjnLColGNuyFSNeC_IUmLG5JXtkn6Qw8cxKa2nlcPr4kNm5Oc3KU00VwBTVWsDmBcCkWaCyqSRK63jiIlIzr82fjgPT2iVO8I6EjSkI-RXmpqoSqfkxLEovP8DcVacrRFdfiFueeFNrEuppBBO8Hgrwr_XtnOcb2wy_2He8YVH0AoiuHEQ60SMu95J9ApGqqJKxgxqRAHrEgGDp5vdUGssB1YBrBS9dU1I5BEek1c7RQDVMCGx14fHS7Ty8Je1Ptw-xTqX0b-h3GCBEKjeVuZpgVjCyeNbnunhvzJuk-XVS-0HSA6E64o9CHTq-qSifc8jHdOvVz_rJt7f0OKNhx1mc0HT1Mc6jHQarEcJrZ3Jjphxyq5kiZY5vKEHaKvtFN0jSSg1dnJ8KGIXtPh9UF9eiu535TGzKqUNVUNVIu6zOZQzQongINVQzSrqEr3iiuU95Rw_dFFdZqvRxEY"
 }
 ```
 
@@ -534,7 +551,7 @@ whole and never applied ([04-decisions.md](04-decisions.md#decision-kinds)).
   "decision": {
     "event_id": "evt_00000000000000000000000004",
     "workstation_id": "wks_00000000000000000000000001",
-    "device_id": "dev_00000000000000000000000002",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
     "decision": "APPROVE",
     "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
     "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
@@ -543,7 +560,7 @@ whole and never applied ([04-decisions.md](04-decisions.md#decision-kinds)).
     "user_presence": "device_unlocked",
     "signature": {
       "alg": "ES256",
-      "sig": "MEUCIQCx-M4EpMZzqfcNypNb9rClDcJ00dTk1Kx5mT8YjBp8KwIgJ1VerWbXp6m5sznhlbunxF2rqrKgKTxYDl2DkIkmjiI"
+      "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQ"
     }
   }
 }
@@ -582,7 +599,7 @@ blocks  largest payload  envelope bytes  base64url characters
 example message                                            payload bytes  blocks  base64url characters
 paired                                                               109       1                   756
 event (the approval request example)                                 910       2                  1439
-decision (the approve example)                                       600       2                  1439
+decision (the approve example)                                       613       2                  1439
 event (that request with a 1024-byte inline diff)                   2405       5                  3487
 ```
 

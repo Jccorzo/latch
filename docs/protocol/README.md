@@ -127,7 +127,7 @@ with no pattern or length, and no schema forbids extra properties.
 | `vectors/relay-hello.json` | The workstation login signature; relay URLs and the host that is signed for each |
 | `vectors/phone-request.json` | The phone request signature; accepted and refused texts of the timestamp header |
 | `vectors/blob.json` | Blob encryption |
-| `vectors/identifiers.json` | Identifiers built from stated inputs; texts that are and are not identifiers |
+| `vectors/identifiers.json` | Identifiers built from stated inputs; texts that are and are not identifiers; device identifiers with the key each comes from, and pairs of identifier and key that must be refused |
 | `vectors/unknown-values.json` | One text for each open enumeration with a value this version does not know, which a receiver must read and write back unchanged; a decision of an unknown kind, which must be refused |
 
 In every file, binary values are lowercase hex in fields whose name ends in
@@ -139,6 +139,7 @@ vector must fail, using the names in the table below.
 |:--|:--|
 | `handshake` | The pairing handshake message was not accepted |
 | `pairing_payload` | The handshake was sound but the device description inside it could not be read, or its device identifier is not a valid identifier |
+| `device_id` | The handshake was sound but the device identifier is not the one the device's `auth_key` gives ([00-conventions.md](00-conventions.md#device-identifiers)) |
 | `device_key: decision_key`, `device_key: auth_key` | The handshake was sound but that public key in the device description cannot be used ([01-pairing.md](01-pairing.md#what-the-workstation-checks-in-the-payload)) |
 | `envelope: <detail>` | The envelope or its plaintext framing is malformed |
 | `wrong_session` | The envelope's direction or epoch does not fit the receiving session |

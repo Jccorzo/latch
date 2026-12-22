@@ -29,6 +29,10 @@ pub enum CryptoError {
     /// text names the field: `decision_key` or `auth_key`.
     #[error("the device's {0} is not a usable public key")]
     DeviceKey(&'static str),
+    /// The phone's device description names an identifier that is not the
+    /// one its `auth_key` gives.
+    #[error("the device identifier is not the one its key gives")]
+    DeviceId,
     #[error("envelope is malformed: {0}")]
     Envelope(&'static str),
     #[error("envelope does not belong to this session")]

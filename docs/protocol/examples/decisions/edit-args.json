@@ -1,7 +1,7 @@
 {
   "event_id": "evt_00000000000000000000000004",
   "workstation_id": "wks_00000000000000000000000001",
-  "device_id": "dev_00000000000000000000000002",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
   "decision": "EDIT_ARGS",
   "edited_args": {
     "background": false,
@@ -14,6 +14,6 @@
   "user_presence": "device_unlocked",
   "signature": {
     "alg": "ES256",
-    "sig": "MEYCIQCag8IdQl-c3r4_2F45qJ0HjpSyB6m5PxLSHypkySRSeQIhALtTL3nGvjI1-X_fH9Ie9YYf1YLDO5reZtzPaZeFNYm5"
+    "sig": "MEYCIQDEBVApwP8UrTD1jockdkKSowJWPlh7-p7KLWWJn-RusAIhANtgdx2p2kHbtXzcNj3gaQZsXHGja-U3ishqEwVRevtI"
   }
 }

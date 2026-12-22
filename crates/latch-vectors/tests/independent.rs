@@ -281,6 +281,33 @@ fn identifiers_have_the_documented_layout() {
 }
 
 #[test]
+fn device_identifiers_follow_from_the_auth_key() {
+    // 00-conventions.md, "Device identifiers": `dev_` and the first 20
+    // bytes, in lowercase hex, of SHA-256 over the label, a zero byte, the
+    // four-byte length 32 and the key.
+    let file = Vectors::load(&docs_dir()).unwrap();
+    assert!(file.identifiers.device_ids.len() >= 2);
+    for case in &file.identifiers.device_ids {
+        let auth_key: [u8; 32] = unhex_n(&case.auth_key_hex).unwrap();
+        let mut input = b"latch/v1/device-id\0".to_vec();
+        input.extend_from_slice(&[0, 0, 0, 32]);
+        input.extend_from_slice(&auth_key);
+        let hash = Sha256::digest(&input);
+        let id: String = "dev_"
+            .chars()
+            .chain(hash[..20].iter().flat_map(|b| format!("{b:02x}").chars().collect::<Vec<_>>()))
+            .collect();
+        assert_eq!(id, case.device_id);
+        assert_eq!(id.len(), 44);
+    }
+    // The phone of the pairing vector is the first case, and its
+    // description carries that identifier.
+    let pairing = &file.pairing.vectors[0];
+    assert_eq!(pairing.inputs.device.device_id, file.identifiers.device_ids[0].device_id);
+    assert_eq!(hex::encode(&pairing.inputs.device.auth_key), file.identifiers.device_ids[0].auth_key_hex);
+}
+
+#[test]
 fn ed25519_public_keys_follow_rfc_8032() {
     // The vectors' Ed25519 keys come from `latch-crypto`. Derive the same
     // public keys with the primitive directly.

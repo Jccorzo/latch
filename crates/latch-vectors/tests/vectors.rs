@@ -324,6 +324,17 @@ fn verification_notices_a_wrong_vector() {
     let mut v = committed();
     v.identifiers.refused[0].text = "dev_1".into();
     assert!(identifiers::verify(&v.identifiers).unwrap_err().contains("must be refused"));
+
+    // A device identifier that is one character off its key's.
+    let mut v = committed();
+    let last = v.identifiers.device_ids[0].device_id.pop().unwrap();
+    v.identifiers.device_ids[0].device_id.push(if last == '0' { '1' } else { '0' });
+    assert!(identifiers::verify(&v.identifiers).unwrap_err().contains("another device identifier"));
+
+    // A mismatch case that in fact matches.
+    let mut v = committed();
+    v.identifiers.device_id_mismatches[0].device_id = v.identifiers.device_ids[0].device_id.clone();
+    assert!(identifiers::verify(&v.identifiers).unwrap_err().contains("does not belong"));
 }
 
 #[test]

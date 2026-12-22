@@ -166,7 +166,15 @@ impl PairingOffer {
     ///   is [`CryptoError::PairingPayload`];
     /// - `decision_key` passes [`crate::decision::validate_decision_key`] and
     ///   `auth_key` passes [`crate::keys::validate_auth_key`], or the error
-    ///   is [`CryptoError::DeviceKey`], which names the field.
+    ///   is [`CryptoError::DeviceKey`], which names the field;
+    /// - `device_id` is the identifier that `auth_key` gives
+    ///   (`latch_proto::ids::device_id_for_key`), or the error is
+    ///   [`CryptoError::DeviceId`];
+    /// - `replaces_device_id`, when present, passes
+    ///   `latch_proto::ids::is_valid_id` and is not `device_id` itself, or
+    ///   the error is [`CryptoError::PairingPayload`].
+    ///
+    /// The checks are those of [`check_description`].
     ///
     /// A second call on the same offer does not compile:
     ///
@@ -193,19 +201,7 @@ impl PairingOffer {
         let len = state.read_message(handshake, &mut payload).map_err(|_| CryptoError::Handshake)?;
         payload.truncate(len);
         let device: DeviceDescription = serde_json::from_slice(&payload).map_err(|_| CryptoError::PairingPayload)?;
-        if !latch_proto::ids::is_valid_id(&device.device_id) {
-            return Err(CryptoError::PairingPayload);
-        }
-        // A platform this version does not know is kept and shown, so its
-        // text must be plain.
-        if let DevicePlatform::Unknown(text) = &device.platform {
-            if !latch_proto::ids::is_valid_id(text) {
-                return Err(CryptoError::PairingPayload);
-            }
-        }
-        crate::decision::validate_decision_key(&device.decision_key)
-            .map_err(|_| CryptoError::DeviceKey("decision_key"))?;
-        crate::keys::validate_auth_key(&device.auth_key).map_err(|_| CryptoError::DeviceKey("auth_key"))?;
+        check_description(&device)?;
         let device_agreement_key: [u8; 32] =
             state.get_remote_static().and_then(|k| k.try_into().ok()).ok_or(CryptoError::Handshake)?;
         let derived = derive(&mut state);
@@ -220,6 +216,35 @@ impl PairingOffer {
     }
 }
 
+/// Checks what a device says about itself in a pairing message.
+///
+/// The workstation runs this on what it decrypted, and the phone runs it on
+/// what it is about to send ([`respond`]), so both apply the same rules. See
+/// [`PairingOffer::accept`] for the list and the errors.
+pub fn check_description(device: &DeviceDescription) -> Result<(), CryptoError> {
+    if !latch_proto::ids::is_valid_id(&device.device_id) {
+        return Err(CryptoError::PairingPayload);
+    }
+    // A platform this version does not know is kept and shown, so its
+    // text must be plain.
+    if let DevicePlatform::Unknown(text) = &device.platform {
+        if !latch_proto::ids::is_valid_id(text) {
+            return Err(CryptoError::PairingPayload);
+        }
+    }
+    crate::decision::validate_decision_key(&device.decision_key).map_err(|_| CryptoError::DeviceKey("decision_key"))?;
+    crate::keys::validate_auth_key(&device.auth_key).map_err(|_| CryptoError::DeviceKey("auth_key"))?;
+    if !device.id_matches_key() {
+        return Err(CryptoError::DeviceId);
+    }
+    if let Some(replaced) = &device.replaces_device_id {
+        if !latch_proto::ids::is_valid_id(replaced) || *replaced == device.device_id {
+            return Err(CryptoError::PairingPayload);
+        }
+    }
+    Ok(())
+}
+
 /// What the phone produces after scanning a link.
 #[derive(Debug)]
 pub struct PairingResponse {
@@ -231,6 +256,10 @@ pub struct PairingResponse {
 }
 
 /// The phone's side: answers a scanned link.
+///
+/// `device` must pass [`check_description`]: a phone cannot send a
+/// description the workstation would refuse, and in particular cannot name
+/// itself with an identifier other than the one its `auth_key` gives.
 pub fn respond(
     link: &PairingLink,
     device: &DeviceDescription,
@@ -271,6 +300,7 @@ fn respond_inner(
     device_agreement_private: &[u8; 32],
     ephemeral_private: Option<&[u8; 32]>,
 ) -> Result<PairingResponse, CryptoError> {
+    check_description(device)?;
     let payload = serde_json::to_vec(device).map_err(|_| CryptoError::PairingPayload)?;
     respond_raw(link, &payload, &device.device_id, device_agreement_private, ephemeral_private)
 }
@@ -321,14 +351,12 @@ pub(crate) mod tests {
     /// A device description with real public keys, made from fixed secrets.
     pub(crate) fn device() -> DeviceDescription {
         let decision_key = p256::ecdsa::SigningKey::from_slice(&[4; 32]).unwrap();
-        DeviceDescription {
-            device_id: "dev_01TEST".into(),
-            label: "Test phone".into(),
-            platform: DevicePlatform::Test,
-            decision_key: decision_key.verifying_key().to_sec1_point(false).as_bytes().to_vec(),
-            auth_key: SigningIdentity::from_bytes(&[5; 32]).public().to_vec(),
-            app_version: None,
-        }
+        DeviceDescription::new(
+            "Test phone",
+            DevicePlatform::Test,
+            decision_key.verifying_key().to_sec1_point(false).as_bytes().to_vec(),
+            &SigningIdentity::from_bytes(&[5; 32]).public(),
+        )
     }
 
     fn offer() -> PairingOffer {
@@ -340,8 +368,54 @@ pub(crate) mod tests {
         let offer = offer();
         let mut described = device();
         change(&mut described);
-        let response = respond(offer.link(), &described, &AgreementKeypair::generate().private).unwrap();
+        // Sent as it is: `respond` refuses to send what `accept` refuses.
+        let payload = serde_json::to_vec(&described).unwrap();
+        let private = AgreementKeypair::generate().private;
+        let response = respond_raw(offer.link(), &payload, &described.device_id, &private, None).unwrap();
         offer.accept(&response.handshake)
+    }
+
+    #[test]
+    fn a_device_identifier_that_its_key_does_not_give_is_refused() {
+        let own = device().device_id;
+        assert_eq!(own, latch_proto::ids::device_id_for_key(&SigningIdentity::from_bytes(&[5; 32]).public()));
+        let of_another_key = latch_proto::ids::device_id_for_key(&SigningIdentity::from_bytes(&[6; 32]).public());
+        for claimed in ["dev_01TEST", "dev_1", of_another_key.as_str(), &own.to_uppercase(), &own[..own.len() - 2]] {
+            let refused = accept_changed(|d| d.device_id = claimed.into());
+            assert_eq!(refused.unwrap_err(), CryptoError::DeviceId, "{claimed}");
+            // The phone's side refuses to send it in the first place.
+            let mut described = device();
+            described.device_id = claimed.into();
+            let sent = respond(offer().link(), &described, &AgreementKeypair::generate().private);
+            assert_eq!(sent.unwrap_err(), CryptoError::DeviceId, "{claimed}");
+        }
+        // The key changed and the identifier did not.
+        let other_key = SigningIdentity::from_bytes(&[6; 32]).public().to_vec();
+        assert_eq!(accept_changed(|d| d.auth_key = other_key.clone()).unwrap_err(), CryptoError::DeviceId);
+    }
+
+    #[test]
+    fn the_device_a_pairing_replaces_is_named_by_a_plain_identifier_that_is_not_its_own() {
+        let old = latch_proto::ids::device_id_for_key(&SigningIdentity::from_bytes(&[6; 32]).public());
+        let accepted = accept_changed(|d| d.replaces_device_id = Some(old.clone())).unwrap();
+        assert_eq!(accepted.device.replaces_device_id, Some(old));
+        assert_eq!(accept_changed(|_| {}).unwrap().device.replaces_device_id, None);
+        let own = device().device_id;
+        for bad in ["", "..", "dev/1", "dev 1", &"d".repeat(65), own.as_str()] {
+            let refused = accept_changed(|d| d.replaces_device_id = Some(bad.into()));
+            assert_eq!(refused.unwrap_err(), CryptoError::PairingPayload, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_phone_cannot_send_a_description_the_workstation_would_refuse() {
+        let private = AgreementKeypair::generate().private;
+        let mut bad_key = device();
+        bad_key.decision_key = vec![4; 65];
+        assert_eq!(respond(offer().link(), &bad_key, &private).unwrap_err(), CryptoError::DeviceKey("decision_key"));
+        let mut bad_replaced = device();
+        bad_replaced.replaces_device_id = Some("a/b".into());
+        assert_eq!(respond(offer().link(), &bad_replaced, &private).unwrap_err(), CryptoError::PairingPayload);
     }
 
     #[test]

@@ -301,7 +301,7 @@ An adapter therefore claims a capability here only if it acts on
 
 <!-- include: examples/local/response-status.json -->
 ```json
-{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":true,"away_mode":"on","away":true,"away_reason":"manual_on","away_until_unix_ms":1800007200000,"quota":{"used":42,"limit":1000,"resets_at_unix_ms":1800086400000},"devices":[{"device_id":"dev_00000000000000000000000002","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}],"pending":[{"event_id":"evt_00000000000000000000000004","harness":"example-harness","tool":"bash","command":"pnpm prisma migrate deploy","risk_level":"HIGH","expires_at_unix_ms":1800001800000,"repository":"billing-service","cwd":"/src/billing-service"}]}}
+{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":true,"away_mode":"on","away":true,"away_reason":"manual_on","away_until_unix_ms":1800007200000,"quota":{"used":42,"limit":1000,"resets_at_unix_ms":1800086400000},"devices":[{"device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}],"pending":[{"event_id":"evt_00000000000000000000000004","harness":"example-harness","tool":"bash","command":"pnpm prisma migrate deploy","risk_level":"HIGH","expires_at_unix_ms":1800001800000,"repository":"billing-service","cwd":"/src/billing-service"}]}}
 ```
 
 | Field | Value |
@@ -421,7 +421,7 @@ link in its `latch://` form. The caller shows it as a QR code.
 
 <!-- include: examples/local/response-pair-code.json -->
 ```json
-{"id":"10","result":"pair.code","slot_id":"slot_00000000000000000000000003","code":"386062","device_label":"Test phone","platform":"ios"}
+{"id":"10","result":"pair.code","slot_id":"slot_00000000000000000000000003","code":"840143","device_label":"Test phone","platform":"ios"}
 ```
 
 The caller shows `code`, `device_label` and `platform` and asks the user
@@ -429,6 +429,13 @@ whether the phone shows the same code. `device_label` and `platform` (`ios`,
 `android`, `web`, `test`, or a text this version does not know) come from the
 decrypted handshake payload and are the phone's own words: show the label as untrusted text, and do not treat the
 platform as proven.
+
+`pair.code` has one more field when the phone said that it replaces a device
+that is paired with this workstation
+([01-pairing.md](01-pairing.md#pairing-again)): `replaces`, the summary of
+that device (`device_id`, `label`, `platform`, `paired_at_unix_ms`). The
+caller SHOULD tell the user that confirming will remove it. The field is
+absent when the phone named no device, or one this workstation does not have.
 
 `pair.confirm` reports the user's answer:
 
@@ -439,11 +446,13 @@ platform as proven.
 
 <!-- include: examples/local/response-pair-done.json -->
 ```json
-{"id":"11","result":"pair.done","device":{"device_id":"dev_00000000000000000000000002","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}}
+{"id":"11","result":"pair.done","device":{"device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}}
 ```
 
 With `accept: true` the daemon stores the device, sends `pair.accept` to the
-relay and answers `pair.done`.
+relay and answers `pair.done`. When the new device replaced an earlier one,
+the daemon has removed that device as `devices.revoke` does, and `pair.done`
+names it in `replaced_device_id`.
 
 With `accept: false` the daemon drops the pairing, tells the relay
 (`pair.reject`), stores nothing and answers **`ok`**. The slot is gone: a
@@ -480,12 +489,12 @@ enforced by the types.
 
 <!-- include: examples/local/response-devices.json -->
 ```json
-{"id":"12","result":"devices","devices":[{"device_id":"dev_00000000000000000000000002","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}]}
+{"id":"12","result":"devices","devices":[{"device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}]}
 ```
 
 <!-- include: examples/local/request-devices-revoke.json -->
 ```json
-{"id":"13","op":"devices.revoke","device_id":"dev_00000000000000000000000002"}
+{"id":"13","op":"devices.revoke","device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8"}
 ```
 
 `devices.revoke` removes the device's keys and session from the workstation

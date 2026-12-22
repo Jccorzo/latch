@@ -372,9 +372,19 @@ pub enum Outcome {
         device_label: String,
         /// What kind of device answered, as the device says.
         platform: DevicePlatform,
+        /// The paired device that this pairing will remove when it is
+        /// confirmed: the phone said it replaces it. Absent when the phone
+        /// named none, or one that is not paired here.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaces: Option<DeviceSummary>,
     },
     #[serde(rename = "pair.done")]
-    PairDone { device: DeviceSummary },
+    PairDone {
+        device: DeviceSummary,
+        /// The device that was removed because the new one replaces it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replaced_device_id: Option<String>,
+    },
     #[serde(rename = "devices")]
     Devices { devices: Vec<DeviceSummary> },
     #[serde(rename = "error")]

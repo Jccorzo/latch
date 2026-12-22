@@ -355,6 +355,17 @@ pub fn generate() -> PairingFile {
         false,
     );
 
+    let mut again = base.clone();
+    again.device.replaces_device_id = Some(fixtures::other_device_id());
+    let replacing = pairing_vector(
+        "pairing_that_replaces_a_device",
+        "The phone pairs again with a workstation it was paired with before. It has made new keys, so it has a new \
+         device identifier, and it names its earlier identifier in `replaces_device_id`. The workstation removes \
+         the earlier device after the user has confirmed this pairing, and only if that device is one it has.",
+        again,
+        false,
+    );
+
     // Handshake messages the workstation must refuse. Each is a real message
     // from a phone that got one thing wrong.
     let offer = offer(&base).expect("fixture inputs are valid");
@@ -373,7 +384,17 @@ pub fn generate() -> PairingFile {
     let changed_device = |change: &dyn Fn(&mut DeviceDescription)| {
         let mut other = base.device.clone();
         change(&mut other);
-        respond(&link, &other)
+        // Sent as it is: the library's own `respond` refuses to send a
+        // description that `accept` refuses.
+        latch_crypto::pairing::respond_with_raw_payload(
+            &link,
+            &serde_json::to_vec(&other).expect("device serialises"),
+            &other.device_id,
+            &fixtures::PHONE_AGREEMENT_PRIVATE,
+            &fixtures::PHONE_EPHEMERAL_PRIVATE,
+        )
+        .expect("the phone side always produces a message")
+        .handshake
     };
     let changed_payload = |change: &dyn Fn(&mut serde_json::Value)| {
         let mut payload = serde_json::to_value(&base.device).expect("device serialises");
@@ -548,6 +569,46 @@ pub fn generate() -> PairingFile {
             "device_id_too_long",
             "The device identifier is 65 characters. The limit is 64.",
             changed_device(&|d| d.device_id = "d".repeat(65)),
+            "pairing_payload",
+        ),
+        reject(
+            "device_id_chosen",
+            "The handshake is sound and both keys are good, but the device identifier is one the phone chose: a \
+             prefix and 26 characters, as other identifiers are generated. It is not the identifier the auth key \
+             gives.",
+            changed_device(&|d| d.device_id = fixtures::id(latch_proto::ids::DEVICE_PREFIX, 2)),
+            "device_id",
+        ),
+        reject(
+            "device_id_of_another_key",
+            "The device identifier is the one that another auth key gives.",
+            changed_device(&|d| d.device_id = fixtures::other_device_id()),
+            "device_id",
+        ),
+        reject(
+            "device_id_upper_case",
+            "The device identifier is the right one written in capital letters. The comparison is byte for byte.",
+            changed_device(&|d| d.device_id = d.device_id.to_uppercase().replace("DEV_", "dev_")),
+            "device_id",
+        ),
+        reject(
+            "device_id_shortened",
+            "The device identifier is the right one without its last two characters.",
+            changed_device(&|d| {
+                d.device_id.truncate(d.device_id.len() - 2);
+            }),
+            "device_id",
+        ),
+        reject(
+            "replaces_device_id_not_plain",
+            "The description names an earlier device to replace, with a character outside `A-Z a-z 0-9 _ - .`.",
+            changed_device(&|d| d.replaces_device_id = Some("dev_1/../dev_2".into())),
+            "pairing_payload",
+        ),
+        reject(
+            "replaces_device_id_is_its_own",
+            "The description says the device replaces itself.",
+            changed_device(&|d| d.replaces_device_id = Some(d.device_id.clone())),
             "pairing_payload",
         ),
     ];
@@ -846,7 +907,7 @@ pub fn generate() -> PairingFile {
                 .into(),
             "All keys are fake test values.".into(),
         ],
-        vectors: vec![main, with_referrer],
+        vectors: vec![main, with_referrer, replacing],
         handshake_rejections,
         link_acceptances,
         link_rejections,

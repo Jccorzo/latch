@@ -123,6 +123,7 @@ pub fn crypto_error_name(error: &CryptoError) -> String {
         CryptoError::NotNext => "not_next".into(),
         CryptoError::TooLarge => "too_large".into(),
         CryptoError::DeviceKey(which) => format!("device_key: {which}"),
+        CryptoError::DeviceId => "device_id".into(),
         CryptoError::Key => "key".into(),
         CryptoError::Signature => "signature".into(),
         CryptoError::State => "state".into(),

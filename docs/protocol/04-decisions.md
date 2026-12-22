@@ -18,7 +18,7 @@ A signed decision is one flat JSON object: the decision's fields and a
 {
   "event_id": "evt_00000000000000000000000004",
   "workstation_id": "wks_00000000000000000000000001",
-  "device_id": "dev_00000000000000000000000002",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
   "decision": "STEER",
   "steer_text": "Make the column nullable and add a backfill script.",
   "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
@@ -28,7 +28,7 @@ A signed decision is one flat JSON object: the decision's fields and a
   "user_presence": "device_unlocked",
   "signature": {
     "alg": "ES256",
-    "sig": "MEQCICzV6HiUBs9CRAGh5gO-CXkXFC4yJmVVW3ytHBF1zXK0AiA_X9jPmfoXM5_N196ZJia9UOqqKocQhE_uLDuCCdBK6w"
+    "sig": "MEUCIQDp1YdDGLTGsKGJj5z4guiCrXlewfpoQOc245kZitR87wIgbz-xxlaFETdLwK2ok9c6jy4idUn54_n0ma92bzj8apI"
   }
 }
 ```
@@ -209,7 +209,7 @@ specification ([open-items.md](open-items.md#n-14-pattern-grants)).
 {
   "event_id": "evt_00000000000000000000000004",
   "workstation_id": "wks_00000000000000000000000001",
-  "device_id": "dev_00000000000000000000000002",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
   "decision": "APPROVE_PATTERN",
   "pattern_grant": {
     "pattern": "pnpm prisma migrate *",
@@ -223,7 +223,7 @@ specification ([open-items.md](open-items.md#n-14-pattern-grants)).
   "user_presence": "device_unlocked",
   "signature": {
     "alg": "ES256",
-    "sig": "MEYCIQCOUilAtwDWeTjtKi4EIGN03Z-U_PxOPXebnNU0jYX_lAIhAOoz0vNU5EHDoDRRVu7iaGXq1OW--1oqTnCwwhTARMAG"
+    "sig": "MEUCIQCpfyqACghg9OqCZWPuhlr2dsZxfj0tGJPjuE3DEQW5QQIgaCa4M616zl_E0i3FnjDDWx31Ex1SvBl3CtUKezahPZM"
   }
 }
 ```
@@ -280,30 +280,31 @@ offset  length  field                                 bytes
     52       4  workstation_id: length                00 00 00 1e
     56      30  workstation_id                        77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
                                                       30 30 30 30 30 30 30 30 30 30 30 30 30 31
-    86       4  device_id: length                     00 00 00 1e
-    90      30  device_id                             64 65 76 5f 30 30 30 30 30 30 30 30 30 30 30 30
-                                                      30 30 30 30 30 30 30 30 30 30 30 30 30 32
-   120       4  decision: length                      00 00 00 05
-   124       5  decision                              53 54 45 45 52
-   129       4  steer_text: length                    00 00 00 33
-   133      51  steer_text                            4d 61 6b 65 20 74 68 65 20 63 6f 6c 75 6d 6e 20
+    86       4  device_id: length                     00 00 00 2c
+    90      44  device_id                             64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
+                                                      66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
+                                                      33 61 65 30 37 65 30 61 34 34 62 38
+   134       4  decision: length                      00 00 00 05
+   138       5  decision                              53 54 45 45 52
+   143       4  steer_text: length                    00 00 00 33
+   147      51  steer_text                            4d 61 6b 65 20 74 68 65 20 63 6f 6c 75 6d 6e 20
                                                       6e 75 6c 6c 61 62 6c 65 20 61 6e 64 20 61 64 64
                                                       20 61 20 62 61 63 6b 66 69 6c 6c 20 73 63 72 69
                                                       70 74 2e
-   184       4  pattern_grant: absent                 ff ff ff ff
-   188       4  edited_args (canonical JSON): absent  ff ff ff ff
-   192       4  action_sha256: length                 00 00 00 20
-   196      32  action_sha256                         82 ea 9c 97 8c ec 5c 9e a0 ff 99 a9 18 b6 af eb
+   198       4  pattern_grant: absent                 ff ff ff ff
+   202       4  edited_args (canonical JSON): absent  ff ff ff ff
+   206       4  action_sha256: length                 00 00 00 20
+   210      32  action_sha256                         82 ea 9c 97 8c ec 5c 9e a0 ff 99 a9 18 b6 af eb
                                                       a0 b6 27 81 20 ce 40 a5 7e 9b e9 6e 2b 96 cf 50
-   228       4  pre_image_tree_sha256: length         00 00 00 20
-   232      32  pre_image_tree_sha256                 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
+   242       4  pre_image_tree_sha256: length         00 00 00 20
+   246      32  pre_image_tree_sha256                 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
                                                       2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
-   264       8  decided_at_unix_ms                    00 00 01 a3 18 5c c9 18
-   272       4  nonce: length                         00 00 00 10
-   276      16  nonce                                 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
-   292       4  user_presence: length                 00 00 00 0f
-   296      15  user_presence                         64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
-   311          (end)
+   278       8  decided_at_unix_ms                    00 00 01 a3 18 5c c9 18
+   286       4  nonce: length                         00 00 00 10
+   290      16  nonce                                 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
+   306       4  user_presence: length                 00 00 00 0f
+   310      15  user_presence                         64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
+   325          (end)
 ```
 
 And of the `APPROVE_PATTERN` example, where the grant is one field of 30
@@ -320,28 +321,29 @@ offset  length  field                                 bytes
     52       4  workstation_id: length                00 00 00 1e
     56      30  workstation_id                        77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
                                                       30 30 30 30 30 30 30 30 30 30 30 30 30 31
-    86       4  device_id: length                     00 00 00 1e
-    90      30  device_id                             64 65 76 5f 30 30 30 30 30 30 30 30 30 30 30 30
-                                                      30 30 30 30 30 30 30 30 30 30 30 30 30 32
-   120       4  decision: length                      00 00 00 0f
-   124      15  decision                              41 50 50 52 4f 56 45 5f 50 41 54 54 45 52 4e
-   139       4  steer_text: absent                    ff ff ff ff
-   143       4  pattern_grant: length                 00 00 00 1e
-   147      30  pattern_grant                         00 00 00 15 70 6e 70 6d 20 70 72 69 73 6d 61 20
+    86       4  device_id: length                     00 00 00 2c
+    90      44  device_id                             64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
+                                                      66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
+                                                      33 61 65 30 37 65 30 61 34 34 62 38
+   134       4  decision: length                      00 00 00 0f
+   138      15  decision                              41 50 50 52 4f 56 45 5f 50 41 54 54 45 52 4e
+   153       4  steer_text: absent                    ff ff ff ff
+   157       4  pattern_grant: length                 00 00 00 1e
+   161      30  pattern_grant                         00 00 00 15 70 6e 70 6d 20 70 72 69 73 6d 61 20
                                                       6d 69 67 72 61 74 65 20 2a 00 00 03 84 00
-   177       4  edited_args (canonical JSON): absent  ff ff ff ff
-   181       4  action_sha256: length                 00 00 00 20
-   185      32  action_sha256                         82 ea 9c 97 8c ec 5c 9e a0 ff 99 a9 18 b6 af eb
+   191       4  edited_args (canonical JSON): absent  ff ff ff ff
+   195       4  action_sha256: length                 00 00 00 20
+   199      32  action_sha256                         82 ea 9c 97 8c ec 5c 9e a0 ff 99 a9 18 b6 af eb
                                                       a0 b6 27 81 20 ce 40 a5 7e 9b e9 6e 2b 96 cf 50
-   217       4  pre_image_tree_sha256: length         00 00 00 20
-   221      32  pre_image_tree_sha256                 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
+   231       4  pre_image_tree_sha256: length         00 00 00 20
+   235      32  pre_image_tree_sha256                 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
                                                       2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
-   253       8  decided_at_unix_ms                    00 00 01 a3 18 5c c9 18
-   261       4  nonce: length                         00 00 00 10
-   265      16  nonce                                 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
-   281       4  user_presence: length                 00 00 00 0f
-   285      15  user_presence                         64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
-   300          (end)
+   267       8  decided_at_unix_ms                    00 00 01 a3 18 5c c9 18
+   275       4  nonce: length                         00 00 00 10
+   279      16  nonce                                 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
+   295       4  user_presence: length                 00 00 00 0f
+   299      15  user_presence                         64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
+   314          (end)
 ```
 
 The input is never parsed back. It only has to be unambiguous: two different

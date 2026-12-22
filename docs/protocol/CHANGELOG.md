@@ -14,9 +14,18 @@ when one changes in [README.md](README.md#versioning).
 signing inputs. A relay lists the versions it accepts in `challenge`; a
 workstation of version 1 does not log in to a relay that accepts only 0.
 
-No signing input and no key derivation changed. The labels keep their `v0`
-(`latch/v0/...`): a signature or a digest made by version 0 over the same
-fields is the same bytes in version 1.
+Version 1 was changed several times before anything was released. This list
+is the whole difference between version 0 and version 1.
+
+Labels: every hash input, signing input and key derivation whose bytes
+changed has a new label (`latch/v1/...`), and every new one starts at
+`latch/v1/...`. Nothing made under an earlier label verifies. The scheme and
+the full table are in
+[00-conventions.md](00-conventions.md#domain-separation).
+
+| Label | Change |
+|:--|:--|
+| `latch/v1/device-id` | New: the hash that gives a device identifier |
 
 Not compatible:
 
@@ -32,6 +41,8 @@ Not compatible:
 | Inline patch limit | Not stated; the reference workstation sent up to 3 KiB | `INLINE_PATCH_MAX_BYTES` = 1,024 bytes before base64. `BLOB_MAX_BYTES` = 5,000,000, and `external_blob.size` is the stored size |
 | Open enumerations | A value the receiver did not know made it refuse the whole message | Event types, risk levels, hunk encodings, device platforms, error codes, frame types and message types are open: a receiver keeps the value and never fails on it ([00-conventions.md](00-conventions.md#open-enumerations)). An unknown risk level counts as above `CRITICAL`. The decision kind stays closed |
 | A new device platform, `web` | `ios`, `android`, `test` | Also `web` |
+| Device identifiers | Chosen by the phone: any identifier | Derived from the device's `auth_key`: `dev_` and the first 20 bytes, in lowercase hex, of `SHA-256("latch/v1/device-id" \|\| 0x00 \|\| field(auth_key))`. A phone makes a new `auth_key` for every pairing. The workstation refuses a pairing whose `device_id` is not its key's (`device_id`), the relay refuses such a `pair/complete` and `pair.accept` (`bad_request`), and a relay refuses a `device_id` it already has: a device belongs to one workstation |
+| The relay's copy of the device in `pair.completed` | A workstation SHOULD compare it with the handshake payload | MUST: a pairing in which `device_id` or `auth_key` differ is refused |
 
 Compatible (a field that may be left out):
 
@@ -41,6 +52,7 @@ Compatible (a field that may be left out):
 | `diff_summary.secrets_hidden`, `hidden_by_repository_rules`, `nested_repositories`, `patch_omitted` | What the diff the phone sees leaves out |
 | `agent.agent_id`, `agent.agent_type` | Name a sub-agent |
 | `event.attention` | The text of an `ATTENTION` event |
+| `replaces_device_id` in the device description | A phone that pairs again names the identifier it had before. The workstation removes that device after the user confirms the new pairing |
 
 New in the reference crates, with no change on the wire: `Session::prepare_seal`
 and `Session::commit_seal` (seal without committing, so that a sender
@@ -79,6 +91,7 @@ Compatible (a field that may be left out, with the old behaviour when it is):
 | `away.duration_ms` | How long `on` or `off` lasts. Left out, the daemon's configured time, as before |
 | `gate.mode` | `observe_only`: judged by policy and logged, never sent to a phone. Left out, `decide`, as before |
 | `notify.capabilities` | What the adapter can do later if the phone answers a loop notice. Left out, nothing |
+| `pair.code`: `replaces`; `pair.done`: `replaced_device_id` | The paired device that a new pairing removes, when the phone said it replaces one ([01-pairing.md](01-pairing.md#pairing-again)) |
 | `gate` answer: `stop_run` | The user asked for the whole run to stop. Left out, `false` |
 | `agent.agent_id`, `agent.agent_type` | Name a sub-agent |
 | `diff` in `gate` | The new optional fields of a diff summary ([07-events.md](07-events.md#diff_summary)). An inline patch over 1,024 bytes is no longer sent to the phone; the summary then says `patch_omitted` |

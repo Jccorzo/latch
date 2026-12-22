@@ -226,6 +226,9 @@ impl DevicePlatform {
 /// inside the pairing handshake message, so the relay cannot read or alter it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DeviceDescription {
+    /// The identifier that `auth_key` gives
+    /// ([`crate::ids::device_id_for_key`]). A description whose identifier is
+    /// anything else is refused.
     pub device_id: String,
     pub label: String,
     pub platform: DevicePlatform,
@@ -241,6 +244,32 @@ pub struct DeviceDescription {
     pub auth_key: Vec<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_version: Option<String>,
+    /// The identifier this phone had in an earlier pairing with the same
+    /// workstation, when it pairs again. The workstation removes that
+    /// earlier device once the user has confirmed the new pairing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces_device_id: Option<String>,
+}
+
+impl DeviceDescription {
+    /// Describes a device whose request-signing key is `auth_key`. The
+    /// identifier is derived from the key; there is no way to choose it.
+    pub fn new(label: &str, platform: DevicePlatform, decision_key: Vec<u8>, auth_key: &[u8; 32]) -> Self {
+        DeviceDescription {
+            device_id: crate::ids::device_id_for_key(auth_key),
+            label: label.to_owned(),
+            platform,
+            decision_key,
+            auth_key: auth_key.to_vec(),
+            app_version: None,
+            replaces_device_id: None,
+        }
+    }
+
+    /// Whether `device_id` is the identifier that `auth_key` gives.
+    pub fn id_matches_key(&self) -> bool {
+        crate::ids::device_id_matches_key(&self.device_id, &self.auth_key)
+    }
 }
 
 #[cfg(test)]

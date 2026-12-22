@@ -804,10 +804,14 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 code: pairing.expected.code.clone(),
                 device_label: fixtures::DEVICE_LABEL.into(),
                 platform: DevicePlatform::Ios,
+                replaces: None,
             },
         ),
     );
-    out.line("local/response-pair-done.json", &response("11", Outcome::PairDone { device: device_summary() }));
+    out.line(
+        "local/response-pair-done.json",
+        &response("11", Outcome::PairDone { device: device_summary(), replaced_device_id: None }),
+    );
     out.line("local/response-devices.json", &response("12", Outcome::Devices { devices: vec![device_summary()] }));
     out.line(
         "local/response-error.json",

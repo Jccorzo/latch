@@ -1,7 +1,7 @@
 {
   "event_id": "evt_00000000000000000000000004",
   "workstation_id": "wks_00000000000000000000000001",
-  "device_id": "dev_00000000000000000000000002",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
   "decision": "APPROVE_PATTERN",
   "pattern_grant": {
     "pattern": "pnpm prisma migrate *",
@@ -15,6 +15,6 @@
   "user_presence": "device_unlocked",
   "signature": {
     "alg": "ES256",
-    "sig": "MEYCIQCOUilAtwDWeTjtKi4EIGN03Z-U_PxOPXebnNU0jYX_lAIhAOoz0vNU5EHDoDRRVu7iaGXq1OW--1oqTnCwwhTARMAG"
+    "sig": "MEUCIQCpfyqACghg9OqCZWPuhlr2dsZxfj0tGJPjuE3DEQW5QQIgaCa4M616zl_E0i3FnjDDWx31Ex1SvBl3CtUKezahPZM"
   }
 }
