@@ -1,0 +1,31 @@
+[package]
+name = "latch-vectors"
+description = "Generates and checks the JSON Schemas, examples and test vectors in docs/protocol"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+latch-proto.workspace = true
+latch-crypto.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+schemars = "1"
+hex = "0.4"
+sha2 = "0.11"
+hmac = "0.13"
+# Used to build envelopes and blobs by hand, so that the vectors include
+# cases the library's own `seal` refuses to produce (bad framing, and so on).
+chacha20poly1305 = "0.11"
+# Used to compute the second valid form of an ECDSA signature.
+p256 = { version = "0.14", features = ["ecdsa"] }
+
+[dev-dependencies]
+# The tests in `tests/independent.rs` implement the specification a second
+# time from these primitives and compare the result with `latch-crypto`.
+hkdf = "0.13"
+x25519-dalek = "3"
+ed25519-dalek = "3"

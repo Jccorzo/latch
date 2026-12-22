@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.0",
+  "event_id": "evt_00000000000000000000000006",
+  "event_type": "DIFF_REVIEW",
+  "workstation": {
+    "id": "wks_00000000000000000000000001",
+    "label": "Test laptop & café"
+  },
+  "agent": {
+    "adapter": "A1",
+    "harness": "example-harness",
+    "version": "1.2.3",
+    "session_id": "ses_example",
+    "repo_name": "billing-service",
+    "worktree": "feat/webhook-retry",
+    "bypass_mode": false
+  },
+  "diff_summary": {
+    "files_changed": 1,
+    "insertions": 1,
+    "deletions": 1,
+    "inline_hunks": {
+      "encoding": "plain",
+      "data": "LS0tIGEvc3JjL3JldHJ5LnJzCisrKyBiL3NyYy9yZXRyeS5ycwpAQCAtMSwzICsxLDMgQEAKIGZuIHJldHJpZXMoKSAtPiB1MzIgewotICAgIDMKKyAgICA1CiB9Cg"
+    }
+  },
+  "capabilities": {
+    "can_block": true,
+    "can_steer": true,
+    "can_edit_args": true,
+    "can_cancel": true
+  },
+  "integrity": {
+    "action_sha256": null,
+    "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+    "issued_at_unix_ms": 1800000000000,
+    "expires_at_unix_ms": 1800001800000
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "type": "error",
+  "code": "quota_exceeded",
+  "message": "push quota for this period is used up",
+  "reference": "evt_00000000000000000000000004"
+}

@@ -1,0 +1,17 @@
+offset  length  field                        bytes
+     0      24  tag                          6c 61 74 63 68 2f 76 30 2f 64 65 76 69 63 65 2d
+                                             72 65 71 75 65 73 74 00
+    24       4  method (upper case): length  00 00 00 04
+    28       4  method (upper case)          50 4f 53 54
+    32       4  path_and_query: length       00 00 00 32
+    36      50  path_and_query               2f 76 31 2f 65 76 65 6e 74 73 2f 65 76 74 5f 30
+                                             30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30
+                                             30 30 30 30 30 30 30 30 34 2f 64 65 63 69 73 69
+                                             6f 6e
+    86       8  timestamp_unix_ms            00 00 01 a3 18 5c cd 00
+    94       4  device_id: length            00 00 00 1e
+    98      30  device_id                    64 65 76 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                             30 30 30 30 30 30 30 30 30 30 30 30 30 32
+   128      32  sha256(body)                 b5 1c 01 39 f7 66 c8 1b dd 0a cd de e3 7e 2a 6c
+                                             6f ed 35 af bf a5 da 0b 92 51 78 15 a7 92 11 da
+   160          (end)

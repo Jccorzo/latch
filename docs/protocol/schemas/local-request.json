@@ -1,0 +1,592 @@
+{
+  "$defs": {
+    "ActionInput": {
+      "description": "The action an adapter wants a decision on. The daemon adds the risk level.",
+      "properties": {
+        "args": true,
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool"
+      ],
+      "type": "object"
+    },
+    "AgentInfo": {
+      "properties": {
+        "adapter": {
+          "description": "Adapter that produced the event: `A1` to `A7`, or `embed`.",
+          "type": "string"
+        },
+        "bypass_mode": {
+          "default": false,
+          "description": "True when the harness runs with its own permission prompts disabled.",
+          "type": "boolean"
+        },
+        "harness": {
+          "type": "string"
+        },
+        "launched_by": {
+          "description": "The ADE or wrapper that launched the harness, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repo_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worktree": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "adapter",
+        "harness",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "AwayMode": {
+      "oneOf": [
+        {
+          "const": "on",
+          "description": "Always send to the phone.",
+          "type": "string"
+        },
+        {
+          "const": "off",
+          "description": "Never send to the phone.",
+          "type": "string"
+        },
+        {
+          "const": "auto",
+          "description": "Decide from keyboard and mouse idle time.",
+          "type": "string"
+        }
+      ]
+    },
+    "BlobRef": {
+      "description": "A diff too large for a push payload, stored encrypted on the relay.",
+      "properties": {
+        "blob_id": {
+          "type": "string"
+        },
+        "ciphertext_sha256": {
+          "description": "SHA-256 of the ciphertext as stored.",
+          "type": "string"
+        },
+        "key": {
+          "description": "Random 32-byte key for this blob only, base64url. It travels inside the\nenvelope, so the relay never sees it.",
+          "type": "string"
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "blob_id",
+        "key",
+        "ciphertext_sha256",
+        "size"
+      ],
+      "type": "object"
+    },
+    "Capabilities": {
+      "description": "What the adapter that raised the event can carry out. The phone shows only\nactions the adapter supports.",
+      "properties": {
+        "can_block": {
+          "default": false,
+          "type": "boolean"
+        },
+        "can_cancel": {
+          "default": false,
+          "type": "boolean"
+        },
+        "can_edit_args": {
+          "default": false,
+          "type": "boolean"
+        },
+        "can_steer": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "DiffSummary": {
+      "properties": {
+        "deletions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "external_blob": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files_changed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inline_hunks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineHunks"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "insertions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "files_changed",
+        "insertions",
+        "deletions"
+      ],
+      "type": "object"
+    },
+    "HunkEncoding": {
+      "oneOf": [
+        {
+          "const": "plain",
+          "description": "UTF-8 unified diff.",
+          "type": "string"
+        }
+      ]
+    },
+    "InlineHunks": {
+      "properties": {
+        "data": {
+          "description": "Hunk bytes, base64url without padding.",
+          "type": "string"
+        },
+        "encoding": {
+          "$ref": "#/$defs/HunkEncoding"
+        }
+      },
+      "required": [
+        "encoding",
+        "data"
+      ],
+      "type": "object"
+    },
+    "LoopInfo": {
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/LoopKind"
+        },
+        "repeat_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "LoopKind": {
+      "oneOf": [
+        {
+          "const": "repeat",
+          "description": "The same tool call repeated without progress.",
+          "type": "string"
+        },
+        {
+          "const": "hang",
+          "description": "No output for longer than the configured limit.",
+          "type": "string"
+        },
+        {
+          "const": "burn",
+          "description": "Token or cost budget exceeded.",
+          "type": "string"
+        }
+      ]
+    },
+    "Notice": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "run_complete",
+              "type": "string"
+            },
+            "summary": {
+              "$ref": "#/$defs/RunSummary"
+            }
+          },
+          "required": [
+            "kind",
+            "summary"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "info": {
+              "$ref": "#/$defs/LoopInfo"
+            },
+            "kind": {
+              "const": "loop_detected",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "info"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The harness is waiting for input or has something to say.",
+          "properties": {
+            "kind": {
+              "const": "attention",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "message"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RunSummary": {
+      "properties": {
+        "duration_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "description": "`completed`, `failed` or `cancelled`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "oneOf": [
+    {
+      "properties": {
+        "client": {
+          "type": "string"
+        },
+        "local_protocol_version": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "op": {
+          "const": "hello",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "client",
+        "local_protocol_version"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Asks whether an action may run. The daemon answers when policy, the\nlocal user or the phone has decided, or when the wait ends.",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/ActionInput"
+        },
+        "agent": {
+          "$ref": "#/$defs/AgentInfo"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/Capabilities"
+        },
+        "diff": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiffSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_wait_ms": {
+          "description": "Longest the caller can wait, in milliseconds. The daemon answers\n`ask` before this passes, so the harness never hangs.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "op": {
+          "const": "gate",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "agent",
+        "action",
+        "capabilities"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Reports something that needs no decision.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentInfo"
+        },
+        "notice": {
+          "$ref": "#/$defs/Notice"
+        },
+        "op": {
+          "const": "notify",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "agent",
+        "notice"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "op": {
+          "const": "status",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "mode": {
+          "$ref": "#/$defs/AwayMode"
+        },
+        "op": {
+          "const": "away",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Decides a pending event from the workstation. Without `event_id`, the\noldest pending event.",
+      "properties": {
+        "allow": {
+          "type": "boolean"
+        },
+        "event_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "op": {
+          "const": "resolve",
+          "type": "string"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "op",
+        "allow"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "op": {
+          "const": "pair.start",
+          "type": "string"
+        },
+        "referrer": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Waits for a phone to answer the pairing started on this connection.",
+      "properties": {
+        "op": {
+          "const": "pair.wait",
+          "type": "string"
+        },
+        "slot_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "slot_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The user compared the codes.",
+      "properties": {
+        "accept": {
+          "type": "boolean"
+        },
+        "op": {
+          "const": "pair.confirm",
+          "type": "string"
+        },
+        "slot_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "slot_id",
+        "accept"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "op": {
+          "const": "devices.list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "op": {
+          "const": "devices.revoke",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "device_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "op": {
+          "const": "shutdown",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op"
+      ],
+      "type": "object"
+    }
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "title": "Request",
+  "type": "object"
+}

@@ -1,0 +1,20 @@
+{
+  "type": "hello_ack",
+  "account_id": "acct_example",
+  "tier": "example-tier",
+  "quota": {
+    "pushes_used": 41,
+    "pushes_limit": 200,
+    "period_ends_unix_ms": 1801440000000
+  },
+  "features": [
+    "example_feature"
+  ],
+  "server_time_unix_ms": 1800000000000,
+  "devices": [
+    {
+      "device_id": "dev_00000000000000000000000002",
+      "auth_key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc"
+    }
+  ]
+}

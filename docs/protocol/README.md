@@ -1,0 +1,174 @@
+# Latch protocol specification
+
+**Status: version 0, draft. Not reviewed.** Nothing here has had an external
+security review. The protocol will change before a first release. Do not rely
+on it to protect anything yet.
+
+This directory describes how the three parts of Latch talk to each other. It is
+written for people who build a relay or a phone app without reading the Rust
+code. The reference implementation is `crates/latch-proto` (data shapes) and
+`crates/latch-crypto` (cryptography). Where this text and that code disagree,
+the code is right and the text has a bug: please report it.
+
+## The three parties
+
+| Party | What it is | What it holds |
+|:--|:--|:--|
+| **Workstation** | The `latchd` daemon on the user's computer | Its Ed25519 identity key; one session per paired phone; each phone's public keys |
+| **Phone** | The app on the user's phone | A P-256 decision key in hardware; an Ed25519 request key; an X25519 agreement key; one session per paired workstation |
+| **Relay** | A server between them | Account and routing data; push tokens; ciphertext in transit. No key that opens an envelope, and no key that signs a decision |
+
+The workstation and the phone never connect to each other. The workstation
+keeps one outbound WebSocket to the relay. The phone makes HTTPS requests to
+the relay and receives push notifications.
+
+### What each party can and cannot do
+
+**The workstation** creates events, encrypts one copy for each paired phone,
+and is the only party that accepts or refuses a decision. It checks the
+phone's signature, that the decision names the exact pending action, and that
+the request has not expired ([04-decisions.md](04-decisions.md)).
+
+**The phone** reads events and signs decisions. It cannot make the workstation
+run anything the workstation did not ask about: a decision only answers an
+event the workstation issued.
+
+**The relay** can see:
+
+- the workstation's identifier, identity public key and client name, and when
+  it is connected;
+- each device's identifier, Ed25519 request key and push tokens;
+- for each event: its identifier, delivery kind, urgency, expiry time, which
+  devices it goes to, and the size of the ciphertext rounded up to 512 bytes;
+- the cleartext envelope header: direction, epoch and sequence number, so it
+  can count messages in each session;
+- the cleartext Live Activity state: a status, two counts and a time
+  ([05-phone-api.md](05-phone-api.md));
+- that a device answered an event and when, but not what it answered;
+- during pairing: the slot, the handshake message (the phone's ephemeral public
+  key in clear, everything else encrypted), and the device's request key;
+- the size and hash of each encrypted blob.
+
+The relay cannot:
+
+- read an event, a diff or a decision;
+- forge an event for a phone or a decision for a workstation, because it holds
+  no session key and no decision key;
+- learn the pairing link. The link's secret is in a QR code on the user's
+  screen, and in the web form it sits in the URL fragment, which browsers do
+  not send to a server.
+
+The relay can still drop, delay, repeat or reorder messages, refuse service,
+report false quota numbers, and send false Live Activity state. Repeated
+envelopes are refused by sequence number ([03-envelope.md](03-envelope.md)).
+The rest is a limit of the design, listed in [open-items.md](open-items.md).
+
+## Files
+
+| File | Contents |
+|:--|:--|
+| [00-conventions.md](00-conventions.md) | Encodings used everywhere: JSON rules, byte strings, length-prefixed fields, canonical JSON, identifiers, version numbers |
+| [01-pairing.md](01-pairing.md) | The pairing link, the Noise handshake, key derivation, the six-digit code |
+| [02-relay.md](02-relay.md) | The workstation's WebSocket: every frame, the login signature, error codes, quotas |
+| [03-envelope.md](03-envelope.md) | Envelope layout, the ratchet, sequence numbers, stored session state, blobs |
+| [04-decisions.md](04-decisions.md) | The decision body, its signing input and signature, and every check before it is accepted |
+| [05-phone-api.md](05-phone-api.md) | The phone's HTTPS requests, request signing, the messages inside envelopes, push constraints |
+| [06-local.md](06-local.md) | The local socket protocol between `latchd` and hooks, adapters and the command line |
+| [07-events.md](07-events.md) | The event model: every field, the action digest, which decisions each event accepts |
+| [open-items.md](open-items.md) | What version 0 does not settle, where the code differs from earlier design notes, and a first review of weak points |
+| `schemas/` | JSON Schema for every wire type, generated from `latch-proto` |
+| `vectors/` | Test vectors with fixed inputs and expected outputs, including cases that must fail |
+| `examples/` | The example messages shown in these files, generated from the real types |
+
+## Generated files
+
+`schemas/`, `vectors/` and `examples/` are written by the `latch-vectors` crate
+from the real types and the real cryptography, with fixed keys that are plainly
+fake (one byte repeated). Do not edit them by hand.
+
+```sh
+cargo run -p latch-vectors              # rewrite them
+cargo run -p latch-vectors -- --check   # exit 1 if any is out of date
+```
+
+Every example in these markdown files sits under a comment of the form
+`<!-- include: examples/... -->`. The same tool copies the generated file into
+the block below that comment, and the tests fail when a block is stale. An
+example in this specification is therefore always something the code produced.
+
+What the tests of `latch-vectors` establish:
+
+- the committed files equal what the code generates today;
+- every vector holds against `latch-proto` and `latch-crypto`, and every
+  negative vector fails for the stated reason;
+- the pairing handshake, key derivation, envelope and blob formats, built a
+  second time from primitives by following this text, give the same bytes as
+  the library.
+
+What they do not establish: that the design is secure. See the status line at
+the top.
+
+### Schemas
+
+One file per top-level message. Types used inside a message are under `$defs`
+in each file that uses them. The schemas come from the Rust types and are less
+strict than the text in two ways: a byte string is described only as a string,
+with no pattern or length, and no schema forbids extra properties.
+
+### Vectors
+
+| File | Covers |
+|:--|:--|
+| `vectors/pairing.json` | Link text in both forms, the handshake message, the code, the first envelopes of the session; refused handshakes and refused links |
+| `vectors/envelope.json` | Sealing in both directions with every intermediate value; out-of-order delivery; the skip limit; refused envelopes |
+| `vectors/decision.json` | Signing inputs, signatures that verify, and a decision refused by each check |
+| `vectors/action-digest.json` | Canonical JSON and action digests |
+| `vectors/relay-hello.json` | The workstation login signature |
+| `vectors/phone-request.json` | The phone request signature |
+| `vectors/blob.json` | Blob encryption |
+
+In every file, binary values are lowercase hex in fields whose name ends in
+`_hex`. A value split into named parts (`*_parts`) is the concatenation of the
+parts in order. A field named `expected_error` gives the reason a negative
+vector must fail, using the names in the table below.
+
+| Name in a vector file | Meaning |
+|:--|:--|
+| `handshake` | The pairing handshake message was not accepted |
+| `pairing_payload` | The handshake was sound but the device description inside it was not |
+| `envelope: <detail>` | The envelope or its plaintext framing is malformed |
+| `wrong_session` | The envelope's direction or epoch does not fit the receiving session |
+| `authentication` | The AEAD tag did not verify |
+| `replay: <n>` | Sequence number `n` was already received, or is too old |
+| `too_far_ahead` | The sequence number is more than 256 past the next expected one |
+| `too_large` | The envelope body is over the size limit |
+| `key` | A key has the wrong length or is not a valid key |
+| `signature` | An Ed25519 signature did not verify |
+| `pairing_link: <detail>`, `encoding` | The pairing link was refused |
+| `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete` | The decision check that failed ([04-decisions.md](04-decisions.md)) |
+
+## Versioning
+
+Several version numbers exist. All are listed in
+[00-conventions.md](00-conventions.md#version-numbers).
+
+- `PROTOCOL_VERSION` (now `0`) covers relay frames, envelopes and signing
+  inputs. The relay lists the versions it accepts in its first frame and the
+  workstation states the one it uses. It is bumped on any incompatible change.
+- A change is **compatible** when an implementation of the old version still
+  works with one of the new: a new optional field with a default, for example.
+  Receivers ignore object fields they do not know.
+- A change is **incompatible** when it alters a byte layout, a signing input, a
+  key derivation, the meaning of an existing field, or adds a value to an
+  enumeration that old receivers must understand. See
+  [open-items.md](open-items.md) on enumerations: today an unknown enumeration
+  value makes the whole message unreadable.
+- While the version is `0`, nothing is promised between two commits. The rule
+  for contributors is in `CONTRIBUTING.md`: a change to `latch-proto`,
+  `latch-crypto` or this directory updates the text, regenerates the vectors,
+  and bumps `PROTOCOL_VERSION` when it is incompatible.
+
+## Words
+
+"MUST", "MUST NOT" and "SHOULD" are used as in RFC 2119. A statement without
+one of these words describes what the reference implementation does.

@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Body of `POST /v1/events/{event_id}/decision`.",
+  "properties": {
+    "ciphertext": {
+      "description": "An envelope holding a [`PhoneMessage`], base64url.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "ciphertext"
+  ],
+  "title": "DecisionRequest",
+  "type": "object"
+}

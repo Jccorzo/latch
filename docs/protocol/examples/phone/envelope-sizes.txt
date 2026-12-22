@@ -1,0 +1,14 @@
+blocks  largest payload  envelope bytes  base64url characters
+     1              507             567                   756
+     2             1019            1079                  1439
+     3             1531            1591                  2122
+     4             2043            2103                  2804
+     5             2555            2615                  3487
+     6             3067            3127                  4170
+     7             3579            3639                  4852
+     8             4091            4151                  5535
+
+example message                         payload bytes  blocks  base64url characters
+paired                                            109       1                   756
+event (the approval request example)              910       2                  1439
+decision (the approve example)                    600       2                  1439

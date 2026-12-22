@@ -1,0 +1,60 @@
+{
+  "$defs": {
+    "PushEnvironment": {
+      "enum": [
+        "sandbox",
+        "production"
+      ],
+      "type": "string"
+    },
+    "PushService": {
+      "oneOf": [
+        {
+          "enum": [
+            "apns",
+            "fcm"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "No push service. The device polls. Used by the test phone.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "environment": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PushEnvironment"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "live_activity_token": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "service": {
+      "$ref": "#/$defs/PushService"
+    },
+    "token": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "service"
+  ],
+  "title": "PushRegistration",
+  "type": "object"
+}
