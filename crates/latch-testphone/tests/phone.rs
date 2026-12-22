@@ -13,6 +13,7 @@ use latch_crypto::CryptoError;
 use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence};
 use latch_proto::encoding::b64_decode;
 use latch_proto::event::{BlobRef, Event, EventType, RiskLevel};
+use latch_proto::phone::RefusalReason;
 use latch_testphone::auto::{self, AutoOptions, Policy, Summary};
 use latch_testphone::{DecideOptions, Error, Item, OpenError, TestPhone};
 
@@ -177,6 +178,7 @@ fn every_decision_kind_passes_the_workstation_check() {
                     scope: GrantScope::Session,
                 }),
                 edited_args: (kind == EditArgs).then(|| serde_json::json!({"timeout": 5})),
+                sign_with_wrong_key: false,
             };
             let received_event = phone.pending_event(&event.event_id).unwrap().event.clone();
             let sent = phone.decide(&received_event, kind, options.clone()).unwrap();
@@ -209,6 +211,37 @@ fn high_risk_approval_needs_biometric_presence() {
         let decision = wks_one(&mut wks);
         assert_eq!(wks.check(&event, &decision), expected);
     }
+    // Saying "biometric" is not enough: the presence key must have signed.
+    let claimed = DecideOptions { presence: UserPresence::Biometric, sign_with_wrong_key: true, ..Default::default() };
+    phone.decide(&event, DecisionKind::Approve, claimed).unwrap();
+    let decision = wks_one(&mut wks);
+    assert_eq!(wks.check(&event, &decision), Err(DecisionError::BadSignature));
+}
+
+#[test]
+fn a_refused_decision_is_reported_and_the_event_waits_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let event = approval("terraform apply", RiskLevel::High);
+    wks.send(&event);
+    phone.poll().unwrap();
+    phone.decide(&event, DecisionKind::Approve, DecideOptions::default()).unwrap();
+    assert_eq!(phone.pending_event(&event.event_id).unwrap().answered, Some(DecisionKind::Approve));
+
+    let decision = wks_one(&mut wks);
+    let reason = wks.check(&event, &decision).unwrap_err().reason();
+    wks.refuse(&event.event_id, reason);
+    let items = phone.poll().unwrap().items;
+    assert!(
+        matches!(&items[..], [Item::DecisionRefused { event_id, reason: RefusalReason::PresenceRequired }] if *event_id == event.event_id),
+        "{items:?}"
+    );
+    // The event is still there, and no longer marked as answered. This
+    // survives a restart.
+    assert_eq!(phone.pending_event(&event.event_id).unwrap().answered, None);
+    drop(phone);
+    let phone = TestPhone::open(dir.path()).unwrap();
+    assert_eq!(phone.pending_event(&event.event_id).unwrap().answered, None);
 }
 
 fn wks_one(wks: &mut Workstation) -> latch_proto::decision::SignedDecision {

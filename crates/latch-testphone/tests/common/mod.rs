@@ -262,6 +262,12 @@ impl Workstation {
         self.seal(&WorkstationMessage::Event { event: Box::new(event.clone()) })
     }
 
+    /// Tells the phone that its decision for an event was refused.
+    pub fn refuse(&mut self, event_id: &str, reason: latch_proto::phone::RefusalReason) {
+        let envelope = self.seal(&WorkstationMessage::DecisionRefused { event_id: event_id.to_owned(), reason });
+        self.relay.enqueue(&self.device_id(), "evt_refusal", envelope);
+    }
+
     pub fn send(&mut self, event: &Event) {
         let envelope = self.seal_event(event);
         self.relay.enqueue(&self.device_id(), &event.event_id, envelope);
@@ -284,7 +290,11 @@ impl Workstation {
 
     pub fn check(&self, event: &Event, decision: &SignedDecision) -> Result<(), DecisionError> {
         let device = &self.peer.as_ref().unwrap().device;
-        latch_crypto::decision::check(event, decision, &device.device_id, &device.decision_key, unix_ms())
+        let keys = latch_crypto::decision::DecisionKeys {
+            decision_key: &device.decision_key,
+            presence_key: &device.presence_key,
+        };
+        latch_crypto::decision::check(event, decision, &device.device_id, keys, unix_ms())
     }
 }
 

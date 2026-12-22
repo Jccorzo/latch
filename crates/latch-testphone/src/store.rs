@@ -14,7 +14,7 @@ use crate::{Error, Result};
 const STATE_FILE: &str = "phone.json";
 const TEMP_FILE: &str = "phone.json.tmp";
 const LOCK_FILE: &str = "lock";
-const STATE_VERSION: u32 = 1;
+const STATE_VERSION: u32 = 2;
 
 /// An event the phone has decrypted and that is not resolved or expired yet.
 ///
@@ -46,6 +46,10 @@ pub(crate) struct State {
     pub auth_secret: Vec<u8>,
     #[serde(with = "b64")]
     pub decision_secret: Vec<u8>,
+    /// The key that signs decisions marked `biometric`. A real phone keeps
+    /// it behind a biometric check; here it is one more value in the file.
+    #[serde(with = "b64")]
+    pub presence_secret: Vec<u8>,
     /// [`latch_crypto::session::Session::to_bytes`].
     #[serde(with = "b64")]
     pub session: Vec<u8>,
@@ -63,7 +67,7 @@ impl State {
         label: String,
         agreement_private: &[u8; 32],
         auth_secret: &[u8; 32],
-        decision_secret: &[u8; 32],
+        decision_keys: &latch_crypto::decision::SoftwareDecisionKeys,
         session: Vec<u8>,
     ) -> Self {
         State {
@@ -76,7 +80,8 @@ impl State {
             label,
             agreement_private: agreement_private.to_vec(),
             auth_secret: auth_secret.to_vec(),
-            decision_secret: decision_secret.to_vec(),
+            decision_secret: decision_keys.decision_key().to_bytes().to_vec(),
+            presence_secret: decision_keys.presence_key().to_bytes().to_vec(),
             session,
             last_seq: 0,
             paired: false,

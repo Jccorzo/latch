@@ -299,11 +299,21 @@ fn events_json(phone: &TestPhone, items: &[Item]) -> serde_json::Value {
             _ => None,
         })
         .collect();
+    let refused: Vec<serde_json::Value> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::DecisionRefused { event_id, reason } => {
+                Some(serde_json::json!({"event_id": event_id, "reason": reason}))
+            }
+            _ => None,
+        })
+        .collect();
     serde_json::json!({
         "paired": phone.is_paired(),
         "pending": phone.pending(),
         "received": received,
         "resolved": resolved,
+        "refused": refused,
         "failed": failed,
     })
 }
@@ -330,10 +340,7 @@ fn decide(target: &Target, kind_for: impl Fn(&Event) -> Option<DecisionKind>, mu
     // Sent anyway, so that the workstation's checks can be tested.
     if !event.accepted_decisions().contains(&kind) {
         eprintln!("warning: this event does not accept {}", kind.as_wire());
-    } else if event.risk_level().requires_biometric()
-        && kind.allows_action()
-        && options.presence != UserPresence::Biometric
-    {
+    } else if event.requires_biometric(kind) && options.presence != UserPresence::Biometric {
         eprintln!("warning: the workstation will refuse this without --presence biometric");
     }
     phone.decide(&event, kind, options)?;
@@ -381,6 +388,9 @@ fn describe_item(item: &Item) -> String {
         }
         Item::Event(event) => describe(event),
         Item::Resolved(id) => format!("resolved {}\n", clean(id)),
+        Item::DecisionRefused { event_id, reason } => {
+            format!("the workstation refused the decision for {}: {}\n", clean(event_id), reason.as_wire())
+        }
         Item::Failed { seq, event_id, error } => {
             format!("cannot open message {seq} ({}): {}\n", clean(event_id), clean(&error.to_string()))
         }

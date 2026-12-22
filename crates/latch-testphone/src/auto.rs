@@ -214,9 +214,17 @@ pub fn run(
         match phone.poll() {
             Ok(poll) => {
                 for item in &poll.items {
-                    if let Item::Event(event) = item {
+                    match item {
                         // Sent again by the workstation: handle it again.
-                        skipped.remove(&event.event_id);
+                        Item::Event(event) => {
+                            skipped.remove(&event.event_id);
+                        }
+                        // The same policy would give the same answer and be
+                        // refused again, so the event is left alone.
+                        Item::DecisionRefused { event_id, .. } => {
+                            skipped.insert(event_id.clone());
+                        }
+                        _ => {}
                     }
                     report(Report::Item(item));
                 }

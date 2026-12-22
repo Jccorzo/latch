@@ -5,9 +5,9 @@
 //! events, and sends signed, sealed decisions. [`auto`] answers events from a
 //! fixed policy or a script.
 //!
-//! It is not a safe way to approve real work. Its decision key is a file on
-//! disk, not a key held in phone hardware, and "biometric" presence is just a
-//! value the caller chooses.
+//! It is not a safe way to approve real work. Its two decision keys are in a
+//! file on disk, not held in phone hardware, and "biometric" presence is just
+//! a value the caller chooses: the presence key signs whenever it is asked.
 
 pub mod auto;
 mod error;
@@ -16,7 +16,7 @@ mod store;
 
 use std::path::Path;
 
-use latch_crypto::decision::SoftwareDecisionKey;
+use latch_crypto::decision::SoftwareDecisionKeys;
 use latch_crypto::keys::{random_bytes, AgreementKeypair, SigningIdentity};
 use latch_crypto::session::Session;
 use latch_crypto::CryptoError;
@@ -26,7 +26,7 @@ use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX};
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
     DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushRegistration, PushService,
-    QueuedEvent, WorkstationMessage,
+    QueuedEvent, RefusalReason, WorkstationMessage,
 };
 use latch_proto::relay::RelayDevice;
 use sha2::{Digest, Sha256};
@@ -60,6 +60,9 @@ pub enum Item {
     Event(Box<Event>),
     /// The relay says this event was decided elsewhere.
     Resolved(String),
+    /// The workstation refused the decision this phone sent for an event.
+    /// The event still waits.
+    DecisionRefused { event_id: String, reason: RefusalReason },
     /// An envelope that did not open. The session is unchanged by it.
     Failed { seq: u64, event_id: String, error: OpenError },
 }
@@ -80,6 +83,9 @@ pub struct DecideOptions {
     pub steer_text: Option<String>,
     pub pattern_grant: Option<PatternGrant>,
     pub edited_args: Option<serde_json::Value>,
+    /// Sign with the other of the two keys than the one `presence` calls
+    /// for, as a phone with a fault would. The workstation must refuse it.
+    pub sign_with_wrong_key: bool,
 }
 
 impl Default for DecideOptions {
@@ -89,6 +95,7 @@ impl Default for DecideOptions {
             steer_text: None,
             pattern_grant: None,
             edited_args: None,
+            sign_with_wrong_key: false,
         }
     }
 }
@@ -102,7 +109,7 @@ pub struct TestPhone {
     state: State,
     session: Session,
     auth_key: SigningIdentity,
-    decision_key: SoftwareDecisionKey,
+    decision_keys: SoftwareDecisionKeys,
     client: RelayClient,
 }
 
@@ -120,12 +127,14 @@ impl TestPhone {
 
         let agreement = AgreementKeypair::generate();
         let auth_key = SigningIdentity::generate();
-        let decision_key = SoftwareDecisionKey::generate();
+        let decision_keys = SoftwareDecisionKeys::generate();
+        let public = decision_keys.public();
         let device = DeviceDescription {
             device_id: new_id(DEVICE_PREFIX),
             label: label.to_owned(),
             platform: DevicePlatform::Test,
-            decision_key: decision_key.public_sec1(),
+            decision_key: public.decision_key,
+            presence_key: public.presence_key,
             auth_key: auth_key.public().to_vec(),
             app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
         };
@@ -136,7 +145,7 @@ impl TestPhone {
             device.label,
             &agreement.private,
             &auth_key.to_bytes(),
-            &decision_key.to_bytes(),
+            &decision_keys,
             response.session.to_bytes(),
         );
         // Saved before the request: once the workstation has the handshake,
@@ -155,7 +164,7 @@ impl TestPhone {
             }),
         };
         client.post_json(&path, &request, None)?;
-        let phone = TestPhone { store, state, session: response.session, auth_key, decision_key, client };
+        let phone = TestPhone { store, state, session: response.session, auth_key, decision_keys, client };
         Ok((phone, response.code))
     }
 
@@ -166,7 +175,10 @@ impl TestPhone {
         Ok(TestPhone {
             session: Session::from_bytes(&state.session)?,
             auth_key: SigningIdentity::from_bytes(&key(&state.auth_secret)?),
-            decision_key: SoftwareDecisionKey::from_bytes(&key(&state.decision_secret)?)?,
+            decision_keys: SoftwareDecisionKeys::from_bytes(
+                &key(&state.decision_secret)?,
+                &key(&state.presence_secret)?,
+            )?,
             client: RelayClient::new(&state.relay),
             store,
             state,
@@ -272,6 +284,13 @@ impl TestPhone {
                 }
                 Item::Event(event)
             }
+            Ok(WorkstationMessage::DecisionRefused { event_id, reason }) => {
+                // The event waits for another answer.
+                if let Some(pending) = state.pending.iter_mut().find(|p| p.event.event_id == event_id) {
+                    pending.answered = None;
+                }
+                Item::DecisionRefused { event_id, reason }
+            }
             Err(error) => Item::Failed { seq: queued.seq, event_id: queued.event_id, error },
         };
         self.commit(state, session)?;
@@ -285,7 +304,7 @@ impl TestPhone {
     /// can check the refusal.
     pub fn decide(&mut self, event: &Event, kind: DecisionKind, options: DecideOptions) -> Result<SignedDecision> {
         let path = format!("/v1/events/{}/decision", path_segment(&event.event_id)?);
-        let signed = self.decision_key.sign(Decision {
+        let decision = Decision {
             event_id: event.event_id.clone(),
             workstation_id: event.workstation.id.clone(),
             device_id: self.state.device_id.clone(),
@@ -298,7 +317,15 @@ impl TestPhone {
             decided_at_unix_ms: unix_ms(),
             nonce: random_bytes::<16>().to_vec(),
             user_presence: options.presence,
-        });
+        };
+        // A decision marked biometric is signed with the presence key, every
+        // other with the decision key.
+        let biometric = options.presence == UserPresence::Biometric;
+        let signed = if biometric != options.sign_with_wrong_key {
+            self.decision_keys.presence_key().sign(decision)
+        } else {
+            self.decision_keys.decision_key().sign(decision)
+        };
         let message = PhoneMessage::Decision { decision: Box::new(signed.clone()) };
         let plaintext = serde_json::to_vec(&message).map_err(|e| Error::BadState(e.to_string()))?;
 
