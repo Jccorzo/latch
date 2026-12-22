@@ -1,0 +1,204 @@
+# Troubleshooting
+
+Start with `latch doctor`. Then look at the two logs.
+
+- [latch doctor](#latch-doctor)
+- [The logs](#the-logs)
+- [The daemon does not start](#the-daemon-does-not-start)
+- [Messages of latch](#messages-of-latch)
+- [Pairing fails](#pairing-fails)
+- [The hook does nothing](#the-hook-does-nothing)
+- [Requests do not reach the phone](#requests-do-not-reach-the-phone)
+- [Everything is asked](#everything-is-asked)
+- [Actions are denied without a question](#actions-are-denied-without-a-question)
+- [An answer from the phone is not accepted](#an-answer-from-the-phone-is-not-accepted)
+- [Starting over](#starting-over)
+
+## latch doctor
+
+Each line starts with `ok`, `note` or `FAIL`. The command exits with 1 if
+anything fails.
+
+| Check | Message | What to do |
+|:--|:--|:--|
+| `directory` | `does not exist yet` | Start `latchd`; it creates it |
+| | `is open to other users (mode ...)` | `chmod 700` on it |
+| | `belongs to another user` | Use a directory of your own. `latchd` was perhaps started with `sudo` |
+| `config` | file, line and column | Fix `config.toml`. Until then everything is asked |
+| `socket` | `the daemon's socket ...` | Restart `latchd` |
+| `daemon` | `the daemon is not running` | Start it with `latchd` |
+| `protocol` | `latch and latchd do not match` | Build both from the same version and restart `latchd` |
+| `relay` | `not connected to ...` | Check the address and the network. See [below](#requests-do-not-reach-the-phone) |
+| `phones` | `none paired` | `latch pair` |
+| `claude` | `was not found on this computer` | Latch looks for `claude` on `PATH` and for its settings directory |
+| | `has no Latch hooks`, `no hook for ...` | `latch init` |
+| | `the hooks run ..., which does not exist` | `latch` was moved. Run `latch init` again |
+| | `disableAllHooks` | Remove that setting from Claude Code's settings |
+
+It does not check `daemon.toml`, a repository's `.latch.toml`, or Codex.
+
+## The logs
+
+| File | Written by |
+|:--|:--|
+| `~/.latch/logs/latchd.log` | the daemon, one JSON object per line |
+| `~/.latch/logs/hooks.log` | the hooks, one line of text per event |
+
+If you use `LATCH_HOME`, they are in that directory. `latchd --foreground`
+also shows the daemon's log in the terminal. For more detail, set
+`log_level = "debug"` in `daemon.toml` and restart.
+
+Useful events in `latchd.log`:
+
+| Event | Meaning |
+|:--|:--|
+| `relay.connected`, `relay.disconnected` | The connection. `reason` says why it ended |
+| `gate.policy` | The policy decided |
+| `gate.sent` | A request went to the phone |
+| `gate.not_sent` | A person had to decide and the phone was not asked. `why` says the reason |
+| `event.ended` | How a request ended, and who decided |
+| `decision.refused` | An answer from the phone was not accepted. `why` says the reason |
+| `policy.config` | A policy file could not be used, or settings of a repository were ignored |
+
+## The daemon does not start
+
+| Message | What to do |
+|:--|:--|
+| `a latchd is already running for ...` | Nothing: it runs |
+| `another latchd is already running with the home directory ...` | Another process holds the lock. Stop it, or use another `--home` |
+| `the background process stopped at once (...); see ...` | Read that log, or run `latchd --foreground` |
+| `the background process does not answer; see ...` | The same |
+| A path and a line of `daemon.toml` | Fix the file. An unknown key is an error |
+| `the relay URL ... cannot be used` | Use `https://`, without a path. `http://` works only for this machine |
+| `it belongs to another user` | See `directory` above |
+| `it is not a valid identity file` | `identity.json` is damaged. The daemon does not replace it by itself. Restore it, or [start over](#starting-over) |
+| `latchd does not run on this platform yet` | Windows is not supported |
+
+## Messages of latch
+
+| Message | What it means |
+|:--|:--|
+| `the daemon did not answer within N seconds` | Try again. If it stays, restart `latchd` |
+| `the daemon closed the connection without an answer` | `latchd` stopped meanwhile |
+| `nothing is waiting for a decision` | The request was answered or ran out |
+| `N events are waiting; say which one` | Give the identifier from the list |
+| `no supported agent harness was found` | `latch init` did not find Claude Code |
+| `there was no answer to the question; nothing was changed` | `latch init` needs a terminal, or `--yes` |
+| `this program is named ...` | The binary must be called `latch`. That is how Latch recognises its own hooks |
+| `not valid JSON` | Claude Code's settings file is broken. Latch does not touch it |
+| `` `latch X` is not built yet `` | See [commands.md](commands.md#not-built-yet) |
+
+## Pairing fails
+
+| Message | What to do |
+|:--|:--|
+| `no relay is configured` | Set `relay` in `daemon.toml`, or start `latchd --relay URL` |
+| `the relay cannot be reached` | Check `latch status` |
+| `the relay did not open a pairing slot in time` | Try again |
+| `no phone answered before the pairing link expired` | The link lasts a few minutes. Run `latch pair` again |
+| `the code is not the expected one; no device was paired` | Somebody else may have used the link. Run `latch pair` again, and do not show the code to others |
+| `the relay and the phone disagree about the device` | The relay reported something else than the phone. Do not use this relay until you know why |
+| `too many devices are paired; revoke one first` | `latch devices revoke` |
+| `too many pairing attempts are open` | Wait for one to expire |
+
+The link must be in quotes on a command line, because it contains `&`. The
+attempt ends when `latch pair` ends, so leave it open.
+
+If the two codes differ, answer no.
+
+## The hook does nothing
+
+Claude Code behaves as if Latch were not installed. Look at `hooks.log`.
+
+**There is a line with `no decision`.** The hook ran and got no answer:
+
+| The line says | What to do |
+|:--|:--|
+| `latchd is not reachable at ...` | Start `latchd`. If the path is not the one you expect, Claude Code was started without your `LATCH_HOME` |
+| `latchd did not answer before the hook's deadline` | The daemon hangs. Normally it answers before this deadline, also when nobody decided. Restart it |
+| something else | The text names the problem |
+
+**There is a line with `ask`.** The daemon answered that it has no decision.
+Look for `gate.not_sent` in `latchd.log`.
+
+**There is no line at all.** The hook did not run:
+
+- Run `latch doctor`.
+- Start Claude Code again. Sessions that already run may not have read the
+  change.
+- According to its documentation, Claude Code runs no hooks with `--bare`, nor
+  before you trust a new folder, and managed settings can forbid them. To
+  verify.
+- For Codex, the hook must be added by hand and approved inside Codex. See
+  [adapters.md](adapters.md#a1-hooks).
+
+To try the hook without an agent, use the command in
+[getting-started.md](getting-started.md#6-send-a-request-without-an-agent).
+
+**In bypass mode this state is not harmless**: actions run and nobody is asked.
+See [threat-model.md](threat-model.md#what-failing-open-means).
+
+## Requests do not reach the phone
+
+`gate.not_sent` in `latchd.log` has the reason in `why`:
+
+| `why` | What to do |
+|:--|:--|
+| `sending to the phone is switched off` | `latch away auto` or `latch away on` |
+| `you are at the workstation` | `presence` is not `"away"`. Use `latch away on` |
+| `no phone is paired` | `latch pair` |
+| `the relay cannot be reached` | See below |
+| `the relay does not know the paired phone` | The relay lost the pairing. The reference relay forgets everything when it stops. Revoke the phone and pair again |
+| `the relay has not answered an earlier request` | The relay is connected and slow or stuck |
+| `the push quota is used up` | The relay refuses more for now |
+| `the action could not be checked for secrets, so it was not sent` | The scrubber refused the text. Decide at the workstation |
+
+For a relay that cannot be reached, look for `relay.disconnected`. `reason`
+says what failed: connecting, TLS, the WebSocket, or the login. For a private
+certificate set `relay_ca_file`. The daemon does not use an HTTP proxy, so a
+network that requires one blocks it.
+
+If the log has `gate.policy` with `allow`, the policy allowed the action and
+nobody was meant to be asked. See
+[configuration.md](configuration.md#ask-about-more).
+
+## Everything is asked
+
+A policy file cannot be read. `latchd.log` has `policy.config` with
+`locked_down: true`. `latch doctor` finds a mistake in `config.toml`. If it
+finds none, look at `.latch.toml` at the root of the repository. Your deny
+rules do not apply until it is fixed.
+
+`ignored_repository_settings` in the same line is a count of settings in
+`.latch.toml` that would have loosened your policy. That is not an error.
+
+## Actions are denied without a question
+
+The agent sees the reason:
+
+| Text | Meaning |
+|:--|:--|
+| `Blocked by the user's Latch policy: blocked by the deny rule ...` | A deny rule, yours or the repository's |
+| `this action needs approval, and Latch could not get an answer: ...` | Bypass mode, and the phone could not be asked or did not answer. The end of the text says why |
+| `the user did not answer in time` | `approval_timeout_min` passed, with `default_timeout_action = "deny"` |
+
+## An answer from the phone is not accepted
+
+`decision.refused` in `latchd.log` says why. The usual causes:
+
+- High and critical risk needs a biometric confirmation. The test phone needs
+  `--presence biometric`.
+- The request was answered already, or has expired.
+- The workstation's clock is wrong. It decides about the expiry. A clock that
+  is more than five minutes off can also make a relay refuse the phone.
+
+If the phone cannot open requests any more, revoke it and pair again.
+
+## Starting over
+
+This removes the workstation's identity, every pairing, your policy and the
+logs. Keep a copy of `config.toml` if you want it.
+
+1. Stop `latchd`: find it with `pgrep -a latchd` and send it a normal `kill`.
+2. Delete the Latch home directory.
+3. Start `latchd` and pair again.
