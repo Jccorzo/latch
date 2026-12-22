@@ -735,6 +735,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "latch-git"
+version = "0.0.1"
+dependencies = [
+ "hex",
+ "latch-crypto",
+ "latch-proto",
+ "latch-scrub",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "latch-policy"
 version = "0.0.1"
 dependencies = [
