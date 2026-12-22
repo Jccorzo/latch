@@ -1,6 +1,6 @@
 //! Frames exchanged between a workstation and the relay.
 //!
-//! One outbound WebSocket at `<relay>/v1/ws`. Each WebSocket text message is
+//! One outbound WebSocket at `<relay>/v1/ws?workstation_id=<id>`. Each WebSocket text message is
 //! one JSON object with a `type` field. Ciphertext is base64url without
 //! padding. The relay never holds a key that opens it.
 
@@ -331,6 +331,71 @@ pub fn hello_signing_input(nonce: &[u8], relay_host: &str, workstation_id: &str)
     out
 }
 
+/// The path of the workstation's WebSocket.
+pub const WEBSOCKET_PATH: &str = "/v1/ws";
+
+/// The query parameter of the WebSocket address that names the workstation.
+pub const WEBSOCKET_WORKSTATION_PARAMETER: &str = "workstation_id";
+
+/// The WebSocket close code a relay uses when `hello` names another
+/// workstation than the address the socket was opened at.
+pub const CLOSE_WORKSTATION_MISMATCH: u16 = 4001;
+
+/// The path and query a workstation opens its WebSocket at:
+/// `/v1/ws?workstation_id=<id>`.
+///
+/// An identifier has no character that needs escaping, so it is written as
+/// it is. An identifier that is not valid is refused: a relay would refuse
+/// the address.
+pub fn websocket_path(workstation_id: &str) -> Result<String, crate::ProtoError> {
+    if !crate::ids::is_valid_id(workstation_id) {
+        return Err(crate::ProtoError::WebSocketAddress("workstation_id is not an identifier"));
+    }
+    Ok(format!("{WEBSOCKET_PATH}?{WEBSOCKET_WORKSTATION_PARAMETER}={workstation_id}"))
+}
+
+/// What a relay reads from the query of a WebSocket address: the workstation
+/// the socket is for.
+///
+/// `query` is the text after the `?`, as it arrived and without any
+/// decoding, or `None` when the address has no `?`. The rules are in
+/// `docs/protocol/02-relay.md`:
+///
+/// - pairs are separated by `&`, a name from its value by the first `=`;
+/// - exactly one pair is named `workstation_id`; the name is compared as
+///   written, letter case included;
+/// - its value, as written, is an identifier. Nothing is decoded: `%` and
+///   `+` are not characters of an identifier, so an escaped value is
+///   refused;
+/// - pairs with other names are ignored.
+///
+/// What this returns is **not authenticated**. It says which workstation the
+/// caller claims to be, before any key was shown. A relay may use it to
+/// choose where the connection is handled, and for nothing else, until a
+/// `hello` that names the same workstation has been verified.
+pub fn workstation_id_from_query(query: Option<&str>) -> Result<&str, crate::ProtoError> {
+    use crate::ProtoError::WebSocketAddress;
+    let mut found = None;
+    for pair in query.unwrap_or("").split('&') {
+        let (name, value) = match pair.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (pair, None),
+        };
+        if name != WEBSOCKET_WORKSTATION_PARAMETER {
+            continue;
+        }
+        if found.is_some() {
+            return Err(WebSocketAddress("workstation_id is given more than once"));
+        }
+        found = Some(value.unwrap_or(""));
+    }
+    match found {
+        None => Err(WebSocketAddress("no workstation_id")),
+        Some(id) if !crate::ids::is_valid_id(id) => Err(WebSocketAddress("workstation_id is not an identifier")),
+        Some(id) => Ok(id),
+    }
+}
+
 /// The `relay_host` of [`hello_signing_input`] for a relay URL.
 ///
 /// It is the host of the URL in lower case, followed by `:` and the port only
@@ -389,6 +454,67 @@ mod tests {
             parsed,
             RelayFrame::PairSlot { request_id: "r1".into(), slot_id: "slot_1".into(), expires_at_unix_ms: 5 }
         );
+    }
+
+    #[test]
+    fn the_websocket_address_names_one_workstation() {
+        assert_eq!(websocket_path("wks_1").unwrap(), "/v1/ws?workstation_id=wks_1");
+        for (query, id) in [
+            ("workstation_id=wks_1", "wks_1"),
+            ("workstation_id=wks_01HZX.a-b_c", "wks_01HZX.a-b_c"),
+            // Other parameters are ignored, wherever they stand.
+            ("x=1&workstation_id=wks_1", "wks_1"),
+            ("workstation_id=wks_1&x=1&y", "wks_1"),
+            ("workstation_id=wks_1&", "wks_1"),
+            // Another name, however close, is another parameter.
+            ("Workstation_ID=wks_2&workstation_id=wks_1&workstation_id2=wks_3", "wks_1"),
+        ] {
+            assert_eq!(workstation_id_from_query(Some(query)).unwrap(), id, "{query}");
+            let written = websocket_path(id).unwrap();
+            assert_eq!(workstation_id_from_query(written.split_once('?').map(|(_, q)| q)).unwrap(), id);
+        }
+    }
+
+    #[test]
+    fn a_websocket_address_that_does_not_name_one_workstation_is_refused() {
+        let long = format!("workstation_id={}", "a".repeat(65));
+        for query in [
+            None,
+            Some(""),
+            Some("x=1"),
+            // The name alone, or with nothing after the sign.
+            Some("workstation_id"),
+            Some("workstation_id="),
+            // Letter case matters in the name.
+            Some("Workstation_Id=wks_1"),
+            Some("WORKSTATION_ID=wks_1"),
+            // Twice, even with the same value.
+            Some("workstation_id=wks_1&workstation_id=wks_1"),
+            Some("workstation_id=wks_1&workstation_id=wks_2"),
+            Some("workstation_id=wks_1&workstation_id"),
+            // Not an identifier as written. Nothing is decoded.
+            Some("workstation_id=wks%5F1"),
+            Some("workstation_id=%77ks_1"),
+            Some("workstation_id=wks+1"),
+            Some("workstation_id=wks 1"),
+            Some("workstation_id=wks/1"),
+            Some("workstation_id=."),
+            Some("workstation_id=.."),
+            Some("workstation_id=wks_1=x"),
+            Some("workstation_id=wks_1#x"),
+            Some("workstation_id=wks_1;workstation_id=wks_2"),
+            Some("workstation_id=wks_\u{e9}"),
+            Some(long.as_str()),
+            // An escaped name is another name.
+            Some("workstation%5Fid=wks_1"),
+        ] {
+            assert!(workstation_id_from_query(query).is_err(), "{query:?}");
+        }
+        for id in ["", ".", "..", "a b", "a/b", "a%20b", "a&b", "a=b", "a?b", "a#b"] {
+            assert!(websocket_path(id).is_err(), "{id:?}");
+        }
+        assert!(websocket_path(&"a".repeat(65)).is_err());
+        assert!(websocket_path(&"a".repeat(64)).is_ok());
     }
 
     #[test]

@@ -4,6 +4,8 @@
     "The signature is Ed25519 (RFC 8032) over the concatenation of signing_input_parts.",
     "Ed25519 signatures are deterministic, so signature_hex can be compared byte for byte.",
     "signing_hosts gives the relay_host for a relay URL: the host in lower case, then a colon and the port only when the URL names a port that is not the default of its scheme (443 for https and wss, 80 for http and ws).",
+    "The WebSocket is opened at /v1/ws?workstation_id=<id>. websocket_addresses gives the workstation an              address names, read from the query as it arrived, with nothing decoded. A relay refuses the addresses              in websocket_address_rejections with HTTP 400 and opens no WebSocket.",
+    "The address is not in the signing input. It is checked against the signed hello: when the two name              different workstations (websocket_hello_mismatches), the relay answers with an error frame and closes              the WebSocket with the close code given, whether or not the signature verifies.",
     "All keys are fake test values."
   ],
   "vectors": [
@@ -20,6 +22,7 @@
       "nonce_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
       "relay_host": "relay.example",
       "workstation_id": "wks_00000000000000000000000001",
+      "websocket_path_and_query": "/v1/ws?workstation_id=wks_00000000000000000000000001",
       "identity_secret_hex": "0101010101010101010101010101010101010101010101010101010101010101",
       "identity_public_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
       "signing_input_parts": [
@@ -292,6 +295,138 @@
     {
       "description": "A space in the URL.",
       "text": "https://relay.example/a b"
+    }
+  ],
+  "websocket_addresses": [
+    {
+      "description": "The address of the login in this file.",
+      "path_and_query": "/v1/ws?workstation_id=wks_00000000000000000000000001",
+      "workstation_id": "wks_00000000000000000000000001"
+    },
+    {
+      "description": "Every character an identifier may hold.",
+      "path_and_query": "/v1/ws?workstation_id=wks_A-b.9",
+      "workstation_id": "wks_A-b.9"
+    },
+    {
+      "description": "A parameter the relay does not know is ignored.",
+      "path_and_query": "/v1/ws?workstation_id=wks_00000000000000000000000001&trace=1",
+      "workstation_id": "wks_00000000000000000000000001"
+    },
+    {
+      "description": "The order of the parameters does not matter.",
+      "path_and_query": "/v1/ws?trace=1&workstation_id=wks_1",
+      "workstation_id": "wks_1"
+    },
+    {
+      "description": "A name is compared as written: these other names are other parameters.",
+      "path_and_query": "/v1/ws?Workstation_ID=wks_2&workstation_id=wks_1&workstation_id2=wks_3",
+      "workstation_id": "wks_1"
+    },
+    {
+      "description": "An empty pair is ignored.",
+      "path_and_query": "/v1/ws?workstation_id=wks_1&",
+      "workstation_id": "wks_1"
+    }
+  ],
+  "websocket_address_rejections": [
+    {
+      "description": "No query.",
+      "text": "/v1/ws"
+    },
+    {
+      "description": "An empty query.",
+      "text": "/v1/ws?"
+    },
+    {
+      "description": "No workstation_id.",
+      "text": "/v1/ws?trace=1"
+    },
+    {
+      "description": "The name without a value.",
+      "text": "/v1/ws?workstation_id"
+    },
+    {
+      "description": "An empty value.",
+      "text": "/v1/ws?workstation_id="
+    },
+    {
+      "description": "The name in another letter case.",
+      "text": "/v1/ws?Workstation_Id=wks_1"
+    },
+    {
+      "description": "Given twice with the same value.",
+      "text": "/v1/ws?workstation_id=wks_1&workstation_id=wks_1"
+    },
+    {
+      "description": "Given twice with two values.",
+      "text": "/v1/ws?workstation_id=wks_1&workstation_id=wks_2"
+    },
+    {
+      "description": "A percent escape. Nothing is decoded.",
+      "text": "/v1/ws?workstation_id=wks%5F1"
+    },
+    {
+      "description": "A plus sign.",
+      "text": "/v1/ws?workstation_id=wks+1"
+    },
+    {
+      "description": "A slash.",
+      "text": "/v1/ws?workstation_id=wks/1"
+    },
+    {
+      "description": "A single dot.",
+      "text": "/v1/ws?workstation_id=."
+    },
+    {
+      "description": "Two dots.",
+      "text": "/v1/ws?workstation_id=.."
+    },
+    {
+      "description": "A second equals sign.",
+      "text": "/v1/ws?workstation_id=wks_1=x"
+    },
+    {
+      "description": "A semicolon is not a separator.",
+      "text": "/v1/ws?workstation_id=wks_1;x=1"
+    },
+    {
+      "description": "65 characters.",
+      "text": "/v1/ws?workstation_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    {
+      "description": "An escaped name is another name.",
+      "text": "/v1/ws?workstation%5Fid=wks_1"
+    }
+  ],
+  "websocket_hello_mismatches": [
+    {
+      "description": "The hello names another workstation.",
+      "path_and_query": "/v1/ws?workstation_id=wks_1",
+      "hello_workstation_id": "wks_2",
+      "expected_error_code": "bad_request",
+      "expected_close_code": 4001
+    },
+    {
+      "description": "Letter case matters.",
+      "path_and_query": "/v1/ws?workstation_id=wks_a",
+      "hello_workstation_id": "wks_A",
+      "expected_error_code": "bad_request",
+      "expected_close_code": 4001
+    },
+    {
+      "description": "One is the beginning of the other.",
+      "path_and_query": "/v1/ws?workstation_id=wks_1",
+      "hello_workstation_id": "wks_10",
+      "expected_error_code": "bad_request",
+      "expected_close_code": 4001
+    },
+    {
+      "description": "The hello names the workstation of this file's login.",
+      "path_and_query": "/v1/ws?workstation_id=wks_1",
+      "hello_workstation_id": "wks_00000000000000000000000001",
+      "expected_error_code": "bad_request",
+      "expected_close_code": 4001
     }
   ]
 }

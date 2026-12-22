@@ -34,4 +34,8 @@ pub enum ProtoError {
     /// A relay URL that [`relay::signing_host`] cannot use.
     #[error("invalid relay URL: {0}")]
     RelayUrl(String),
+    /// A WebSocket address that does not name one workstation
+    /// ([`relay::workstation_id_from_query`]).
+    #[error("invalid WebSocket address: {0}")]
+    WebSocketAddress(&'static str),
 }

@@ -4,7 +4,9 @@
 use latch_crypto::keys::{verify_signature, SigningIdentity};
 use latch_proto::encoding::b64_encode;
 use latch_proto::phone::{parse_timestamp, request_signing_input, HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP};
-use latch_proto::relay::{hello_signing_input, signing_host, RelayFrame, WorkstationFrame};
+use latch_proto::relay::{
+    hello_signing_input, signing_host, websocket_path, workstation_id_from_query, RelayFrame, WorkstationFrame,
+};
 use latch_proto::PROTOCOL_VERSION;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -27,6 +29,41 @@ pub struct RelayHelloFile {
     pub signing_hosts: Vec<SigningHost>,
     /// URLs that have no `relay_host`: a workstation MUST NOT dial them.
     pub signing_host_rejections: Vec<RefusedText>,
+    /// WebSocket addresses and the workstation each one names.
+    pub websocket_addresses: Vec<WebSocketAddress>,
+    /// WebSocket addresses a relay MUST refuse before it opens a WebSocket:
+    /// they do not name exactly one workstation.
+    pub websocket_address_rejections: Vec<RefusedText>,
+    /// Logins a relay MUST refuse although the address is sound and the
+    /// signature verifies: `hello` names another workstation than the
+    /// address.
+    pub websocket_hello_mismatches: Vec<HelloMismatch>,
+}
+
+/// A WebSocket address and the workstation it names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebSocketAddress {
+    /// What the case shows.
+    pub description: String,
+    /// The path and query of the request that opens the WebSocket.
+    pub path_and_query: String,
+    /// The workstation the address names.
+    pub workstation_id: String,
+}
+
+/// An address and a `hello` that name different workstations.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelloMismatch {
+    /// What the case shows.
+    pub description: String,
+    /// The path and query of the request that opened the WebSocket.
+    pub path_and_query: String,
+    /// The `workstation_id` in the `hello` frame.
+    pub hello_workstation_id: String,
+    /// The code of the `error` frame the relay answers with.
+    pub expected_error_code: String,
+    /// The WebSocket close code the relay then closes with.
+    pub expected_close_code: u16,
 }
 
 /// A relay URL and the host text that is signed for it.
@@ -64,6 +101,10 @@ pub struct HelloVector {
     pub relay_host: String,
     /// The workstation identifier.
     pub workstation_id: String,
+    /// The path and query of the WebSocket address the workstation opens
+    /// for this login. It names the same workstation as `hello`, and it is
+    /// not part of the signing input.
+    pub websocket_path_and_query: String,
     /// Ed25519 secret key (fake).
     pub identity_secret_hex: String,
     /// Ed25519 public key.
@@ -126,6 +167,7 @@ pub fn generate_relay_hello() -> RelayHelloFile {
         nonce_hex: hex::encode(nonce),
         relay_host: fixtures::RELAY_HOST.into(),
         workstation_id: workstation_id.clone(),
+        websocket_path_and_query: websocket_path(&workstation_id).expect("the fixture is an identifier"),
         identity_secret_hex: hex::encode(fixtures::IDENTITY_SECRET),
         identity_public_hex: hex::encode(identity.public()),
         signing_input_parts: parts.into_vec(),
@@ -258,6 +300,68 @@ pub fn generate_relay_hello() -> RelayHelloFile {
         refuse("A space in the URL.", "https://relay.example/a b"),
     ];
 
+    let address = |description: &str, path_and_query: &str| {
+        let query = path_and_query.split_once('?').map(|(_, query)| query);
+        WebSocketAddress {
+            description: description.into(),
+            path_and_query: path_and_query.into(),
+            workstation_id: workstation_id_from_query(query).expect("the fixture names a workstation").to_owned(),
+        }
+    };
+    let own = websocket_path(&workstation_id).expect("the fixture is an identifier");
+    let websocket_addresses = vec![
+        address("The address of the login in this file.", &own),
+        address("Every character an identifier may hold.", "/v1/ws?workstation_id=wks_A-b.9"),
+        address("A parameter the relay does not know is ignored.", &format!("{own}&trace=1")),
+        address("The order of the parameters does not matter.", "/v1/ws?trace=1&workstation_id=wks_1"),
+        address(
+            "A name is compared as written: these other names are other parameters.",
+            "/v1/ws?Workstation_ID=wks_2&workstation_id=wks_1&workstation_id2=wks_3",
+        ),
+        address("An empty pair is ignored.", "/v1/ws?workstation_id=wks_1&"),
+    ];
+    let refuse_address = |description: &str, text: &str| {
+        let query = text.split_once('?').map(|(_, query)| query);
+        assert!(workstation_id_from_query(query).is_err(), "{text} must name no workstation");
+        RefusedText { description: description.into(), text: text.into() }
+    };
+    let websocket_address_rejections = vec![
+        refuse_address("No query.", "/v1/ws"),
+        refuse_address("An empty query.", "/v1/ws?"),
+        refuse_address("No workstation_id.", "/v1/ws?trace=1"),
+        refuse_address("The name without a value.", "/v1/ws?workstation_id"),
+        refuse_address("An empty value.", "/v1/ws?workstation_id="),
+        refuse_address("The name in another letter case.", "/v1/ws?Workstation_Id=wks_1"),
+        refuse_address("Given twice with the same value.", "/v1/ws?workstation_id=wks_1&workstation_id=wks_1"),
+        refuse_address("Given twice with two values.", "/v1/ws?workstation_id=wks_1&workstation_id=wks_2"),
+        refuse_address("A percent escape. Nothing is decoded.", "/v1/ws?workstation_id=wks%5F1"),
+        refuse_address("A plus sign.", "/v1/ws?workstation_id=wks+1"),
+        refuse_address("A slash.", "/v1/ws?workstation_id=wks/1"),
+        refuse_address("A single dot.", "/v1/ws?workstation_id=."),
+        refuse_address("Two dots.", "/v1/ws?workstation_id=.."),
+        refuse_address("A second equals sign.", "/v1/ws?workstation_id=wks_1=x"),
+        refuse_address("A semicolon is not a separator.", "/v1/ws?workstation_id=wks_1;x=1"),
+        refuse_address("65 characters.", &format!("/v1/ws?workstation_id={}", "a".repeat(65))),
+        refuse_address("An escaped name is another name.", "/v1/ws?workstation%5Fid=wks_1"),
+    ];
+    let mismatch = |description: &str, path_and_query: &str, hello_workstation_id: &str| HelloMismatch {
+        description: description.into(),
+        path_and_query: path_and_query.into(),
+        hello_workstation_id: hello_workstation_id.into(),
+        expected_error_code: "bad_request".into(),
+        expected_close_code: latch_proto::relay::CLOSE_WORKSTATION_MISMATCH,
+    };
+    let websocket_hello_mismatches = vec![
+        mismatch("The hello names another workstation.", "/v1/ws?workstation_id=wks_1", "wks_2"),
+        mismatch("Letter case matters.", "/v1/ws?workstation_id=wks_a", "wks_A"),
+        mismatch("One is the beginning of the other.", "/v1/ws?workstation_id=wks_1", "wks_10"),
+        mismatch(
+            "The hello names the workstation of this file's login.",
+            "/v1/ws?workstation_id=wks_1",
+            &workstation_id,
+        ),
+    ];
+
     RelayHelloFile {
         description: "The workstation's login to the relay (docs/protocol/02-relay.md).".into(),
         notes: vec![
@@ -267,12 +371,19 @@ pub fn generate_relay_hello() -> RelayHelloFile {
              only when the URL names a port that is not the default of its scheme (443 for https and wss, 80 for \
              http and ws)."
                 .into(),
+            "The WebSocket is opened at /v1/ws?workstation_id=<id>. websocket_addresses gives the workstation an              address names, read from the query as it arrived, with nothing decoded. A relay refuses the addresses              in websocket_address_rejections with HTTP 400 and opens no WebSocket."
+                .into(),
+            "The address is not in the signing input. It is checked against the signed hello: when the two name              different workstations (websocket_hello_mismatches), the relay answers with an error frame and closes              the WebSocket with the close code given, whether or not the signature verifies."
+                .into(),
             "All keys are fake test values.".into(),
         ],
         vectors: vec![vector],
         rejections,
         signing_hosts,
         signing_host_rejections,
+        websocket_addresses,
+        websocket_address_rejections,
+        websocket_hello_mismatches,
     }
 }
 
@@ -330,6 +441,46 @@ pub fn verify_relay_hello(file: &RelayHelloFile) -> Result<(), String> {
     for r in &file.signing_host_rejections {
         if let Ok(host) = signing_host(&r.text) {
             return Err(format!("{}: gives the host {host}, but must be refused", r.text));
+        }
+    }
+    let query = |path_and_query: &str| -> Result<Option<String>, String> {
+        match path_and_query.split_once('?') {
+            Some((path, query)) if path == latch_proto::relay::WEBSOCKET_PATH => Ok(Some(query.to_owned())),
+            None if path_and_query == latch_proto::relay::WEBSOCKET_PATH => Ok(None),
+            _ => Err(format!("{path_and_query}: not the WebSocket path")),
+        }
+    };
+    for v in &file.vectors {
+        if websocket_path(&v.workstation_id).ok().as_deref() != Some(v.websocket_path_and_query.as_str()) {
+            return Err(format!("{}: the WebSocket address is not the one for {}", v.name, v.workstation_id));
+        }
+        if !file.websocket_addresses.iter().any(|a| a.path_and_query == v.websocket_path_and_query) {
+            return Err(format!("{}: its WebSocket address is not in websocket_addresses", v.name));
+        }
+    }
+    for a in &file.websocket_addresses {
+        match workstation_id_from_query(query(&a.path_and_query)?.as_deref()) {
+            Ok(id) if id == a.workstation_id => {}
+            Ok(id) => return Err(format!("{}: names {id}, expected {}", a.path_and_query, a.workstation_id)),
+            Err(e) => return Err(format!("{}: refused: {e}", a.path_and_query)),
+        }
+    }
+    for r in &file.websocket_address_rejections {
+        if let Ok(id) = workstation_id_from_query(query(&r.text)?.as_deref()) {
+            return Err(format!("{}: names {id}, but must be refused", r.text));
+        }
+    }
+    for m in &file.websocket_hello_mismatches {
+        let named = query(&m.path_and_query)?;
+        let named = workstation_id_from_query(named.as_deref())
+            .map_err(|e| format!("{}: the address of a mismatch must be sound: {e}", m.path_and_query))?;
+        if named == m.hello_workstation_id {
+            return Err(format!("{}: the hello names the same workstation, so nothing is refused", m.path_and_query));
+        }
+        if m.expected_error_code != "bad_request"
+            || m.expected_close_code != latch_proto::relay::CLOSE_WORKSTATION_MISMATCH
+        {
+            return Err(format!("{}: a mismatch is bad_request and close code 4001", m.path_and_query));
         }
     }
     Ok(())

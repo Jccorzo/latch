@@ -217,6 +217,40 @@ fn signing_hosts(hello: &RelayHelloFile) -> String {
     out
 }
 
+/// WebSocket addresses and the workstation each names, then the ones that
+/// name none, from the vector file.
+fn websocket_addresses(hello: &RelayHelloFile) -> String {
+    let width = hello
+        .websocket_addresses
+        .iter()
+        .map(|a| a.path_and_query.len())
+        .chain(hello.websocket_address_rejections.iter().map(|r| r.text.len().min(60)))
+        .max()
+        .unwrap_or(0);
+    let mut out = format!(
+        "{:<width$}  workstation
+",
+        "path and query"
+    );
+    for address in &hello.websocket_addresses {
+        out.push_str(&format!(
+            "{:<width$}  {}
+",
+            address.path_and_query, address.workstation_id
+        ));
+    }
+    for refused in &hello.websocket_address_rejections {
+        let text: String =
+            if refused.text.len() > 60 { format!("{}...", &refused.text[..57]) } else { refused.text.clone() };
+        out.push_str(&format!(
+            "{text:<width$}  refused: {}
+",
+            refused.description
+        ));
+    }
+    out
+}
+
 struct Out(Vec<(String, String)>);
 
 impl Out {
@@ -299,6 +333,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     let hello = &src.relay_hello.vectors[0];
     out.table("relay/hello-signing-input.txt", &hello.signing_input_parts);
     out.text("relay/signing-hosts.txt", signing_hosts(src.relay_hello));
+    out.text("relay/websocket-addresses.txt", websocket_addresses(src.relay_hello));
     out.json("relay/challenge.json", &hello.challenge);
     out.json("relay/hello.json", &hello.hello);
     out.json("relay/pair.init.json", &WorkstationFrame::PairInit { request_id: "req_1".into() });

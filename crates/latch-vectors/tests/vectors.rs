@@ -220,6 +220,8 @@ fn relay_hello_vectors_hold() {
     let file = committed().relay_hello;
     signing::verify_relay_hello(&file).unwrap();
     assert!(file.signing_hosts.len() >= 10 && file.signing_host_rejections.len() >= 10);
+    assert!(file.websocket_addresses.len() >= 5 && file.websocket_address_rejections.len() >= 10);
+    assert!(file.websocket_hello_mismatches.len() >= 3);
     // Some URL keeps its port and some URL drops it.
     assert!(file.signing_hosts.iter().any(|h| h.relay_host.ends_with(":8443")));
     assert!(file.signing_hosts.iter().any(|h| h.url.contains(":443") && !h.relay_host.contains(':')));
@@ -359,6 +361,21 @@ fn verification_notices_a_wrong_vector() {
     let mut v = committed();
     v.relay_hello.signing_host_rejections[0].text = "https://relay.example".into();
     assert!(signing::verify_relay_hello(&v.relay_hello).unwrap_err().contains("must be refused"));
+
+    // The WebSocket address: one that names another workstation, a refused
+    // one that names one after all, and a "mismatch" that is none.
+    let mut v = committed();
+    v.relay_hello.websocket_addresses[0].workstation_id = "wks_other".into();
+    assert!(signing::verify_relay_hello(&v.relay_hello).unwrap_err().contains("names"));
+    let mut v = committed();
+    v.relay_hello.vectors[0].websocket_path_and_query = "/v1/ws".into();
+    assert!(signing::verify_relay_hello(&v.relay_hello).is_err());
+    let mut v = committed();
+    v.relay_hello.websocket_address_rejections[0].text = "/v1/ws?workstation_id=wks_1".into();
+    assert!(signing::verify_relay_hello(&v.relay_hello).unwrap_err().contains("must be refused"));
+    let mut v = committed();
+    v.relay_hello.websocket_hello_mismatches[0].hello_workstation_id = "wks_1".into();
+    assert!(signing::verify_relay_hello(&v.relay_hello).unwrap_err().contains("same workstation"));
 
     let mut v = committed();
     v.phone_request.timestamp_rejections[0].text = "17".into();

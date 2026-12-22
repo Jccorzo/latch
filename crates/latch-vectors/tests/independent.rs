@@ -365,6 +365,50 @@ fn ed25519_public_keys_follow_rfc_8032() {
 }
 
 #[test]
+fn the_websocket_address_names_the_workstation_as_documented() {
+    // 02-relay.md, "The WebSocket address": the query is split at `&`, a
+    // name from its value at the first `=`; exactly one pair is named
+    // `workstation_id`, and its value, as written, is an identifier.
+    fn named(path_and_query: &str) -> Option<&str> {
+        let (path, query) = path_and_query.split_once('?').unwrap_or((path_and_query, ""));
+        assert_eq!(path, "/v1/ws");
+        let values: Vec<&str> = query
+            .split('&')
+            .filter_map(|pair| match pair.split_once('=') {
+                Some(("workstation_id", value)) => Some(value),
+                None if pair == "workstation_id" => Some(""),
+                _ => None,
+            })
+            .collect();
+        let [id] = values[..] else { return None };
+        let identifier = (1..=64).contains(&id.len())
+            && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+            && id != "."
+            && id != "..";
+        identifier.then_some(id)
+    }
+    let file = Vectors::load(&docs_dir()).unwrap().relay_hello;
+    for address in &file.websocket_addresses {
+        assert_eq!(named(&address.path_and_query), Some(address.workstation_id.as_str()), "{}", address.path_and_query);
+    }
+    for refused in &file.websocket_address_rejections {
+        assert_eq!(named(&refused.text), None, "{}", refused.text);
+    }
+    for mismatch in &file.websocket_hello_mismatches {
+        let address = named(&mismatch.path_and_query).expect("the address of a mismatch is sound");
+        assert_ne!(address, mismatch.hello_workstation_id);
+        assert_eq!((mismatch.expected_error_code.as_str(), mismatch.expected_close_code), ("bad_request", 4001));
+    }
+    // The login of the file is opened at the address of its workstation,
+    // and the address is nowhere in what is signed.
+    let login = &file.vectors[0];
+    assert_eq!(login.websocket_path_and_query, format!("/v1/ws?workstation_id={}", login.workstation_id));
+    assert_eq!(named(&login.websocket_path_and_query), Some(login.workstation_id.as_str()));
+    let signed = unhex(&login.signing_input_hex).unwrap();
+    assert!(!signed.windows(6).any(|w| w == b"/v1/ws"));
+}
+
+#[test]
 fn a_session_broken_notice_is_signed_as_documented() {
     // 03-envelope.md, "A session that is broken": the label, the two
     // identifiers with their lengths, one byte for the sender, the 16-byte

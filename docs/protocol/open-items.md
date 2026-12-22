@@ -671,6 +671,28 @@ chosen with it:
   code. The user can still confirm on the workstation, and the pairing then
   completes; the alternative, storing the code key, was not chosen.
 
+### C-8. To confirm: the details of the WebSocket address
+
+The decision was `/v1/ws?workstation_id=<id>`, a `hello` that must name the
+same identifier, and a specified error and close code for a mismatch. These
+details were chosen with it:
+
+- **The error and the close code.** `error` with code `bad_request`, then
+  close code 4001. No new error code was added, so that a workstation of
+  this version reads the answer; 4001 is the first number of the range the
+  WebSocket standard leaves to applications after 4000. Both can change
+  before a release.
+- **Before the signature.** The comparison is made before the signature is
+  verified, and gives the same answer either way.
+- **A missing or malformed name** is refused with HTTP 400 before the
+  WebSocket exists, not with a close code.
+- **Other parameters are ignored**, so that one can be added later. A
+  workstation sends none.
+- **Nothing is decoded.** The value is the identifier as written; a
+  percent-escaped spelling of a valid identifier is refused.
+- **Limits on sockets without a verified `hello`** are a SHOULD without
+  numbers, like the rest of relay policy (N-12).
+
 ---
 
 ## Settled
@@ -713,3 +735,4 @@ it is written.
 | R-3, G-2. JSON is signed as text | There is no canonical JSON any more. `args` and `edited_args` are JSON strings that hold JSON text, and the action digest and the decision signature cover the bytes of that text (labels `latch/v1/action`, `latch/v1/decision`). A receiver keeps the text and parses it only after verifying. Text that is not one JSON value, that has the same key twice in an object, that nests deeper than 64 or that holds a number too large for a double is refused when the message is read. `canonical_json` is gone from the crates. What is left is the new G-2 above and C-4 under [To confirm](#to-confirm) | [00-conventions.md](00-conventions.md#json-text) |
 | Local protocol version 1 | `away` takes `duration_ms` and the daemon ends the mode; `withdraw` takes back an event; `gate` has `mode` (`decide` or `observe_only`) and its answer has `stop_run` and the causes `cannot_block`, `no_device` and `withdrawn`; `notify` takes `capabilities`, so that a loop notice can be answered with `KILL`, `PAUSE` or `STEER`; `status` reports why and since when the relay is down, why the user counts as away and until when, the quota and a configuration problem; `pair.code` carries the platform; `pair.confirm` with `accept: false` answers `ok`; a refused pairing has the error `pairing_refused` | [06-local.md](06-local.md) |
 | R-1 (part). The six-digit code cannot be searched for | The pairing link (now version 1) carries a commitment, `c`, to a random value of the workstation. The workstation reveals the value (`pair.reveal`) only after it has read the phone's one handshake; the code is a hash of the handshake's code key and that value; the phone checks the value against the commitment before it shows a code and stops the pairing on a mismatch (`reveal_mismatch`). Labels `latch/v1/pair`, `latch/v1/sas`, `latch/v1/pair-commit`, `latch/v1/pair-code`. The user's comparison of the codes is still required | [01-pairing.md](01-pairing.md#the-six-digit-code), [02-relay.md](02-relay.md#pairreveal-workstation-to-relay), `vectors/pairing.json` |
+| The WebSocket address names the workstation | A workstation opens `<relay>/v1/ws?workstation_id=<id>`. The relay reads the name without decoding, refuses an address that does not name exactly one workstation (HTTP 400), uses the name only to place the connection until a `hello` for the same workstation is verified, and refuses a `hello` that names another one (`bad_request`, close code 4001). The path and the query are not in the login signing input, which already holds the identifier | [02-relay.md](02-relay.md#the-websocket-address), `vectors/relay-hello.json` |

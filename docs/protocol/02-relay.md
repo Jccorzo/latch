@@ -8,8 +8,10 @@ Reference code: `latch_proto::relay`. Schemas: `schemas/workstation-frame.json`,
 
 ## Transport
 
-- The WebSocket endpoint is `<relay>/v1/ws`, where `<relay>` is the relay's
-  base URL with `https` read as `wss` (and `http` as `ws`, for development).
+- The WebSocket address is `<relay>/v1/ws?workstation_id=<id>`, where
+  `<relay>` is the relay's base URL with `https` read as `wss` (and `http` as
+  `ws`, for development) and `<id>` is the workstation's identifier. See
+  [The WebSocket address](#the-websocket-address).
 - Each WebSocket **text** message is one JSON object, called a frame. Its
   `type` field says which frame it is. The position of `type` in the object
   does not matter.
@@ -22,6 +24,100 @@ The code defines the frames and one signing input. It does not define
 subprotocol names, binary messages, a size limit for a frame, keep-alive
 timing, or what happens to frames sent before the login completes. Those are
 listed in [open-items.md](open-items.md#n-12-relay-policy-with-no-numbers).
+
+## The WebSocket address
+
+```text
+/v1/ws?workstation_id=wks_00000000000000000000000001
+```
+
+The address names the workstation, so that a relay can decide where a
+connection is handled before any frame arrives: a relay that keeps one unit
+of state per workstation has to choose it while it answers the request that
+opens the WebSocket.
+
+**Writing it.** The workstation writes its identifier as it is. An identifier
+([00-conventions.md](00-conventions.md#identifiers)) has no character that
+needs escaping in a query. The workstation sends no other parameter.
+
+**Reading it.** The relay reads the query, which is the text after the first
+`?`, as it arrived and **without decoding anything**:
+
+1. Split it at every `&` into pairs. Split a pair at its first `=` into a
+   name and a value; a pair without `=` is a name with an empty value.
+2. Exactly one pair MUST have the name `workstation_id`. The name is compared
+   as written, letter case included.
+3. Its value, as written, MUST be an identifier: 1 to 64 characters from
+   `A-Z a-z 0-9 _ - .`, and not `.` or `..`. `%` and `+` are not such
+   characters, so an escaped value is refused and not decoded.
+4. Pairs with any other name are ignored.
+
+A request whose address fails these rules is refused with HTTP status 400
+and the body of a refused phone request, code `bad_request`
+([05-phone-api.md](05-phone-api.md#errors)). The relay opens no WebSocket for
+it.
+
+<!-- include: examples/relay/websocket-addresses.txt -->
+```text
+path and query                                                          workstation
+/v1/ws?workstation_id=wks_00000000000000000000000001                    wks_00000000000000000000000001
+/v1/ws?workstation_id=wks_A-b.9                                         wks_A-b.9
+/v1/ws?workstation_id=wks_00000000000000000000000001&trace=1            wks_00000000000000000000000001
+/v1/ws?trace=1&workstation_id=wks_1                                     wks_1
+/v1/ws?Workstation_ID=wks_2&workstation_id=wks_1&workstation_id2=wks_3  wks_1
+/v1/ws?workstation_id=wks_1&                                            wks_1
+/v1/ws                                                                  refused: No query.
+/v1/ws?                                                                 refused: An empty query.
+/v1/ws?trace=1                                                          refused: No workstation_id.
+/v1/ws?workstation_id                                                   refused: The name without a value.
+/v1/ws?workstation_id=                                                  refused: An empty value.
+/v1/ws?Workstation_Id=wks_1                                             refused: The name in another letter case.
+/v1/ws?workstation_id=wks_1&workstation_id=wks_1                        refused: Given twice with the same value.
+/v1/ws?workstation_id=wks_1&workstation_id=wks_2                        refused: Given twice with two values.
+/v1/ws?workstation_id=wks%5F1                                           refused: A percent escape. Nothing is decoded.
+/v1/ws?workstation_id=wks+1                                             refused: A plus sign.
+/v1/ws?workstation_id=wks/1                                             refused: A slash.
+/v1/ws?workstation_id=.                                                 refused: A single dot.
+/v1/ws?workstation_id=..                                                refused: Two dots.
+/v1/ws?workstation_id=wks_1=x                                           refused: A second equals sign.
+/v1/ws?workstation_id=wks_1;x=1                                         refused: A semicolon is not a separator.
+/v1/ws?workstation_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...            refused: 65 characters.
+/v1/ws?workstation%5Fid=wks_1                                           refused: An escaped name is another name.
+```
+
+**What it is worth.** The name in the address is a claim: nobody has shown a
+key yet. Until a `hello` for the same workstation has been verified, a relay
+MUST NOT do anything with it but decide where the connection is handled. In
+particular, opening a WebSocket at a workstation's address, with or without a
+`hello`, MUST NOT close, replace or otherwise disturb a connection of that
+workstation that is logged in, and MUST NOT cause anything to be sent that is
+meant for that workstation. A relay SHOULD limit how many connections without
+a verified `hello` it keeps for one name, and how many names one network
+address may open, since anyone can write this address.
+
+**The address and the login.** The path and the query are **not** part of
+[the login signing input](#the-login-signing-input). They do not need to be:
+the signing input holds the workstation identifier itself, and the relay
+compares the two. After the `challenge`, the `workstation_id` of `hello` MUST
+equal the one in the address, byte for byte. If it does not, the relay:
+
+1. answers with an `error` frame, code `bad_request`;
+2. closes the WebSocket with close code **4001**;
+3. does this whether or not the signature of the `hello` verifies, and before
+   it looks at the signature, so that the answer says nothing about which
+   workstations exist or which keys they have.
+
+The same `hello` would be accepted at the address of the workstation it
+names. A workstation that gets this answer has a fault of its own to report:
+it does not happen to a client that writes the address from the identifier
+it signs with. Close code 4001 is the only close code this protocol defines.
+
+Reference code: `latch_proto::relay::websocket_path` writes the path and
+query, and `workstation_id_from_query` reads it; `CLOSE_WORKSTATION_MISMATCH`
+is the close code. `vectors/relay-hello.json` has addresses that name a
+workstation (`websocket_addresses`), addresses a relay refuses
+(`websocket_address_rejections`), and pairs of an address and a `hello` that
+do not agree (`websocket_hello_mismatches`).
 
 ## Login
 
@@ -72,7 +168,7 @@ The first frame on every connection.
 | Field | Required | Value |
 |:--|:--|:--|
 | `protocol_version` | yes | The version the workstation speaks. It should be one the relay listed |
-| `workstation_id` | yes | The workstation's identifier |
+| `workstation_id` | yes | The workstation's identifier. It MUST be the one in [the WebSocket address](#the-websocket-address) |
 | `identity_key` | yes | The workstation's Ed25519 public key, 32 bytes, base64url |
 | `signature` | yes | Ed25519 signature, 64 bytes, base64url, over the signing input below |
 | `client` | no | Name and version of the client software. Informational |
@@ -118,6 +214,10 @@ a login captured by one relay cannot be replayed to another.
    scheme, append `:` and the port in decimal without leading zeros. The
    default is 443 for `https` and `wss`, and 80 for `http` and `ws`.
 3. Nothing else is part of it: not the scheme, not the path, not a query.
+   The `workstation_id` in the query of the WebSocket address is therefore
+   not signed as part of the address. It is signed as the third field of the
+   signing input, and the relay checks that the two are equal
+   ([The WebSocket address](#the-websocket-address)).
 
 The relay's base URL and the WebSocket URL made from it give the same text,
 so it does not matter which one a workstation starts from.
@@ -177,6 +277,15 @@ The signing input does not include `protocol_version`, `identity_key` or
 
 ### What the relay checks
 
+In this order:
+
+1. `protocol_version` is one the relay accepts, or the answer is `error`,
+   code `unsupported_version`.
+2. `workstation_id` equals the one in the WebSocket address, or the answer
+   is `error`, code `bad_request`, and close code 4001
+   ([The WebSocket address](#the-websocket-address)).
+3. The signature verifies, or the answer is `error`, code `unauthorized`.
+
 The relay rebuilds the signing input from the nonce it sent, its own host name
 and the `workstation_id` in the frame, and verifies `signature` with
 `identity_key`. Verification is strict Ed25519: a key that is not 32 bytes is
@@ -193,7 +302,8 @@ identity key is replaced, is not defined by the code
 ([open-items.md](open-items.md#n-16-accounts-first-login-and-key-rotation)).
 
 `vectors/relay-hello.json` holds one login and seven that MUST be refused,
-and the list of relay URLs with the `relay_host` of each.
+the list of relay URLs with the `relay_host` of each, and the WebSocket
+addresses of [The WebSocket address](#the-websocket-address).
 
 ### `hello_ack` (relay to workstation)
 
@@ -700,9 +810,10 @@ relay policy
 | `too_large` | A frame, an envelope or a blob is over the relay's limit |
 | `internal` | The relay failed |
 
-The code defines these names and nothing more: no frame is bound to a
-particular code, and no code says whether the connection stays open. The
-meanings above follow the names. The same codes are used in the body of a
+Where a section of this document names the code for a case, a relay uses
+that code. Elsewhere the code defines these names and nothing more: no frame
+is bound to a particular code, and no code says whether the connection stays
+open. The meanings above follow the names. The same codes are used in the body of a
 refused phone request, where each has a fixed HTTP status
 ([05-phone-api.md](05-phone-api.md#errors)).
 
