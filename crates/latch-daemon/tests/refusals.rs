@@ -293,6 +293,9 @@ async fn a_refusing_or_silent_relay_never_holds_the_hook_and_never_breaks_the_se
     // second time, and its sequence number is not taken back.
     let (outcome, _) = answer(&world, Gate::bash("npm install left-pad")).await;
     assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Ask, DecidedBy::Offline));
+    // The answer does not wait for the relay, so the send may still be on
+    // its way.
+    scripted.wait_until("the request the relay answers with \"later\"", |relay| relay.sends().len() >= 7).await;
     let later = scripted.sends()[6].clone();
     assert_eq!(outcome.event_id.as_deref(), Some(later.as_str()));
     world.wait_for_log(&["relay.later", &later, "rate_limited"]).await;
