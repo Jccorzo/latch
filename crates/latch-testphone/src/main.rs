@@ -344,6 +344,13 @@ fn events_json(phone: &TestPhone, items: &[Item]) -> serde_json::Value {
             _ => None,
         })
         .collect();
+    let forged: Vec<serde_json::Value> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Forged { seq, event_id } => Some(serde_json::json!({ "seq": seq, "event_id": event_id })),
+            _ => None,
+        })
+        .collect();
     let refused: Vec<serde_json::Value> = items
         .iter()
         .filter_map(|i| match i {
@@ -360,6 +367,7 @@ fn events_json(phone: &TestPhone, items: &[Item]) -> serde_json::Value {
         "resolved": resolved,
         "refused": refused,
         "failed": failed,
+        "forged": forged,
         "broken_since_unix_ms": phone.broken_since(),
     })
 }
@@ -481,6 +489,11 @@ fn describe_item(item: &Item) -> String {
             let told = if *notice_sent { "; the workstation was told that this session cannot be used" } else { "" };
             format!("cannot open message {seq} ({}): {}{told}\n", clean(event_id), clean(&error.to_string()))
         }
+        Item::Forged { seq, event_id } => format!(
+            "POSSIBLE ATTACK: message {seq} ({}) was encrypted with this pairing's keys and is not signed by the \
+             workstation. It was dropped. Somebody else may hold this pairing's keys: pair this phone again\n",
+            clean(event_id)
+        ),
         Item::SessionBroken { .. } => {
             "the workstation cannot use this pairing any more: pair this phone again\n".to_owned()
         }

@@ -448,8 +448,21 @@ when (val message = opened.message) {
     stores when it last sent one (`lastNoticeUnixMs`) and passes that in.
     Sign the request with `signRequest` and send it; the relay answers 204.
   - No other error says anything about the session. `AuthenticationFailed`
-    in particular is what a forged or damaged envelope gives, and never
-    leads to a notice.
+    in particular is what a damaged envelope, or one made without the
+    session's keys, gives, and never leads to a notice.
+- `openEnvelope` returns a message only when the workstation signed it.
+  Every message from the workstation carries a signature of the
+  workstation's identity key (the key in the pairing link, which the state
+  keeps) over the message and its place: this workstation, this device,
+  this session and this sequence number. The library verifies it before it
+  reads the message and before the session moves. `ForgedMessage` means the
+  envelope decrypted with this pairing's keys and the signature is missing
+  or wrong, so the workstation did not send it and somebody else holds the
+  session's keys. The app shows nothing from that envelope (it gets nothing:
+  no message is returned), keeps its state, drops the envelope, and reports
+  a possible attack to its user, with the advice to pair again. This is the
+  second place where an app reports a possible attack; the first is
+  `PairingRevealMismatch`.
 - `unsupported` means the envelope was authentic but this version cannot use
   what was inside: a message type or an enumeration value from a later
   version, an event that names another workstation, or an identifier that
@@ -797,7 +810,7 @@ Names are as Swift and Kotlin spell them.
 | `parseEventsResponse` | waiting envelopes in order, resolved events, whether paired, the workstation's revealed value during pairing | `InvalidArgument` |
 | `parseErrorResponse` | the code of a refused request, the relay's log text, and what to do with a sealed envelope | none in normal use |
 | `decodeBase64url` | bytes | `InvalidArgument` |
-| `openEnvelope` | **new state**, and the message: the pairing confirmation, an event, a refused decision, or something this version cannot use | `InvalidState`, `MalformedEnvelope`, `WrongSession`, `UnknownSession`, `AuthenticationFailed`, `Replay`, `TooOld`, `TooFarAhead`, `TooLarge` |
+| `openEnvelope` | **new state**, and the message: the pairing confirmation, an event, a refused decision, or something this version cannot use | `InvalidState`, `MalformedEnvelope`, `WrongSession`, `UnknownSession`, `AuthenticationFailed`, `ForgedMessage`, `Replay`, `TooOld`, `TooFarAhead`, `TooLarge` |
 | `eventSummary` | the summary of stored event JSON | `InvalidArgument` |
 | `prepareDecision` | the bytes to sign, and the prepared decision | `InvalidState`, `InvalidArgument`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `InvalidComments` |
 | `finishDecision` | **new state**, the envelope, the decision request | `InvalidState`, `InvalidArgument`, `InvalidSignature`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `InvalidComments`, `TooLarge` |
@@ -828,6 +841,7 @@ the current one.
 | `MalformedEnvelope` | The envelope is too short or of a version this library does not read | Drop the envelope |
 | `WrongSession` | The envelope travels the other way, or the event or prepared decision belongs to another session | Use the state of the right session |
 | `AuthenticationFailed` | The envelope or blob was changed, or was made with another key | Drop it |
+| `ForgedMessage` | The envelope decrypted with this pairing's keys, and the message inside is not signed by the workstation's identity key for this place in the session. The workstation did not send it | Show nothing from it and drop it. The state is unchanged. Tell the user that this pairing's keys may have been copied and that pairing again gives new ones |
 | `Replay` | The envelope was opened before | Drop it. Normal when the app and its extension both fetch |
 | `TooOld` | The envelope is older than the keys the session keeps: more than 256 later envelopes were skipped after it, or it was opened long ago | Drop it. Its content is lost; the session works as before |
 | `TooFarAhead` | More than 65536 envelopes before this one never arrived | Drop it, and pass it to `sessionBrokenRequest`. If every new envelope fails this way, the session cannot catch up: pair again |

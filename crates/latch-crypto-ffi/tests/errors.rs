@@ -293,6 +293,52 @@ fn envelope_errors() {
     assert!(open_envelope(after_jump, sealed[258].clone()).is_ok());
 }
 
+/// Every message from the workstation is signed by its identity key. An
+/// envelope that opens with the session's keys and holds anything else is
+/// refused before a byte of it is read, and the state does not move.
+#[test]
+fn forged_message() {
+    use latch_proto::phone::{workstation_message_signing_input, WorkstationMessage};
+
+    let (mut workstation, mut phone) = pair();
+    let info = session_info(phone.state.clone()).unwrap();
+    let event = workstation.event(ProtoRiskLevel::Low);
+    let text = serde_json::to_vec(&WorkstationMessage::Event { event: Box::new(event.clone()) }).unwrap();
+    let session_id = workstation.session.session_id();
+    let input = |seq: u64, text: &[u8]| {
+        workstation_message_signing_input(&info.workstation_id, &info.device_id, &session_id, 0, seq, text)
+    };
+    let attacker = latch_crypto::keys::SigningIdentity::generate();
+    let signed_for_next = [&workstation.identity.sign(&input(1, &text))[..], &text].concat();
+    let forgeries: Vec<(&str, Vec<u8>)> = vec![
+        ("no signature", text.clone()),
+        ("nothing at all", Vec::new()),
+        ("shorter than a signature", vec![b'{'; 63]),
+        ("zero signature", [&[0u8; 64][..], &text].concat()),
+        ("another key", [&attacker.sign(&input(0, &text))[..], &text].concat()),
+        ("signed for the next position", signed_for_next),
+        ("signed over the message alone", [&workstation.identity.sign(&text)[..], &text].concat()),
+        ("a changed message", [&workstation.identity.sign(&input(0, &text))[..], &text[..], b" "].concat()),
+    ];
+    for (name, payload) in forgeries {
+        let envelope = workstation.seal_without_identity(&payload);
+        assert_eq!(
+            open_envelope(phone.state.clone(), envelope.clone()).err(),
+            Some(LatchError::ForgedMessage),
+            "{name}"
+        );
+        // A forged message is no reason to tell the workstation anything.
+        let notice =
+            session_broken_request(phone.state.clone(), phone.keys_auth.clone(), envelope, None, 1_000_000).unwrap();
+        assert!(notice.is_none(), "{name}");
+    }
+    // The state did not move, so the workstation's own message for that
+    // place opens, and it is the one shown.
+    let (summary, _) = phone.open_event(&workstation.seal_event(&event));
+    assert_eq!(summary.event_id, event.event_id);
+    assert_eq!(session_info(phone.state.clone()).unwrap().generation, 1);
+}
+
 /// A gap longer than 65536 envelopes is the one a session cannot step over.
 /// The header is not encrypted, so an envelope that claims to be that far
 /// ahead is made here by changing the sequence number of a real one.

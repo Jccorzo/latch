@@ -406,6 +406,13 @@ fn read_message(plaintext: &[u8], workstation_id: &str) -> IncomingMessage {
 
 /// Opens one envelope from the workstation.
 ///
+/// Every message from the workstation is signed by the workstation's
+/// identity key, the one in the pairing link. This call verifies that
+/// signature before it reads the message and before the session moves, so a
+/// message it returns is one the workstation sent, for this place in this
+/// session. `ForgedMessage` means the envelope decrypted and the signature
+/// is missing or wrong: show nothing from it and report a possible attack.
+///
 /// On success the session has moved: store `new_state` before doing
 /// anything with the message. On an error the session has not moved: keep
 /// the state you have. An envelope that fails will fail every time, so do
@@ -417,13 +424,14 @@ fn read_message(plaintext: &[u8], workstation_id: &str) -> IncomingMessage {
 /// the workstation.
 ///
 /// Errors: `InvalidState`, `MalformedEnvelope`, `WrongSession`,
-/// `UnknownSession`, `AuthenticationFailed`, `Replay`, `TooOld`,
-/// `TooFarAhead`, `TooLarge`.
+/// `UnknownSession`, `AuthenticationFailed`, `ForgedMessage`, `Replay`,
+/// `TooOld`, `TooFarAhead`, `TooLarge`.
 #[uniffi::export]
 pub fn open_envelope(state: Vec<u8>, envelope: Vec<u8>) -> Result<OpenedEnvelope, LatchError> {
     guard(|| {
         let mut state = PhoneState::from_bytes(state)?;
-        let plaintext = Zeroizing::new(state.session.open(&envelope)?);
+        let identity_key = state.workstation_identity_key;
+        let plaintext = Zeroizing::new(state.session.open_signed(&envelope, &identity_key)?);
         state.advance();
         let message = read_message(&plaintext, state.session.workstation_id());
         Ok(OpenedEnvelope { new_state: state.to_bytes(), message })

@@ -299,11 +299,12 @@ impl Workstation {
         Ok(())
     }
 
-    /// Seals a message for one device.
+    /// Signs a message with the identity key and seals it for one device.
     pub fn seal(&mut self, device_id: &str, message: &WorkstationMessage) -> Result<Vec<u8>, String> {
         let device = self.devices.get_mut(device_id).ok_or_else(|| format!("no session with {device_id}"))?;
         let plaintext = serde_json::to_vec(message).expect("messages serialise");
-        device.session.seal(&plaintext).map_err(|e| format!("cannot seal: {e}"))
+        let identity = &self.identity;
+        device.session.seal_signed(&plaintext, &|input| identity.sign(input)).map_err(|e| format!("cannot seal: {e}"))
     }
 
     /// Sends `event.send` with ready-made ciphertexts and waits for the
@@ -501,6 +502,9 @@ pub struct Phone {
     pub agreement: AgreementKeypair,
     /// The phone's end of the session, once it has answered a link.
     pub session: Option<Session>,
+    /// The workstation's identity key, from the link the phone answered.
+    /// Every message from the workstation is verified with it.
+    pub workstation_identity_key: Option<[u8; 32]>,
     net: Net,
     relay: Url,
 }
@@ -517,6 +521,7 @@ impl Phone {
             decision_key: SoftwareDecisionKey::generate(),
             agreement: AgreementKeypair::generate(),
             session: None,
+            workstation_identity_key: None,
             net: net.clone(),
             relay: relay.clone(),
         }
@@ -545,6 +550,7 @@ impl Phone {
         let response = pairing::respond(&link, &self.description(), &self.agreement.private)
             .map_err(|e| format!("the phone could not answer the link: {e}"))?;
         self.session = Some(response.session);
+        self.workstation_identity_key = Some(link.identity_key);
         let request = PairCompleteRequest {
             device: self.relay_device(),
             handshake: response.handshake,
@@ -629,10 +635,13 @@ impl Phone {
             .map_err(|e| format!("the events response is not a DeviceEventsResponse ({e}): {}", response.describe()))
     }
 
-    /// Opens an envelope from the workstation.
+    /// Opens an envelope from the workstation, and verifies the signature
+    /// of the workstation's identity key on the message inside.
     pub fn open(&mut self, ciphertext: &[u8]) -> Result<WorkstationMessage, String> {
         let session = self.session.as_mut().ok_or("the phone has no session")?;
-        let plaintext = session.open(ciphertext).map_err(|e| format!("the envelope does not open: {e}"))?;
+        let identity_key = self.workstation_identity_key.ok_or("the phone has no session")?;
+        let plaintext =
+            session.open_signed(ciphertext, &identity_key).map_err(|e| format!("the envelope does not open: {e}"))?;
         serde_json::from_slice(&plaintext).map_err(|e| format!("the message is not readable: {e}"))
     }
 

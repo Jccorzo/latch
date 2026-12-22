@@ -73,6 +73,13 @@ pub enum Item {
     /// `notice_sent` says whether the phone told the workstation that it
     /// cannot use the session the envelope names.
     Failed { seq: u64, event_id: String, error: OpenError, notice_sent: bool },
+    /// An envelope that decrypted with this session's keys and holds
+    /// something the workstation's identity key did not sign for this
+    /// place. The workstation did not send it: somebody who has the
+    /// session's keys did. Nothing of it was read or kept, and the session
+    /// is unchanged. A real app tells the user that the pairing may have
+    /// been taken over, and that pairing again gives new keys.
+    Forged { seq: u64, event_id: String },
     /// The workstation says, in a notice that verified, that it cannot use
     /// this pairing's session. The pairing is marked as broken; the user has
     /// to pair again.
@@ -380,7 +387,7 @@ impl TestPhone {
         // An envelope that fails now fails every time, so it is not asked for
         // again.
         state.last_seq = state.last_seq.max(queued.seq);
-        let item = match open_message(&mut session, &queued.ciphertext) {
+        let item = match open_message(&mut session, &queued.ciphertext, &state.workstation_identity_key) {
             Ok(WorkstationMessage::Paired { workstation_id, workstation_label }) => {
                 state.paired = true;
                 Item::Paired { workstation_id, workstation_label }
@@ -405,6 +412,9 @@ impl TestPhone {
             }
             Ok(WorkstationMessage::Unknown(message)) => {
                 Item::UnknownMessage { message_type: message.type_name().to_owned() }
+            }
+            Err(OpenError::Crypto(CryptoError::MessageSignature)) => {
+                Item::Forged { seq: queued.seq, event_id: queued.event_id }
             }
             Err(error) => {
                 // The two failures that mean "this session cannot be used"
@@ -512,7 +522,15 @@ impl TestPhone {
     }
 }
 
-fn open_message(session: &mut Session, envelope: &[u8]) -> std::result::Result<WorkstationMessage, OpenError> {
-    let plaintext = session.open(envelope)?;
+/// Opens an envelope from the workstation. The signature of the
+/// workstation's identity key (the one from the pairing link) is verified
+/// before the message is parsed, and before the session moves.
+fn open_message(
+    session: &mut Session,
+    envelope: &[u8],
+    identity_key: &[u8],
+) -> std::result::Result<WorkstationMessage, OpenError> {
+    let identity_key: [u8; 32] = identity_key.try_into().map_err(|_| CryptoError::MessageSignature)?;
+    let plaintext = session.open_signed(envelope, &identity_key)?;
     serde_json::from_slice(&plaintext).map_err(|e| OpenError::Message(e.to_string()))
 }

@@ -112,6 +112,15 @@ pub enum LatchError {
     /// value.
     #[error("the revealed pairing value does not match the pairing link")]
     PairingRevealMismatch,
+    /// The envelope decrypted with this pairing's keys, and what is inside
+    /// is not signed by the workstation's identity key for this place in
+    /// the session. The workstation did not send it: somebody who holds
+    /// the session's keys did. Nothing of the message is returned and the
+    /// session state is unchanged. Show nothing from it, drop the envelope,
+    /// and report it to the user as a possible attack: the pairing's keys
+    /// may have been copied, and pairing again gives new ones.
+    #[error("the message is not signed by the workstation")]
+    ForgedMessage,
     /// The downloaded blob is not the one the event names.
     #[error("the blob does not match the hash in its event")]
     BlobMismatch,
@@ -142,6 +151,10 @@ impl From<CryptoError> for LatchError {
             CryptoError::DeviceId => LatchError::InvalidArgument("device_id"),
             CryptoError::RevealMismatch => LatchError::PairingRevealMismatch,
             CryptoError::Signature => LatchError::InvalidSignature,
+            CryptoError::MessageSignature => LatchError::ForgedMessage,
+            // The bindings hold the phone's end only: they never seal a
+            // workstation's message, and open one only with the signed call.
+            CryptoError::SignatureRequired => LatchError::Internal,
             CryptoError::State => LatchError::InvalidState,
             CryptoError::UnknownSession => LatchError::UnknownSession,
             CryptoError::Notice(_) => LatchError::NoticeIgnored,
@@ -186,6 +199,8 @@ mod tests {
             (DeviceKey("auth_key"), LatchError::InvalidKey),
             (DeviceId, LatchError::InvalidArgument("device_id")),
             (Signature, LatchError::InvalidSignature),
+            (MessageSignature, LatchError::ForgedMessage),
+            (SignatureRequired, LatchError::Internal),
             (State, LatchError::InvalidState),
             (UnknownSession, LatchError::UnknownSession),
             (Notice("it names another session"), LatchError::NoticeIgnored),

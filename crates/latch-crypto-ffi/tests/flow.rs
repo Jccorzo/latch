@@ -505,7 +505,7 @@ fn messages_this_version_cannot_use_still_move_the_session() {
     let (mut workstation, mut phone) = pair();
 
     // Authentic, but not a message this version knows.
-    let envelope = workstation.session.seal(br#"{"type":"from_a_later_version","x":1}"#).unwrap();
+    let envelope = workstation.seal_text(br#"{"type":"from_a_later_version","x":1}"#);
     let opened = open_envelope(phone.state.clone(), envelope.clone()).unwrap();
     assert!(matches!(opened.message, IncomingMessage::Unsupported { .. }));
     assert_eq!(session_info(opened.new_state.clone()).unwrap().generation, 1);

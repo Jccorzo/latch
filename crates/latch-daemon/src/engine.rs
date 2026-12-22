@@ -545,8 +545,10 @@ impl Engine {
         }
     }
 
-    /// Seals `plaintext` for one device: the session is saved first, then
-    /// the envelope is returned.
+    /// Signs `plaintext` with the workstation's identity key and seals it
+    /// for one device: the session is saved first, then the envelope is
+    /// returned. Everything the daemon sends to a phone goes through here,
+    /// so nothing leaves unsigned.
     async fn seal_one(&self, device: &Arc<Device>, plaintext: &[u8]) -> Option<(Vec<u8>, Rollback)> {
         let mut chain = device.chain.lock().await;
         if device.revoked.load(Ordering::SeqCst) {
@@ -554,7 +556,7 @@ impl Engine {
         }
         let before = chain.session.clone();
         let mut next = before.clone();
-        let envelope = match next.seal(plaintext) {
+        let envelope = match next.seal_signed(plaintext, &|input| self.identity.key.sign(input)) {
             Ok(envelope) => envelope,
             Err(e) => {
                 let id = &device.record.device_id;

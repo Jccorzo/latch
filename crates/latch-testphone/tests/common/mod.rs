@@ -312,7 +312,20 @@ impl Workstation {
     }
 
     pub fn seal(&mut self, message: &WorkstationMessage) -> Vec<u8> {
-        self.peer.as_mut().unwrap().session.seal(&serde_json::to_vec(message).unwrap()).unwrap()
+        self.seal_text(&serde_json::to_vec(message).unwrap())
+    }
+
+    /// Signs `message` with the identity key and seals it.
+    pub fn seal_text(&mut self, message: &[u8]) -> Vec<u8> {
+        let identity = &self.identity;
+        self.peer.as_mut().unwrap().session.seal_signed(message, &|input| identity.sign(input)).unwrap()
+    }
+
+    /// What someone can send who has the session's keys and not the
+    /// workstation's identity key: an envelope that opens, with `payload`
+    /// inside. The workstation's own session does not move.
+    pub fn seal_without_identity(&self, payload: &[u8]) -> Vec<u8> {
+        self.peer.as_ref().unwrap().session.clone().seal_with_nonce(payload, [7; 24]).unwrap()
     }
 
     pub fn seal_event(&mut self, event: &Event) -> Vec<u8> {

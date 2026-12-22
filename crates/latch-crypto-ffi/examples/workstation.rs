@@ -28,6 +28,9 @@ use latch_proto::pairing::PairingLink;
 use latch_proto::phone::{DecisionRequest, PhoneMessage, RefusalReason, WorkstationMessage};
 
 struct Workstation {
+    /// The identity key: its public half is in the link, and it signs
+    /// every message to the phone.
+    identity: SigningIdentity,
     link: PairingLink,
     /// Answers one handshake, then it is used up.
     offer: Option<PairingOffer>,
@@ -39,7 +42,9 @@ impl Workstation {
     fn seal(&mut self, message: &WorkstationMessage) -> Result<String, String> {
         let pairing = self.pairing.as_mut().ok_or("not paired yet")?;
         let plaintext = serde_json::to_vec(message).map_err(|e| e.to_string())?;
-        let envelope = pairing.session.seal(&plaintext).map_err(|e| e.to_string())?;
+        let identity = &self.identity;
+        let envelope =
+            pairing.session.seal_signed(&plaintext, &|input| identity.sign(input)).map_err(|e| e.to_string())?;
         Ok(format!("envelope {}", hex::encode(envelope)))
     }
 
@@ -154,19 +159,20 @@ impl Workstation {
 }
 
 fn main() {
+    let identity = SigningIdentity::generate();
     let offer = PairingOffer::new(
         "https://relay.example",
         &new_id(SLOT_PREFIX),
         &new_id(WORKSTATION_PREFIX),
         "Smoke test",
-        SigningIdentity::generate().public(),
+        identity.public(),
         None,
     );
     let mut out = std::io::stdout().lock();
     let link = offer.link().clone();
     let _ = writeln!(out, "link {}", link.to_app_url());
     let _ = out.flush();
-    let mut workstation = Workstation { link, offer: Some(offer), pairing: None, event: None };
+    let mut workstation = Workstation { identity, link, offer: Some(offer), pairing: None, event: None };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let answer = workstation.answer(line.trim()).unwrap_or_else(|why| format!("error {why}"));

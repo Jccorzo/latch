@@ -695,7 +695,9 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let (record, mut session, mut phone) = paired("dev_1");
         // Advance the session, store it, load it, and carry on from there.
-        let first = session.seal(b"one").unwrap();
+        let identity = latch_crypto::keys::SigningIdentity::generate();
+        let sign = |input: &[u8]| identity.sign(input);
+        let first = session.seal_signed(b"one", &sign).unwrap();
         store.save_device(&record.with_session(&session)).unwrap();
         drop(store);
 
@@ -706,9 +708,9 @@ mod tests {
         let (loaded, mut loaded_session) = devices.into_iter().next().unwrap();
         assert_eq!(loaded.summary(), record.summary());
         assert_eq!(loaded.decision_key, record.decision_key);
-        let second = loaded_session.seal(b"two").unwrap();
-        assert_eq!(phone.open(&first).unwrap(), b"one");
-        assert_eq!(phone.open(&second).unwrap(), b"two");
+        let second = loaded_session.seal_signed(b"two", &sign).unwrap();
+        assert_eq!(phone.open_signed(&first, &identity.public()).unwrap(), b"one");
+        assert_eq!(phone.open_signed(&second, &identity.public()).unwrap(), b"two");
     }
 
     #[test]

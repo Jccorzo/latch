@@ -97,7 +97,7 @@ pub fn session_broken_request(
         }
         // Opened on a copy: the state the app holds does not move.
         let mut session = state.session.clone();
-        let Err(error) = session.open(&envelope) else { return Ok(None) };
+        let Err(error) = session.open_signed(&envelope, &state.workstation_identity_key) else { return Ok(None) };
         if !calls_for_notice(&error) || !notice_allowed(last_notice_unix_ms, now_unix_ms) {
             return Ok(None);
         }
