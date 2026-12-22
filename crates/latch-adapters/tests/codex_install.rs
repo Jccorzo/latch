@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use common::Scratch;
 use latch_adapters::codex::{
-    detect_in, hook_command, install, installed_events, uninstall, ChangeKind, DetectEnv, HOOK_EVENTS,
+    detect_in, hook_command, install, installed_events, uninstall, ChangeKind, DetectEnv, CODEX_EVENTS, HOOK_EVENTS,
 };
 use latch_adapters::settings_file::SettingsError;
 use serde_json::{json, Value};
@@ -210,6 +210,170 @@ fn a_file_that_cannot_be_understood_is_left_untouched() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), content, "{name} was changed");
         assert!(!Path::new(&format!("{}.latch-backup", path.display())).exists(), "{name} got a backup");
     }
+}
+
+#[test]
+fn a_file_with_a_top_level_key_codex_does_not_know_is_refused_and_not_repaired() {
+    // Checked with Codex 0.179.0: one unknown top-level key and Codex loads
+    // no hook from the file. Adding Latch's hooks to such a file would look
+    // like a working install; removing the key is not Latch's call.
+    let scratch = Scratch::new();
+    for (name, content, key) in [
+        ("version.json", r#"{"version": 1, "hooks": {"Stop": []}}"#, "version"),
+        ("schema.json", r#"{"$schema": "https://example.com/hooks.json"}"#, "$schema"),
+        ("typo.json", r#"{"description": "mine", "hook": {}}"#, "hook"),
+    ] {
+        let path = scratch.write(name, content);
+        let error = install(&path, Path::new(LATCH)).unwrap_err();
+        let SettingsError::UnexpectedShape { what, .. } = &error else { panic!("{name}: {error}") };
+        assert!(what.contains(&format!("`{key}`")), "{name}: the message does not name the key: {what}");
+        assert!(what.contains("Codex") && what.contains("`description`") && what.contains("`hooks`"), "{what}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), content, "{name} was changed");
+        assert!(!Path::new(&format!("{}.latch-backup", path.display())).exists(), "{name} got a backup");
+        assert!(installed_events(&path).unwrap().is_empty());
+    }
+    // The two keys Codex has are fine, in any order.
+    let path = scratch.write("fine.json", r#"{"hooks": {}, "description": "mine"}"#);
+    assert_eq!(install(&path, Path::new(LATCH)).unwrap().kind, ChangeKind::Updated);
+}
+
+#[test]
+fn uninstall_takes_latch_out_of_a_file_with_an_unknown_key_and_leaves_the_key() {
+    // A file Latch was installed in before the user added the key. Taking
+    // Latch's entries out is what the user asked for; the key stays theirs.
+    let scratch = Scratch::new();
+    let path = scratch.path.join("hooks.json");
+    install(&path, Path::new(LATCH)).unwrap();
+    let mut value = read(&path);
+    value["version"] = json!(1);
+    std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
+    assert_eq!(uninstall(&path).unwrap().kind, ChangeKind::Updated);
+    assert_eq!(read(&path), json!({"version": 1}));
+}
+
+#[test]
+fn only_keys_and_events_codex_has_are_ever_written() {
+    let scratch = Scratch::new();
+    for (name, content) in [("new.json", None), ("user.json", Some(USER_FILE)), ("empty.json", Some("{}"))] {
+        let path = scratch.path.join(name);
+        let mut before: Vec<String> = Vec::new();
+        if let Some(content) = content {
+            std::fs::write(&path, content).unwrap();
+            before =
+                read(&path)["hooks"].as_object().map(|events| events.keys().cloned().collect()).unwrap_or_default();
+        }
+        install(&path, Path::new(LATCH)).unwrap();
+        let value = read(&path);
+        for key in value.as_object().unwrap().keys() {
+            assert!(["description", "hooks"].contains(&key.as_str()), "{name}: top-level key {key}");
+        }
+        for event in value["hooks"].as_object().unwrap().keys() {
+            assert!(
+                CODEX_EVENTS.contains(&event.as_str()) || before.contains(event),
+                "{name}: Latch wrote the event {event}, which Codex does not have"
+            );
+        }
+    }
+    for event in HOOK_EVENTS {
+        assert!(CODEX_EVENTS.contains(event), "{event}");
+    }
+}
+
+/// Where each handler that is not Latch's sits: event, group index, handler
+/// index and command. Codex's record of reviewed hooks goes by exactly this.
+fn user_positions(path: &Path) -> Vec<(String, usize, usize, String)> {
+    let mut found = Vec::new();
+    for (event, groups) in read(path)["hooks"].as_object().into_iter().flatten() {
+        for (group_index, group) in groups.as_array().unwrap().iter().enumerate() {
+            for (handler_index, handler) in group["hooks"].as_array().into_iter().flatten().enumerate() {
+                let command = handler["command"].as_str().unwrap_or_default().to_owned();
+                if !command.ends_with("latch hook codex") {
+                    found.push((event.clone(), group_index, handler_index, command));
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn install_and_uninstall_leave_every_hook_of_the_user_where_it_was() {
+    let scratch = Scratch::new();
+    let path = scratch.write("hooks.json", USER_FILE);
+    let before = user_positions(&path);
+    assert_eq!(before.len(), 2);
+    let change = install(&path, Path::new(LATCH)).unwrap();
+    assert_eq!(user_positions(&path), before);
+    assert!(change.moved_user_hooks.is_empty());
+    // A new path for the binary changes Latch's entry where it is.
+    install(&path, Path::new("/opt/latch/bin/latch")).unwrap();
+    assert_eq!(user_positions(&path), before);
+    let change = uninstall(&path).unwrap();
+    assert_eq!(user_positions(&path), before);
+    assert!(change.moved_user_hooks.is_empty());
+}
+
+#[test]
+fn hooks_the_user_added_after_latch_are_not_reordered_and_the_move_is_reported() {
+    // The case that cannot be avoided: the user put groups after Latch's.
+    let scratch = Scratch::new();
+    let path = scratch.write(
+        "hooks.json",
+        r#"{"hooks": {
+            "PreToolUse": [
+                {"matcher": "Bash", "hooks": [{"type": "command", "command": "first.sh"}]},
+                {"hooks": [{"type": "command", "command": "/old/latch hook codex", "timeout": 600}]},
+                {"hooks": [{"type": "command", "command": "second.sh"}, {"type": "command", "command": "third.sh"}]}
+            ],
+            "Stop": [
+                {"hooks": [{"type": "command", "command": "/old/latch hook codex", "timeout": 10}]}
+            ]
+        }}"#,
+    );
+    let before = user_positions(&path);
+
+    // Installing again updates Latch's entry in place. Moving it to the end
+    // would change the position of the user's later group.
+    let change = install(&path, Path::new(LATCH)).unwrap();
+    assert_eq!(user_positions(&path), before);
+    assert!(change.moved_user_hooks.is_empty());
+    assert_eq!(read(&path)["hooks"]["PreToolUse"][1], latch_group(600));
+
+    // Uninstalling takes Latch's group out. The groups after it move up by
+    // one, in the same order, and the caller is told which event that is.
+    let change = uninstall(&path).unwrap();
+    assert_eq!(change.moved_user_hooks, ["PreToolUse"]);
+    assert_eq!(
+        user_positions(&path),
+        [
+            ("PreToolUse".to_owned(), 0, 0, "first.sh".to_owned()),
+            ("PreToolUse".to_owned(), 1, 0, "second.sh".to_owned()),
+            ("PreToolUse".to_owned(), 1, 1, "third.sh".to_owned()),
+        ]
+    );
+    assert!(read(&path)["hooks"].get("Stop").is_none());
+}
+
+#[test]
+fn on_windows_the_handler_also_gets_a_command_for_cmd() {
+    use latch_adapters::codex::windows_hook_command;
+    let command = windows_hook_command(Path::new(r"C:\Program Files\Latch\latch.exe")).unwrap();
+    assert_eq!(command, r#""C:\Program Files\Latch\latch.exe" hook codex"#);
+    // What `cmd.exe` would expand or cut short cannot be quoted for it.
+    for bad in [r"C:\100%\latch.exe", "C:\\a\"b\\latch.exe", "C:\\a\nb\\latch.exe", ""] {
+        assert!(matches!(windows_hook_command(Path::new(bad)), Err(SettingsError::BadArgument(_))), "{bad:?}");
+    }
+
+    let scratch = Scratch::new();
+    let path = scratch.path.join("hooks.json");
+    let change = install(&path, Path::new(LATCH)).unwrap();
+    let handler = read(&path)["hooks"]["PermissionRequest"][0]["hooks"][0].clone();
+    if cfg!(windows) {
+        assert_eq!(handler["commandWindows"], json!(windows_hook_command(Path::new(LATCH)).unwrap()));
+    } else {
+        assert!(handler.get("commandWindows").is_none(), "{handler}");
+    }
+    assert!(change.needs_review);
 }
 
 #[cfg(unix)]
