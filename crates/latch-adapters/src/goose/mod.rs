@@ -61,8 +61,9 @@ pub const SPEC: Spec = Spec {
     off_switch: None,
 };
 
-/// The program, and the directory that holds the user's plugins directory.
-pub const PROGRAM: Program = Program { names: &["goose"], config_dir: &[".agents"], config_vars: &[] };
+/// The program and its configuration directory. Plugins are not kept there;
+/// see [`plugin_dir`].
+pub const PROGRAM: Program = Program { names: &["goose"], config_dir: &[".config", "goose"], config_vars: &[] };
 
 /// One hook input. Only the event name is required; unknown fields are
 /// ignored.
@@ -159,15 +160,16 @@ impl Harness for Goose {
 }
 
 /// Hook settings for a Latch home directory, with deadlines that end before
-/// the timeouts [`install`] writes.
+/// the timeouts [`install()`] writes.
 pub fn hook_env(latch_home: &Path) -> HookEnv {
     HookEnv::with_timeouts(latch_home, GATE_HOOK_TIMEOUT_SECS, NOTIFY_HOOK_TIMEOUT_SECS)
 }
 
-/// The directory of Latch's plugin under `config_dir`, which is the
-/// `.agents` directory in the user's home: `plugins/latch`.
-pub fn plugin_dir(config_dir: &Path) -> PathBuf {
-    config_dir.join("plugins").join(PLUGIN_NAME)
+/// The directory of Latch's plugin for a user whose home directory is
+/// `home`: `.agents/plugins/latch`. Goose reads user plugins from
+/// `.agents/plugins`, a directory it shares with other tools.
+pub fn plugin_dir(home: &Path) -> PathBuf {
+    home.join(".agents").join("plugins").join(PLUGIN_NAME)
 }
 
 fn manifest_path(plugin_dir: &Path) -> PathBuf {

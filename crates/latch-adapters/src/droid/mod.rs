@@ -174,7 +174,7 @@ impl Harness for Droid {
 }
 
 /// Hook settings for a Latch home directory, with deadlines that end before
-/// the timeouts [`install`] writes.
+/// the timeouts [`install()`] writes.
 pub fn hook_env(latch_home: &Path) -> HookEnv {
     HookEnv::with_timeouts(latch_home, GATE_HOOK_TIMEOUT_SECS, NOTIFY_HOOK_TIMEOUT_SECS)
 }

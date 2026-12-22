@@ -38,7 +38,7 @@ const USER_FILE: &str = r#"{
 #[test]
 fn a_new_plugin_gets_exactly_these_files_and_is_removed_again() {
     let scratch = Scratch::new();
-    let plugin = goose::plugin_dir(&scratch.path.join(".agents"));
+    let plugin = goose::plugin_dir(&scratch.path);
     assert_eq!(plugin, scratch.path.join(".agents").join("plugins").join("latch"));
     let change = goose::install(&plugin, Path::new("/opt/latch/bin/latch")).unwrap();
     assert_eq!(change.kind, ChangeKind::Created);
@@ -100,7 +100,7 @@ fn a_new_plugin_gets_exactly_these_files_and_is_removed_again() {
 #[test]
 fn files_latch_did_not_write_stay_when_uninstalling() {
     let scratch = Scratch::new();
-    let plugin = goose::plugin_dir(&scratch.path.join(".agents"));
+    let plugin = goose::plugin_dir(&scratch.path);
     // Someone else's plugin lives in a directory with Latch's name.
     scratch.write(".agents/plugins/latch/plugin.json", r#"{"name":"door-latch","version":"2.0.0"}"#);
     scratch.write(".agents/plugins/latch/scripts/mine.sh", "#!/bin/sh\n");
@@ -115,7 +115,7 @@ fn files_latch_did_not_write_stay_when_uninstalling() {
 #[test]
 fn entries_the_user_added_to_the_plugin_survive() {
     let scratch = Scratch::new();
-    let plugin = goose::plugin_dir(&scratch.path.join(".agents"));
+    let plugin = goose::plugin_dir(&scratch.path);
     let file = goose::hooks_path(&plugin);
     let installed = kit::user_file_round_trip(&INSTALLER, &scratch, &plugin, &file, USER_FILE);
     assert!(installed.find("guard.sh").unwrap() < installed.find("latch hook goose").unwrap());
@@ -124,22 +124,23 @@ fn entries_the_user_added_to_the_plugin_survive() {
 #[test]
 fn bad_files_are_left_untouched_and_nothing_else_is_written() {
     let scratch = Scratch::new();
-    let plugin = goose::plugin_dir(&scratch.path.join(".agents"));
+    let plugin = goose::plugin_dir(&scratch.path);
     kit::bad_files_are_left_untouched(&INSTALLER, &scratch, &plugin, &goose::hooks_path(&plugin));
     assert!(!plugin.join("plugin.json").exists());
 }
 
 #[test]
-fn detection_finds_the_program_and_the_plugins_home() {
+fn detection_finds_the_program_and_the_configuration_directory() {
     let scratch = Scratch::new();
     let env = DetectEnv { path: Some(scratch.path.join("bin").into()), home: Some(scratch.path.clone()), vars: vec![] };
+    // The shared plugins directory alone does not mean Goose is installed.
+    scratch.write(".agents/plugins/other/plugin.json", "{}");
     assert!(!goose::detect_in(&env).installed());
     let binary = kit::executable(&scratch, "bin/goose");
+    scratch.write(".config/goose/config.yaml", "");
     let found = goose::detect_in(&env);
     assert_eq!(found.binary.as_deref(), Some(binary.as_path()));
-    assert_eq!(found.config_dir, None);
-    scratch.write(".agents/plugins/other/plugin.json", "{}");
-    assert_eq!(goose::detect_in(&env).config_dir, Some(scratch.path.join(".agents")));
+    assert_eq!(found.config_dir, Some(scratch.path.join(".config").join("goose")));
 }
 
 #[cfg(unix)]
