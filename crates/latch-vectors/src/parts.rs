@@ -145,6 +145,7 @@ pub fn decision_error_name(error: &DecisionError) -> &'static str {
         DecisionError::Incomplete => "incomplete",
         DecisionError::UnexpectedField => "unexpected_field",
         DecisionError::InvalidGrant => "invalid_grant",
+        DecisionError::InvalidComments => "invalid_comments",
     }
 }
 

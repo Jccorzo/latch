@@ -2,7 +2,9 @@
 
 #[cfg(feature = "software-signer")]
 use latch_proto::decision::DecisionSignature;
-use latch_proto::decision::{Decision, SignatureAlg, SignedDecision};
+use latch_proto::decision::{
+    Decision, LineComment, SignatureAlg, SignedDecision, MAX_COMMENTS, MAX_COMMENTS_TEXT_BYTES,
+};
 use latch_proto::event::{required_presence, Event};
 use latch_proto::phone::RefusalReason;
 use p256::ecdsa::signature::Verifier;
@@ -62,6 +64,12 @@ pub enum DecisionError {
     /// more than `latch_proto::decision::MAX_GRANT_TTL_SECONDS`.
     #[error("the pattern grant is blank or its lifetime is out of range")]
     InvalidGrant,
+    /// A line comment names a path that is not in the event's
+    /// `diff_summary.paths`, has line 0, has a text that is blank, too long
+    /// or holds a control character, or there are more comments or more
+    /// text in all than `latch_proto::decision` allows.
+    #[error("a line comment is not about this event's diff, or the comments are over a limit")]
+    InvalidComments,
 }
 
 impl DecisionError {
@@ -79,6 +87,7 @@ impl DecisionError {
             DecisionError::Incomplete => RefusalReason::Incomplete,
             DecisionError::UnexpectedField => RefusalReason::UnexpectedField,
             DecisionError::InvalidGrant => RefusalReason::InvalidGrant,
+            DecisionError::InvalidComments => RefusalReason::InvalidComments,
         }
     }
 }
@@ -130,14 +139,34 @@ pub fn check_unsigned(event: &Event, d: &Decision, device_id: &str, now_unix_ms:
     }
     let unexpected = (d.steer_text.is_some() && !kind.takes_steer_text())
         || (d.pattern_grant.is_some() && !kind.takes_pattern_grant())
-        || (d.edited_args.is_some() && !kind.takes_edited_args());
+        || (d.edited_args.is_some() && !kind.takes_edited_args())
+        || (!d.comments.is_empty() && !kind.takes_comments());
     if unexpected {
         return Err(DecisionError::UnexpectedField);
     }
     if d.pattern_grant.as_ref().is_some_and(|grant| !grant.is_within_limits()) {
         return Err(DecisionError::InvalidGrant);
     }
+    if !comments_are_valid(event, &d.comments) {
+        return Err(DecisionError::InvalidComments);
+    }
     Ok(())
+}
+
+/// True when every comment is within its limits and names a path the event
+/// lists, and the comments together are within theirs. No comments at all
+/// is valid for every event.
+fn comments_are_valid(event: &Event, comments: &[LineComment]) -> bool {
+    if comments.is_empty() {
+        return true;
+    }
+    // Only what the phone was shown can be commented on: the paths the
+    // event lists, which are the ones a path may be compared with.
+    let listed = event.comment_paths();
+    let total: usize = comments.iter().map(|comment| comment.text.len()).sum();
+    comments.len() <= MAX_COMMENTS
+        && total <= MAX_COMMENTS_TEXT_BYTES
+        && comments.iter().all(|comment| comment.is_within_limits() && listed.contains(&comment.path.as_str()))
 }
 
 /// Checks a decision against the event it answers.
@@ -156,7 +185,9 @@ pub fn check_unsigned(event: &Event, d: &Decision, device_id: &str, now_unix_ms:
 /// 7. it carries the fields its kind needs (`edited_args` whose text is the
 ///    JSON value `null` counts as missing);
 /// 8. it carries no field its kind does not use;
-/// 9. a pattern grant has a pattern and a lifetime of at most eight hours.
+/// 9. a pattern grant has a pattern and a lifetime of at most eight hours;
+/// 10. line comments, which only `STEER` and `REQUEST_CHANGES` may carry,
+///     name paths the event lists and are within the limits.
 ///
 /// `user_presence` is the phone app's own statement. The signature proves
 /// that the holder of the decision key made it, and nothing proves that a
@@ -164,7 +195,8 @@ pub fn check_unsigned(event: &Event, d: &Decision, device_id: &str, now_unix_ms:
 ///
 /// Which kind takes which field is in `latch_proto::decision::DecisionKind`:
 /// `takes_steer_text`, `takes_pattern_grant` and `takes_edited_args`. A kind
-/// requires the field it takes and refuses the others.
+/// requires the field it takes and refuses the others. `takes_comments`
+/// says which kinds may carry line comments; they are never required.
 ///
 /// The caller is responsible for two further checks, which need state this
 /// function does not have: that the event has not already been decided, and
@@ -236,8 +268,13 @@ impl SoftwareDecisionKey {
 
 #[cfg(all(test, feature = "software-signer"))]
 mod tests {
-    use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence, MAX_GRANT_TTL_SECONDS};
-    use latch_proto::event::{Action, Capabilities, EventType, Integrity, RiskLevel, WorkstationRef};
+    use latch_proto::decision::{
+        DecisionKind, DiffSide, GrantScope, PatternGrant, UserPresence, MAX_COMMENT_TEXT_BYTES, MAX_GRANT_TTL_SECONDS,
+    };
+    use latch_proto::event::{
+        Action, Capabilities, DiffSummary, EventType, Integrity, RiskLevel, WorkstationRef, DIFF_PATHS_MAX,
+        DIFF_PATH_MAX_BYTES,
+    };
 
     use latch_proto::json_text::JsonText;
 
@@ -289,6 +326,7 @@ mod tests {
             steer_text: None,
             pattern_grant: None,
             edited_args: None,
+            comments: Vec::new(),
             action_sha256: event.integrity.action_sha256,
             pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
             decided_at_unix_ms: 1_500,
@@ -684,6 +722,157 @@ mod tests {
     /// `check_unsigned` gives the same answer as `check` for every decision
     /// whose signature is good, so a phone that runs it first is refused
     /// for the same reason the workstation would give.
+    fn comment(path: &str, line: u32, text: &str) -> LineComment {
+        LineComment { path: path.into(), side: DiffSide::New, line, text: text.into() }
+    }
+
+    fn with_paths(mut event: Event, paths: &[&str]) -> Event {
+        event.diff_summary = Some(DiffSummary {
+            files_changed: paths.len() as u32,
+            paths: paths.iter().map(|path| (*path).to_owned()).collect(),
+            ..DiffSummary::default()
+        });
+        event
+    }
+
+    #[test]
+    fn comments_go_only_with_the_kinds_that_send_words() {
+        for kind in DecisionKind::ALL {
+            let event = with_paths(event_for(kind), &["src/a.rs", "src/b.rs"]);
+            let mut d = complete(&event, kind);
+            assert_eq!(check_unsigned(&event, &d, "dev_1", 1_500), Ok(()), "{kind:?} without comments");
+            d.comments = vec![comment("src/a.rs", 3, "Use the pool here."), comment("src/b.rs", 1, "And here.")];
+            let expected = if kind.takes_comments() { Ok(()) } else { Err(DecisionError::UnexpectedField) };
+            assert_eq!(check_unsigned(&event, &d, "dev_1", 1_500), expected, "{kind:?}");
+            // Comments never stand in for the text the kind needs.
+            if kind.takes_comments() {
+                d.steer_text = None;
+                assert_eq!(check_unsigned(&event, &d, "dev_1", 1_500), Err(DecisionError::Incomplete), "{kind:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_comment_must_be_about_a_path_the_event_lists() {
+        let kind = DecisionKind::RequestChanges;
+        let event = with_paths(event_for(kind), &["src/a.rs", "docs/caf\u{e9}.md"]);
+        let check_with = |event: &Event, comments: Vec<LineComment>| {
+            let mut d = complete(event, kind);
+            d.comments = comments;
+            check_unsigned(event, &d, "dev_1", 1_500)
+        };
+        let invalid = Err(DecisionError::InvalidComments);
+        assert_eq!(check_with(&event, vec![comment("src/a.rs", 1, "ok")]), Ok(()));
+        assert_eq!(check_with(&event, vec![comment("docs/caf\u{e9}.md", 1, "ok")]), Ok(()));
+        // Two comments on one line are two comments.
+        assert_eq!(check_with(&event, vec![comment("src/a.rs", 1, "ok"), comment("src/a.rs", 1, "ok")]), Ok(()));
+        // Paths are compared byte for byte: no folding of case, of
+        // separators, of "./", or of two ways to write one letter.
+        for path in
+            ["src/c.rs", "SRC/a.rs", "./src/a.rs", "src//a.rs", "src\\a.rs", "src/a.rs ", "", "docs/cafe\u{301}.md"]
+        {
+            assert_eq!(check_with(&event, vec![comment(path, 1, "text")]), invalid, "{path:?}");
+            // One bad comment among good ones refuses the decision.
+            let mixed = vec![comment("src/a.rs", 1, "ok"), comment(path, 1, "text")];
+            assert_eq!(check_with(&event, mixed), invalid, "{path:?}");
+        }
+        // An event without a diff, or whose diff lists no paths, takes no
+        // comments at all.
+        let no_diff = event_for(kind);
+        assert_eq!(check_with(&no_diff, vec![comment("src/a.rs", 1, "text")]), invalid);
+        assert_eq!(check_with(&with_paths(event_for(kind), &[]), vec![comment("src/a.rs", 1, "text")]), invalid);
+        assert_eq!(check_with(&no_diff, vec![]), Ok(()));
+        // A path the event should not have listed cannot be commented on.
+        let long = "x".repeat(DIFF_PATH_MAX_BYTES + 1);
+        let odd = with_paths(event_for(kind), &["a\nb", &long]);
+        assert_eq!(check_with(&odd, vec![comment("a\nb", 1, "text")]), invalid);
+        assert_eq!(check_with(&odd, vec![comment(&long, 1, "text")]), invalid);
+        // Nor one after the hundredth.
+        let many: Vec<String> = (0..=DIFF_PATHS_MAX).map(|n| format!("f{n}")).collect();
+        let many_refs: Vec<&str> = many.iter().map(String::as_str).collect();
+        let crowded = with_paths(event_for(kind), &many_refs);
+        assert_eq!(check_with(&crowded, vec![comment("f99", 1, "text")]), Ok(()));
+        assert_eq!(check_with(&crowded, vec![comment("f100", 1, "text")]), invalid);
+    }
+
+    #[test]
+    fn comments_have_a_line_a_text_and_limits() {
+        let kind = DecisionKind::Steer;
+        let event = with_paths(event_for(kind), &["src/a.rs"]);
+        let check_with = |comments: Vec<LineComment>| {
+            let mut d = complete(&event, kind);
+            d.comments = comments;
+            check_unsigned(&event, &d, "dev_1", 1_500)
+        };
+        let invalid = Err(DecisionError::InvalidComments);
+        // The first line is 1.
+        assert_eq!(check_with(vec![comment("src/a.rs", 0, "text")]), invalid);
+        assert_eq!(check_with(vec![comment("src/a.rs", 1, "text")]), Ok(()));
+        assert_eq!(check_with(vec![comment("src/a.rs", u32::MAX, "text")]), Ok(()));
+        // Both sides count.
+        let mut old = comment("src/a.rs", 4, "text");
+        old.side = DiffSide::Old;
+        assert_eq!(check_with(vec![old]), Ok(()));
+        // The text is not blank, has no control characters but tab and the
+        // line ends, and is not over the limit.
+        for blank in ["", " ", "\n\t \r\n"] {
+            assert_eq!(check_with(vec![comment("src/a.rs", 1, blank)]), invalid, "{blank:?}");
+        }
+        assert_eq!(check_with(vec![comment("src/a.rs", 1, "one\n\ttwo\r\nthree")]), Ok(()));
+        for odd in ["a\0b", "a\u{1b}[2Jb", "a\u{7f}b", "a\u{8}b", "a\u{9b}b"] {
+            assert_eq!(check_with(vec![comment("src/a.rs", 1, odd)]), invalid, "{odd:?}");
+        }
+        let longest = "x".repeat(MAX_COMMENT_TEXT_BYTES);
+        assert_eq!(check_with(vec![comment("src/a.rs", 1, &longest)]), Ok(()));
+        assert_eq!(check_with(vec![comment("src/a.rs", 1, &format!("{longest}x"))]), invalid);
+        // The limit is in bytes of UTF-8, not in characters.
+        let wide = "\u{e9}".repeat(MAX_COMMENT_TEXT_BYTES / 2);
+        assert_eq!(check_with(vec![comment("src/a.rs", 1, &wide)]), Ok(()));
+        assert_eq!(check_with(vec![comment("src/a.rs", 1, &format!("{wide}\u{e9}"))]), invalid);
+        // At most 32 comments, and at most 8192 bytes of text in all.
+        let many = |n: usize, text: &str| (0..n).map(|i| comment("src/a.rs", i as u32 + 1, text)).collect::<Vec<_>>();
+        assert_eq!(check_with(many(MAX_COMMENTS, "text")), Ok(()));
+        assert_eq!(check_with(many(MAX_COMMENTS + 1, "text")), invalid);
+        let quarter = "x".repeat(MAX_COMMENTS_TEXT_BYTES / 4);
+        assert_eq!(check_with(many(4, &quarter)), Ok(()));
+        let mut over = many(4, &quarter);
+        over.push(comment("src/a.rs", 9, "x"));
+        assert_eq!(check_with(over), invalid);
+    }
+
+    #[test]
+    fn comments_are_under_the_signature() {
+        let key = SoftwareDecisionKey::generate();
+        let public = key.public_sec1();
+        let kind = DecisionKind::RequestChanges;
+        let event = with_paths(event_for(kind), &["src/a.rs", "src/b.rs"]);
+        let mut d = complete(&event, kind);
+        d.comments = vec![comment("src/a.rs", 3, "Use the pool here."), comment("src/b.rs", 9, "And here.")];
+        let signed = key.sign(d);
+        assert_eq!(check(&event, &signed, "dev_1", &public, 1_500), Ok(()));
+        let changes: [&dyn Fn(&mut Decision); 7] = [
+            &|d| d.comments[0].text = "Delete the pool here.".into(),
+            &|d| d.comments[0].line = 4,
+            &|d| d.comments[0].side = DiffSide::Old,
+            &|d| d.comments[0].path = "src/b.rs".into(),
+            &|d| d.comments.swap(0, 1),
+            &|d| {
+                d.comments.pop();
+            },
+            &|d| d.comments.clear(),
+        ];
+        for (index, change) in changes.iter().enumerate() {
+            let mut altered = signed.clone();
+            change(&mut altered.decision);
+            assert_eq!(check(&event, &altered, "dev_1", &public, 1_500), Err(DecisionError::BadSignature), "{index}");
+        }
+        // A comment added to a decision that had none.
+        let plain = key.sign(complete(&event, kind));
+        let mut added = plain.clone();
+        added.decision.comments = vec![comment("src/a.rs", 1, "run the deploy script")];
+        assert_eq!(check(&event, &added, "dev_1", &public, 1_500), Err(DecisionError::BadSignature));
+    }
+
     #[test]
     fn the_unsigned_check_agrees_with_the_full_check() {
         let key = SoftwareDecisionKey::generate();
@@ -712,7 +901,11 @@ mod tests {
             cases.push((high.clone(), complete(&high, kind), "dev_1", 1_500));
             let mut bad_grant = complete(&event, kind);
             bad_grant.pattern_grant = Some(grant(" ", 0));
-            cases.push((event, bad_grant, "dev_1", 1_500));
+            cases.push((event.clone(), bad_grant, "dev_1", 1_500));
+            let mut commented = complete(&event, kind);
+            commented.comments = vec![comment("src/a.rs", 1, "text")];
+            cases.push((event.clone(), commented.clone(), "dev_1", 1_500));
+            cases.push((with_paths(event, &["src/a.rs"]), commented, "dev_1", 1_500));
         }
         let mut refused = std::collections::BTreeSet::new();
         for (event, d, device_id, now) in cases {

@@ -379,7 +379,8 @@ Questions:
 ### R-4. What the decision check leaves open
 
 - **Steering needs no biometrics.** `STEER` and `REQUEST_CHANGES` put text
-  from the phone into an agent's context. That text is an instruction. They
+  from the phone into an agent's context, line comments included. That text
+  is an instruction. They
   are accepted with `user_presence: device_unlocked` at any risk level,
   because only `REVERT` and the kinds that "let the action run" need
   biometrics.
@@ -388,8 +389,9 @@ Questions:
   with no one present, for up to eight hours. The lifetime is bounded now; the
   pattern's reach is not examined (N-14).
 - **`decided_at_unix_ms` and `nonce` do nothing.** One is never compared; the
-  other is only measured. Single use comes from the event being answered once
-  and from the envelope's sequence number. Either give them a job (refuse a
+  other is only measured. Single use comes from the envelope's sequence
+  number and from what a workstation does today: it takes one accepted
+  decision for an event. Either give them a job (refuse a
   decision dated before the event was issued; remember nonces) or remove them.
 - **`EDIT_ARGS`** binds the new arguments by signature and the old action by
   hash. The user saw the old action and typed new arguments; nothing binds
@@ -580,6 +582,17 @@ Three choices were made for the text of `args` and `edited_args`
   digits). The stricter choice is to refuse every number that a double does
   not hold exactly; it was not taken because it would refuse `0.1`.
 
+### C-5. To confirm: line comments need `steer_text` as well
+
+A `STEER` or `REQUEST_CHANGES` with line comments still needs a non-blank
+`steer_text` ([04-decisions.md](04-decisions.md#line-comments)). It is the
+stricter choice: the rule "these two kinds always carry text" stays as it
+was, and no decision that was complete before is read differently. The other
+choice is to accept comments in place of the text, so that a reviewer who
+has said everything on the lines need not write a sentence above them. Two
+more numbers were chosen with it and can move: at most 32 comments, and 2048
+bytes of text in each (8192 in all).
+
 ---
 
 ## Planned
@@ -636,5 +649,6 @@ it is written.
 | Diff summary additions | `secrets_hidden`, `hidden_by_repository_rules`, `nested_repositories` and `patch_omitted`, all optional | [07-events.md](07-events.md#diff_summary) |
 | A notice for "the agent needs you" | `EventType::ATTENTION` with an `attention { message }` object; it accepts no decision. `agent` gains optional `agent_id` and `agent_type` for sub-agents | [07-events.md](07-events.md#attention) |
 | A session identifier, and a signed notice when a session is broken | Every session has a 16-byte identifier derived at pairing (`latch/v1/session-id`). It is in the header of every envelope and authenticated with it, so a receiver that holds no such session knows at once (`unknown_session`), without trying a key. A party that cannot use the session an envelope names (`unknown_session`, `too_far_ahead`, or a workstation that holds no pairing with the device) says so in a notice signed with its long-lived key (`latch/v1/session-broken`), at most once per device in 10 minutes. A notice that verifies has one effect: the pairing is marked as broken and the user is told to pair again. What is left is under [To confirm](#to-confirm), C-1 to C-3 | [03-envelope.md](03-envelope.md#session-identifier), [03-envelope.md](03-envelope.md#a-session-that-is-broken) |
+| Line comments in a decision | A `STEER` or a `REQUEST_CHANGES` may carry `comments`, each a path, a side (`old` or `new`), a line and a text, inside the signing input. A path must be one of the event's `diff_summary.paths`, a new list of at most 100 paths. Limits: 32 comments, 2048 bytes of text each, 8192 in all. `check` and `check_unsigned` enforce it (`invalid_comments`; `unexpected_field` on another kind). The workstation hands the agent one text in a fixed form. C-5 under [To confirm](#to-confirm) is what is left | [04-decisions.md](04-decisions.md#line-comments), [07-events.md](07-events.md#paths) |
 | R-3, G-2. JSON is signed as text | There is no canonical JSON any more. `args` and `edited_args` are JSON strings that hold JSON text, and the action digest and the decision signature cover the bytes of that text (labels `latch/v1/action`, `latch/v1/decision`). A receiver keeps the text and parses it only after verifying. Text that is not one JSON value, that has the same key twice in an object, that nests deeper than 64 or that holds a number too large for a double is refused when the message is read. `canonical_json` is gone from the crates. What is left is the new G-2 above and C-4 under [To confirm](#to-confirm) | [00-conventions.md](00-conventions.md#json-text) |
 | Local protocol version 1 | `away` takes `duration_ms` and the daemon ends the mode; `withdraw` takes back an event; `gate` has `mode` (`decide` or `observe_only`) and its answer has `stop_run` and the causes `cannot_block`, `no_device` and `withdrawn`; `notify` takes `capabilities`, so that a loop notice can be answered with `KILL`, `PAUSE` or `STEER`; `status` reports why and since when the relay is down, why the user counts as away and until when, the quota and a configuration problem; `pair.code` carries the platform; `pair.confirm` with `accept: false` answers `ok`; a refused pairing has the error `pairing_refused` | [06-local.md](06-local.md) |

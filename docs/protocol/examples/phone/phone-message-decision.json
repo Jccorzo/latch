@@ -12,7 +12,7 @@
     "user_presence": "device_unlocked",
     "signature": {
       "alg": "ES256",
-      "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3M"
+      "sig": "MEYCIQCo_n8gUoL46k0njsR25DP9Luv2cGj1NhJ1WRS6788T7gIhANpZzTRYI18aqnYBklVb-9KQmuC772gUoYSOJWDIKaGh"
     }
   }
 }

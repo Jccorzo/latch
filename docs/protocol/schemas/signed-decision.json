@@ -47,12 +47,57 @@
       ],
       "type": "object"
     },
+    "DiffSide": {
+      "description": "Which side of a diff a line number counts in. A closed enumeration: a\ndecision with any other value is not read.",
+      "oneOf": [
+        {
+          "const": "old",
+          "description": "The file before the change.",
+          "type": "string"
+        },
+        {
+          "const": "new",
+          "description": "The file after the change.",
+          "type": "string"
+        }
+      ]
+    },
     "GrantScope": {
       "enum": [
         "session",
         "repository"
       ],
       "type": "string"
+    },
+    "LineComment": {
+      "description": "Words for the agent about one line of the event's diff.",
+      "properties": {
+        "line": {
+          "description": "The line in the file on that side. The first line is 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "One of the paths in the event's `diff_summary.paths`, exactly.",
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/$defs/DiffSide",
+          "description": "The side `line` counts in."
+        },
+        "text": {
+          "description": "The comment. Not blank, at most [`MAX_COMMENT_TEXT_BYTES`].",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "side",
+        "line",
+        "text"
+      ],
+      "type": "object"
     },
     "PatternGrant": {
       "description": "A temporary rule created by `APPROVE_PATTERN`.",
@@ -116,6 +161,13 @@
         "string",
         "null"
       ]
+    },
+    "comments": {
+      "description": "Comments on lines of the event's diff, for the agent. Allowed on\n`STEER` and `REQUEST_CHANGES`, where they are optional, and refused\non every other kind. Absent, `null` and an empty list are the same.",
+      "items": {
+        "$ref": "#/$defs/LineComment"
+      },
+      "type": "array"
     },
     "decided_at_unix_ms": {
       "format": "uint64",

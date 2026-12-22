@@ -19,6 +19,20 @@
     "files_changed": 12,
     "insertions": 480,
     "deletions": 95,
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/café menu.md",
+      "migrations/0007_orders.sql",
+      "src/db/mod.rs",
+      "src/db/orders.rs",
+      "src/db/pool.rs",
+      "src/http/orders.rs",
+      "src/http/router.rs",
+      "src/lib.rs",
+      "src/retry.rs",
+      "tests/orders.rs"
+    ],
     "external_blob": {
       "blob_id": "blob_00000000000000000000000005",
       "key": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws",

@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 
 use latch_crypto::decision::{check, check_unsigned, verify_signature, SoftwareDecisionKey};
 use latch_proto::decision::{
-    Decision, DecisionKind, DecisionSignature, GrantScope, PatternGrant, SignatureAlg, SignedDecision, UserPresence,
-    MAX_GRANT_TTL_SECONDS,
+    Decision, DecisionKind, DecisionSignature, DiffSide, GrantScope, LineComment, PatternGrant, SignatureAlg,
+    SignedDecision, UserPresence, MAX_COMMENTS, MAX_COMMENT_TEXT_BYTES, MAX_GRANT_TTL_SECONDS,
 };
 use latch_proto::event::{Event, RiskLevel};
 use latch_proto::json_text::JsonText;
@@ -38,6 +38,22 @@ pub struct DecisionFile {
     pub unsigned_rejections: Vec<UnsignedRejection>,
     /// Texts that MUST NOT be read as a signed decision at all.
     pub unreadable: Vec<UnreadableDecision>,
+    /// What a workstation hands to the agent for a decision with text and
+    /// line comments.
+    pub agent_text: Vec<AgentText>,
+}
+
+/// The text for the agent, built from a decision's text and comments.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentText {
+    /// Short name of the case.
+    pub name: String,
+    /// The decision's `steer_text`.
+    pub steer_text: String,
+    /// The decision's `comments`.
+    pub comments: Vec<LineComment>,
+    /// The text the agent is given.
+    pub text: String,
 }
 
 /// One text that is not a signed decision.
@@ -132,6 +148,25 @@ pub fn signing_parts(d: &Decision) -> Parts {
         });
         bytes
     });
+    // Absent when there are none. Otherwise: how many, as four bytes, and
+    // for each one its path, one byte for the side, the line as four bytes
+    // and its text.
+    let comments = (!d.comments.is_empty()).then(|| {
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(&(d.comments.len() as u32).to_be_bytes());
+        for c in &d.comments {
+            bytes.extend_from_slice(&(c.path.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(c.path.as_bytes());
+            bytes.push(match c.side {
+                DiffSide::Old => 0,
+                DiffSide::New => 1,
+            });
+            bytes.extend_from_slice(&c.line.to_be_bytes());
+            bytes.extend_from_slice(&(c.text.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(c.text.as_bytes());
+        }
+        bytes
+    });
     Parts::new()
         .raw("tag", b"latch/v1/decision\0")
         .field("event_id", d.event_id.as_bytes())
@@ -141,6 +176,7 @@ pub fn signing_parts(d: &Decision) -> Parts {
         .opt_field("steer_text", d.steer_text.as_deref().map(str::as_bytes))
         .opt_field("pattern_grant", grant.as_deref())
         .opt_field("edited_args (the text, as UTF-8)", d.edited_args.as_ref().map(JsonText::as_bytes))
+        .opt_field("comments", comments.as_deref())
         .opt_field("action_sha256", d.action_sha256.as_ref().map(|h| h.as_slice()))
         .opt_field("pre_image_tree_sha256", d.pre_image_tree_sha256.as_ref().map(|h| h.as_slice()))
         .raw("decided_at_unix_ms", &d.decided_at_unix_ms.to_be_bytes())
@@ -339,7 +375,227 @@ pub fn generate() -> DecisionFile {
     );
     let mut changes = decision(&diff, DecisionKind::RequestChanges, UserPresence::DeviceUnlocked);
     changes.steer_text = Some("Keep the retry count at 3.".into());
-    b.accept("diff_request_changes", "REQUEST_CHANGES carries its text in steer_text.", "diff_review", changes);
+    b.accept("diff_request_changes", "REQUEST_CHANGES carries its text in steer_text.", "diff_review", changes.clone());
+
+    // Line comments.
+    let comment = |path: &str, side: DiffSide, line: u32, text: &str| LineComment {
+        path: path.into(),
+        side,
+        line,
+        text: text.into(),
+    };
+    let two_comments = vec![
+        comment(
+            "src/retry.rs",
+            DiffSide::New,
+            2,
+            "Five is too many for the payment calls.\nRead the count from the configuration.",
+        ),
+        comment("src/retry.rs", DiffSide::Old, 2, "Why did 3 stop being enough? \u{2014} caf\u{e9}"),
+    ];
+    let mut commented = changes.clone();
+    commented.comments = two_comments.clone();
+    let commented_signed = b.accept(
+        "diff_request_changes_with_comments",
+        "REQUEST_CHANGES with two comments on lines of the diff: one on the new side with two lines of text,          one on the old side with characters outside ASCII. The comments are signed as one field: their number          as four bytes, then for each its length-prefixed path, one byte for the side (0 old, 1 new), the line          as four bytes and its length-prefixed text.",
+        "diff_review",
+        commented.clone(),
+    );
+    let mut approval_with_diff = medium.clone();
+    approval_with_diff.diff_summary = diff.diff_summary.clone();
+    b.events.insert("approval_medium_with_diff".into(), approval_with_diff.clone());
+    let mut steer_commented = steer.clone();
+    steer_commented.comments = vec![comment("src/retry.rs", DiffSide::New, 2, "Keep 3 here.")];
+    b.accept(
+        "steer_with_comment",
+        "A STEER on an approval request that carries a diff may comment on its lines too.",
+        "approval_medium_with_diff",
+        steer_commented.clone(),
+    );
+    let blob_event = fixtures::diff_event_blob([0x11; 32], [0x22; 32], 1_000);
+    b.events.insert("diff_review_blob".into(), blob_event.clone());
+    let mut many = decision(&blob_event, DecisionKind::RequestChanges, UserPresence::DeviceUnlocked);
+    many.steer_text = Some("See the lines.".into());
+    many.comments = (0..MAX_COMMENTS)
+        .map(|n| comment(fixtures::BLOB_DIFF_PATHS[n % 12], DiffSide::New, n as u32 + 1, "x"))
+        .collect();
+    b.accept(
+        "diff_request_changes_with_32_comments",
+        "The largest number of comments, on a diff of twelve files. One path has a space and a letter outside          ASCII; a path is compared byte for byte.",
+        "diff_review_blob",
+        many.clone(),
+    );
+    let mut longest = changes.clone();
+    longest.comments = vec![comment("src/retry.rs", DiffSide::New, 4_294_967_295, &"x".repeat(MAX_COMMENT_TEXT_BYTES))];
+    b.accept(
+        "comment_with_the_longest_text_and_the_largest_line",
+        "A text of exactly 2048 bytes on line 4294967295. The check does not ask whether the file has such a          line.",
+        "diff_review",
+        longest,
+    );
+
+    // Comments that are refused. Each is signed by the paired key, so only
+    // the rule named can refuse it.
+    let refused_comments: Vec<(&str, &str, Vec<LineComment>)> = vec![
+        (
+            "comment_on_a_path_not_in_the_event",
+            "The path is not one of the event's diff_summary.paths.",
+            vec![comment("src/main.rs", DiffSide::New, 1, "And this file?")],
+        ),
+        (
+            "comment_path_in_other_letter_case",
+            "The path differs from a listed one in the case of a letter. Paths are compared byte for byte.",
+            vec![comment("src/Retry.rs", DiffSide::New, 2, "Keep 3 here.")],
+        ),
+        (
+            "comment_path_with_a_leading_dot",
+            "The path names the same file in another way. Paths are not normalised.",
+            vec![comment("./src/retry.rs", DiffSide::New, 2, "Keep 3 here.")],
+        ),
+        (
+            "one_bad_comment_among_good_ones",
+            "The second of two comments names a path the event does not list. The whole decision is refused.",
+            vec![two_comments[0].clone(), comment("src/main.rs", DiffSide::New, 1, "And this file?")],
+        ),
+        ("comment_on_line_zero", "Lines are counted from 1.", vec![comment("src/retry.rs", DiffSide::New, 0, "Keep 3 here.")]),
+        ("comment_with_blank_text", "The text is only white space.", vec![comment("src/retry.rs", DiffSide::New, 2, " \n\t")]),
+        ("comment_with_empty_text", "The text is empty.", vec![comment("src/retry.rs", DiffSide::New, 2, "")]),
+        (
+            "comment_with_a_control_character",
+            "The text holds an escape character. Only tab, line feed and carriage return are allowed among the              control characters.",
+            vec![comment("src/retry.rs", DiffSide::New, 2, "Keep 3 here.\u{1b}[2J")],
+        ),
+        (
+            "comment_text_one_byte_too_long",
+            "A text of 2049 bytes.",
+            vec![comment("src/retry.rs", DiffSide::New, 2, &"x".repeat(MAX_COMMENT_TEXT_BYTES + 1))],
+        ),
+        (
+            "thirty_three_comments",
+            "One comment more than a decision may carry.",
+            (0..=MAX_COMMENTS).map(|n| comment("src/retry.rs", DiffSide::New, n as u32 + 1, "x")).collect(),
+        ),
+        (
+            "comments_with_too_much_text_in_all",
+            "Five comments of 2048, 2048, 2048, 2048 and 1 bytes: 8193 bytes of text in all.",
+            (0..5)
+                .map(|n| {
+                    let length = if n < 4 { MAX_COMMENT_TEXT_BYTES } else { 1 };
+                    comment("src/retry.rs", DiffSide::New, n + 1, &"x".repeat(length))
+                })
+                .collect(),
+        ),
+    ];
+    for (name, description, comments) in refused_comments {
+        let mut d = changes.clone();
+        d.comments = comments;
+        let signed = b.sign(d);
+        b.reject(name, description, "diff_review", signed, "invalid_comments");
+    }
+    let mut no_diff = steer.clone();
+    no_diff.comments = vec![comment("src/retry.rs", DiffSide::New, 2, "Keep 3 here.")];
+    let signed = b.sign(no_diff);
+    b.reject(
+        "comment_on_an_event_without_a_diff",
+        "A STEER with a comment, for an event that has no diff_summary. There is no path it could name.",
+        "approval_medium",
+        signed,
+        "invalid_comments",
+    );
+    for (name, description, event_name, event, kind) in [
+        (
+            "approve_with_comments",
+            "An approval with a comment. Only STEER and REQUEST_CHANGES carry comments; on any other kind they              are an extra field, however valid each one is.",
+            "diff_review",
+            &diff,
+            DecisionKind::Approve,
+        ),
+        ("revert_with_comments", "A revert with a comment.", "diff_review", &diff, DecisionKind::Revert),
+        (
+            "deny_with_comments",
+            "A denial with a comment. A denial that says something is a STEER.",
+            "approval_medium_with_diff",
+            &approval_with_diff,
+            DecisionKind::Deny,
+        ),
+    ] {
+        let mut d = decision(event, kind, UserPresence::Biometric);
+        d.comments = vec![comment("src/retry.rs", DiffSide::New, 2, "Keep 3 here.")];
+        let signed = b.sign(d);
+        b.reject(name, description, event_name, signed, "unexpected_field");
+    }
+    let mut without_text = commented.clone();
+    without_text.steer_text = None;
+    let signed = b.sign(without_text);
+    b.reject(
+        "comments_without_steer_text",
+        "REQUEST_CHANGES with comments and no steer_text. Comments do not stand in for the text.",
+        "diff_review",
+        signed,
+        "incomplete",
+    );
+    // Comments changed after the phone signed.
+    type Change<'a> = (&'a str, &'a str, &'a dyn Fn(&mut Decision));
+    let comment_changes: [Change; 7] = [
+        ("comment_text_changed", "The text of the first comment was replaced.", &|d| {
+            d.comments[0].text = "Delete the retry.".into()
+        }),
+        ("comment_line_changed", "The first comment was moved to another line.", &|d| d.comments[0].line = 3),
+        ("comment_side_changed", "The first comment was moved to the other side.", &|d| {
+            d.comments[0].side = DiffSide::Old
+        }),
+        ("comments_in_another_order", "The two comments changed places.", &|d| d.comments.swap(0, 1)),
+        ("comment_removed", "The second comment was removed.", &|d| {
+            d.comments.pop();
+        }),
+        ("comments_removed", "Both comments were removed.", &|d| d.comments.clear()),
+        ("comment_boundary_moved", "One byte moved from the first comment's text to its path.", &|d| {
+            d.comments[0].path.push('F');
+            d.comments[0].text.remove(0);
+        }),
+    ];
+    for (name, description, change) in comment_changes {
+        let mut altered = commented_signed.clone();
+        change(&mut altered.decision);
+        b.reject(name, description, "diff_review", altered, "bad_signature");
+    }
+    let mut added = b.sign(changes.clone());
+    added.decision.comments = vec![comment("src/retry.rs", DiffSide::New, 2, "Also remove the tests.")];
+    b.reject(
+        "comment_added_after_signing",
+        "A comment was added to a decision that was signed without one.",
+        "diff_review",
+        added,
+        "bad_signature",
+    );
+    let agent_text = vec![
+        AgentText {
+            name: "text_only".into(),
+            steer_text: changes.steer_text.clone().unwrap_or_default(),
+            comments: Vec::new(),
+            text: latch_proto::decision::agent_text(changes.steer_text.as_deref().unwrap_or_default(), &[]),
+        },
+        AgentText {
+            name: "text_and_two_comments".into(),
+            steer_text: commented.steer_text.clone().unwrap_or_default(),
+            comments: two_comments.clone(),
+            text: latch_proto::decision::agent_text(commented.steer_text.as_deref().unwrap_or_default(), &two_comments),
+        },
+        {
+            let comments = vec![comment(
+                "src/retry.rs",
+                DiffSide::New,
+                2,
+                "First line.\r\n\r\nsrc/other.rs:1 (new)\n    not a comment of its own\n",
+            )];
+            AgentText {
+                name: "a_comment_that_looks_like_another".into(),
+                steer_text: "One thing.".into(),
+                text: latch_proto::decision::agent_text("One thing.", &comments),
+                comments,
+            }
+        },
+    ];
     b.accept(
         "loop_kill",
         "A loop event has neither hash. Both are signed as absent.",
@@ -936,7 +1192,45 @@ pub fn generate() -> DecisionFile {
         assert!(serde_json::from_str::<SignedDecision>(&signed_json).is_err(), "{name} is read");
         UnreadableDecision { name: name.into(), description: description.into(), signed_json }
     };
+    // Comments that are not comments. The body of
+    // `diff_request_changes_with_comments` is used, with one part replaced.
+    let commented_json = serde_json::to_string(&commented_signed).expect("a decision serialises");
+    let replaced = |from: &str, to: &str| {
+        assert!(commented_json.contains(from), "{from} is not in the decision");
+        commented_json.replacen(from, to, 1)
+    };
     let unreadable = vec![
+        unreadable(
+            "comment_side_unknown",
+            "The side of a comment is neither old nor new. side is a closed enumeration: there is no third side              to show the agent.",
+            replaced(r#""side":"new""#, r#""side":"both""#),
+        ),
+        unreadable(
+            "comment_side_in_capitals",
+            "The side is written NEW.",
+            replaced(r#""side":"new""#, r#""side":"NEW""#),
+        ),
+        unreadable("comment_line_negative", "The line is below zero.", replaced(r#""line":2"#, r#""line":-2"#)),
+        unreadable("comment_line_as_text", "The line is a string.", replaced(r#""line":2"#, r#""line":"2""#)),
+        unreadable(
+            "comment_line_over_32_bits",
+            "The line does not fit 32 bits.",
+            replaced(r#""line":2"#, r#""line":4294967296"#),
+        ),
+        unreadable(
+            "comment_without_a_path",
+            "A comment has no path.",
+            replaced(r#""path":"src/retry.rs","#, ""),
+        ),
+        unreadable(
+            "comments_as_text",
+            "comments is a string where the list belongs.",
+            {
+                let start = commented_json.find(r#""comments":["#).expect("the decision has comments");
+                let end = commented_json[start..].find("],").expect("the list ends") + start + 1;
+                format!("{}\"comments\":\"src/retry.rs:2 keep 3\"{}", &commented_json[..start], &commented_json[end..])
+            },
+        ),
         unreadable(
             "edited_args_duplicate_key",
             "The text of edited_args has the same key twice. Parsers disagree on which value counts, so the \
@@ -1036,6 +1330,7 @@ pub fn generate() -> DecisionFile {
         rejections: b.rejections,
         unsigned_rejections,
         unreadable,
+        agent_text,
     }
 }
 
@@ -1097,6 +1392,11 @@ pub fn verify(file: &DecisionFile) -> Result<(), String> {
         let full = check(event(&r.event)?, &signed, &r.device_id, &public, r.now_unix_ms);
         if full.as_ref().err().map(decision_error_name) != Some(r.expected_error.as_str()) {
             return Err(format!("{}: the full check does not give {}", r.name, r.expected_error));
+        }
+    }
+    for a in &file.agent_text {
+        if latch_proto::decision::agent_text(&a.steer_text, &a.comments) != a.text {
+            return Err(format!("{}: the text for the agent differs", a.name));
         }
     }
     for u in &file.unreadable {

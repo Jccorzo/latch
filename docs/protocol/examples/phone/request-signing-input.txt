@@ -13,6 +13,6 @@ offset  length  field                        bytes
     98      44  device_id                    64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
                                              66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
                                              33 61 65 30 37 65 30 61 34 34 62 38
-   142      32  sha256(body)                 17 da d8 b4 92 74 d5 0e 1f 04 5d 0a 2c d6 18 a9
-                                             b6 ab 18 a2 c5 6c 34 74 16 be 15 cd e8 2a ba 81
+   142      32  sha256(body)                 15 1d cb f5 d6 26 9c 49 95 e9 86 f7 0e b8 4a b1
+                                             19 e4 3c 6c cf d1 7d 5f 89 73 6a 44 7c 47 62 e8
    174          (end)

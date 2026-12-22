@@ -156,7 +156,8 @@ vector must fail, using the names in the table below.
 | `signature` | An Ed25519 signature did not verify |
 | `pairing_link: <detail>`, `encoding` | The pairing link was refused |
 | `relay_url: <detail>` | A relay URL has no host that can be signed ([02-relay.md](02-relay.md#the-relay-host)) |
-| `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant` | The decision check that failed ([04-decisions.md](04-decisions.md)) |
+| `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant`, `invalid_comments` | The decision check that failed ([04-decisions.md](04-decisions.md)) |
+| `not_json`, `duplicate_key`, `too_deep` | Why a text is not JSON text ([00-conventions.md](00-conventions.md#json-text)) |
 
 Lists of texts that must be accepted or refused (`link_acceptances`,
 `signing_hosts`, `timestamps`, `accepted` and their counterparts) need no

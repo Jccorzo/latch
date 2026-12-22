@@ -304,12 +304,42 @@ another value (`latch-vectors` has a test that says so).
 | `files_changed` | yes | Number of files |
 | `insertions` | yes | Lines added |
 | `deletions` | yes | Lines removed |
+| `paths` | default: empty; left out when empty | The files the diff changes; see [Paths](#paths) |
 | `inline_hunks` | no | The diff itself, when it is at most 1,024 bytes |
 | `external_blob` | no | A reference to an encrypted blob, when it is larger |
 | `secrets_hidden` | default `0`; left out when `0` | How many secrets were replaced by markers in the patch and its paths |
 | `hidden_by_repository_rules` | default `0`; left out when `0` | How many of those were found by rules that come from the repository itself and not from the workstation's own. Never more than `secrets_hidden` |
 | `nested_repositories` | default: empty; left out when empty | Paths, scrubbed, of repositories inside the working tree whose own changes are **not** in this diff |
 | `patch_omitted` | default `false`; left out when `false` | `true` when there is a patch and the event carries neither `inline_hunks` nor `external_blob` for it: it is over the blob limit, or could not be made safe to send |
+
+#### Paths
+
+`paths` lists the files the diff changes, each by the path it has after the
+change (before it, for a file that was deleted), relative to the top of the
+working tree, with `/` between the parts, as the header lines of the patch
+name them without the `a/` and `b/`. The order is the order of the patch.
+
+- A path is listed as the phone is shown it: a secret found in a path is
+  replaced by a marker here exactly as it is in the patch.
+- At most **100** paths are listed (`latch_proto::event::DIFF_PATHS_MAX`),
+  each at most **512 bytes** of UTF-8, not empty and without control
+  characters (`is_listable_path`). A path that breaks those rules is left
+  out, and a workstation MAY stop the list earlier to keep the event small.
+  So the list can be shorter than `files_changed`, which always counts every
+  file.
+- A receiver that finds more than 100 entries uses the first 100. It does
+  not show, and does not let the user comment on, an entry that breaks the
+  rules.
+
+The list is there for one purpose: a decision's line comments name files,
+and the workstation accepts a comment only on a path that is in this list,
+byte for byte ([04-decisions.md](04-decisions.md#line-comments)). The list
+is in the event, and not worked out from the patch, because the patch may be
+absent (`patch_omitted`), may be in a blob the workstation would have to
+keep and parse again, and names files in a form with quoting rules of its
+own. A phone that shows the patch matches a file header to an entry of
+`paths` to know what to put in a comment; a file it cannot match takes no
+comments.
 
 All four additions are about what the user is *not* seeing, and a phone
 SHOULD show each of them when set:
@@ -366,6 +396,9 @@ download a blob whose `size` is over `BLOB_MAX_BYTES`.
     "files_changed": 1,
     "insertions": 1,
     "deletions": 1,
+    "paths": [
+      "src/retry.rs"
+    ],
     "inline_hunks": {
       "encoding": "plain",
       "data": "LS0tIGEvc3JjL3JldHJ5LnJzCisrKyBiL3NyYy9yZXRyeS5ycwpAQCAtMSwzICsxLDMgQEAKIGZuIHJldHJpZXMoKSAtPiB1MzIgewotICAgIDMKKyAgICA1CiB9Cg"
@@ -418,6 +451,20 @@ download a blob whose `size` is over `BLOB_MAX_BYTES`.
     "files_changed": 12,
     "insertions": 480,
     "deletions": 95,
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/café menu.md",
+      "migrations/0007_orders.sql",
+      "src/db/mod.rs",
+      "src/db/orders.rs",
+      "src/db/pool.rs",
+      "src/http/orders.rs",
+      "src/http/router.rs",
+      "src/lib.rs",
+      "src/retry.rs",
+      "tests/orders.rs"
+    ],
     "external_blob": {
       "blob_id": "blob_00000000000000000000000005",
       "key": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws",

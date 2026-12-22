@@ -425,6 +425,7 @@ fn a_decision_is_signed_over_the_text_of_its_edited_arguments() {
     let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(&public).unwrap();
     let decode = |text: &str| latch_proto::encoding::b64_decode(text).unwrap();
     let mut edits = 0;
+    let mut commented = 0;
     for case in raw["vectors"].as_array().unwrap() {
         let d = &case["signed"];
         let text = |name: &str| d[name].as_str().map(str::as_bytes);
@@ -451,6 +452,24 @@ fn a_decision_is_signed_over_the_text_of_its_edited_arguments() {
         assert!(d.get("edited_args").is_none_or(|e| e.is_string() || e.is_null()));
         opt_field(&mut input, text("edited_args"));
         edits += usize::from(d["edited_args"].is_string());
+        // Line comments: absent when there are none; else their number,
+        // then path, side, line and text of each.
+        let comments = d.get("comments").and_then(|c| c.as_array()).filter(|c| !c.is_empty()).map(|list| {
+            let mut bytes = (list.len() as u32).to_be_bytes().to_vec();
+            for c in list {
+                opt_field(&mut bytes, Some(c["path"].as_str().unwrap().as_bytes()));
+                bytes.push(match c["side"].as_str().unwrap() {
+                    "old" => 0,
+                    "new" => 1,
+                    other => panic!("side {other}"),
+                });
+                bytes.extend_from_slice(&(c["line"].as_u64().unwrap() as u32).to_be_bytes());
+                opt_field(&mut bytes, Some(c["text"].as_str().unwrap().as_bytes()));
+            }
+            bytes
+        });
+        commented += usize::from(comments.is_some());
+        opt_field(&mut input, comments.as_deref());
         opt_field(&mut input, hash("action_sha256").as_deref());
         opt_field(&mut input, hash("pre_image_tree_sha256").as_deref());
         input.extend_from_slice(&d["decided_at_unix_ms"].as_u64().unwrap().to_be_bytes());
@@ -464,4 +483,30 @@ fn a_decision_is_signed_over_the_text_of_its_edited_arguments() {
         key.verify(&input, &signature).unwrap_or_else(|e| panic!("{}: {e}", case["name"]));
     }
     assert!(edits >= 4, "too few decisions with edited arguments");
+    assert!(commented >= 4, "too few decisions with comments");
+
+    // The text the agent is given, from the rules in 04-decisions.md.
+    for case in raw["agent_text"].as_array().unwrap() {
+        let mut text = case["steer_text"].as_str().unwrap().to_owned();
+        let comments = case["comments"].as_array().unwrap();
+        if !comments.is_empty() {
+            text.push_str(
+                "\n\nComments on lines of the diff (\"old\" is the file before the change, \"new\" is the file after it):",
+            );
+        }
+        for c in comments {
+            text.push_str(&format!(
+                "\n\n{}:{} ({})",
+                c["path"].as_str().unwrap(),
+                c["line"],
+                c["side"].as_str().unwrap()
+            ));
+            for line in c["text"].as_str().unwrap().split('\n') {
+                text.push_str("\n    ");
+                text.push_str(line.strip_suffix('\r').unwrap_or(line));
+            }
+        }
+        assert_eq!(text, case["text"].as_str().unwrap(), "{}", case["name"]);
+    }
+    assert!(raw["agent_text"].as_array().unwrap().len() >= 3);
 }

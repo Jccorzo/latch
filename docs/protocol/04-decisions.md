@@ -28,7 +28,7 @@ A signed decision is one flat JSON object: the decision's fields and a
   "user_presence": "device_unlocked",
   "signature": {
     "alg": "ES256",
-    "sig": "MEQCIEqXgFKuj5bU_IC-Fd16r42xNmwgyahR6aX-pu6Sle0kAiAoKRb2VIaNUZBZmztPMqAwGn832jfgttpU2tD2DntAzg"
+    "sig": "MEUCIDzOthFAqM_lyCeUbWNVo71wtCKrNYq5HowfBc3t08V3AiEAsX4EYpGoKmqy470oev92OyYmyu8R1DbOMwrs70aBMg4"
   }
 }
 ```
@@ -42,6 +42,7 @@ A signed decision is one flat JSON object: the decision's fields and a
 | `steer_text` | for `STEER` and `REQUEST_CHANGES`; refused on every other kind | Text for the agent |
 | `pattern_grant` | for `APPROVE_PATTERN`; refused on every other kind | A temporary rule; see below |
 | `edited_args` | for `EDIT_ARGS`; refused on every other kind | Replacement tool arguments: a JSON string that holds JSON text ([00-conventions.md](00-conventions.md#json-text)). Any JSON value except `null` |
+| `comments` | no; allowed on `STEER` and `REQUEST_CHANGES`, refused on every other kind | Comments on lines of the event's diff; see [Line comments](#line-comments) |
 | `action_sha256` | must equal the event's | Copied from the event's `integrity.action_sha256`: 64 hex characters, or `null` when the event has none |
 | `pre_image_tree_sha256` | must equal the event's | Copied from the event's `integrity.pre_image_tree_sha256` in the same way |
 | `decided_at_unix_ms` | yes | The phone's clock when the user decided |
@@ -76,42 +77,45 @@ do ([07-events.md](07-events.md#accepted-decisions)).
 
 ### Fields by kind
 
-Three fields are optional in the JSON: `steer_text`, `pattern_grant` and
-`edited_args`. For each kind, each of them is either **required** or
-**refused**. None is merely allowed.
+Four fields are optional in the JSON: `steer_text`, `pattern_grant`,
+`edited_args` and `comments`. For each kind, each of the first three is
+either **required** or **refused**; none is merely allowed. `comments` is
+the one field that is **allowed**: the two kinds that send words to the
+agent may carry it or not, and every other kind refuses it.
 
-| `decision` | `steer_text` | `pattern_grant` | `edited_args` |
-|:--|:--|:--|:--|
-| `APPROVE` | refused | refused | refused |
-| `APPROVE_PATTERN` | refused | required | refused |
-| `DENY` | refused | refused | refused |
-| `STEER` | required, not blank | refused | refused |
-| `EDIT_ARGS` | refused | refused | required |
-| `REQUEST_CHANGES` | required, not blank | refused | refused |
-| `REVERT` | refused | refused | refused |
-| `PAUSE` | refused | refused | refused |
-| `KILL` | refused | refused | refused |
-| `CONTINUE` | refused | refused | refused |
+| `decision` | `steer_text` | `pattern_grant` | `edited_args` | `comments` |
+|:--|:--|:--|:--|:--|
+| `APPROVE` | refused | refused | refused | refused |
+| `APPROVE_PATTERN` | refused | required | refused | refused |
+| `DENY` | refused | refused | refused | refused |
+| `STEER` | required, not blank | refused | refused | allowed |
+| `EDIT_ARGS` | refused | refused | required | refused |
+| `REQUEST_CHANGES` | required, not blank | refused | refused | allowed |
+| `REVERT` | refused | refused | refused | refused |
+| `PAUSE` | refused | refused | refused | refused |
+| `KILL` | refused | refused | refused | refused |
+| `CONTINUE` | refused | refused | refused | refused |
 
 The same table, produced from the functions the check uses
-(`DecisionKind::takes_steer_text`, `takes_pattern_grant` and
-`takes_edited_args` in `latch_proto::decision`):
+(`DecisionKind::takes_steer_text`, `takes_pattern_grant`,
+`takes_edited_args` and `takes_comments` in `latch_proto::decision`):
 
 <!-- include: examples/decisions/fields-by-kind.txt -->
 ```text
-decision         steer_text  pattern_grant  edited_args
-APPROVE          refused     refused        refused
-APPROVE_PATTERN  refused     required       refused
-DENY             refused     refused        refused
-STEER            required    refused        refused
-EDIT_ARGS        refused     refused        required
-REQUEST_CHANGES  required    refused        refused
-REVERT           refused     refused        refused
-PAUSE            refused     refused        refused
-KILL             refused     refused        refused
-CONTINUE         refused     refused        refused
+decision         steer_text  pattern_grant  edited_args  comments
+APPROVE          refused     refused        refused      refused
+APPROVE_PATTERN  refused     required       refused      refused
+DENY             refused     refused        refused      refused
+STEER            required    refused        refused      allowed
+EDIT_ARGS        refused     refused        required     refused
+REQUEST_CHANGES  required    refused        refused      allowed
+REVERT           refused     refused        refused      refused
+PAUSE            refused     refused        refused      refused
+KILL             refused     refused        refused      refused
+CONTINUE         refused     refused        refused      refused
 
 longest pattern grant: 28800 seconds
+most comments: 32; longest comment text: 2048 bytes; most comment text in all: 8192 bytes
 ```
 
 - **Required** means the field is present. For `steer_text` it also means the
@@ -119,7 +123,10 @@ longest pattern grant: 28800 seconds
   missing.
 - **Refused** means the field is absent from the JSON, or `null`. A field
   that is present with any other value is refused, an empty string and an
-  empty object included.
+  empty object included. For `comments`, an empty list is the same as
+  absent: there is nothing in it to refuse.
+- **Allowed** means the field may be present or absent, and the decision
+  means the same kind of thing either way.
 - **`edited_args` is text, and the text is what is signed.** The field is a
   JSON string that holds the JSON text of the new arguments
   ([00-conventions.md](00-conventions.md#json-text)). The phone writes the
@@ -230,10 +237,126 @@ specification ([open-items.md](open-items.md#n-14-pattern-grants)).
   "user_presence": "device_unlocked",
   "signature": {
     "alg": "ES256",
-    "sig": "MEQCIERa5D1LKEqBf0ajzvJNa3ULhIYJXMDJuRtWtEnJea62AiAr_GnJRiSrYIGnEUELZ95Tr_V1_cKycbKMDbKnMh8kYQ"
+    "sig": "MEUCIQDAsuzUDJnqCqKrQI4JPY-Dl0USFEUC6YqBYAsPBMuIeQIgcQkFpnMHk7WmFBFLZ-VlGDkvPAMNDljPhvhalh21XlU"
   }
 }
 ```
+
+### Line comments
+
+A reviewer who sends a diff back wants to say where. `comments` is a list of
+remarks, each tied to one line of one file of the event's diff:
+
+```json
+"comments": [
+  { "path": "src/retry.rs", "side": "new", "line": 2, "text": "Read the count from the configuration." },
+  { "path": "src/retry.rs", "side": "old", "line": 2, "text": "Why did 3 stop being enough?" }
+]
+```
+
+| Field | Value |
+|:--|:--|
+| `path` | One of the strings in the event's `diff_summary.paths` ([07-events.md](07-events.md#diff_summary)), byte for byte |
+| `side` | `old`: the file before the change. `new`: the file after it. A **closed** enumeration: a decision with any other value is not read as a decision |
+| `line` | The line in the file on that side, counted from 1. A whole number from 1 to 4294967295 |
+| `text` | The remark, for the agent. Not blank |
+
+All four are required in every comment.
+
+**Which decisions carry comments.** `STEER` and `REQUEST_CHANGES`, and no
+other kind. These are the two kinds that hold something back and give the
+agent words to act on; a comment is more such words, with a place attached.
+The kinds that let something run (`APPROVE`, `APPROVE_PATTERN`, `EDIT_ARGS`,
+`CONTINUE`) carry none, because a workstation that passed remarks to an
+agent whose action was just approved would be steering it without anyone
+having chosen "steer", and the user could not tell from the button they
+pressed what the agent would do with the remark. `DENY`, `REVERT`, `PAUSE`
+and `KILL` say nothing to the agent at all. Comments on any of those kinds
+are refused as `unexpected_field`.
+
+**Comments do not replace `steer_text`.** A `STEER` or `REQUEST_CHANGES`
+with comments still needs its text. A phone that lets the user leave only
+line comments must still ask for a sentence; it MUST NOT fill one in.
+(Whether comments alone should be enough is open: C-5 in
+[open-items.md](open-items.md#to-confirm).)
+
+**Only what was shown can be commented on.** `path` MUST equal, byte for
+byte, one of the event's `diff_summary.paths`. Paths are not normalised and
+not compared without regard to case: `./src/retry.rs` and `src/Retry.rs` are
+not `src/retry.rs`. An event without a `diff_summary`, or whose summary
+lists no paths, takes no comments. This is what keeps a comment from naming
+a file the user was never shown, which the agent would then be told to
+change.
+
+**Lines.** `line` counts lines of the whole file on the chosen side, as the
+`@@ -old,+new @@` headers of a unified diff do, starting at 1. `side` `old`
+is for a line that was removed or is shown as context before the change;
+`new` for a line that was added or is context after it. The check does not
+ask whether the file has that line, or whether the line is in the patch: the
+workstation may not have sent the patch at all (`patch_omitted`), and a
+remark on a line outside the hunks is still a remark the agent can use. A
+phone SHOULD offer comments only on lines it shows.
+
+**Limits.** The check refuses, as `invalid_comments`, a decision with
+
+- more than **32** comments;
+- a comment whose `text` is longer than **2048 bytes** of UTF-8, is blank
+  (empty or only white space), or holds a control character other than tab
+  (U+0009), line feed (U+000A) and carriage return (U+000D);
+- more than **8192 bytes** of `text` in all its comments together;
+- a comment whose `line` is 0;
+- a comment whose `path` is not one of the first 100 of the event's
+  `diff_summary.paths`, or is one that the event should not have listed
+  (empty, longer than 512 bytes, or with a control character).
+
+One bad comment refuses the whole decision; the workstation does not drop
+the comment and keep the rest, because the rest was signed together with it.
+Two comments on the same line are two comments. The order of the list is
+the order the agent reads them in, and it is signed.
+
+The limits keep a decision inside one envelope: 32 paths of 512 bytes and
+8192 bytes of text are under 25 kB before JSON escaping, and no more than
+about twice that after it, against the 65536 bytes an envelope holds
+([03-envelope.md](03-envelope.md)). `steer_text` has no limit of its own; a
+decision that does not fit an envelope cannot be sealed (`too_large`), and
+the phone tells the user.
+
+#### What the agent is told
+
+The workstation gives the agent one text for a `STEER` or a
+`REQUEST_CHANGES`. Without comments it is `steer_text`, unchanged. With
+comments it is built like this (`latch_proto::decision::agent_text`), and an
+adapter passes it on as it is:
+
+```text
+<steer_text>
+<empty line>
+Comments on lines of the diff ("old" is the file before the change, "new" is the file after it):
+<empty line>
+<path>:<line> (<side>)
+    <first line of text>
+    <next line of text>
+<empty line>
+<path>:<line> (<side>)
+    <first line of text>
+```
+
+- Lines end with a line feed (U+000A); there is none after the last line.
+- There is one block for each comment, in the order of the decision, with
+  one empty line before each.
+- The line that names the place is the path, a colon, the line number in
+  decimal, a space, and `old` or `new` in round brackets. It starts in the
+  first column.
+- Every line of the comment's text follows, each after exactly four spaces.
+  The text is split at line feeds; a carriage return just before a line feed
+  is dropped. An empty line of the text gives a line of four spaces.
+
+Because every line of a comment's text is indented and a line that names a
+place never is, a comment whose text imitates the start of another comment
+stays visibly inside its own block. The path is one the workstation itself
+put in the event, with no control characters, so it cannot break the line.
+
+`vectors/decision.json` has three such texts under `agent_text`.
 
 ## The signing input
 
@@ -248,6 +371,7 @@ The phone signs, and the workstation verifies, exactly these bytes:
 || opt_field(steer_text)                 UTF-8
 || opt_field(pattern_grant)              encoded as below
 || opt_field(edited_args)                the JSON text as carried, UTF-8
+|| opt_field(comments)                   encoded as below; absent when there are none
 || opt_field(action_sha256)              the 32 hash bytes, not their hex text
 || opt_field(pre_image_tree_sha256)      the 32 hash bytes
 || decided_at_unix_ms                    8 bytes, big-endian, no length prefix
@@ -267,6 +391,19 @@ A present `pattern_grant` is encoded as one value:
 field(pattern)            UTF-8
 || ttl_seconds            4 bytes, big-endian
 || scope                  1 byte: 00 session, 01 repository
+```
+
+`comments` is absent (`ff ff ff ff`) when the decision has no comments:
+when the field is missing, `null` or an empty list. Otherwise it is one
+value, built from the list in its order:
+
+```text
+count                     4 bytes, big-endian: how many comments
+|| for each comment:
+     field(path)          UTF-8
+  || side                 1 byte: 00 old, 01 new
+  || line                 4 bytes, big-endian
+  || field(text)          UTF-8
 ```
 
 `edited_args` goes in as the bytes of its text: the content of the JSON
@@ -308,18 +445,19 @@ offset  length  field                                     bytes
                                                           70 74 2e
    198       4  pattern_grant: absent                     ff ff ff ff
    202       4  edited_args (the text, as UTF-8): absent  ff ff ff ff
-   206       4  action_sha256: length                     00 00 00 20
-   210      32  action_sha256                             a9 c4 83 94 89 92 fb 61 44 c8 24 ff 22 c5 75 e3
+   206       4  comments: absent                          ff ff ff ff
+   210       4  action_sha256: length                     00 00 00 20
+   214      32  action_sha256                             a9 c4 83 94 89 92 fb 61 44 c8 24 ff 22 c5 75 e3
                                                           43 bb 38 15 75 43 53 ef b8 8e 51 23 ea 09 6c 96
-   242       4  pre_image_tree_sha256: length             00 00 00 20
-   246      32  pre_image_tree_sha256                     2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
+   246       4  pre_image_tree_sha256: length             00 00 00 20
+   250      32  pre_image_tree_sha256                     2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
                                                           2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
-   278       8  decided_at_unix_ms                        00 00 01 a3 18 5c c9 18
-   286       4  nonce: length                             00 00 00 10
-   290      16  nonce                                     a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
-   306       4  user_presence: length                     00 00 00 0f
-   310      15  user_presence                             64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
-   325          (end)
+   282       8  decided_at_unix_ms                        00 00 01 a3 18 5c c9 18
+   290       4  nonce: length                             00 00 00 10
+   294      16  nonce                                     a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
+   310       4  user_presence: length                     00 00 00 0f
+   314      15  user_presence                             64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
+   329          (end)
 ```
 
 And of the `APPROVE_PATTERN` example, where the grant is one field of 30
@@ -347,18 +485,19 @@ offset  length  field                                     bytes
    161      30  pattern_grant                             00 00 00 15 70 6e 70 6d 20 70 72 69 73 6d 61 20
                                                           6d 69 67 72 61 74 65 20 2a 00 00 03 84 00
    191       4  edited_args (the text, as UTF-8): absent  ff ff ff ff
-   195       4  action_sha256: length                     00 00 00 20
-   199      32  action_sha256                             a9 c4 83 94 89 92 fb 61 44 c8 24 ff 22 c5 75 e3
+   195       4  comments: absent                          ff ff ff ff
+   199       4  action_sha256: length                     00 00 00 20
+   203      32  action_sha256                             a9 c4 83 94 89 92 fb 61 44 c8 24 ff 22 c5 75 e3
                                                           43 bb 38 15 75 43 53 ef b8 8e 51 23 ea 09 6c 96
-   231       4  pre_image_tree_sha256: length             00 00 00 20
-   235      32  pre_image_tree_sha256                     2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
+   235       4  pre_image_tree_sha256: length             00 00 00 20
+   239      32  pre_image_tree_sha256                     2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
                                                           2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
-   267       8  decided_at_unix_ms                        00 00 01 a3 18 5c c9 18
-   275       4  nonce: length                             00 00 00 10
-   279      16  nonce                                     a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
-   295       4  user_presence: length                     00 00 00 0f
-   299      15  user_presence                             64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
-   314          (end)
+   271       8  decided_at_unix_ms                        00 00 01 a3 18 5c c9 18
+   279       4  nonce: length                             00 00 00 10
+   283      16  nonce                                     a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
+   299       4  user_presence: length                     00 00 00 0f
+   303      15  user_presence                             64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
+   318          (end)
 ```
 
 The input is never parsed back. It only has to be unambiguous: two different
@@ -428,10 +567,11 @@ the first that fails:
 | 6 | The decision's kind is one this event accepts: allowed for the event type and not removed by the adapter's capabilities ([07-events.md](07-events.md#accepted-decisions)) | `not_accepted` |
 | 7 | `user_presence` is at least what `required_presence(event, kind)` gives ([above](#user_presence)): `device_unlocked` for every decision, and `biometric` for `REVERT` and for a kind that lets an action of risk `HIGH` or above run, where an event without a risk level counts as `HIGH` | `presence_required` |
 | 8 | The nonce is at least 16 bytes, **and** the kind has what it needs: non-blank `steer_text` for `STEER` and `REQUEST_CHANGES` (text that is empty or only white space is blank), a `pattern_grant` for `APPROVE_PATTERN`, `edited_args` whose text is not the value `null` for `EDIT_ARGS` | `incomplete` |
-| 9 | The decision carries no field its kind does not use: no `steer_text` unless the kind is `STEER` or `REQUEST_CHANGES`, no `pattern_grant` unless it is `APPROVE_PATTERN`, no `edited_args` unless it is `EDIT_ARGS` ([Fields by kind](#fields-by-kind)) | `unexpected_field` |
+| 9 | The decision carries no field its kind does not use: no `steer_text` unless the kind is `STEER` or `REQUEST_CHANGES`, no `pattern_grant` unless it is `APPROVE_PATTERN`, no `edited_args` unless it is `EDIT_ARGS`, no `comments` (other than an empty list) unless the kind is `STEER` or `REQUEST_CHANGES` ([Fields by kind](#fields-by-kind)) | `unexpected_field` |
 | 10 | A `pattern_grant` has a pattern that is not blank and a `ttl_seconds` from 1 to 28800 | `invalid_grant` |
+| 11 | Every comment names a path the event lists, has a line of 1 or more and a text within the rules, and the comments together are within the limits ([Line comments](#line-comments)) | `invalid_comments` |
 
-Checks 9 and 10 come last, so a decision with an extra field and a bad
+Checks 9 to 11 come last, so a decision with an extra field and a bad
 signature is reported as `bad_signature`, and one that lacks its own field and
 carries another is reported as `incomplete`.
 
@@ -448,7 +588,7 @@ like a denial.
 ### The check without the signature
 
 `latch_crypto::decision::check_unsigned(event, decision, device_id, now)`
-runs checks 1 and 3 to 10, in that order, on a decision that has no signature
+runs checks 1 and 3 to 11, in that order, on a decision that has no signature
 yet. `check` is built on it: target, then signature, then `check_unsigned`.
 
 A phone runs `check_unsigned` before it asks its hardware to sign, so that a
@@ -472,7 +612,7 @@ decision a `decision_refused` message
 }
 ```
 
-`reason` is one of the ten error names in the table above
+`reason` is one of the eleven error names in the table above
 (`latch_proto::phone::RefusalReason`). There is no free text. The event is
 still waiting unless something else ended it, and the phone may send another
 decision.
@@ -490,11 +630,16 @@ over from the relay's `resolved` list
 `check` has no memory and cannot see the disk. The code that calls it MUST
 also make sure that:
 
-1. **The event has not already been decided.** An event is answered once.
-   After a decision is accepted, any further decision for the same event is
-   refused, whether it comes from the same device, from another device, or is
-   the same message again. (A repeated envelope is already refused by its
-   sequence number, but a second device may answer independently.)
+1. **The event is still waiting.** In this version a workstation takes one
+   accepted decision for an event: after it, any further decision for the
+   same event is refused, whether it comes from the same device, from
+   another device, or is the same message again. (A repeated envelope is
+   already refused by its sequence number, but a second device may answer
+   independently.) This is what a workstation does today, not a property of
+   a decision or of `check`: nothing in a decision or in its signature says
+   that it is the only one its event will ever need, and a later version may
+   have an event wait for decisions from more than one device. What must
+   always hold is narrower: the **same** decision is never applied twice.
 2. **The action and the files still match at the moment of release.** Just
    before letting the action run, the workstation recomputes the digest of the
    action that is actually pending and the hash of the files it applies to,
@@ -513,6 +658,8 @@ So that nobody assumes otherwise:
   JSON text and the `null` rule. The code that applies them decides whether
   they fit the tool, and the workstation's policy judges the edited action
   again before it runs.
+- Whether a commented line exists in the file, or is part of the patch, is
+  not examined ([Line comments](#line-comments)).
 - The nonce is checked for length only. Nothing records nonces.
 - `signature.alg` has one possible value; a body with any other value does
   not parse.
@@ -527,7 +674,7 @@ These are listed for review in
 - decisions of each shape with their signing input split into fields, a
   signature that verifies, and the time at which the check passes, including
   one at exactly the expiry time and one with the other value of S;
-- at least one decision refused by each of the ten checks, among them a
+- at least one decision refused by each of the eleven checks, among them a
   field altered after signing, a signature by another key, a signature in
   the 64-byte form, each kind of extra field, a grant that is one second too
   long, and decisions for an event whose adapter cannot block;
@@ -542,6 +689,17 @@ These are listed for review in
   same arguments written differently under the same signature, each refused
   as `bad_signature`; the text `null`; and, under `unreadable`, texts that
   MUST NOT be read as a decision: edited arguments with a duplicate key, that
-  are not JSON, or that are a JSON object where the string belongs.
+  are not JSON, or that are a JSON object where the string belongs;
+- line comments: decisions with two comments, with the largest number of
+  them, with the longest text and the largest line, and a `STEER` with one;
+  comments refused as `invalid_comments` (a path the event does not list, a
+  path that differs in case or by `./`, line 0, blank text, a control
+  character, one byte too long, 33 comments, 8193 bytes in all, an event
+  without a diff); comments on `APPROVE`, `REVERT` and `DENY`
+  (`unexpected_field`); comments without `steer_text` (`incomplete`); a
+  comment changed, moved, reordered, removed or added after signing
+  (`bad_signature`); under `unreadable`, a `side` that is neither `old` nor
+  `new` and a `line` that is not a whole number of 32 bits; and under
+  `agent_text`, the text the agent is given.
 
 Each refused entry names the first check that fails.

@@ -246,11 +246,32 @@ pub struct BlobRef {
     pub size: u64,
 }
 
+/// Most paths a diff summary lists.
+pub const DIFF_PATHS_MAX: usize = 100;
+
+/// Longest path a diff summary lists, in bytes of UTF-8.
+pub const DIFF_PATH_MAX_BYTES: usize = 512;
+
+/// True when `path` may be listed in [`DiffSummary::paths`]: not empty, at
+/// most [`DIFF_PATH_MAX_BYTES`] long and free of control characters, so
+/// that it always fits on one line.
+pub fn is_listable_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= DIFF_PATH_MAX_BYTES && !path.chars().any(char::is_control)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct DiffSummary {
     pub files_changed: u32,
     pub insertions: u32,
     pub deletions: u32,
+    /// The files the diff changes, by the path each has after the change
+    /// (before it, for a deleted file), as the phone is shown them: with
+    /// secrets replaced. At most [`DIFF_PATHS_MAX`] entries, each one that
+    /// [`is_listable_path`] accepts; a diff with more files lists the first
+    /// ones in the order of the patch, and `files_changed` says how many
+    /// there are. A decision's line comments may name only these paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_hunks: Option<InlineHunks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -429,6 +450,19 @@ impl Event {
     /// `user_presence: biometric`: [`required_presence`] says so.
     pub fn requires_biometric(&self, kind: DecisionKind) -> bool {
         required_presence(self, kind) == UserPresence::Biometric
+    }
+
+    /// The paths a decision's line comments may name: the first
+    /// [`DIFF_PATHS_MAX`] of `diff_summary.paths` that
+    /// [`is_listable_path`] accepts. Empty for an event without a diff.
+    /// The decision check and a phone's interface both use this list.
+    pub fn comment_paths(&self) -> Vec<&str> {
+        self.diff_summary
+            .iter()
+            .flat_map(|diff| diff.paths.iter().take(DIFF_PATHS_MAX))
+            .map(String::as_str)
+            .filter(|path| is_listable_path(path))
+            .collect()
     }
 
     /// Decisions the workstation will accept for this event: the list for the
@@ -759,5 +793,22 @@ mod tests {
         assert_eq!(serde_json::to_string(&EventType::ApprovalRequest).unwrap(), "\"APPROVAL_REQUEST\"");
         assert_eq!(serde_json::to_string(&EventType::Attention).unwrap(), "\"ATTENTION\"");
         assert_eq!(serde_json::to_string(&RiskLevel::Critical).unwrap(), "\"CRITICAL\"");
+    }
+
+    #[test]
+    fn a_listed_path_fits_on_one_line() {
+        for good in ["a", "src/db/pool.rs", "docs/caf\u{e9}.md", "a b/c d.txt", &"x".repeat(DIFF_PATH_MAX_BYTES)] {
+            assert!(is_listable_path(good), "{good}");
+        }
+        for bad in ["", "a\nb", "a\rb", "a\tb", "a\0b", "a\u{1b}[31m", "a\u{85}b", &"x".repeat(DIFF_PATH_MAX_BYTES + 1)]
+        {
+            assert!(!is_listable_path(bad), "{bad:?}");
+        }
+        // The list is left out of the JSON when it is empty, and read as
+        // empty when it is absent.
+        let summary = DiffSummary { files_changed: 1, ..DiffSummary::default() };
+        let text = serde_json::to_string(&summary).unwrap();
+        assert!(!text.contains("paths"));
+        assert_eq!(serde_json::from_str::<DiffSummary>(&text).unwrap(), summary);
     }
 }

@@ -231,6 +231,7 @@ pub fn approval_event_with_largest_inline_diff() -> Event {
         files_changed: 1,
         insertions: 22,
         deletions: 1,
+        paths: vec!["src/retry.rs".into()],
         inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: patch }),
         ..DiffSummary::default()
     });
@@ -250,6 +251,7 @@ pub fn diff_event_inline() -> Event {
             files_changed: 1,
             insertions: 1,
             deletions: 1,
+            paths: vec!["src/retry.rs".into()],
             inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: SAMPLE_DIFF.as_bytes().to_vec() }),
             external_blob: None,
             hidden_by_repository_rules: 0,
@@ -267,6 +269,22 @@ pub fn diff_event_inline() -> Event {
     }
 }
 
+/// The files the diff of [`diff_event_blob`] changes.
+pub const BLOB_DIFF_PATHS: [&str; 12] = [
+    "Cargo.lock",
+    "Cargo.toml",
+    "docs/caf\u{e9} menu.md",
+    "migrations/0007_orders.sql",
+    "src/db/mod.rs",
+    "src/db/orders.rs",
+    "src/db/pool.rs",
+    "src/http/orders.rs",
+    "src/http/router.rs",
+    "src/lib.rs",
+    "src/retry.rs",
+    "tests/orders.rs",
+];
+
 /// A `DIFF_REVIEW` whose diff is stored as a blob. The key and hash are the
 /// ones of the blob vector.
 pub fn diff_event_blob(key: [u8; 32], ciphertext_sha256: [u8; 32], size: u64) -> Event {
@@ -276,6 +294,7 @@ pub fn diff_event_blob(key: [u8; 32], ciphertext_sha256: [u8; 32], size: u64) ->
         files_changed: 12,
         insertions: 480,
         deletions: 95,
+        paths: BLOB_DIFF_PATHS.iter().map(|path| (*path).to_owned()).collect(),
         inline_hunks: None,
         external_blob: Some(BlobRef { blob_id: blob_id(), key: key.to_vec(), ciphertext_sha256, size }),
         secrets_hidden: 2,
@@ -452,6 +471,7 @@ pub fn decision(event: &Event, kind: DecisionKind, presence: UserPresence) -> De
         steer_text: None,
         pattern_grant: None,
         edited_args: None,
+        comments: Vec::new(),
         action_sha256: event.integrity.action_sha256,
         pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
         decided_at_unix_ms: DECIDED_AT,

@@ -4,7 +4,9 @@
 //! type. An example therefore cannot show a field the type does not have.
 
 use latch_crypto::session::Role;
-use latch_proto::decision::{DecisionKind, SignedDecision, MAX_GRANT_TTL_SECONDS};
+use latch_proto::decision::{
+    DecisionKind, SignedDecision, MAX_COMMENTS, MAX_COMMENTS_TEXT_BYTES, MAX_COMMENT_TEXT_BYTES, MAX_GRANT_TTL_SECONDS,
+};
 use latch_proto::event::{Capabilities, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary, INLINE_PATCH_MAX_BYTES};
 use latch_proto::local::{
     ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, DeviceSummary, GateMode, GateOutcome, LocalErrorCode,
@@ -120,17 +122,22 @@ fn wire_name<T: Serialize>(value: &T) -> String {
 /// `decision::check` uses.
 fn decision_fields() -> String {
     let cell = |taken: bool| if taken { "required" } else { "refused" };
-    let mut out = String::from("decision         steer_text  pattern_grant  edited_args\n");
+    let mut out = String::from("decision         steer_text  pattern_grant  edited_args  comments\n");
     for kind in DecisionKind::ALL {
         out.push_str(&format!(
-            "{:<15}  {:<10}  {:<13}  {}\n",
+            "{:<15}  {:<10}  {:<13}  {:<11}  {}\n",
             kind.as_wire(),
             cell(kind.takes_steer_text()),
             cell(kind.takes_pattern_grant()),
-            cell(kind.takes_edited_args())
+            cell(kind.takes_edited_args()),
+            if kind.takes_comments() { "allowed" } else { "refused" }
         ));
     }
     out.push_str(&format!("\nlongest pattern grant: {MAX_GRANT_TTL_SECONDS} seconds\n"));
+    out.push_str(&format!(
+        "most comments: {MAX_COMMENTS}; longest comment text: {MAX_COMMENT_TEXT_BYTES} bytes; most comment text in \
+         all: {MAX_COMMENTS_TEXT_BYTES} bytes\n"
+    ));
     out
 }
 

@@ -325,6 +325,7 @@ fn verification_notices_a_wrong_vector() {
 
     let mut v = committed();
     v.decision.rejections[0].signed = v.decision.vectors[0].signed.clone();
+    v.decision.rejections[0].event = v.decision.vectors[0].event.clone();
     assert!(decision::verify(&v.decision).unwrap_err().contains("must be refused"));
 
     let mut v = committed();

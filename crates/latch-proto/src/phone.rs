@@ -210,10 +210,13 @@ pub enum RefusalReason {
     UnexpectedField,
     /// The pattern grant is blank or its lifetime is out of range.
     InvalidGrant,
+    /// A line comment names a path the event does not list, has no line or
+    /// no text, or the comments are over a limit.
+    InvalidComments,
 }
 
 impl RefusalReason {
-    pub const ALL: [RefusalReason; 10] = [
+    pub const ALL: [RefusalReason; 11] = [
         RefusalReason::WrongTarget,
         RefusalReason::BadSignature,
         RefusalReason::ActionChanged,
@@ -224,6 +227,7 @@ impl RefusalReason {
         RefusalReason::Incomplete,
         RefusalReason::UnexpectedField,
         RefusalReason::InvalidGrant,
+        RefusalReason::InvalidComments,
     ];
 
     /// The name on the wire, which is also the name the vector files use.
@@ -239,6 +243,7 @@ impl RefusalReason {
             RefusalReason::Incomplete => "incomplete",
             RefusalReason::UnexpectedField => "unexpected_field",
             RefusalReason::InvalidGrant => "invalid_grant",
+            RefusalReason::InvalidComments => "invalid_comments",
         }
     }
 }

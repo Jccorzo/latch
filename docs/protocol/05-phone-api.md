@@ -210,7 +210,7 @@ POST /v1/events/evt_00000000000000000000000004/decision HTTP/1.1
 content-type: application/json
 latch-device: dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8
 latch-timestamp: 1800000032000
-latch-signature: A-XG_ljIW4R8iqNwxPyKmeYNfqYfBfEoARAWEdwXCGSn3xUGRlSUT-qmTL-EDqVqyy_4wlmr9QRQUF9sHVHNBA
+latch-signature: B68SqbCoWGzWdRwe5vTS2aEnMxit8OofUPiv0hno54TWYdq8EpTMNltNH3ozLwpO0eIs_JKarCvjeUSYWrtkCg
 ```
 
 <!-- include: examples/phone/request-signing-input.txt -->
@@ -230,8 +230,8 @@ offset  length  field                        bytes
     98      44  device_id                    64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
                                              66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
                                              33 61 65 30 37 65 30 61 34 34 62 38
-   142      32  sha256(body)                 17 da d8 b4 92 74 d5 0e 1f 04 5d 0a 2c d6 18 a9
-                                             b6 ab 18 a2 c5 6c 34 74 16 be 15 cd e8 2a ba 81
+   142      32  sha256(body)                 15 1d cb f5 d6 26 9c 49 95 e9 86 f7 0e b8 4a b1
+                                             19 e4 3c 6c cf d1 7d 5f 89 73 6a 44 7c 47 62 e8
    174          (end)
 ```
 
@@ -480,7 +480,7 @@ Signed. The body holds one envelope.
 <!-- include: examples/phone/decision-request.json -->
 ```json
 {
-  "ciphertext": "AgEBRQBrtCDXnCfD6I3mxEKQjwAAAAAAAAAAAAAAAJCRkpOUlZaXmJmam5ydnp-goaKjpKWmpySebfVdJOBjyI8pg-URIz9c0YRAJWwq0z3PggBKUIG0ByY3AiBCHKkTHoeYO4bUPkUvnBLdr7cI1MthUz1EMSMurDxW40ES8TITf0cJKcpn20GivTZXUfd6F5fxPu-zAU6eMwFnGEZjUf_WS0DlPzlASz_flS_P50zTuy2U4gy49MIGizw-yER-GP2egRYn5Mr71sV74KCz3gjbT1R79vDltkzV4w1AW3zk7c7ie6w7Ft3fdFT6F-ki_Tq9hdYzSCADUv2Kikh5DeYT_vyk34a4IXGjzNMaEM0NjX1zTnUK-Bep5W-pajRrRodBKwgkFAfje1dZ8BKtKqMPkilOOkYyqmMJc4OOkEaVYsjb57icdeFNzsPasOAEsib9kNrC-wftk7L0lssj3L4Oa40PgCNsYSqXPA2GlRD82-c43rr1TM7bSangajoOverosH_ksEwCPjwaFhjsSPpPDqkc_kuWKQEXGvIG7VoIzQ2uvPtdioUtVO3LsXW-BfI-gb-6QpZ29SfLEqhNkyla-ahq0TfjqT818C4DMHRw_k1fb3ppA1srKpNMyIJL1M_YadtyAU1G6doW-diFTSb0VmA0R0LJZjmEhGrgh4X0qDIjN0PMMuqbSiJgtj11aJzav70MDbgxscYyo_KnzE2CoWvMAETc0rQPU9AIBaTmvPKzy-5TIM-Xa5b59GQgp_4XUUd8ELhCy_tEHH6qbn4BXcqCBDensan0_QvpxICVoqNEFeuqCoyJLo1b3rj-P3aXn53hTJuHinsgTLam4Uo09SpEqWsRyVNxblxEV9OXVaE8Y5ZcLzKeaXQIVAHWCt5fhoT5hYNvpUVCdk5HgY6W_IeGOM3yordEhQTylvBmrXIkEHvqNikyIFI1hWnFlOX-fCKIlXQ_EzqCVeWMTWq5wuMpTs8BZ5tmI5ywqJRjbshUjXgvyFJixuSV7ZJ-kMPHMSmtp5XD6-JDZuTnNylNNFcAU1VrA5gXApFmgsqkkSut44iJSM6_Nn44D09olTvCOhI0pCPkV5qaqEqn5MSxKLz_A3FWnK0RXX4hbnnhTaxLqaQQTvB4K8K_17ZznG9sMv9h3vGFR9AKIrhxEOtEjLveSfQKRqqiSsYMakQB6xIBg6eb3VBrLAdWAawUvXVNSOQRHpNXO0UA1TAhsdeHx0u08vCXtT7cPsU6l9G_odxggRCo3lbmaYFYwsnjW57p4b8ybpPl1UvtB0gOhOuKPQh06vqkon3PIx3Tr1c_6ybe39DijYcdZnNB09THOox0GqxHCa2dyY6YccquZImWObyhB2ir7RTdI0koNXZyfChiF7T4fVBfXorud-UxsyqlDVVDVSLuszmUM0KJ4CDVUM0q6hKn5udHXf8euAGrVwOsdGO6"
+  "ciphertext": "AgEBRQBrtCDXnCfD6I3mxEKQjwAAAAAAAAAAAAAAAJCRkpOUlZaXmJmam5ydnp-goaKjpKWmpySebfVcJOBjyI8pg-URIz9c0YRAJWwq0z3PggBKUIG0ByY3AiBCHKkTHoeYO4bUPkUvnBLdr7cI1MthUz1EMSMurDxW40ES8TITf0cJKcpn20GivTZXUfd6F5fxPu-zAU6eMwFnGEZjUf_WS0DlPzlASz_flS_P50zTuy2U4gy49MIGizw-yER-GP2egRYn5Mr71sV74KCz3gjbT1R79vDltkzV4w1AW3zk7c7ie6w7Ft3fdFT6F-ki_Tq9hdYzSCADUv2Kikh5DeYT_vyk34a4IXGjzNMaEM0NjX1zTnUK-Bep5W-pajRrRodBKwgkFAfje1dZ8BKtKqMPkilOOkYyqmMJc4OOkEaVYsjb57icdeFNzsPasOAEsib9kNrC-wftk7L0lssj3L4Oa40PgCNsYSqXPA2GlRD82-c43rr1TM7bSangajoOverosH_ksEwCPjwaFhjsSPpPDqkc_kuWKQEXGvIG7VoIzQ2uvPtdioUtVO3LsXW-BfI-gb-6QpZ29SfLEqhNkyla-ahq0TfjqT818C4DMHRw_k1fb3ppA1srKpNMyIJL1M_YadtyAU1G6doW-diFTSb0VmA0R0LJZjmEhGrgh4X0qDIjN0PMMuqbSiJgtj11aJzav70MDbgxscYyo_KnzE2CoWvMAETc0rQPU9AIBaTmvPKzy-5TIM-Xa5b59GQgp_IXUUd7GKlmpNJiFETVG0NHZpmhZSjDpcyg5gTrka-zjs16JPajOOjpUf8Us5WHGXaYi7v0cKuVoXMmTcPz9EJf4xVjtDtPhiFPVWNhJLfiSKsLf4phCl3jFXlaXkuJCt4ihoT5hYNvpUVCdk5HgY6W_IeGOM3yordEhQTylvBmrXIkEHvqNikyIFI1hWnFlOX-fCKIlXQ_EzqCVeWMTWq5wuMpTs8BZ5tmI5ywqJRjbshUjXgvyFJixuSV7ZJ-kMPHMSmtp5XD6-JDZuTnNylNNFcAU1VrA5gXApFmgsqkkSut44iJSM6_Nn44D09olTvCOhI0pCPkV5qaqEqn5MSxKLz_A3FWnK0RXX4hbnnhTaxLqaQQTvB4K8K_17ZznG9sMv9h3vGFR9AKIrhxEOtEjLveSfQKRqqiSsYMakQB6xIBg6eb3VBrLAdWAawUvXVNSOQRHpNXO0UA1TAhsdeHx0u08vCXtT7cPsU6l9G_odxggRCo3lbmaYFYwsnjW57p4b8ybpPl1UvtB0gOhOuKPQh06vqkon3PIx3Tr1c_6ybe39DijYcdZnNB09THOox0GqxHCa2dyY6YccquZImWObyhB2ir7RTdI0koNXZyfChiF7T4fVBfXorud-UxsyqlDVVDVSLuszmUM0KJ4CDVUM0q6hJXZWfFGD_umYHwbfBhLYyc"
 }
 ```
 
@@ -538,7 +538,7 @@ not matter to the reader.
 |:--|:--|:--|
 | `paired` | `workstation_id`, `workstation_label` | The first message of a session. Confirms that the workstation accepted the pairing |
 | `event` | `event` | An event ([07-events.md](07-events.md)) |
-| `decision_refused` | `event_id`, `reason` | The workstation read a decision from this device and did not accept it. `reason` is one of `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant` ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)) |
+| `decision_refused` | `event_id`, `reason` | The workstation read a decision from this device and did not accept it. `reason` is one of `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant`, `invalid_comments` ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)) |
 
 The message types are an open enumeration
 ([00-conventions.md](00-conventions.md#open-enumerations)). A phone that
@@ -643,7 +643,7 @@ whole and never applied ([04-decisions.md](04-decisions.md#decision-kinds)).
     "user_presence": "device_unlocked",
     "signature": {
       "alg": "ES256",
-      "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3M"
+      "sig": "MEYCIQCo_n8gUoL46k0njsR25DP9Luv2cGj1NhJ1WRS6788T7gIhANpZzTRYI18aqnYBklVb-9KQmuC772gUoYSOJWDIKaGh"
     }
   }
 }
@@ -682,8 +682,8 @@ blocks  largest payload  envelope bytes  base64url characters
 example message                                            payload bytes  blocks  base64url characters
 paired                                                               109       1                   778
 event (the approval request example)                                 916       2                  1460
-decision (the approve example)                                       614       2                  1460
-event (that request with a 1024-byte inline diff)                   2411       5                  3508
+decision (the approve example)                                       615       2                  1460
+event (that request with a 1024-byte inline diff)                   2436       5                  3508
 ```
 
 To verify: APNs and FCM limit a payload to about 4 kilobytes (4096 bytes for

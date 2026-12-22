@@ -228,6 +228,13 @@
           "description": "True when there is a patch and it is neither in `inline_hunks` nor in\n`external_blob`: it was too large, was not text, or could not be\nchecked for secrets. The counts still stand. The reader must be told\nthat there is more to see at the workstation.",
           "type": "boolean"
         },
+        "paths": {
+          "description": "The files the diff changes, by the path each has after the change\n(before it, for a deleted file), as the phone is shown them: with\nsecrets replaced. At most [`DIFF_PATHS_MAX`] entries, each one that\n[`is_listable_path`] accepts; a diff with more files lists the first\nones in the order of the patch, and `files_changed` says how many\nthere are. A decision's line comments may name only these paths.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "secrets_hidden": {
           "description": "How many secrets the workstation replaced with markers in the patch\nand in its paths. Zero when absent.",
           "format": "uint32",

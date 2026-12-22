@@ -20,15 +20,16 @@ offset  length  field                                     bytes
                                                           70 74 2e
    198       4  pattern_grant: absent                     ff ff ff ff
    202       4  edited_args (the text, as UTF-8): absent  ff ff ff ff
-   206       4  action_sha256: length                     00 00 00 20
-   210      32  action_sha256                             a9 c4 83 94 89 92 fb 61 44 c8 24 ff 22 c5 75 e3
+   206       4  comments: absent                          ff ff ff ff
+   210       4  action_sha256: length                     00 00 00 20
+   214      32  action_sha256                             a9 c4 83 94 89 92 fb 61 44 c8 24 ff 22 c5 75 e3
                                                           43 bb 38 15 75 43 53 ef b8 8e 51 23 ea 09 6c 96
-   242       4  pre_image_tree_sha256: length             00 00 00 20
-   246      32  pre_image_tree_sha256                     2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
+   246       4  pre_image_tree_sha256: length             00 00 00 20
+   250      32  pre_image_tree_sha256                     2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
                                                           2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
-   278       8  decided_at_unix_ms                        00 00 01 a3 18 5c c9 18
-   286       4  nonce: length                             00 00 00 10
-   290      16  nonce                                     a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
-   306       4  user_presence: length                     00 00 00 0f
-   310      15  user_presence                             64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
-   325          (end)
+   282       8  decided_at_unix_ms                        00 00 01 a3 18 5c c9 18
+   290       4  nonce: length                             00 00 00 10
+   294      16  nonce                                     a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
+   310       4  user_presence: length                     00 00 00 0f
+   314      15  user_presence                             64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
+   329          (end)
