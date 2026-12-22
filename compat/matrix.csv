@@ -1,0 +1,617 @@
+rank,id,name,category,github_stars,tier,adapters,primary_adapter,lifecycle,repository,integration_note,lab_wave,lab_status,docs_slug
+1,opencode,OpenCode,ide,234203,T1,A1,A1,active,https://github.com/anomalyco/opencode,"OpenCode plugin at .opencode/plugins/latch.ts (permission, tool and doom_loop events)",A,not_tested,integrations/opencode
+2,orca,Orca,desktop,194297,T1,A1;A2,A1,active,https://github.com/stablyai/orca,Hooks of the CLI harnesses it starts on the local machine,B,not_tested,integrations/orca
+3,openai-codex,OpenAI Codex,ide,139065,T1,A2,A2,active,https://github.com/openai/codex,codex app-server JSON-RPC proxy + MCP write elicitation + codex shim,A,not_tested,integrations/openai-codex
+4,t3-code,T3 Code,desktop,104810,T1,A1;A2,A1,active,https://github.com/pingdotgg/t3code,"Hooks of the Claude Code, Codex and OpenCode CLIs it starts",B,not_tested,integrations/t3-code
+5,zed,Zed,ide,97190,T1,A4;A1,A4,active,https://github.com/zed-industries/zed,latch acp-wrap in Zed agent_servers + terminal thread hooks,A,not_tested,integrations/zed
+6,cline,Cline,ide,72268,T1,A4;A6,A4,active,https://github.com/cline/cline,Latch MCP approval server + Cline CLI shim,B,not_tested,integrations/cline
+7,warp,Warp,terminal,66355,T1,A1;A2;A6,A1,active,https://github.com/warpdotdev/warp,Hooks of the Claude Code and Codex CLIs running inside Warp,B,not_tested,integrations/warp
+8,multica,Multica,web,60905,T1,A7;A1,A7,active,https://github.com/multica-ai/multica,latchd --headless beside the Antigravity and Claude Code workers,B,not_tested,integrations/multica
+9,goose,Goose,ide,57857,T1,A4;A6,A4,active,https://github.com/aaif-goose/goose,Goose MCP extension hook + CLI PTY wrapper,B,not_tested,integrations/goose
+10,herdr,Herdr,terminal,55854,T1,A5;A1;A2,A5,active,https://github.com/herdrdev/herdr,Herdr notification socket bridge + hooks of the CLIs in its panes,B,not_tested,integrations/herdr
+11,aider,Aider,ide,50521,T1,A6,A6,active,https://github.com/Aider-AI/aider,latch run -- aider VT100 prompt matcher + libgit2 auto-commit diff review,A,not_tested,integrations/aider
+12,omp-oh-my-pi,omp (Oh My Pi),ide,41410,T1,A3,A3,active,https://github.com/can1357/oh-my-pi,omp tool_call extension (can also edit arguments) + RPC mode,A,not_tested,integrations/omp-oh-my-pi
+13,continue,Continue,ide,36701,T1,A4;A6,A4,active,https://github.com/continuedev/continue,Continue cn CLI wrapper + MCP approval server,B,not_tested,integrations/continue
+14,aionui,AionUi,desktop,34922,T1,A1;A2;A6,A1,active,https://github.com/iOfficeAI/AionUi,"Starts Claude Code, Codex, OpenCode and other CLIs; their hooks and shims",B,not_tested,integrations/aionui
+15,cursor,Cursor,ide,33416,T1,A1;A4,A1,active,https://github.com/cursor/cursor,Cursor Agent CLI shim + .cursor/hooks.json / MCP elicitation gate,B,not_tested,integrations/cursor
+16,crush,Crush,ide,29765,T1,A4;A6,A4,active,https://github.com/charmbracelet/crush,Crush MCP (stdio/sse) approval gate + PTY wrapper,B,not_tested,integrations/crush
+17,cmux,cmux,terminal,29238,T1,A5;A1;A2,A5,active,https://github.com/manaflow-ai/cmux,Bridge from the cmux notification bus + hooks of the CLIs in its panes,B,not_tested,integrations/cmux
+18,vibe-kanban,Vibe Kanban,web,29045,T1,A8;A1;A2,A8,sunset,https://github.com/BloopAI/vibe-kanban,Hooks of the Claude Code and Codex CLIs it runs in worktrees,guide,not_tested,migrate/vibe-kanban
+19,paseo,Paseo,desktop,28401,T1,A1;A2,A1,active,https://github.com/getpaseo/paseo,Hooks of the CLI harnesses it starts,B,not_tested,integrations/paseo
+20,happy,Happy,desktop,25113,T1,A1;A2,A1,active,https://github.com/slopus/happy,"Hooks of the CLI harnesses it starts; it takes over the whole session, so check for conflicts",B,not_tested,integrations/happy
+21,archon,Archon,ide,24149,T1,A4;A6,A4,active,https://github.com/coleam00/Archon,Latch as a human-approval node inside an Archon flow,B,not_tested,integrations/archon
+22,opcode,Opcode,desktop,22503,T1,A1,A1,active,https://github.com/winfunc/opcode,Desktop GUI for Claude Code; Claude Code hooks,B,not_tested,integrations/opcode
+23,gas-town,Gas Town,terminal,19148,T1,A5;A1;A2,A5,active,https://github.com/gastownhall/gastown,"Hooks of the CLIs it runs, with loop alerts across parallel agents",B,not_tested,integrations/gas-town
+24,coder-agents,Coder Agents,web,17679,T1,A7,A7,active,https://github.com/coder/coder,latchd --headless in a Coder workspace template,B,not_tested,integrations/coder-agents
+25,paradev-superset,Paradev (Superset),desktop,17543,T1,A1;A2;A7,A1,active,https://github.com/ParadevAI/Paradev,Hooks of the CLI harnesses it starts; latch-embed socket as a later option,B,not_tested,integrations/paradev-superset
+26,claudian,claudian,desktop,16323,T1,A1;A2,A1,active,https://github.com/YishenTu/claudian,Agents in an Obsidian vault; Claude Code and Codex hooks,B,not_tested,integrations/claudian
+27,orchestrator-inc,Orchestrator.inc,desktop,15988,T1,A1;A2,A1,active,https://github.com/OrchestratorInc/agent-orchestrator,Hooks of the CLI harnesses it starts,B,not_tested,integrations/orchestrator-inc
+28,cloudcli,CloudCLI,mobile,15059,T1,A1;A2,A1,active,https://github.com/siteboon/claudecodeui,Hooks of the CLI harnesses it starts,B,not_tested,integrations/cloudcli
+29,aperant,Aperant,desktop,14634,T1,A1;A2;A6,A1,active,https://github.com/AndyMik90/Aperant,"Starts several autonomous sessions; CLI hooks and shims, with loop alerts",B,not_tested,integrations/aperant
+30,openchamber,OpenChamber,desktop,13854,T1,A1,A1,active,https://github.com/openchamber/openchamber,"Desktop, web and VS Code client for OpenCode; the OpenCode plugin",B,not_tested,integrations/openchamber
+31,codelayer-humanlayer,CodeLayer / HumanLayer,desktop,13058,T1,A8,A8,sunset,https://github.com/humanlayer/humanlayer,,guide,not_tested,migrate/codelayer-humanlayer
+32,omnigent,Omnigent,desktop,11848,T1,A1;A2;A6,A1,active,https://github.com/omnigent-ai/omnigent,CLI hooks and shims; latch-embed socket as a later option,B,not_tested,integrations/omnigent
+33,open-swe,open-swe,web,11333,T1,A7,A7,active,https://github.com/langchain-ai/open-swe,Latch approval call or MCP approval tool before a pull request is merged,B,not_tested,integrations/open-swe
+34,openrig,OpenRig,terminal,9123,T1,A1;A2;A3,A1,active,https://github.com/mvschwarz/openrig,"Persistent networks of Claude Code, Codex and Pi agents; hooks and the Pi extension",B,not_tested,integrations/openrig
+35,atlas,Atlas,desktop,9062,T1,A1;A2;A6,A1,active,https://github.com/tryatlas/atlas,CLI hooks and shims; diff review,B,not_tested,integrations/atlas
+36,claude-squad,Claude Squad,terminal,8998,T1,A5;A1;A2,A5,active,https://github.com/smtg-ai/claude-squad,"tmux manager for Claude Code, Codex, OpenCode and Amp; hooks of the CLIs in its panes",B,not_tested,integrations/claude-squad
+37,bb,bb,desktop,6862,T1,A4;A6,A4,active,https://github.com/get-bb/bb,MCP gate + child-process shims,B,not_tested,integrations/bb
+38,emdash,Emdash,desktop,6383,T1,A1;A2,A1,active,https://github.com/generalaction/emdash,Scheduled runs in worktrees; hooks of the CLIs it starts,B,not_tested,integrations/emdash
+39,clawteam,ClawTeam,terminal,5566,T1,A1;A2;A6,A1,active,https://github.com/HKUDS/ClawTeam,"CLI hooks and shims, with loop alerts across a group of agents",B,not_tested,integrations/clawteam
+40,1code,1Code,desktop,5549,T1,A8;A1;A2,A8,sunset,https://github.com/21st-dev/1code,Claude Code and Codex hooks,guide,not_tested,migrate/1code
+41,agent-of-empires,Agent of Empires,terminal,5510,T1,A1;A2;A3;A6,A1,active,https://github.com/agent-of-empires/agent-of-empires,"Runs Claude Code, OpenCode, Codex, Gemini CLI, Pi and Copilot CLI; hooks, the Pi extension and shims",B,not_tested,integrations/agent-of-empires
+42,codeg,Codeg,desktop,5031,T1,A1;A2;A3;A7,A1,active,https://github.com/spacering-net/codeg,Local hooks on the desktop; latchd --headless in Docker,B,not_tested,integrations/codeg
+43,monocode,MonoCode,desktop,4457,T1,A1;A2,A1,active,https://github.com/hardbeat920/monocode,Hooks of the CLI harnesses it starts,B,not_tested,integrations/monocode
+44,codex-monitor,Codex Monitor,mobile,4392,T1,A2,A2,active,https://github.com/Dimillian/CodexMonitor,Codex only; codex app-server proxy,B,not_tested,integrations/codex-monitor
+45,codexhost,CodexHost,desktop,4253,T1,A2;A1,A2,active,https://github.com/BytePioneer-AI/codex-host,codex shim + hooks of the other CLIs it starts,B,not_tested,integrations/codexhost
+46,zeron,Zeron,desktop,3984,T1,A1;A2;A7,A1,active,https://github.com/zeronsh/zeron,Local hooks on each device; latchd --headless for remote sessions,B,not_tested,integrations/zeron
+47,claude-codex-bridge,claude_codex_bridge,terminal,3654,T1,A1;A2;A3;A6,A1,active,https://github.com/SeemSeam/claude_codex_bridge,"Runs Codex, Claude Code, Gemini CLI, Kimi, Qwen Code, Cursor, Copilot, Pi and OpenCode; one adapter per CLI",B,not_tested,integrations/claude-codex-bridge
+48,open-inspect,Open-Inspect,web,3588,T1,A7,A7,active,https://github.com/open-inspect/background-agents,latchd --headless beside the background agents,B,not_tested,integrations/open-inspect
+49,athas,athas,ide,3352,T1,A4;A6,A4,active,https://github.com/athasdev/athas,ACP and MCP,B,not_tested,integrations/athas
+50,automaker,Automaker,web,3224,T1,A8;A1,A8,sunset,https://github.com/AutoMaker-Org/automaker,Claude Code hooks,guide,not_tested,migrate/automaker
+51,workmux,workmux,terminal,3125,T1,A5;A1;A2,A5,active,https://github.com/raine/workmux,Git worktrees with tmux and SSH; hooks of the CLIs in its panes,B,not_tested,integrations/workmux
+52,collaborator,collaborator,desktop,3089,T1,A1;A2;A6,A1,active,https://github.com/collabs-inc/collab-public,Electron desktop app; hooks and shims of the CLIs it starts,B,not_tested,integrations/collaborator
+53,happier,Happier,desktop,2826,T1,A1;A2;A3,A1,active,https://github.com/happier-dev/happier,Hooks of the CLIs it starts + the Pi extension,B,not_tested,integrations/happier
+54,cloudroom,Cloudroom,web,2747,T1,A7;A1;A2;A3,A7,active,https://github.com/davidondrej/cloudroom,Moves sessions between a Mac and a cloud sandbox; Latch is needed on both sides,B,not_tested,integrations/cloudroom
+55,codenomad,CodeNomad,desktop,2711,T1,A1,A1,active,https://github.com/NeuralNomadsAI/CodeNomad,OpenCode client; the OpenCode plugin,B,not_tested,integrations/codenomad
+56,agent-teams,Agent Teams,desktop,2671,T1,A1;A2;A6,A1,active,https://github.com/777genius/agent-teams-ai,CLI hooks and shims,B,not_tested,integrations/agent-teams
+57,nodeterm,nodeterm,desktop,2617,T1,A5;A1;A2,A5,active,https://github.com/eneskirca/nodeterm,Canvas of tmux-backed agent sessions; hooks of the CLIs in them,B,not_tested,integrations/nodeterm
+58,synara,Synara,desktop,2463,T1,A1;A2,A1,active,https://github.com/Emanuele-web04/synara,Hooks of the CLI harnesses it starts,B,not_tested,integrations/synara
+59,supacode,Supacode,desktop,2409,T1,A1;A2;A6,A1,active,https://github.com/supabitapp/supacode,Persistent macOS worktree sessions; CLI hooks and shims,B,not_tested,integrations/supacode
+60,cate,Cate,desktop,2288,T1,A1;A2;A6,A1,active,https://github.com/0-AI-UG/cate,Embedded terminals; hooks of the CLIs running in them,B,not_tested,integrations/cate
+61,nimbalyst,Nimbalyst,desktop,2205,T1,A1;A2,A1,active,https://github.com/nimbalyst/nimbalyst,"Hooks of the Claude Code, Codex and OpenCode CLIs it starts",B,not_tested,integrations/nimbalyst
+62,xum,Xum,desktop,2089,T1,A1;A2;A7,A1,active,https://github.com/coder/xum,Local hooks on the desktop; latchd --headless in cloud workspaces,B,not_tested,integrations/xum
+63,cli-agent-orchestrator,CLI Agent Orchestrator,terminal,1982,T1,A5;A1;A2,A5,active,https://github.com/awslabs/cli-agent-orchestrator,"tmux orchestrator for Claude Code, Kiro and Codex; hooks of the CLIs in its panes",B,not_tested,integrations/cli-agent-orchestrator
+64,lody,lody,desktop,1956,T1,A1;A2,A1,active,https://github.com/LodyAI/Lody,Hooks of the CLI harnesses it starts,B,not_tested,integrations/lody
+65,traycer,Traycer,desktop,1907,T1,A1;A2;A6,A1,active,https://github.com/traycerai/traycer,CLI hooks and shims,B,not_tested,integrations/traycer
+66,ghostex,Ghostex,desktop,1897,T1,A1;A2,A1,active,https://github.com/maddada/Ghostex,Hooks of the CLI harnesses it starts,B,not_tested,integrations/ghostex
+67,dmux,dmux,terminal,1833,T1,A5;A1;A2,A5,active,https://github.com/standardagents/dmux,Worktree tmux multiplexer; hooks of the CLIs in its panes,B,not_tested,integrations/dmux
+68,tern-stencil-labs,Tern (Stencil Labs),terminal,1779,T1,A5;A3;A1;A2,A5,active,https://github.com/stencil-hq/tern,Tern Surface Protocol status block (tern-sdk and Luau) + hooks of the CLIs in its panes,B,not_tested,integrations/tern-stencil-labs
+69,agtx,agtx,terminal,1771,T1,A1;A2;A6,A1,active,https://github.com/fynnfluegge/agtx,"Runs Claude Code, Codex, Cursor, OpenCode and Grok in a terminal; CLI hooks and shims",B,not_tested,integrations/agtx
+70,ai-devkit,ai-devkit,terminal,1681,T1,A1;A2;A6,A1,active,https://github.com/codeaholicguy/ai-devkit,CLI hooks and shims,B,not_tested,integrations/ai-devkit
+71,waku,Waku,desktop,1638,T1,A1;A2;A6,A1,active,https://github.com/egoist/waku,"Native Rust desktop app; hooks of the CLIs it starts, latch-embed socket as a later option",B,not_tested,integrations/waku
+72,infinitary,Infinitary,desktop,1613,T1,A1;A2,A1,active,https://github.com/infinitary-labs/infinitary-apps,,B,not_tested,integrations/infinitary
+73,agor,Agor,web,1515,T1,A7,A7,active,https://github.com/preset-io/agor,latchd --headless; approval gate for the web board,B,not_tested,integrations/agor
+74,jean,Jean,desktop,1490,T1,A1;A2;A3,A1,active,https://github.com/coollabsio/jean,"Worktree runner for Claude Code, Codex, Cursor, OpenCode and Pi; hooks and the Pi extension",B,not_tested,integrations/jean
+75,agent-deck,Agent Deck,terminal,1419,T1,A1;A2;A6,A1,active,https://github.com/asheshgoplani/agent-deck,"Session manager for Claude Code, Gemini CLI, OpenCode and Codex; hooks of the CLIs it starts",B,not_tested,integrations/agent-deck
+76,cccc,CCCC,terminal,1384,T1,A1;A2;A6,A1,active,https://github.com/ChesterRa/cccc,,B,not_tested,integrations/cccc
+77,antumi,Antumi,desktop,1330,T1,A1;A2,A1,active,https://github.com/flyhero/antumi,"Runs Claude Code, Codex and Cursor; CLI hooks",B,not_tested,integrations/antumi
+78,kandev,kandev,web,1305,T1,A7;A1;A2,A7,active,https://github.com/kdlbs/kandev,Hooks of the CLIs it starts; diff review when a card reaches the review column,B,not_tested,integrations/kandev
+79,ccmanager,CCManager,terminal,1292,T1,A1;A2;A6,A1,active,https://github.com/kbwo/ccmanager,"Manages Claude Code, Gemini CLI, Codex, Cursor, Copilot, Cline, OpenCode and Kimi; hooks or a shim per CLI",B,not_tested,integrations/ccmanager
+80,alethe,Alethe,desktop,1291,T1,A1;A2;A6,A1,active,https://github.com/Kc1t/alethe-agents,Real PTY panes; hooks of the CLIs running in them,B,not_tested,integrations/alethe
+81,cezar,Cezar,desktop,1275,T1,A1;A2;A3;A7,A1,active,https://github.com/open-mercato/cezar,"Runs Claude Code, Codex, OpenCode and Pi locally or on a server; Latch is needed on each machine",B,not_tested,integrations/cezar
+82,loki-mode,loki-mode,web,1138,T1,A1;A7,A1,active,https://github.com/asklokesh/loki-mode,Issue-to-pull-request runner; approval before the merge step,B,not_tested,integrations/loki-mode
+83,sozoro,sozoro,mobile,1138,T1,A1;A2,A1,active,https://github.com/K9i-0/sozoro,,B,not_tested,integrations/sozoro
+84,baocode,BaoCode,desktop,1132,T1,A1;A2;A6,A1,active,https://github.com/baocode-dev/baocode,CLI hooks and shims,B,not_tested,integrations/baocode
+85,parallel-code,Parallel Code,desktop,1129,T1,A1;A2;A6,A1,active,https://github.com/johannesjo/parallel-code,"Worktree runner for Claude Code, Codex and Copilot; hooks of the CLIs it starts",B,not_tested,integrations/parallel-code
+86,gooeypi,GooeyPi,desktop,985,T2,A3,A3,active,https://github.com/am-will/gooey-pi,GUI for Pi and omp; the Pi extension,C,not_tested,integrations/gooeypi
+87,trae,TRAE,ide,920,T2,A4;A6,A4,active,https://github.com/Trae-AI/TRAE,,C,not_tested,integrations/trae
+88,ai-maestro,AI Maestro,desktop,874,T2,A1;A2,A1,active,https://github.com/23blocks-OS/ai-maestro,,C,not_tested,integrations/ai-maestro
+89,arbor,Arbor,desktop,842,T2,A8,A8,sunset,https://github.com/penso/arbor,,guide,not_tested,migrate/arbor
+90,agterm,agterm,terminal,830,T2,A1;A2;A6,A1,active,https://github.com/umputun/agterm,,C,not_tested,integrations/agterm
+91,facadecode,facadecode,desktop,804,T2,A4;A1;A2,A4,active,https://github.com/y5ez3g/facadecode,Agent panel in the IDE,C,not_tested,integrations/facadecode
+92,tarobird,tarobird,desktop,757,T2,A1;A2;A6,A1,active,https://github.com/cloveric/tarobird,"Runs Codex, Claude Code and DeepSeek",C,not_tested,integrations/tarobird
+93,agent-manager,agent-manager,terminal,739,T2,A1;A2;A6,A1,active,https://github.com/wainmann/agent-manager,"Multiplexer for Claude Code, Codex, OpenCode and Gemini CLI",C,not_tested,integrations/agent-manager
+94,termio,Termio,terminal,733,T2,A5;A1;A2,A5,active,https://github.com/termio-sh/termio,"Terminal runtime for CLI agents, an alternative to tmux",C,not_tested,integrations/termio
+95,prowl,Prowl,desktop,708,T2,A1;A2,A1,active,https://github.com/onevcat/Prowl,Native macOS orchestrator; hooks of the CLIs it starts,C,not_tested,integrations/prowl
+96,beluga,Beluga,ide,622,T2,A4;A6,A4,active,https://github.com/beluga-labs/beluga,,C,not_tested,integrations/beluga
+97,diri,diri,desktop,622,T2,A1;A2,A1,active,https://github.com/cristicretu/diri,"Native app for Claude Code, Codex and Gemini CLI",C,not_tested,integrations/diri
+98,agentbox,agentbox,desktop,604,T2,A1;A2;A7,A1,active,https://github.com/madarco/agentbox,Isolated boxes that keep the user's IDE and terminal; latchd inside the box,C,not_tested,integrations/agentbox
+99,amux,amux,terminal,596,T2,A1;A2,A1,active,https://github.com/mixpeek/amux,,C,not_tested,integrations/amux
+100,49-agents-ide,49 Agents IDE,desktop,594,T2,A1;A2;A6,A1,active,,Runs native CLIs on several machines; Latch is needed on each machine,C,not_tested,integrations/49-agents-ide
+101,tmux-ide,tmux-ide,terminal,587,T2,A5;A1;A2,A5,active,https://github.com/wavyrai/tmux-ide,"Daemon over tmux, local and over SSH; bridge its notifications to Latch",C,not_tested,integrations/tmux-ide
+102,cc-panes,CC-Panes,desktop,570,T2,A1;A2,A1,active,,,C,not_tested,integrations/cc-panes
+103,vicoa,Vicoa,desktop,565,T2,A1;A2;A7,A1,active,,,C,not_tested,integrations/vicoa
+104,omg-dev,omg.dev,mobile,562,T2,A1;A2;A3,A1,active,https://github.com/BennyKok/omg.dev,,C,not_tested,integrations/omg-dev
+105,claudexor,Claudexor,desktop,548,T2,A1;A2,A1,active,,Control plane for several harnesses; hooks of the CLIs it starts,C,not_tested,integrations/claudexor
+106,async-code,Async Code,web,534,T2,A1;A2;A7,A1,active,https://github.com/ObservedObserver/async-code,Background UI for Claude Code and Codex,C,not_tested,integrations/async-code
+107,better-agent-terminal,Better Agent Terminal,terminal,523,T2,A1,A1,active,https://github.com/tony1223/better-agent-terminal,Shows several Claude Code terminals; Claude Code hooks,C,not_tested,integrations/better-agent-terminal
+108,chief,Chief,desktop,515,T2,A1;A2,A1,active,,,C,not_tested,integrations/chief
+109,agent-kanban,Agent Kanban,web,510,T2,A7,A7,active,https://github.com/saltbo/agent-kanban,Approval before the merge step of the board,C,not_tested,integrations/agent-kanban
+110,agentbox-savannahfeder,Agentbox (savannahfeder),desktop,500,T2,A1;A2,A1,active,,,C,not_tested,integrations/agentbox-savannahfeder
+111,wmux,wmux,desktop,480,T2,A1;A2;A6,A1,active,,,C,not_tested,integrations/wmux
+112,frame,Frame,desktop,468,T2,A1;A2,A1,active,,,C,not_tested,integrations/frame
+113,codealta,CodeAlta,desktop,412,T2,A1;A2,A1,active,,,C,not_tested,integrations/codealta
+114,vibex,vibex,desktop,395,T2,A1;A2,A1,active,,,C,not_tested,integrations/vibex
+115,calyx,Calyx,terminal,375,T2,A1;A2;A6,A1,active,https://github.com/yuuichieguchi/Calyx,macOS terminal based on Ghostty; hooks of the CLIs running in it,C,not_tested,integrations/calyx
+116,buzz-by-block,Buzz by Block,desktop,369,T2,A4;A6,A4,active,,,C,not_tested,integrations/buzz-by-block
+117,mixdog,Mixdog,desktop,366,T2,A6;A4,A6,active,,Lead and worker agents on the desktop,C,not_tested,integrations/mixdog
+118,agentglass,agentglass,ide,351,T2,A1;A2;A4,A1,active,https://github.com/SirAllap/agentglass,,C,not_tested,integrations/agentglass
+119,gui,Gui,ide,326,T2,A4;A6,A4,active,https://github.com/brijr/gui,,C,not_tested,integrations/gui
+120,aizen,Aizen,desktop,313,T2,A1;A2;A6,A1,active,,,C,not_tested,integrations/aizen
+121,flare,Flare,desktop,312,T2,A4;A6,A4,active,,,C,not_tested,integrations/flare
+122,icode-workbench,iCode Workbench,desktop,306,T2,A1;A2;A3,A1,active,,"Runs Claude Code, Codex, OpenCode and Pi, also in WSL and over SSH; Latch is needed on each machine",C,not_tested,integrations/icode-workbench
+123,sculptor,Sculptor,desktop,289,T2,A1;A2;A6,A1,active,,,C,not_tested,integrations/sculptor
+124,dash-syv-ai,Dash (syv-ai),desktop,284,T2,A1,A1,active,,Claude Code in several worktrees; Claude Code hooks,C,not_tested,integrations/dash-syv-ai
+125,orbi,Orbi,desktop,271,T2,A7,A7,active,,GitHub issue to pull request; approval before the merge step,C,not_tested,integrations/orbi
+126,octopus,Octopus,desktop,239,T2,A4;A1;A2,A4,active,,ACP GUI for many agents,C,not_tested,integrations/octopus
+127,claude-command-center-ccc,Claude Command Center (CCC),desktop,235,T2,A1;A2,A1,active,,,C,not_tested,integrations/claude-command-center-ccc
+128,contrabass,Contrabass,terminal,233,T2,A1;A2;A6,A1,active,https://github.com/junhoyeo/contrabass,Terminal orchestrator for Linear and GitHub issues,C,not_tested,integrations/contrabass
+129,constellagent,Constellagent,desktop,217,T2,A1;A2;A6,A1,active,,"Parallel terminals, editors and worktrees",C,not_tested,integrations/constellagent
+130,corgi,Corgi,terminal,217,T2,A5;A1;A2,A5,active,https://github.com/tals/corgi,Terminal multiplexer based on Ghostty; hooks of the CLIs in its panes,C,not_tested,integrations/corgi
+131,akari,Akari,desktop,183,T2,A1;A6,A1,active,,"Worktrees for Claude Code, Kimi and Aider",C,not_tested,integrations/akari
+132,opencognit,OpenCognit,desktop,179,T2,A1;A2;A6,A1,active,,"Desktop window for Claude Code, Codex, Gemini CLI, Kimi and Hermes",C,not_tested,integrations/opencognit
+133,amux-andyrewlee,amux (andyrewlee),terminal,171,T2,A1;A2;A6,A1,active,https://github.com/andyrewlee/amux,Parallel terminal UI; hooks of the CLIs it starts,C,not_tested,integrations/amux-andyrewlee
+134,20x,20x,desktop,169,T2,A1;A2;A6,A1,active,,,C,not_tested,integrations/20x
+135,friday,Friday,desktop,168,T2,A1;A2;A6,A1,active,,,C,not_tested,integrations/friday
+136,kangentic,Kangentic,web,166,T2,A1;A2;A4,A1,active,https://github.com/Kangentic/kangentic,Starts many CLIs and supports MCP,C,not_tested,integrations/kangentic
+137,clideck,CliDeck,desktop,161,T2,A1;A2;A6,A1,active,,,C,not_tested,integrations/clideck
+138,ccswarm,ccswarm,terminal,157,T2,A5;A1;A2,A5,active,https://github.com/nwiizo/ccswarm,Runs YAML flows inside Herdr tabs,C,not_tested,integrations/ccswarm
+139,kanvibe,KanVibe,web,157,T2,A1;A2;A5,A1,active,https://github.com/rookedsysc/kanvibe,"macOS Kanban board over Herdr, tmux and zellij",C,not_tested,integrations/kanvibe
+140,5dive,5dive,mobile,147,T2,A1;A2;A7,A1,active,https://github.com/5dive-ai/5dive,Self-hosted server built on bash,C,not_tested,integrations/5dive
+141,agetor,Agetor,web,147,T2,A1;A2,A1,active,https://github.com/alamops/agetor,Local worktree Kanban board,C,not_tested,integrations/agetor
+142,agentic-orchestrator,Agentic Orchestrator,desktop,145,T2,A1;A2;A6,A1,active,,Supervised local runs; hooks of the CLIs it starts,C,not_tested,integrations/agentic-orchestrator
+143,open-space,Open Space,desktop,141,T2,A1,A1,active,,Several Claude Code sessions on the desktop; Claude Code hooks,C,not_tested,integrations/open-space
+144,muxflow,Muxflow,desktop,131,T2,A5;A1;A2,A5,active,,SSH and tmux IDE; Latch is needed on the remote machine,C,not_tested,integrations/muxflow
+145,goodboy,goodboy,desktop,130,T2,A1;A2,A1,active,,Issue-to-worktree runner on the local machine,C,not_tested,integrations/goodboy
+146,agentsdock,AgentsDock,desktop,125,T2,A1;A2,A1,active,,Desktop and mobile clients for a self-hosted agent server; Latch is needed on the server,C,not_tested,integrations/agentsdock
+147,helicon,Helicon,desktop,122,T2,A1;A6,A1,active,,GUI for the Muse Code CLI; needs a Muse Code hook profile,C,not_tested,integrations/helicon
+148,tlbx,tlbx,desktop,121,T2,A1;A2,A1,active,,,C,not_tested,integrations/tlbx
+149,cleancode,cleancode,desktop,119,T2,A1;A2,A1,active,,,C,not_tested,integrations/cleancode
+150,canopy-julien-simon,Canopy (Julien Simon),desktop,113,T2,A1,A1,active,,Parallel Claude Code sessions on macOS; Claude Code hooks,C,not_tested,integrations/canopy-julien-simon
+151,garcon,Garcon,web,111,T2,A1;A2;A7,A1,active,https://github.com/cfal/garcon,Self-hosted browser workspace,C,not_tested,integrations/garcon
+152,intentic,intentic,desktop,108,T2,A1;A2,A1,active,,,C,not_tested,integrations/intentic
+153,tidy,tidy,desktop,106,T2,A1;A2,A1,active,,,C,not_tested,integrations/tidy
+154,vespin,Vespin,desktop,105,T2,A1;A2,A1,active,,Mac and web workspace with manager agents,C,not_tested,integrations/vespin
+155,ergatai,ergatai,desktop,103,T2,A1;A2,A1,active,,,C,not_tested,integrations/ergatai
+156,claudette,Claudette,desktop,96,T2,A1,A1,active,,,C,not_tested,integrations/claudette
+157,crewly,Crewly,terminal,96,T2,A1;A2,A1,active,https://github.com/stevehuang0115/crewly,"Builds teams of Claude Code, Codex and Gemini CLI agents",C,not_tested,integrations/crewly
+158,mercury-cli,Mercury CLI,ide,92,T2,A6;A4,A6,active,https://github.com/Whq02/MercuryCLI,Autonomous CLI agent; PTY wrapper and MCP gate,C,not_tested,integrations/mercury-cli
+159,agentcodegui,AgentCodeGUI,desktop,86,T2,A1;A2,A1,active,,,C,not_tested,integrations/agentcodegui
+160,claude-web,Claude Web,desktop,85,T2,A1;A2,A1,active,,,C,not_tested,integrations/claude-web
+161,gpty,gpty,desktop,80,T2,A6;A1;A2,A6,active,,Several PTYs in a Godot and Rust app,C,not_tested,integrations/gpty
+162,companyhelm,CompanyHelm,desktop,79,T2,A1;A2;A7,A1,active,,,C,not_tested,integrations/companyhelm
+163,zuse,Zuse,desktop,79,T2,A1;A2,A1,active,,Rust and GPUI control plane,C,not_tested,integrations/zuse
+164,caprock,Caprock,desktop,67,T2,A1;A2,A1,active,,,C,not_tested,integrations/caprock
+165,vibe,Vibe,desktop,67,T2,A1;A2,A1,active,,,C,not_tested,integrations/vibe
+166,eaon-desktop,eaon-desktop,desktop,66,T2,A1;A2;A6,A1,active,,,C,not_tested,integrations/eaon-desktop
+167,cosyncing,cosyncing,desktop,65,T2,A1;A2,A1,active,,,C,not_tested,integrations/cosyncing
+168,threadlines,Threadlines,desktop,65,T2,A1;A2,A1,active,,,C,not_tested,integrations/threadlines
+169,anycode,anycode,desktop,64,T2,A1;A2,A1,active,,,C,not_tested,integrations/anycode
+170,pidone,pidone,desktop,61,T2,A3;A1;A2,A3,active,,,C,not_tested,integrations/pidone
+171,podium,Podium,desktop,59,T2,A1;A2,A1,active,,,C,not_tested,integrations/podium
+172,knecht-works,Knecht Works,web,58,T2,A7,A7,active,https://github.com/knecht-works/knecht-cloud,,C,not_tested,integrations/knecht-works
+173,codecast,Codecast,desktop,56,T2,A1;A2;A3,A1,active,,,C,not_tested,integrations/codecast
+174,dosmos,Dosmos,desktop,56,T2,A1;A2,A1,active,,,C,not_tested,integrations/dosmos
+175,clave,Clave,desktop,55,T2,A1,A1,active,,,C,not_tested,integrations/clave
+176,openducktor,openducktor,desktop,55,T2,A1;A2,A1,active,,,C,not_tested,integrations/openducktor
+177,muxel,muxel,desktop,51,T2,A1;A2,A1,active,,GPUI multiplexer,C,not_tested,integrations/muxel
+178,alera,alera,desktop,50,T2,A1;A2,A1,active,,"Flutter, Rust and Ghostty app",C,not_tested,integrations/alera
+179,yardlet,Yardlet,desktop,50,T2,A1;A2;A4,A1,active,,,C,not_tested,integrations/yardlet
+180,orchbee,orchbee,desktop,49,T2,A1;A2;A6,A1,active,,Starts many CLIs; one adapter per CLI,C,not_tested,integrations/orchbee
+181,dure,dure,desktop,46,T2,A1;A2,A1,active,,,C,not_tested,integrations/dure
+182,hare,Hare,desktop,46,T2,A1;A2,A1,active,,,C,not_tested,integrations/hare
+183,crude,crude,terminal,44,T2,A6;A4,A6,active,https://github.com/opencrude/crude,,C,not_tested,integrations/crude
+184,uxnan,uxnan,desktop,44,T2,A1;A2;A7,A1,active,,,C,not_tested,integrations/uxnan
+185,agent-console,agent-console,terminal,43,T2,A1;A2;A3,A1,active,https://github.com/buhuipao/agent-console,,C,not_tested,integrations/agent-console
+186,baton-desktop,Baton (desktop),desktop,42,T2,A1;A2,A1,active,,,C,not_tested,integrations/baton-desktop
+187,escouade,escouade,desktop,42,T2,A1;A2,A1,active,,,C,not_tested,integrations/escouade
+188,fletch,Fletch,desktop,40,T2,A1;A2;A4,A1,active,,,C,not_tested,integrations/fletch
+189,verde,verde,desktop,39,T2,A1;A2,A1,active,,Native desktop workspace written in Zig,C,not_tested,integrations/verde
+190,agent-dock,agent-dock,desktop,38,T2,A4,A4,active,,"Lark, web and ACP workbench",C,not_tested,integrations/agent-dock
+191,reemoat,Reemoat,mobile,38,T2,A1;A2,A1,active,https://github.com/rends-east/reemoat,,C,not_tested,integrations/reemoat
+192,coder-studio,Coder Studio,desktop,37,T2,A1;A2,A1,active,,Browser workspace,C,not_tested,integrations/coder-studio
+193,agx,AGX,desktop,35,T2,A1;A2;A6,A1,active,,,C,not_tested,integrations/agx
+194,athena,Athena,desktop,35,T2,A1;A2,A1,active,,,C,not_tested,integrations/athena
+195,factorai,factorai,desktop,35,T2,A1;A2,A1,active,,,C,not_tested,integrations/factorai
+196,pine,pine,ide,33,T2,A8,A8,sunset,https://github.com/batonogov/pine,,guide,not_tested,migrate/pine
+197,termote,Termote,mobile,31,T2,A6;A1;A2,A6,active,https://github.com/AliSharjeell/Termote,Rust app with several remote panes,C,not_tested,integrations/termote
+198,zerus,zerus,desktop,31,T2,A1;A2,A1,active,,,C,not_tested,integrations/zerus
+199,alas,alas,desktop,29,T2,A1;A2,A1,active,,,C,not_tested,integrations/alas
+200,codeshellmanager,CodeShellManager,desktop,28,T2,A6;A1;A2,A6,active,,,C,not_tested,integrations/codeshellmanager
+201,atlas-ade,atlas-ade,desktop,27,T2,A1;A2;A6,A1,active,,,C,not_tested,integrations/atlas-ade
+202,devpit,devpit,desktop,27,T2,A1;A2,A1,active,,,C,not_tested,integrations/devpit
+203,nora,Nora,desktop,26,T2,A1;A2;A4,A1,active,,,C,not_tested,integrations/nora
+204,orchestra-traves-theberge,Orchestra (Traves Theberge),desktop,25,T2,A1;A2,A1,active,,,C,not_tested,integrations/orchestra-traves-theberge
+205,mudroom,Mudroom,desktop,24,T2,A1;A2;A7,A1,active,,"Runs in local VM clones, with pull request review; Latch is needed inside the VM",C,not_tested,integrations/mudroom
+206,construct,construct,terminal,23,T2,A6;A1;A2,A6,active,https://github.com/construct-worlds/construct,,C,not_tested,integrations/construct
+207,krill,krill,desktop,23,T2,A1;A2,A1,active,,Rust worktree workspace,C,not_tested,integrations/krill
+208,orchestra-drseedon,orchestra (DrSeedon),desktop,23,T2,A1;A2,A1,active,,,C,not_tested,integrations/orchestra-drseedon
+209,yorz,YorZ,desktop,22,T2,A1;A2,A1,active,,,C,not_tested,integrations/yorz
+210,ateam,ateam,desktop,21,T2,A1;A2,A1,active,,,C,not_tested,integrations/ateam
+211,exponential,Exponential,desktop,21,T2,A1;A2;A7,A1,active,,,C,not_tested,integrations/exponential
+212,agent-squid,agent-squid,desktop,20,T2,A1;A2,A1,active,,,C,not_tested,integrations/agent-squid
+213,rustcode,rustcode,desktop,20,T2,A1;A2;A3,A1,active,,,C,not_tested,integrations/rustcode
+214,multicc,MultiCC,desktop,18,T2,A1;A2,A1,active,,,C,not_tested,integrations/multicc
+215,evo-harness,Evo Harness,desktop,17,T2,A1;A2;A6,A1,active,,,C,not_tested,integrations/evo-harness
+216,exawatt,Exawatt,desktop,17,T2,A1;A2,A1,active,,,C,not_tested,integrations/exawatt
+217,forge-ade,forge-ade,desktop,17,T2,A1;A2,A1,active,,,C,not_tested,integrations/forge-ade
+218,gavin,gavin,web,17,T2,A7;A1;A2,A7,active,https://github.com/Calfredop/gavin,,C,not_tested,integrations/gavin
+219,neeko,neeko,desktop,17,T2,A1;A2,A1,active,,,C,not_tested,integrations/neeko
+220,agent-session-manager,Agent Session Manager,terminal,16,T2,A1;A6,A1,active,https://github.com/izll/agent-session-manager,"Claude Code, Gemini CLI, Aider and OpenCode sessions",C,not_tested,integrations/agent-session-manager
+221,blxcode,BLXCode,desktop,16,T2,A1;A2,A1,active,,,C,not_tested,integrations/blxcode
+222,maestro,Maestro,desktop,16,T2,A1;A2,A1,active,,,C,not_tested,integrations/maestro
+223,ternarycode,TernaryCode,terminal,16,T2,A1;A2,A1,active,https://github.com/ilhamnadhif/ternarycode,,C,not_tested,integrations/ternarycode
+224,blame,Blame,desktop,15,T2,A1;A2,A1,active,,,C,not_tested,integrations/blame
+225,codemux,codemux,desktop,14,T2,A1;A2,A1,active,,,C,not_tested,integrations/codemux
+226,hyperlane,hyperlane,desktop,14,T2,A1;A2,A1,active,,,C,not_tested,integrations/hyperlane
+227,jaade,Jaade,desktop,14,T2,A1;A2,A1,active,,,C,not_tested,integrations/jaade
+228,phonecode,phonecode,mobile,14,T2,A1;A2,A1,active,https://github.com/dttdrv/phonecode,,C,not_tested,integrations/phonecode
+229,piwright,PiWright,desktop,14,T2,A3,A3,active,,GUI for Pi; the Pi extension,C,not_tested,integrations/piwright
+230,tern-nirmitee-tech,Tern (Nirmitee-tech),terminal,14,T2,A1;A2;A6,A1,active,https://github.com/Nirmitee-tech/tern,"macOS terminal for Claude Code, Codex and Aider",C,not_tested,integrations/tern-nirmitee-tech
+231,beep,beep,desktop,13,T2,A1;A2,A1,active,,Connects machines peer to peer,C,not_tested,integrations/beep
+232,claude-code-hub,claude-code-hub,desktop,13,T2,A1,A1,active,,,C,not_tested,integrations/claude-code-hub
+233,fateui,fateUI,desktop,13,T2,A3,A3,active,,GUI for the Pi agent; the Pi extension,C,not_tested,integrations/fateui
+234,kora,Kora,desktop,13,T2,A1;A2,A1,active,,,C,not_tested,integrations/kora
+235,mains,mains,desktop,13,T2,A1;A2,A1,active,,,C,not_tested,integrations/mains
+236,moontors,moontors,desktop,13,T2,A1;A2,A1,active,,,C,not_tested,integrations/moontors
+237,taskhandoff,TaskHandoff,mobile,13,T2,A1;A2;A7,A1,active,https://github.com/edgestorage/task-handoff,Self-hosted remote control plane,C,not_tested,integrations/taskhandoff
+238,alchemist-coder,Alchemist Coder,desktop,12,T2,A1;A2,A1,active,,,C,not_tested,integrations/alchemist-coder
+239,cowoo,cowoo,desktop,12,T2,A1;A2,A1,active,,,C,not_tested,integrations/cowoo
+240,monoloth,Monoloth,desktop,12,T2,A1;A2,A1,active,,,C,not_tested,integrations/monoloth
+241,orchestrator-zac-healy,Orchestrator (Zac Healy),desktop,12,T2,A2,A2,active,,,C,not_tested,integrations/orchestrator-zac-healy
+242,parley,Parley,desktop,12,T2,A1;A2,A1,active,,,C,not_tested,integrations/parley
+243,tmuxde,tmuxde,terminal,12,T2,A5;A1;A2,A5,active,https://github.com/AthennaMind/tmuxde,,C,not_tested,integrations/tmuxde
+244,vn-code,vn-code,desktop,12,T2,A1;A2;A6,A1,active,,,C,not_tested,integrations/vn-code
+245,aka,AKA,desktop,11,T2,A1;A2,A1,active,,,C,not_tested,integrations/aka
+246,astera,Astera,desktop,11,T2,A1;A2,A1,active,,,C,not_tested,integrations/astera
+247,commandcenter,commandcenter,terminal,11,T2,A5;A1;A2,A5,active,https://github.com/cgeene/commandcenter,,C,not_tested,integrations/commandcenter
+248,loop,Loop (回环),desktop,11,T2,A1;A2,A1,active,,,C,not_tested,integrations/loop
+249,charter,Charter,desktop,10,T2,A1;A2,A1,active,,,C,not_tested,integrations/charter
+250,codelegate,Codelegate,ide,10,T2,A1;A2;A4,A1,active,https://github.com/brucehsu/codelegate,,C,not_tested,integrations/codelegate
+251,grove,Grove,desktop,10,T2,A1;A2;A7,A1,active,,,C,not_tested,integrations/grove
+252,krad-ade,krad-ade,desktop,10,T2,A1;A2,A1,active,,,C,not_tested,integrations/krad-ade
+253,abundio,abundio,unknown,,T3,A1;A2,A1,active,https://github.com/emullernl/abundio,,D,not_tested,integrations/abundio
+254,atlarix,Atlarix,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/atlarix
+255,ai-juggler,AI Juggler,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/ai-juggler
+256,breezecode,BreezeCode,unknown,,T3,A4,A4,active,https://github.com/itsphatto/BreezeCode,,D,not_tested,integrations/breezecode
+257,canopy-itsol,Canopy (ITsol),desktop,8,T3,,,active,,,D,not_tested,integrations/canopy-itsol
+258,codans,codans,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/codans
+259,craig,Craig,unknown,,T3,A1;A2,A1,active,https://github.com/hallsamuel90/craig,,D,not_tested,integrations/craig
+260,agenttik,agenttik,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/agenttik
+261,modula,modula,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/modula
+262,treefold,treefold,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/treefold
+263,vimeflow,vimeflow,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/vimeflow
+264,yuyu-code,Yuyu Code,desktop,7,T3,,,active,,,D,not_tested,integrations/yuyu-code
+265,ag-sh,ag.sh,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/ag-sh
+266,catenary,Catenary,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/catenary
+267,cerium,Cerium,desktop,6,T3,,,active,,,D,not_tested,integrations/cerium
+268,easy-web-vibecoding,Easy Web Vibecoding,unknown,,T3,A1;A2,A1,active,https://github.com/DarranLiu/Easy-Web-Vibecoding,,D,not_tested,integrations/easy-web-vibecoding
+269,fastaf-ide,fastaf-ide,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/fastaf-ide
+270,foundry,foundry,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/foundry
+271,maestro-plathsoven,Maestro (PlathsOven),desktop,6,T3,,,active,,,D,not_tested,integrations/maestro-plathsoven
+272,mission-control-teamupstart,Mission Control (teamupstart),unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/mission-control-teamupstart
+273,ralphy,ralphy,unknown,,T3,A7,A7,active,https://github.com/paulocorcino/ralphy,,D,not_tested,integrations/ralphy
+274,satellite,satellite,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/satellite
+275,terminal,terminal,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/terminal
+276,treq,treq,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/treq
+277,vyb,Vyb,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/vyb
+278,ade-carbon,ade (Carbon),desktop,5,T3,A4,A4,active,,,D,not_tested,integrations/ade-carbon
+279,agtk,agtk,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/agtk
+280,ai-agent-workspace,AI Agent Workspace,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/ai-agent-workspace
+281,canopy-ide,Canopy IDE,unknown,,T3,A1;A2,A1,active,https://github.com/FluidWorksApp/canopy-ide,,D,not_tested,integrations/canopy-ide
+282,claude-code-ide-powellga,Claude Code IDE (Powellga),unknown,,T3,A1;A2,A1,active,https://github.com/Powellga/Claude-Code-IDE,,D,not_tested,integrations/claude-code-ide-powellga
+283,iworkflow,iworkflow,mobile,5,T3,,,active,https://github.com/plopezm/iworkflow,,D,not_tested,integrations/iworkflow
+284,jackalope,Jackalope,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/jackalope
+285,jyy-code,JYY-Code,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/jyy-code
+286,piron,piron,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/piron
+287,teamree,teamree,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/teamree
+288,zero,zero,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/zero
+289,bibcode,BibCode,unknown,,T3,A1;A2,A1,active,https://github.com/mubeda/BibCode,,D,not_tested,integrations/bibcode
+290,cozzle,cozzle,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/cozzle
+291,ghost-ade,Ghost ADE,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/ghost-ade
+292,helios,Helios,desktop,4,T3,A1;A2,A1,active,,,D,not_tested,integrations/helios
+293,hyprdesk,HyprDesk,desktop,4,T3,A8,A8,sunset,,,guide,not_tested,migrate/hyprdesk
+294,korus,korus,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/korus
+295,made,made,mobile,4,T3,,,active,https://github.com/tbrandenburg/made,,D,not_tested,integrations/made
+296,mira-terminal,Mira Terminal,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/mira-terminal
+297,natamux,natamux,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/natamux
+298,raijin,raijin,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/raijin
+299,sloppie,sloppie,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/sloppie
+300,vagus,Vagus,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/vagus
+301,vaquita,vaquita,unknown,,T3,A6,A6,active,,The directory says it uses no hooks for its own status polling; PATH shim,D,not_tested,integrations/vaquita
+302,velix,Velix,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/velix
+303,agent-ui,Agent UI,desktop,3,T3,A4,A4,active,,,D,not_tested,integrations/agent-ui
+304,agentos,AgentOS,desktop,3,T3,,,active,,,D,not_tested,integrations/agentos
+305,agentvera,AgentVera,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/agentvera
+306,amethyst,Amethyst,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/amethyst
+307,autohand-code-desktop,autohand-code-desktop,unknown,,T3,A1;A2,A1,active,https://github.com/autohandai/autohand-code-desktop,,D,not_tested,integrations/autohand-code-desktop
+308,capsule,Capsule,desktop,3,T3,,,active,,,D,not_tested,integrations/capsule
+309,ertangle,ertangle,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/ertangle
+310,flyade,FlyADE,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/flyade
+311,kvistcode,Kvistcode,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/kvistcode
+312,marshal,marshal,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/marshal
+313,orchestra-lcsmas,Orchestra (lcsmas),unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/orchestra-lcsmas
+314,shepherd,shepherd,unknown,,T3,A7,A7,active,https://github.com/SecurityRonin/shepherd,"Supports Claude Code, Codex, AdaL, OpenCode, Gemini CLI, Aider, Goose, Plandex and gptme",D,not_tested,integrations/shepherd
+315,verlinpark,VerlinPark,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/verlinpark
+316,agent-master,Agent-Master,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/agent-master
+317,agentbench,AgentBench,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/agentbench
+318,agentvan,AgentVan,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/agentvan
+319,anydiff,anydiff,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/anydiff
+320,atrium,Atrium,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/atrium
+321,centauri,centauri,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/centauri
+322,coris,coris,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/coris
+323,daruda,daruda,desktop,2,T3,A4,A4,active,,,D,not_tested,integrations/daruda
+324,dashy,dashy,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/dashy
+325,dira,dira,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/dira
+326,fleetd,fleetd,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/fleetd
+327,instructor,instructor,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/instructor
+328,integrated-workspace,Integrated Workspace,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/integrated-workspace
+329,kite,kite,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/kite
+330,latte,Latte,desktop,2,T3,,,active,,,D,not_tested,integrations/latte
+331,laymux,laymux,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/laymux
+332,maverick,maverick,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/maverick
+333,oricode,OriCode,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/oricode
+334,owlspace,owlspace,web,2,T3,A4,A4,active,https://github.com/owlfoundry/owlspace,Remote MCP,D,not_tested,integrations/owlspace
+335,perzian,perzian,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/perzian
+336,pidesk,PiDesk,unknown,,T3,A3,A3,active,,,D,not_tested,integrations/pidesk
+337,rade,rade,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/rade
+338,star-code,Star Code,desktop,2,T3,A4,A4,active,,,D,not_tested,integrations/star-code
+339,tri-code,tri-code,unknown,,T3,A3,A3,active,,,D,not_tested,integrations/tri-code
+340,usta,Usta,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/usta
+341,yggdrasilos,yggdrasilOS,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/yggdrasilos
+342,agent-orchestrator-radlab,Agent Orchestrator (radlab),unknown,,T3,A1;A2,A1,active,https://github.com/radlab-dev-agents/orchestrator,,D,not_tested,integrations/agent-orchestrator-radlab
+343,agentscode,agentscode,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/agentscode
+344,agentty,agentty,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/agentty
+345,anton,Anton,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/anton
+346,asdf,asdf,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/asdf
+347,atelier-ade,Atelier-ADE,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/atelier-ade
+348,brainswat,BrainSwat,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/brainswat
+349,cade,cade,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/cade
+350,cardumen,cardumen,unknown,,T3,,,active,,,D,not_tested,integrations/cardumen
+351,clowder-richardcase,Clowder (richardcase),unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/clowder-richardcase
+352,codeknife-ade,codeknife-ADE,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/codeknife-ade
+353,cohavero,Cohavero,unknown,,T3,A1;A2,A1,active,https://github.com/Lafnaps/Cohavero,,D,not_tested,integrations/cohavero
+354,colmena,colmena,desktop,1,T3,,,active,,,D,not_tested,integrations/colmena
+355,concord,Concord,unknown,,T3,A1;A2,A1,active,https://github.com/EthanSMC/concord,,D,not_tested,integrations/concord
+356,daxe,Daxe,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/daxe
+357,git-cage,git-cage,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/git-cage
+358,helium,helium,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/helium
+359,loro,Loro,mobile,1,T3,,,active,https://github.com/Izanx/Loro,,D,not_tested,integrations/loro
+360,multishell,multishell,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/multishell
+361,native-code,Native Code,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/native-code
+362,noema-ade,noema-ade,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/noema-ade
+363,octant,octant,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/octant
+364,omatty,omatty,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/omatty
+365,portikus,portikus,unknown,,T3,A7,A7,active,https://github.com/toddawhittaker/portikus,,D,not_tested,integrations/portikus
+366,prism,Prism,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/prism
+367,punk0,punk0,unknown,,T3,A1;A2,A1,active,https://github.com/Neautrino/punk0,,D,not_tested,integrations/punk0
+368,ruddy-app,ruddy-app,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/ruddy-app
+369,ruimte,ruimte,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/ruimte
+370,syntaxis,syntaxis,mobile,1,T3,,,active,https://github.com/katawaredev/syntaxis,,D,not_tested,integrations/syntaxis
+371,tammi,Tammi,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/tammi
+372,tamok,Tamok,desktop,1,T3,,,active,,Needs Tailscale,D,not_tested,integrations/tamok
+373,whaleshark,Whaleshark,desktop,1,T3,,,active,,,D,not_tested,integrations/whaleshark
+374,ace-ezops-br,ACE (ezops-br),unknown,,T3,A1;A2,A1,active,https://github.com/ezops-br/ace-dev,,D,not_tested,integrations/ace-ezops-br
+375,agent-command-center-ernurreen,Agent Command Center (ernurreen),unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/agent-command-center-ernurreen
+376,agent-commandcenter,agent-commandcenter,desktop,0,T3,A4,A4,active,,,D,not_tested,integrations/agent-commandcenter
+377,agentgate-workbench,AgentGate Workbench,unknown,,T3,A1;A2,A1,active,https://github.com/VeryComplexAndLongName/AgentGate,,D,not_tested,integrations/agentgate-workbench
+378,agentwire,AgentWire,unknown,,T3,A1;A2,A1,active,https://github.com/rafeywaleed/AgentWire,,D,not_tested,integrations/agentwire
+379,ai-devhub,AI DevHub,unknown,,T3,A1;A2,A1,active,https://github.com/VikinghostDK/ai-devhub,,D,not_tested,integrations/ai-devhub
+380,alan,Alan,unknown,,T3,A7,A7,active,,,D,not_tested,integrations/alan
+381,ancilla,ancilla,desktop,0,T3,A1;A2,A1,active,,Muse Code,D,not_tested,integrations/ancilla
+382,atroxabot,atroxabot,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/atroxabot
+383,autodev,AutoDev,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/autodev
+384,avalon-relaydesk,Avalon RelayDesk,web,0,T3,A4,A4,active,https://github.com/avalon-relaydesk/relaydesk,,D,not_tested,integrations/avalon-relaydesk
+385,bear,bear,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/bear
+386,cadence,Cadence,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/cadence
+387,ce-ade,ce-ade,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/ce-ade
+388,ceruden,Ceruden,desktop,0,T3,,,active,,,D,not_tested,integrations/ceruden
+389,cmux-win,cmux-win,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/cmux-win
+390,coe,Coe,desktop,0,T3,A4,A4,active,,,D,not_tested,integrations/coe
+391,compade,compade,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/compade
+392,concors,concors,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/concors
+393,corkboard,corkboard,unknown,,T3,A1;A2,A1,active,https://github.com/agaudreau1997/corkboard,,D,not_tested,integrations/corkboard
+394,dre-code,DRE Code,desktop,0,T3,A4,A4,active,,,D,not_tested,integrations/dre-code
+395,dryland-ade,dryland-ade,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/dryland-ade
+396,editor,editor,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/editor
+397,faber-ade,faber-ADE,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/faber-ade
+398,flame-ade,Flame-ADE,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/flame-ade
+399,galivelop-ade,galivelop-ade,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/galivelop-ade
+400,harpia,harpia,desktop,0,T3,,,active,,,D,not_tested,integrations/harpia
+401,helios-ade,helios-ade,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/helios-ade
+402,helmdeck,Helmdeck,desktop,0,T3,,,active,,,D,not_tested,integrations/helmdeck
+403,honeycomb,HoneyComb,desktop,0,T3,A4,A4,active,,,D,not_tested,integrations/honeycomb
+404,huggler,huggler,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/huggler
+405,hui,hui,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/hui
+406,juno,juno,unknown,,T3,A7,A7,active,,,D,not_tested,integrations/juno
+407,kira,kira,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/kira
+408,mallee,Mallee,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/mallee
+409,meridian,meridian,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/meridian
+410,mooring,mooring,desktop,0,T3,,,active,,,D,not_tested,integrations/mooring
+411,murmello,Murmello,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/murmello
+412,omp-ade-el,omp-ade.el,unknown,,T3,A3,A3,active,,Emacs client for omp,D,not_tested,integrations/omp-ade-el
+413,operad,operad,unknown,,T3,,,active,,,D,not_tested,integrations/operad
+414,relay-charliescarborough1,Relay (charliescarborough1),web,0,T3,A1;A2,A1,active,https://github.com/charliescarborough1/Relay,,D,not_tested,integrations/relay-charliescarborough1
+415,setu,Setu,unknown,,T3,A1;A2,A1,active,https://github.com/goesbyabhi/setu,,D,not_tested,integrations/setu
+416,sparkieade,SparkieADE,desktop,0,T3,A8,A8,sunset,,,guide,not_tested,migrate/sparkieade
+417,stolos-fleet-ide,Stolos (Fleet IDE),ide,0,T3,A1;A2,A1,active,https://github.com/cayleb-james2008/stolos,,D,not_tested,integrations/stolos-fleet-ide
+418,tend,Tend,unknown,,T3,A3,A3,active,,,D,not_tested,integrations/tend
+419,traflix-space,Traflix-Space,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/traflix-space
+420,wangcai,WangCai,unknown,,T3,A1;A2,A1,active,,,D,not_tested,integrations/wangcai
+421,yaa,yaa,desktop,,T3,A1;A2,A1,active,https://github.com/tebben/yaa,,D,not_tested,integrations/yaa
+422,zulv,zulv,desktop,,T3,A3,A3,active,https://github.com/can-dy-jack/zulv,"Runs Pi, omp, OpenCode and fx",D,not_tested,integrations/zulv
+423,1devtool,1DevTool,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/1devtool
+424,agentastic,Agentastic,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/agentastic
+425,agora,Agora,web,,T4,A8,A8,sunset,https://github.com/CaffeinatedSoftwareLLC/agora,,guide,not_tested,migrate/agora
+426,aiden,AIDEN,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/aiden
+427,amp,Amp,ide,,T4,A1;A6,A1,active,,"Hooks of the Amp CLI, or the PTY wrapper",D,not_tested,integrations/amp
+428,ara,Ara,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/ara
+429,ariana,ariana,desktop,,T4,A8,A8,sunset,https://github.com/ariana-dot-dev/ariana,,guide,not_tested,migrate/ariana
+430,boxes-dev,Boxes.dev,web,,T4,A7,A7,active,,,D,not_tested,integrations/boxes-dev
+431,capy,Capy,web,,T4,A7,A7,active,,,D,not_tested,integrations/capy
+432,caudex,Caudex,terminal,,T4,A5;A1;A2;A6,A5,active,,,D,not_tested,integrations/caudex
+433,claude-code,Claude Code,ide,,T4,A1,A1,active,,"PreToolUse, Notification, Stop and SubagentStop hooks in ~/.claude/settings.json",A,not_tested,integrations/claude-code
+434,cnvs,CNVS,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/cnvs
+435,cobalt,Cobalt,web,,T4,A7,A7,active,,,D,not_tested,integrations/cobalt
+436,conductor,Conductor,desktop,,T4,A1;A2,A1,active,,"Worktree app for Claude Code, Codex, Cursor and OpenCode; hooks of the CLIs it starts",B,not_tested,integrations/conductor
+437,delegatus,Delegatus,desktop,,T4,A1;A2;A6,A1,active,https://github.com/Latand/delegatus,,D,not_tested,integrations/delegatus
+438,delta,Delta,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/delta
+439,dev-3-0,dev-3.0,desktop,,T4,A1;A2;A6,A1,active,https://github.com/h0x91b/dev-3.0,,D,not_tested,integrations/dev-3-0
+440,devin,Devin,ide,,T4,A7;A6,A7,active,,Devin CLI wrapper; approval gate for the hosted agent,D,not_tested,integrations/devin
+441,devthrottle,DevThrottle,desktop,,T4,A8,A8,sunset,https://github.com/thefrederiksen/devthrottle,,guide,not_tested,migrate/devthrottle
+442,dockterm,DockTerm,desktop,,T4,A1;A2;A6,A1,active,https://github.com/munvard/dockterm,,D,not_tested,integrations/dockterm
+443,dorothy,Dorothy,desktop,,T4,A1;A2;A6,A1,active,https://github.com/Charlie85270/Dorothy,,D,not_tested,integrations/dorothy
+444,drakkar,Drakkar,desktop,,T4,A1;A2;A6,A1,active,https://github.com/DenoBY/drakkar,,D,not_tested,integrations/drakkar
+445,dray,Dray,desktop,,T4,A1;A2;A6,A1,active,https://github.com/monorepo-labs/dray,,D,not_tested,integrations/dray
+446,enjoy,Enjoy,desktop,,T4,A1;A2;A6,A1,active,https://github.com/atmoio/enjoy-releases,,D,not_tested,integrations/enjoy
+447,fanbox,FanBox,desktop,,T4,A1;A2;A6,A1,active,https://github.com/alchaincyf/fanbox,,D,not_tested,integrations/fanbox
+448,farcaster,Farcaster,desktop,,T4,A1;A2;A6,A1,active,https://github.com/behzade/farcaster,,D,not_tested,integrations/farcaster
+449,frink,Frink,desktop,,T4,A1;A2;A6,A1,active,https://github.com/benord-labs/frink,,D,not_tested,integrations/frink
+450,fusion,Fusion,desktop,,T4,,,active,https://github.com/Runfusion/Fusion,,D,not_tested,integrations/fusion
+451,gemini-cli,Gemini CLI,ide,,T4,A1;A6,A1,active,https://github.com/google-gemini/gemini-cli,Gemini CLI hooks + shim,B,not_tested,integrations/gemini-cli
+452,gemini-cli-desktop,Gemini CLI Desktop,ide,,T4,A4,A4,active,https://github.com/Piebald-AI/gemini-cli-desktop,,D,not_tested,integrations/gemini-cli-desktop
+453,github-copilot,GitHub Copilot,ide,,T4,A1;A4;A7,A1,active,,Copilot CLI wrapper + MCP approval server for VS Code and CLI agent sessions,B,not_tested,integrations/github-copilot
+454,gitkraken-kepler,GitKraken Kepler,ide,,T4,A1;A2;A4,A1,active,,Parallel agent sessions; CLI hooks and MCP,D,not_tested,integrations/gitkraken-kepler
+455,google-antigravity,Google Antigravity,ide,,T4,A1;A6,A1,active,,"Hooks for the Antigravity CLI (agy), or a shim reading its stream-json output",B,not_tested,integrations/google-antigravity
+456,granular,Granular,desktop,,T4,A1;A2;A6,A1,active,https://github.com/buildwithomar/granular-releases,,D,not_tested,integrations/granular
+457,graphcode,GraphCode,desktop,,T4,A1;A2;A6,A1,active,https://github.com/scgopi/GraphCode,,D,not_tested,integrations/graphcode
+458,grok-app,Grok App,ide,,T4,A4,A4,active,https://github.com/RongleCat/grok-app,Has its own ACP session manager,D,not_tested,integrations/grok-app
+459,harness-by-autonomous,Harness by Autonomous,desktop,,T4,,,active,https://github.com/autonomous-ai/openharness,,D,not_tested,integrations/harness-by-autonomous
+460,helmor,Helmor,desktop,,T4,A1;A2;A6,A1,active,https://github.com/dohooo/helmor,,D,not_tested,integrations/helmor
+461,herduck,Herduck,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/wenhanweime/herduck,,D,not_tested,integrations/herduck
+462,horizon,Horizon,desktop,,T4,A1;A2;A6,A1,active,https://github.com/peters/horizon,,D,not_tested,integrations/horizon
+463,im-codes,IM.codes,terminal,,T4,,,active,https://github.com/im4codes/imcodes,,D,not_tested,integrations/im-codes
+464,ivy-tendril,ivy-tendril,desktop,,T4,,,active,https://github.com/Ivy-Interactive/Ivy-Tendril,Uses Cloudflare quick tunnels,D,not_tested,integrations/ivy-tendril
+465,jcode,Jcode,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/1jehuang/jcode,,D,not_tested,integrations/jcode
+466,jetbrains-air,JetBrains Air,ide,,T4,A4;A1;A2,A4,active,,ACP host; latch acp-wrap in its agent settings,B,not_tested,integrations/jetbrains-air
+467,kander,Kander,web,,T4,A7,A7,active,https://github.com/dualface/kander,,D,not_tested,integrations/kander
+468,kilo-code,Kilo Code,ide,,T4,A1;A4;A7,A1,active,https://github.com/Kilo-Org/kilocode,"VS Code, JetBrains and CLI versions (kilo run --auto); CLI hooks + MCP",B,not_tested,integrations/kilo-code
+469,kiro,Kiro,ide,,T4,A4;A6,A4,active,,Kiro CLI through ACP or the PTY wrapper,D,not_tested,integrations/kiro
+470,kodo,kodo,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/ikamensh/kodo,Orchestrator for long unattended runs; hooks of the CLIs it starts,D,not_tested,integrations/kodo
+471,kooky,Kooky,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/iAmCorey/kooky,,D,not_tested,integrations/kooky
+472,kraal,kraal,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/vodhash/kraal,,D,not_tested,integrations/kraal
+473,lanes-desktop,Lanes Desktop,desktop,,T4,A1;A2;A6,A1,active,https://github.com/lanes-sh/app,,D,not_tested,integrations/lanes-desktop
+474,leapmux,LeapMux,desktop,,T4,A1;A2;A6,A1,active,https://github.com/leapmux/leapmux,,D,not_tested,integrations/leapmux
+475,lemon,lemon,desktop,,T4,,,active,https://github.com/z80dev/lemon,Elixir/OTP daemon,D,not_tested,integrations/lemon
+476,lightsprint,LightSprint,web,,T4,A7,A7,active,,,D,not_tested,integrations/lightsprint
+477,linear,Linear,web,,T4,A7,A7,active,,Webhook from Linear agent sessions to the approval gate,B,not_tested,integrations/linear
+478,linzumi,Linzumi,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/linzumi
+479,lionclaw,LionClaw,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/moshthepitt/lionclaw,,D,not_tested,integrations/lionclaw
+480,looptroop,LoopTroop,desktop,,T4,A1;A2;A6,A1,active,https://github.com/looptroop-ai/LoopTroop,,D,not_tested,integrations/looptroop
+481,loushang-code,Loushang Code,ide,,T4,A1;A2;A6,A1,active,https://github.com/zhnt/loushang,,D,not_tested,integrations/loushang-code
+482,luvus,Luvus,desktop,,T4,A4,A4,active,https://github.com/RizRiyz/luvus,UHP 1.0 host; also uses SSH,D,not_tested,integrations/luvus
+483,maestri,Maestri,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/maestri
+484,mao,MAO,terminal,,T4,A5;A1;A2;A6,A5,active,,,D,not_tested,integrations/mao
+485,mini-swe-agent,mini-SWE-agent,ide,,T4,A1;A2;A6,A1,active,https://github.com/SWE-agent/mini-swe-agent,,D,not_tested,integrations/mini-swe-agent
+486,moonfold,Moonfold,desktop,,T4,A4,A4,active,https://github.com/Mr-Dark-debug/Moonfold,Supports several agent drivers and the ACP registry,D,not_tested,integrations/moonfold
+487,mulmoterminal,MulmoTerminal,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/receptron/mulmoterminal,,D,not_tested,integrations/mulmoterminal
+488,multi-agent-shogun,multi-agent-shogun,terminal,,T4,,,active,https://github.com/yohey-w/multi-agent-shogun,Used over SSH; Latch is needed on the remote machine,D,not_tested,integrations/multi-agent-shogun
+489,muxy,Muxy,desktop,,T4,,,active,https://github.com/muxy-app/muxy,GPUI desktop app,D,not_tested,integrations/muxy
+490,nekotrail,NekoTrail,desktop,,T4,A1;A2;A6,A1,active,https://github.com/Harshil-Jani/nekotrail,,D,not_tested,integrations/nekotrail
+491,nezha,Nezha,desktop,,T4,A1;A2;A6,A1,active,https://github.com/hanshuaikang/nezha,,D,not_tested,integrations/nezha
+492,no-human,no_human,desktop,,T4,A1;A2;A6,A1,active,https://github.com/no-human-ai/no_human,,D,not_tested,integrations/no-human
+493,novadeck,Novadeck,desktop,,T4,A1;A2;A6,A1,active,https://github.com/novadeck-org/novadeck,,D,not_tested,integrations/novadeck
+494,nuphos,Nuphos,desktop,,T4,A1;A2;A6,A1,active,https://github.com/nuphos/nuphos,,D,not_tested,integrations/nuphos
+495,obeya,Obeya,desktop,,T4,A1;A2;A6,A1,active,https://github.com/sadilek/obeya,,D,not_tested,integrations/obeya
+496,octomux,octomux,desktop,,T4,A1;A2;A6,A1,active,https://github.com/ShreyPaharia/octomux,,D,not_tested,integrations/octomux
+497,omp-studio,OMP Studio,desktop,,T4,A3,A3,active,https://github.com/the-snowpear/omp-studio,,D,not_tested,integrations/omp-studio
+498,one-roof,One Roof,desktop,,T4,A1;A2;A6,A1,active,https://github.com/gaurav8936/oneroof,,D,not_tested,integrations/one-roof
+499,open-session,Open Session,web,,T4,A3;A7,A3,active,https://github.com/tellahq/opensession,,D,not_tested,integrations/open-session
+500,openclawdex,OpenClawdex,desktop,,T4,A1;A2;A6,A1,active,https://github.com/alekseyrozh/openclawdex,,D,not_tested,integrations/openclawdex
+501,opencove,OpenCove,desktop,,T4,A1;A2;A6,A1,active,https://github.com/DeadWaveWave/opencove,,D,not_tested,integrations/opencove
+502,openhands,OpenHands,web,,T4,A7;A6,A7,active,https://github.com/OpenHands/OpenHands,"Agent server on a laptop, VM or Docker; confirmation callback plugin",B,not_tested,integrations/openhands
+503,openkanban,OpenKanban,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/TechDufus/openkanban,,D,not_tested,integrations/openkanban
+504,openpi,OpenPi,desktop,,T4,A3,A3,active,https://github.com/heyhuynhgiabuu/openpi,,D,not_tested,integrations/openpi
+505,openteams,openteams,desktop,,T4,A1;A2;A6,A1,active,https://github.com/openteams-lab/openteams,,D,not_tested,integrations/openteams
+506,orc,orc,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/spencermarx/orc,The directory says it starts agents in bypass mode; PATH shim reports the run as unguarded,D,not_tested,integrations/orc
+507,orch,ORCH,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/oxgeneral/ORCH,,D,not_tested,integrations/orch
+508,ordewell,Ordewell,desktop,,T4,A1;A2;A6,A1,active,https://github.com/ordewell/ordewell,,D,not_tested,integrations/ordewell
+509,org-2,ORG-2,desktop,,T4,A1;A2;A6,A1,active,https://github.com/org2AI/ORG2,,D,not_tested,integrations/org-2
+510,orgtree,Orgtree,desktop,,T4,A1;A2;A6,A1,active,https://github.com/Maurdekye/orgtree,,D,not_tested,integrations/orgtree
+511,ouijit,Ouijit,web,,T4,A7,A7,active,https://github.com/ouijit/ouijit,,D,not_tested,integrations/ouijit
+512,palot,Palot,desktop,,T4,A1;A2;A6,A1,active,https://github.com/ItsWendell/palot,,D,not_tested,integrations/palot
+513,pandacode,PandaCode,desktop,,T4,A1;A2;A6,A1,active,https://github.com/aicodeking/pandacode,,D,not_tested,integrations/pandacode
+514,pane,Pane,desktop,,T4,,,active,https://github.com/greenfield-inc/Pane,,D,not_tested,integrations/pane
+515,percho,Percho,desktop,,T4,A3,A3,active,https://github.com/Jaxton07/percho,,D,not_tested,integrations/percho
+516,phosphor,Phosphor,desktop,,T4,A8,A8,sunset,https://github.com/agustinsacco/phosphor,,guide,not_tested,migrate/phosphor
+517,pi,Pi,ide,,T4,A3,A3,active,https://github.com/earendil-works/pi,Pi tool_call extension and RPC wrapper; the directory says Pi has no permission prompts of its own,A,not_tested,integrations/pi
+518,pi-agent-desktop,Pi Agent Desktop,desktop,,T4,A3,A3,active,https://github.com/DLYZZT/pi-desktop,,D,not_tested,integrations/pi-agent-desktop
+519,pi-desktop-faqfirebase,Pi Desktop (FaqFirebase),desktop,,T4,A3,A3,active,https://github.com/FaqFirebase/pi-desktop,,D,not_tested,integrations/pi-desktop-faqfirebase
+520,pi-desktop-justhil,pi Desktop (justhil),desktop,,T4,A3,A3,active,https://github.com/justhil/pi-app,,D,not_tested,integrations/pi-desktop-justhil
+521,pi-gpui,Pi GPUI,desktop,,T4,A3,A3,active,https://github.com/bytesbay/pi-gpui,,D,not_tested,integrations/pi-gpui
+522,pi-desktop,PI-Desktop,desktop,,T4,A3,A3,active,https://github.com/vastsa/PI-Desktop,,D,not_tested,integrations/pi-desktop
+523,pi-gui,pi-gui,desktop,,T4,A3,A3,active,https://github.com/minghinmatthewlam/pi-gui,,D,not_tested,integrations/pi-gui
+524,pi-harness,Pi-Harness,desktop,,T4,A3,A3,active,https://github.com/wangmiaozero/pi-harness,,D,not_tested,integrations/pi-harness
+525,pi-vis,Pi-Vis,desktop,,T4,A3,A3,active,https://github.com/rsingapuri/pi-vis,,D,not_tested,integrations/pi-vis
+526,pideck,PiDeck,desktop,,T4,A3,A3,active,https://github.com/ayuayue/PiDeck,,D,not_tested,integrations/pideck
+527,piebald,Piebald,desktop,,T4,A1;A2;A6,A1,active,https://github.com/Piebald-AI/piebald-issues,,D,not_tested,integrations/piebald
+528,pier,Pier,desktop,,T4,A1;A2;A6,A1,active,https://github.com/runloom/pier,,D,not_tested,integrations/pier
+529,pitwall,pitwall,desktop,,T4,A1;A2;A6,A1,active,https://github.com/quanticstudios/pitwall,,D,not_tested,integrations/pitwall
+530,planweave,PlanWeave,desktop,,T4,A4,A4,active,https://github.com/GaosCode/PlanWeave,ACP catalog,D,not_tested,integrations/planweave
+531,pokegents,Pokegents,desktop,,T4,A4,A4,active,https://github.com/tRidha/pokegents,Uses the Codex and Claude ACP adapters,D,not_tested,integrations/pokegents
+532,polaris,Polaris,desktop,,T4,A1;A2;A6,A1,active,https://github.com/plrs-sh/polaris-cli,,D,not_tested,integrations/polaris
+533,poracode,Poracode,desktop,,T4,,,active,https://github.com/Porabuild/Poracode,,D,not_tested,integrations/poracode
+534,pragma,Pragma,desktop,,T4,A1;A2;A6,A1,active,https://github.com/pragma-sh/pragma,,D,not_tested,integrations/pragma
+535,pragma-ade-pragmataw,Pragma ADE (pragmataW),desktop,,T4,A1;A2;A6,A1,active,https://github.com/pragmataW/pragma-ade,,D,not_tested,integrations/pragma-ade-pragmataw
+536,proliferate,Proliferate,desktop,,T4,A8,A8,sunset,https://github.com/proliferate-ai/proliferate,,guide,not_tested,migrate/proliferate
+537,prometeu,Prometeu,desktop,,T4,A1;A2;A6,A1,active,https://github.com/prometeucorp/prometeu,,D,not_tested,integrations/prometeu
+538,qm-from-yc,QM from YC,desktop,,T4,A3,A3,active,https://github.com/yc-software/qm,Workspace based on Pi; the Pi extension,D,not_tested,integrations/qm-from-yc
+539,qwen-code,Qwen Code,ide,,T4,A1;A4,A1,active,https://github.com/QwenLM/qwen-code,Qwen Code hooks (~/.qwen) and MCP,B,not_tested,integrations/qwen-code
+540,rabbitty,Rabbitty,desktop,,T4,A1;A2;A6,A1,active,https://github.com/mauscoelho/rabbitty-app,,D,not_tested,integrations/rabbitty
+541,radius,Radius,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/radius
+542,ralph-tui,Ralph TUI,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/subsy/ralph-tui,,D,not_tested,integrations/ralph-tui
+543,ralph-orchestrator,ralph-orchestrator,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/mikeyobrien/ralph-orchestrator,,D,not_tested,integrations/ralph-orchestrator
+544,ralphex,ralphex,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/umputun/ralphex,,D,not_tested,integrations/ralphex
+545,raycast-agents,Raycast Agents,desktop,,T4,A1;A2,A1,active,,macOS workspace running Claude Code and Codex; their hooks,B,not_tested,integrations/raycast-agents
+546,reevesagents,ReevesAgents,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/EschatiaLabs/reevesagents,,D,not_tested,integrations/reevesagents
+547,replicas,Replicas,web,,T4,A7,A7,active,,,D,not_tested,integrations/replicas
+548,repomon,repomon,desktop,,T4,A1;A2;A6,A1,active,https://github.com/AliHamzaAzam/repomon,,D,not_tested,integrations/repomon
+549,rex,Rex,terminal,,T4,A5;A1;A2;A6,A5,active,,Terminal multiplexer,D,not_tested,integrations/rex
+550,rookery,Rookery,desktop,,T4,A1;A2;A6,A1,active,https://github.com/CChuYong/rookery,,D,not_tested,integrations/rookery
+551,routa,Routa,desktop,,T4,A1;A2;A6,A1,active,https://github.com/phodal/routa,,D,not_tested,integrations/routa
+552,rovai-ai,Rovai AI,desktop,,T4,A1;A2;A6,A1,active,https://github.com/murray17/rovai-ai,,D,not_tested,integrations/rovai-ai
+553,rove,Rove,terminal,,T4,,,active,https://github.com/Sma1lboy/rove,,D,not_tested,integrations/rove
+554,runner,Runner,desktop,,T4,A1;A2;A6,A1,active,https://github.com/yicheng47/runner,,D,not_tested,integrations/runner
+555,scape,Scape,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/scape
+556,scion,scion,web,,T4,A7;A1;A2,A7,active,https://github.com/GoogleCloudPlatform/scion,Orchestrates several harnesses; latchd --headless in its containers,D,not_tested,integrations/scion
+557,ship-studio,Ship Studio,desktop,,T4,A1;A2;A6,A1,active,https://github.com/ship-studio/ship-studio,,D,not_tested,integrations/ship-studio
+558,sidecar,Sidecar,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/marcus/sidecar,,D,not_tested,integrations/sidecar
+559,sidequest,Sidequest,desktop,,T4,A1;A2;A6,A1,active,https://github.com/zieka/get-sidequest,The directory says it starts Codex in bypass mode by default; PATH shim reports the run as unguarded,D,not_tested,integrations/sidequest
+560,skiff,Skiff,desktop,,T4,A1;A2;A6,A1,active,https://github.com/solutionscay/skiff,,D,not_tested,integrations/skiff
+561,sno-station,Sno Station,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/sno-ai/sno-station,,D,not_tested,integrations/sno-station
+562,solenta,Solenta,desktop,,T4,A1;A2;A6,A1,active,https://github.com/currentbits/solenta,,D,not_tested,integrations/solenta
+563,solo,Solo,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/solo
+564,sortie,Sortie,web,,T4,A7,A7,active,https://github.com/sortie-ai/sortie,,D,not_tested,integrations/sortie
+565,sparkles,Sparkles,web,,T4,A7,A7,active,,,D,not_tested,integrations/sparkles
+566,splitlane,Splitlane,desktop,,T4,A1;A2;A6,A1,active,https://github.com/ivkan/splitlane,,D,not_tested,integrations/splitlane
+567,spruce,Spruce,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/spruce
+568,squadra,Squadra,desktop,,T4,A1;A2;A6,A1,active,https://github.com/dagoSte/squadra,,D,not_tested,integrations/squadra
+569,stagewise,stagewise,ide,,T4,A8,A8,sunset,https://github.com/stagewise-io/stagewise,,guide,not_tested,migrate/stagewise
+570,super-engineering,super.engineering,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/super-engineering
+571,superagent,Superagent,desktop,,T4,A1;A2;A6,A1,active,https://github.com/pungme/superagent-desktop,,D,not_tested,integrations/superagent
+572,superconductor,Superconductor,desktop,,T4,,,active,,,D,not_tested,integrations/superconductor
+573,superhq,SuperHQ,desktop,,T4,A1;A2;A6,A1,active,https://github.com/superhq-ai/superhq,,D,not_tested,integrations/superhq
+574,swe-af,SWE-AF,web,,T4,A7,A7,active,https://github.com/Agent-Field/SWE-AF,,D,not_tested,integrations/swe-af
+575,swe-agent,SWE-agent,ide,,T4,A6;A7,A6,active,https://github.com/SWE-agent/SWE-agent,Approval before the patch or draft pull request step,D,not_tested,integrations/swe-agent
+576,taskplane,Taskplane,web,,T4,A3;A7,A3,active,https://github.com/HenryLach/taskplane,,D,not_tested,integrations/taskplane
+577,tastecode,TasteCode,desktop,,T4,A1;A2;A6,A1,active,https://github.com/Leonxlnx/tastecode,,D,not_tested,integrations/tastecode
+578,tembo,Tembo,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/tembo
+579,tempest,Tempest,desktop,,T4,A1;A2;A6,A1,active,https://github.com/tempestai-dev/tempest,,D,not_tested,integrations/tempest
+580,termany,termany,desktop,,T4,A1;A2;A6,A1,active,https://github.com/thinkany-ai/termany,,D,not_tested,integrations/termany
+581,termic,Termic,desktop,,T4,A1;A2;A6,A1,active,https://github.com/simion/termic,,D,not_tested,integrations/termic
+582,termilly,Termilly,desktop,,T4,A1;A2;A6,A1,active,https://github.com/termilly/termilly,,D,not_tested,integrations/termilly
+583,tessera,Tessera,desktop,,T4,A1;A2;A6,A1,active,https://github.com/horang-labs/tessera,,D,not_tested,integrations/tessera
+584,tet,TET,desktop,,T4,A1;A2;A6,A1,active,https://github.com/samil-kale/tet,,D,not_tested,integrations/tet
+585,the-pair,The Pair,desktop,,T4,A1;A2;A6,A1,active,https://github.com/timwuhaotian/the-pair,,D,not_tested,integrations/the-pair
+586,thefactory,theFactory,desktop,,T4,A1;A2;A6,A1,active,https://github.com/kherrera6219/theFactory,,D,not_tested,integrations/thefactory
+587,thinkrail,ThinkRail,ide,,T4,A3,A3,active,https://github.com/JetBrains/thinkrail,IDE based on Pi; the Pi extension,D,not_tested,integrations/thinkrail
+588,thurbox,thurbox,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/Thurbeen/thurbox,Lua panes that run unmodified CLIs; hooks of the CLIs in its panes,D,not_tested,integrations/thurbox
+589,tkcode,TKCode,desktop,,T4,A1;A2;A6,A1,active,https://github.com/AtomUICommunity/TKCode,,D,not_tested,integrations/tkcode
+590,tokenicode,TOKENICODE,desktop,,T4,A1;A2;A6,A1,active,https://github.com/yiliqi78/TOKENICODE,,D,not_tested,integrations/tokenicode
+591,tortie,Tortie,desktop,,T4,A1;A2;A6,A1,active,https://github.com/gregce/tortie,,D,not_tested,integrations/tortie
+592,toryo,toryo,web,,T4,A7,A7,active,https://github.com/JesseRWeigel/toryo,,D,not_tested,integrations/toryo
+593,trek,Trek,desktop,,T4,A1;A2;A6,A1,active,https://github.com/dokyit/Trek,,D,not_tested,integrations/trek
+594,tug,Tug,ide,,T4,A1,A1,active,https://github.com/kocienda/tug,macOS canvas for Claude Code; Claude Code hooks,D,not_tested,integrations/tug
+595,tuios,tuios,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/Gaurav-Gosain/tuios,,D,not_tested,integrations/tuios
+596,tutti,tutti,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/nutthouse/tutti,,D,not_tested,integrations/tutti
+597,unpeel,Unpeel,mobile,,T4,,,active,https://github.com/unpeel-com/unpeel,,D,not_tested,integrations/unpeel
+598,up-computer,Up.computer,desktop,,T4,A1;A2;A6,A1,active,https://github.com/krl-gr/upcomputer,,D,not_tested,integrations/up-computer
+599,vanehub-ai,VaneHub AI,desktop,,T4,A1;A2;A6,A1,active,https://github.com/cdavid817/vanehub-ai,,D,not_tested,integrations/vanehub-ai
+600,velaterm,VelaTerm,desktop,,T4,A1;A2;A6,A1,active,https://github.com/vlinx-io/VelaTerm,,D,not_tested,integrations/velaterm
+601,verdent,Verdent,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/verdent
+602,vibe-tree,vibe-tree,desktop,,T4,,,active,https://github.com/sahithvibudhi/vibe-tree,,D,not_tested,integrations/vibe-tree
+603,vibecraft,vibecraft,desktop,,T4,A1;A2;A6,A1,active,https://github.com/rayzhudev/vibecraft,,D,not_tested,integrations/vibecraft
+604,vibeide,VibeiDE,desktop,,T4,,,active,https://github.com/Crowie-s-r-o/vibeide,,D,not_tested,integrations/vibeide
+605,vibeyard,Vibeyard,desktop,,T4,A1;A2;A6,A1,active,https://github.com/elirantutia/vibeyard,,D,not_tested,integrations/vibeyard
+606,vigil,Vigil,desktop,,T4,A1;A2;A6,A1,active,https://github.com/butterlatte-zhang/vigil,,D,not_tested,integrations/vigil
+607,voktty,Voktty,desktop,,T4,A1;A2;A6,A1,active,https://github.com/voktty/voktty,,D,not_tested,integrations/voktty
+608,volt,Volt,desktop,,T4,A1;A2;A6,A1,active,https://github.com/LeulAria/volt,,D,not_tested,integrations/volt
+609,vs-code,VS Code,ide,,T4,A4;A1;A2,A4,active,https://github.com/microsoft/vscode,MCP write-approval server + Claude Code and Codex hooks inside the VS Code agents window,B,not_tested,integrations/vs-code
+610,wa-pi-agent,WA PI Agent,desktop,,T4,A3,A3,active,https://github.com/luandapipi91/Wa-PiAgent,,D,not_tested,integrations/wa-pi-agent
+611,wsp,WSP,desktop,,T4,A1;A2;A6,A1,active,https://github.com/wsp-labs/wsp,,D,not_tested,integrations/wsp
+612,xirp,Xirp,desktop,,T4,A4;A7,A4,active,,,D,not_tested,integrations/xirp
+613,yardsort,Yardsort,desktop,,T4,A1;A2;A6,A1,active,https://github.com/joaoh82/yardsort,,D,not_tested,integrations/yardsort
+614,zcode,ZCode,desktop,,T4,A1;A2;A6,A1,active,https://github.com/zai-org/ZCode,,D,not_tested,integrations/zcode
+615,zencoder,Zencoder,ide,,T4,A4;A6,A4,active,,MCP or CLI wrapper,D,not_tested,integrations/zencoder
+616,zodex,Zodex,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/zodex
