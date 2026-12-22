@@ -13,8 +13,8 @@ use crate::{DecideOptions, Error, Item, Result, TestPhone};
 const DEFAULT_TEXT: &str = "Denied by the test phone.";
 
 /// How often one decision is sent again. Each attempt uses up a sequence
-/// number, and the workstation stops accepting messages that are more than
-/// [`latch_crypto::session::MAX_SKIP`] ahead.
+/// number, which the workstation has to step over
+/// ([`latch_crypto::session::MAX_GAP`]).
 const MAX_RETRIES: u32 = 5;
 
 /// What to do with an event, in words that fit every event type.
