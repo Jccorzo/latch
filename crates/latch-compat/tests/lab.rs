@@ -9,7 +9,7 @@ use latch_compat::matrix::{Adapter, Status};
 use latch_compat::pages::Page;
 use latch_compat::results::{combined_status, json_schema, TestResult};
 use latch_compat::scenarios::{Need, Scenario};
-use latch_compat::{check, import, matrix, pages, Lab};
+use latch_compat::{check, import, matrix, pages, recipe, Lab};
 use tempfile::TempDir;
 
 /// Every core and required A1 scenario passes.
@@ -41,7 +41,8 @@ fn committed() -> PathBuf {
 
 /// A copy of the committed lab that a test may change.
 struct Copy {
-    dir: TempDir,
+    path: PathBuf,
+    _dir: TempDir,
 }
 
 impl Copy {
@@ -59,8 +60,10 @@ impl Copy {
             }
         }
         let dir = TempDir::new().unwrap();
-        copy(&committed(), dir.path());
-        let lab = Copy { dir };
+        // Recipes name files from the root of the repository, which holds `compat`.
+        copy(&committed(), &dir.path().join("compat"));
+        copy(&committed().join("../verify"), &dir.path().join("verify"));
+        let lab = Copy { path: dir.path().join("compat"), _dir: dir };
         // Start from a lab without results, whatever has been committed since.
         let ids: Vec<String> = Lab::load(lab.path()).results.keys().cloned().collect();
         for id in ids {
@@ -75,7 +78,7 @@ impl Copy {
     }
 
     fn path(&self) -> &Path {
-        self.dir.path()
+        &self.path
     }
 
     fn read(&self, file: &str) -> String {
@@ -95,7 +98,7 @@ impl Copy {
     }
 
     fn set_tested(&self, count: usize) {
-        self.write("README.md", &format!("{count} of 616 tested"));
+        self.write("README.md", &format!("{count} of 620 tested"));
     }
 
     fn set_status(&self, id: &str, status: Status) {
@@ -142,8 +145,8 @@ fn contains_word(text: &str, word: &str) -> bool {
 fn committed_lab_passes_check() {
     let lab = Lab::load(&committed());
     assert_eq!(lab.problems, Vec::<String>::new());
-    assert_eq!(lab.entries.len(), 616);
-    assert!(lab.entries.iter().map(|e| e.rank).eq(1..=616));
+    assert_eq!(lab.entries.len(), 620);
+    assert!(lab.entries.iter().map(|e| e.rank).eq(1..=620));
 }
 
 #[test]
@@ -187,11 +190,16 @@ fn no_private_planning_text_under_compat() {
         for code in ["p0-", "p1-", "p2-", "p3-"] {
             assert!(!text.contains(code), "{} contains a `{code}` code", path.display());
         }
-        // "Gemini" only as the name of the tool.
+        // "Gemini" only as the name of the tool. A recipe also needs its file and variable names.
+        if path.starts_with(committed().join("recipes")) {
+            continue;
+        }
         for (at, _) in text.match_indices("gemini") {
             let rest = &text[at..];
             assert!(
-                ["gemini cli", "gemini-cli", "gemini/gemini-cli"].iter().any(|name| rest.starts_with(name)),
+                ["gemini cli", "gemini-cli", "gemini/gemini-cli", "gemini.md"]
+                    .iter()
+                    .any(|name| rest.starts_with(name)),
                 "{}: {}",
                 path.display(),
                 rest.chars().take(30).collect::<String>()
@@ -228,6 +236,7 @@ fn protocol_lists_the_same_scenarios_and_needs_as_the_code() {
             let needs = Adapter::ALL.iter().map(|a| match s.need(*a) {
                 Need::Required => 'R',
                 Need::Optional => 'O',
+                Need::NotYet => 'N',
                 Need::None => '-',
             });
             (s.id().to_string(), needs.collect())
@@ -317,7 +326,7 @@ fn check_accepts_a_status_with_a_matching_result() {
     lab.write("results/opencode/2026-12-22-linux.toml", WORKS);
     lab.assert_one_problem("lab_status is not_tested, but the results say works");
     lab.set_status("opencode", Status::Works);
-    lab.assert_one_problem("does not say `1 of 616 tested`");
+    lab.assert_one_problem("does not say `1 of 620 tested`");
     lab.set_tested(1);
     assert_eq!(lab.problems(), Vec::<String>::new());
 }
@@ -332,7 +341,7 @@ fn check_refuses_misplaced_and_unreadable_results() {
         ("results/opencode/2026-12-22-macos.toml", WORKS.to_string(), "the file name must be 2026-12-22-linux.toml"),
         ("results/opencode/2026-12-22-linuxish.toml", WORKS.to_string(), "the file name must be"),
         (place, changed(&[("\"opencode\"", "\"orca\"")]), "ade_id `orca` is not the directory's id"),
-        (place, changed(&[("\"A1\"", "\"A4\"")]), "adapter A4 is not in the matrix row"),
+        (place, changed(&[("\"A1\"", "\"A5\"")]), "adapter A5 is not in the matrix row"),
         (place, "not toml".into(), "near line 1"),
         (place, changed(&[("tester =", "testers =")]), "unknown field"),
         (place, changed(&[("deny-blocks", "deny-all")]), "unknown variant"),
@@ -393,6 +402,8 @@ fn result_fields_are_checked() {
         ("adapter = \"A1\"", "adapter = \"A1\"\nnot_applicable_reason = \"closed\"", "only for the status"),
         ("bypass-mode = { outcome = \"pass\" }", "bypass-mode = { outcome = \"not_applicable\" }", "needs a note"),
         ("[scenarios]", "[scenarios]\nunknown-prompt = { outcome = \"pass\" }", "does not belong to adapter A1"),
+        ("[scenarios]", "[scenarios]\ndiff-review = { outcome = \"pass\" }", "Latch cannot do that yet"),
+        ("adapter = \"A1\"", "adapter = \"A2\"", "`latch codex-server` is not built"),
     ];
     for (from, to, message) in cases {
         let problems = result(&changed(&[(from, to)])).problems();
@@ -428,10 +439,10 @@ fn works_needs_every_required_scenario_and_no_shortfall() {
         assert_eq!(ok(scenario.id(), "not_applicable"), *scenario == Scenario::BypassMode, "{}", scenario.id());
     }
     // Optional scenarios may be left out, but a shortfall in one counts.
-    assert!(ok("loop-alert", "not_run"));
-    assert!(ok("loop-alert", "not_applicable"));
-    assert!(!ok("loop-alert", "fail"));
-    assert!(!ok("loop-alert", "limited"));
+    assert!(ok("run-complete", "not_run"));
+    assert!(ok("run-complete", "not_applicable"));
+    assert!(!ok("run-complete", "fail"));
+    assert!(!ok("run-complete", "limited"));
     assert!(!claim("works", "[\"Slow.\"]", "approve-runs", "pass").is_empty());
 }
 
@@ -516,7 +527,7 @@ fn pages_are_deterministic_and_complete() {
         assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     }
     let pages = read_pages(one.path());
-    assert_eq!(pages.len(), 617);
+    assert_eq!(pages.len(), 621);
     assert_eq!(pages, read_pages(two.path()));
     let paths: BTreeSet<&str> = pages.iter().map(|p| p.path.as_str()).collect();
     let index = &pages.iter().find(|p| p.path == "index.md").unwrap().text;
@@ -577,15 +588,287 @@ fn tested_page_shows_the_evidence_and_escapes_contributed_text() {
         "Latch version: 0.1.0",
         "Evidence: <https://example.com/log>",
         "| Reply with instructions | fail | no text |",
-        "| Review a diff | not run |  |",
+        "| Notice that the run ended | not run |  |",
         "- &lt;script&gt;alert(1)&lt;/script&gt; \\| \\[x\\](http://evil) next\n",
         "## Setup",
     ] {
         assert!(page.contains(expected), "`{expected}` missing from:\n{page}");
     }
+    assert!(!page.contains("Review a diff"), "a page must not list what Latch cannot do yet");
     assert!(!page.contains("expect"), "a tested page must not show expectations");
     let orca = &pages.iter().find(|p| p.path == "integrations/orca.md").unwrap().text;
     assert!(orca.contains("Not tested yet"));
+}
+
+#[test]
+fn setup_steps_use_only_commands_that_exist() {
+    let docs = fs::read_to_string(committed().join("../docs/commands.md")).unwrap();
+    let section = docs.split("### Not built yet").nth(1).expect("the section exists").split("\n## ").next().unwrap();
+    let mut listed: Vec<&str> = section
+        .lines()
+        .filter(|l| l.starts_with("| `latch "))
+        .flat_map(|l| l.split('|').nth(1).unwrap().split(','))
+        .map(|command| command.trim().trim_matches('`').strip_prefix("latch ").unwrap())
+        .collect();
+    let mut known = recipe::NOT_BUILT.to_vec();
+    listed.sort_unstable();
+    known.sort_unstable();
+    assert_eq!(listed, known, "docs/commands.md and NOT_BUILT differ");
+
+    for adapter in Adapter::ALL {
+        let [expected, setup, planned] = pages::template(*adapter);
+        assert!(!expected.is_empty() && !setup.is_empty(), "{adapter}");
+        assert_eq!(planned.is_empty(), *adapter == Adapter::A8, "{adapter}");
+        assert_eq!(recipe::unbuilt_command(setup), None, "{adapter}");
+        // What the first version of these pages told people to type.
+        assert!(!setup.contains("one-time token"), "{adapter}");
+    }
+    for (text, found) in [
+        ("run `latch run -- aider`", Some("latch run")),
+        ("Then latch shim", Some("latch shim")),
+        ("`latch hook gemini` as the command", Some("latch hook gemini")),
+        ("`latch hook codex`, `latch init` and `latch-pty-run -- aider`", None),
+    ] {
+        assert_eq!(recipe::unbuilt_command(text).as_deref(), found, "{text}");
+    }
+}
+
+#[test]
+fn a_page_shows_the_steps_of_the_recipe_and_what_is_planned() {
+    let pages = pages::render(&Lab::load(&committed()));
+    let page = |id: &str| &pages.iter().find(|p| p.path == format!("integrations/{id}.md")).unwrap().text;
+    assert!(page("pi").contains("3. In `integrations/pi/`, run `node dist/install.js`.\n"), "{}", page("pi"));
+    assert!(!page("pi").contains("Planned, not built yet"));
+    let gemini = page("gemini-cli");
+    let (before, after) = gemini.split_once("Planned, not built yet:").expect("the part exists");
+    assert!(!before.contains("latch hook gemini") && after.contains("`latch hook gemini`"), "{gemini}");
+}
+
+// --- Recipes ---------------------------------------------------------------
+
+const PI: &str = "recipes/pi/recipe.toml";
+
+#[test]
+fn committed_recipe_schema_is_current() {
+    let text = fs::read_to_string(committed().join("schema/recipe.schema.json")).unwrap();
+    let command = "cargo run -p latch-compat -- schema --recipe > compat/schema/recipe.schema.json";
+    assert_eq!(text, recipe::json_schema(), "run: {command}");
+}
+
+#[test]
+fn every_directly_supported_tool_has_a_recipe() {
+    let recipes = Lab::load(&committed()).recipes;
+    let ids: Vec<&str> = recipes.iter().map(|r| r.tool.as_str()).collect();
+    let expected = [
+        "aider",
+        "claude-code",
+        "crush",
+        "cursor",
+        "factory-droid",
+        "gemini-cli",
+        "github-copilot",
+        "goose",
+        "mcp-server",
+        "omp-oh-my-pi",
+        "openai-codex",
+        "opencode",
+        "pi",
+        "qwen-code",
+        "zed",
+    ];
+    assert_eq!(ids, expected);
+}
+
+#[test]
+fn recipe_check_refuses_each_kind_of_mistake() {
+    let cases = [
+        ("tool = \"pi\"", "tool = \"orca\"", "is not the directory's name"),
+        ("adapter = \"A3\"", "adapter = \"A1\"", "but the matrix row starts with A3"),
+        ("tool = \"pi\"", "tool = \"pi\"\ngeneric = true", "so the recipe is not generic"),
+        ("2026-12-22", "2026-13-22", "is not a day"),
+        ("\"https://", "\"http://", "is not a plain https URL"),
+        ("schema_version", "version", "unknown field"),
+        ("state = \"runnable\"", "state = \"ready\"", "unknown variant"),
+        ("state = \"runnable\"", "state = \"waiting\"", "waiting_for belongs to"),
+        ("state = \"runnable\"", "state = \"manual\"", "is `runnable` or `waiting`"),
+        ("\"Start Pi again.\"", "\"Run `latch shim`.\"", "uses `latch shim`, which is not built"),
+        ("pi/run.py\"", "pi/gone.py\"", "gone.py`"),
+        ("\"compat/recipes/pi/run.py\"", "\"compat/recipes/pi/../../../x\"", "is not a path under"),
+        ("\"compat/recipes/pi/run.py\"", "\"verify/claude-code.sh\"", "is not a path under"),
+        ("_lib/recipe.py", "_lib/gone.py", "gone.py`"),
+        ("\"deny-blocks\", ", "", "required scenario deny-blocks is not listed"),
+        ("person = []", "person = [\"deny-blocks\"]", "deny-blocks is listed twice"),
+        ("person = []", "person = [\"diff-review\"]", "diff-review cannot be run yet"),
+        ("person = []", "person = [\"unknown-prompt\"]", "does not belong to adapter A3"),
+        ("\"PI_CODING_AGENT_DIR\"", "", "needs run.config_variables"),
+        ("\"ANTHROPIC_API_KEY\"", "\"key=abc\"", "is not the name of an environment variable"),
+        ("\"To verify: ", "\"", "does not start with `To verify: `"),
+    ];
+    let lab = Copy::new();
+    let original = lab.read(PI);
+    for (from, to, message) in cases {
+        lab.write(PI, &original);
+        lab.edit(PI, from, to);
+        let problems = lab.problems();
+        assert!(problems.iter().any(|p| p.contains(message)), "`{message}` missing from {problems:#?}");
+        let output = lab.run(&["recipe", "check"]);
+        assert_eq!(output.status.code(), Some(1), "{message}");
+        assert!(String::from_utf8(output.stdout).unwrap().contains(message), "{message}");
+    }
+    lab.write(PI, &original);
+    assert!(lab.run(&["recipe", "check"]).status.success());
+    fs::create_dir(lab.path().join("recipes/no-such-tool")).unwrap();
+    lab.assert_one_problem("recipes/no-such-tool/recipe.toml:");
+}
+
+#[cfg(unix)]
+#[test]
+fn recipe_scripts_have_to_be_executable() {
+    use std::os::unix::fs::PermissionsExt;
+    let lab = Copy::new();
+    fs::set_permissions(lab.path().join("recipes/pi/run.py"), fs::Permissions::from_mode(0o644)).unwrap();
+    lab.assert_one_problem("is not executable");
+}
+
+#[test]
+fn recipe_list_and_show_print_the_recipes() {
+    let lab = Copy::new();
+    let list = String::from_utf8(lab.run(&["recipe", "list"]).stdout).unwrap();
+    assert_eq!(list.lines().count(), 15);
+    assert!(list.lines().any(|l| l.starts_with("pi ") && l.contains("runnable") && l.ends_with("pi/run.py")), "{list}");
+    let shown = String::from_utf8(lab.run(&["recipe", "show", "zed"]).stdout).unwrap();
+    for part in ["zed (A4, waiting)", "Planned, not built", "`latch acp-wrap`", "Not checked"] {
+        assert!(shown.contains(part), "`{part}` missing from:\n{shown}");
+    }
+    assert_eq!(lab.run(&["recipe", "show", "no-such-tool"]).status.code(), Some(2));
+}
+
+// --- Evidence from a recipe's script -----------------------------------------
+
+/// A result of Pi's recipe and the log it was made with.
+fn recipe_result(change: impl Fn(&mut Vec<serde_json::Value>)) -> (String, String) {
+    use sha2::{Digest, Sha256};
+    let scenarios =
+        ["approve-runs", "deny-blocks", "steer-reaches-model", "daemon-stopped", "timeout-falls-back", "edit-args"];
+    let mut lines = vec![serde_json::json!({
+        "what": "recipe", "ade_id": "pi", "adapter": "A3", "ade_version": "1.11.0", "latch_version": "latch 0.0.1",
+        "latch_commit": "0123456789abcdef0123456789abcdef01234567", "clean_checkout": true, "built_by_script": true,
+        "phone": "latch-testphone 0.0.1", "model": "example/model", "os_version": "Ubuntu 26.04",
+        "started_at": "2026-12-22T10:00:00Z",
+    })];
+    for (index, scenario) in scenarios.iter().enumerate() {
+        for round in 1..=2 {
+            lines.push(serde_json::json!({
+                "what": "round", "scenario": scenario, "round": round, "outcome": "pass", "seconds": 2.5, "requests": 1,
+                "started_at": format!("2026-12-22T10:{:02}:00Z", index * 2 + round),
+            }));
+        }
+    }
+    lines.push(serde_json::json!({"what": "end", "finished_at": "2026-12-22T10:30:00Z"}));
+    change(&mut lines);
+    let log: String = lines.iter().map(|line| format!("{line}\n")).collect();
+    let digest: String = Sha256::digest(log.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+
+    let (head, end) = (&lines[0], &lines[lines.len() - 1]);
+    let mut text = String::from(
+        "schema_version = 1\nade_id = \"pi\"\ndate = \"2026-12-22\"\nos = \"linux\"\nos_version = \"Ubuntu 26.04\"\n\
+         status = \"works\"\ntester = \"octocat\"\nevidence = []\nadapter = \"A3\"\nlatch_version = \"latch 0.0.1\"\n\
+         ade_version = \"1.11.0\"\nphone = \"latch-testphone 0.0.1\"\n[scenarios]\n",
+    );
+    scenarios.iter().for_each(|s| text += &format!("{s} = {{ outcome = \"pass\" }}\n"));
+    text += "[recipe_run]\nscript = \"compat/recipes/pi/run.py\"\n";
+    for key in ["latch_commit", "clean_checkout", "built_by_script", "model", "started_at"] {
+        text += &format!("{key} = {}\n", head[key]);
+    }
+    text += &format!("finished_at = {}\nlog_sha256 = \"{digest}\"\nrounds = [\n", end["finished_at"]);
+    for line in lines.iter().filter(|line| line["what"] == "round") {
+        let fields = ["scenario", "round", "outcome", "started_at", "seconds", "requests"];
+        let fields: Vec<String> = fields.iter().map(|key| format!("{key} = {}", line[key])).collect();
+        text += &format!("  {{ {} }},\n", fields.join(", "));
+    }
+    (text + "]\n", log)
+}
+
+const PI_RESULT: &str = "results/pi/2026-12-22-linux";
+
+fn lab_with_pi_result(result: &str, log: Option<&str>) -> Copy {
+    let lab = Copy::new();
+    lab.write(&format!("{PI_RESULT}.toml"), result);
+    if let Some(log) = log {
+        lab.write(&format!("{PI_RESULT}.log"), log);
+    }
+    lab
+}
+
+#[test]
+fn a_recipe_run_is_evidence_without_a_link() {
+    let (text, log) = recipe_result(|_| {});
+    let lab = lab_with_pi_result(&text, Some(&log));
+    lab.assert_one_problem("lab_status is not_tested, but the results say works");
+    lab.set_status("pi", Status::Works);
+    lab.set_tested(1);
+    assert_eq!(lab.problems(), Vec::<String>::new());
+}
+
+#[test]
+fn a_recipe_run_has_to_carry_its_data() {
+    type Change = Box<dyn Fn(&mut Vec<serde_json::Value>)>;
+    let set = |line: usize, key: &'static str, value: serde_json::Value| -> Change {
+        Box::new(move |lines| lines[line][key] = value.clone())
+    };
+    let cases: Vec<(Change, &str)> = vec![
+        (Box::new(|lines| drop(lines.remove(2))), "approve-runs has 1 round, needs 2"),
+        (Box::new(|lines| drop(lines.drain(1..3))), "approve-runs has no rounds"),
+        (set(0, "clean_checkout", false.into()), "the checkout had changes"),
+        (set(0, "built_by_script", false.into()), "did not build the Latch programs"),
+        (set(0, "model", "scripted/scripted".into()), "does not name a model"),
+        (set(0, "model", "default".into()), "does not name a model"),
+        (set(0, "latch_commit", "0123456".into()), "not a full commit id"),
+        (set(0, "started_at", "2026-12-21T23:59:59Z".into()), "not on 2026-12-22"),
+        (set(0, "started_at", "2026-12-22 10:00".into()), "is not a time"),
+        (set(1, "started_at", "2026-12-22T09:00:00Z".into()), "outside the time of the run"),
+        (set(3, "started_at", "2026-12-22T10:01:30Z".into()), "not in the order"),
+        (set(2, "round", 1.into()), "not numbered 1, 2"),
+        (set(2, "seconds", 0.0.into()), "took no time"),
+        (set(2, "requests", 0.into()), "without a request on the phone"),
+        (set(2, "outcome", "fail".into()), "its worst round is `fail`"),
+        (set(2, "outcome", "not_run".into()), "no outcome of a round"),
+        (set(0, "ade_version", "9.9.9".into()), "the log says ade_version"),
+        (set(0, "phone", "a real phone".into()), "the log says phone"),
+    ];
+    for (change, message) in cases {
+        let (text, log) = recipe_result(change);
+        let problems = lab_with_pi_result(&text, Some(&log)).problems();
+        assert!(problems.iter().any(|p| p.contains(message)), "`{message}` missing from {problems:#?}");
+    }
+}
+
+#[test]
+fn a_recipe_run_has_to_match_its_log_and_script() {
+    let (text, log) = recipe_result(|_| {});
+    lab_with_pi_result(&text, None).assert_one_problem("the log 2026-12-22-linux.log of the recipe run");
+    lab_with_pi_result(&text, Some(&log.replace("2.5", "2.6"))).assert_one_problem("is not the one");
+    // The table changed after the run, and the log did not.
+    let longer = text.replacen("seconds = 2.5", "seconds = 9.5", 1);
+    lab_with_pi_result(&longer, Some(&log)).assert_one_problem("the rounds in the log are not the rounds");
+    let other = text.replace("recipes/pi/run.py", "recipes/opencode/run.py");
+    lab_with_pi_result(&other, Some(&log)).assert_one_problem("is not the script of this tool's recipe");
+    // A scenario a person did needs a link.
+    let more = text.replace("[recipe_run]", "run-complete = { outcome = \"pass\" }\n[recipe_run]");
+    lab_with_pi_result(&more, Some(&log)).assert_one_problem("run-complete has no rounds");
+    let linked = more.replace("evidence = []", "evidence = [\"https://example.com/log\"]");
+    lab_with_pi_result(&linked, Some(&log)).assert_one_problem("the results say works");
+
+    let lab = Copy::new();
+    lab.write("results/pi/2026-12-22-linux.log", &log);
+    lab.assert_one_problem("there is no 2026-12-22-linux.toml beside it");
+}
+
+#[test]
+fn a_tool_whose_recipe_waits_has_no_result() {
+    let lab = Copy::new();
+    lab.write("results/gemini-cli/2026-12-22-linux.toml", &changed(&[("\"opencode\"", "\"gemini-cli\"")]));
+    lab.assert_one_problem("recipes/gemini-cli says this cannot run yet");
 }
 
 // --- Summary ---------------------------------------------------------------
@@ -598,14 +881,14 @@ fn summary_counts_add_up() {
     lab.set_tested(1);
     let output = lab.run(&["summary", "--json"]);
     let json: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!((&json["total"], &json["tested"]), (&616.into(), &1.into()));
-    assert_eq!((&json["by_status"]["works"], &json["by_status"]["not_tested"]), (&1.into(), &615.into()));
+    assert_eq!((&json["total"], &json["tested"]), (&620.into(), &1.into()));
+    assert_eq!((&json["by_status"]["works"], &json["by_status"]["not_tested"]), (&1.into(), &619.into()));
     for group in ["by_status", "by_tier", "by_primary_adapter", "by_wave"] {
         let sum: u64 = json[group].as_object().unwrap().values().map(|v| v.as_u64().unwrap()).sum();
-        assert_eq!(sum, 616, "{group}");
+        assert_eq!(sum, 620, "{group}");
     }
     let text = String::from_utf8(lab.run(&["summary"]).stdout).unwrap();
-    assert!(text.starts_with("1 of 616 tested\n"));
+    assert!(text.starts_with("1 of 620 tested\n"));
 }
 
 // --- Import ----------------------------------------------------------------

@@ -1,0 +1,49 @@
+schema_version = 1
+tool = "crush"
+adapter = "A1"
+checked = "2026-12-22"
+state = "waiting"
+waiting_for = "`latch hook crush`; the hook is library code that no command runs"
+script = "compat/recipes/crush/run.py"
+uses = [
+  "compat/recipes/_lib/recipe.py",
+  "compat/recipes/_lib/scripted_model.py",
+]
+
+[install]
+command = "npm install -g @charmland/crush"
+source = "https://www.npmjs.com/package/@charmland/crush"
+version_command = "crush --version"
+version_seen = "crush version v1.1.0"
+
+[integration]
+steps = [
+  "Build Latch with `cargo build --release --locked -p latch-cli -p latch-daemon` and put `latch` and `latchd` on your PATH (docs/install.md).",
+]
+planned = [
+  "Add `latch hook crush` as the command for `PreToolUse`, `PermissionRequest` and `TurnEnd` to `~/.config/crush/crush.json`.",
+]
+
+[account]
+needs = "Any model provider Crush supports. The script takes one of these keys and, without --model, uses an Anthropic model."
+variables = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"]
+
+[run]
+command = "crush run --quiet --model PROVIDER/MODEL PROMPT"
+config_variables = ["CRUSH_GLOBAL_CONFIG", "CRUSH_GLOBAL_DATA"]
+
+[scenarios]
+automated = ["approve-runs", "deny-blocks", "timeout-falls-back", "daemon-stopped", "steer-reaches-model", "bypass-mode", "edit-args", "run-complete", "relay-unreachable"]
+person = []
+
+[facts]
+seen = [
+  "With the stand-in model (`run.py --scripted-model --all`), every automated scenario passed once. That tests the recipe and the hook, not a model. The hook command was not in `latch`: a test build that connects the library code to `latch hook` was used.",
+  "`crush run` runs the command without asking when Latch is not there.",
+]
+read = ["crates/latch-adapters/docs/crush.md: events and answers of the hooks."]
+to_verify = [
+  "To verify: Whether a real model follows the recipe's prompt, and the text sent from the phone.",
+  "To verify: Crush's own prompt at a terminal together with Latch.",
+  "To verify: That the default model name of the script exists at the provider.",
+]

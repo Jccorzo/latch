@@ -1,0 +1,47 @@
+schema_version = 1
+tool = "zed"
+adapter = "A4"
+checked = "2026-12-22"
+state = "waiting"
+waiting_for = "`latch acp-wrap`; the proxy is library code that no command runs"
+
+[install]
+command = "curl -f https://zed.dev/install.sh | sh"
+source = "https://github.com/zed-industries/zed"
+version_command = "zed --version"
+
+[integration]
+steps = [
+  "Build Latch with `cargo build --release --locked -p latch-cli -p latch-daemon` and put `latch` and `latchd` on your PATH (docs/install.md).",
+]
+planned = [
+  "In Zed's `settings.json`, add an entry to `agent_servers` with `\"type\": \"custom\"`, `\"command\": \"latch\"` and `\"args\": [\"acp-wrap\", \"--\", \"npx\", \"-y\", \"@agentclientprotocol/claude-agent-acp\"]`.",
+  "Open the agent panel and choose that agent.",
+]
+
+[account]
+needs = "None for Zed itself. The agent behind it needs its own, for example an Anthropic account for Claude Code."
+variables = []
+
+[run]
+command = "none: Zed is a desktop editor, so a person starts the agent in its agent panel"
+config_variables = []
+
+[scenarios]
+automated = []
+person = ["approve-runs", "deny-blocks", "timeout-falls-back", "daemon-stopped", "steer-reaches-model", "bypass-mode", "run-complete", "relay-unreachable"]
+
+[scenarios.not_possible]
+edit-args = "an answer to an ACP permission request cannot change the arguments"
+
+[facts]
+seen = []
+read = [
+  "Zed's docs/src/ai/external-agents.md: a custom agent is an entry of `agent_servers` with `type`, `command`, `args` and `env`.",
+  "crates/latch-adapters/docs/acp.md: what the proxy does.",
+  "The npm package @agentclientprotocol/claude-agent-acp exists.",
+]
+to_verify = [
+  "To verify: Everything about the running editor. Zed was not installed here.",
+  "To verify: Whether Zed's `--user-data-dir` keeps a test apart from your own settings.",
+]

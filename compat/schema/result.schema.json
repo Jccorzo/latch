@@ -34,13 +34,12 @@
       "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
     },
     "evidence": {
-      "description": "Links to a recording, a log or a CI run. At least one, https only.",
+      "description": "Links to a recording, a log or a CI run, https only. At least one, unless\n`recipe_run` holds the data of every scenario that was run.",
       "type": "array",
       "items": {
         "type": "string",
         "pattern": "^https://"
-      },
-      "minItems": 1
+      }
     },
     "harness": {
       "description": "The agent that ran inside the tool. Leave out when the tool is itself the agent.",
@@ -102,6 +101,17 @@
         "null"
       ],
       "minLength": 1
+    },
+    "recipe_run": {
+      "description": "What a recipe's script recorded. It writes this table; nobody types it.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RecipeRun"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "scenarios": {
       "description": "Outcome of each scenario, by its id in PROTOCOL.md.",
@@ -294,6 +304,131 @@
           "type": "string",
           "const": "not_run"
         }
+      ]
+    },
+    "RecipeRun": {
+      "description": "What a recipe's script recorded about its run.",
+      "type": "object",
+      "properties": {
+        "built_by_script": {
+          "description": "The script built the Latch programs itself. Has to be true.",
+          "type": "boolean"
+        },
+        "clean_checkout": {
+          "description": "No tracked file was changed. Has to be true.",
+          "type": "boolean"
+        },
+        "finished_at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        },
+        "latch_commit": {
+          "description": "Commit of this repository the Latch programs were built from.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "log_sha256": {
+          "description": "SHA-256 of the log with the same name as the result file and the ending `.log`.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "model": {
+          "description": "The model that ran. Not the stand-in that tests the recipes.",
+          "type": "string",
+          "minLength": 1
+        },
+        "rounds": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Round"
+          }
+        },
+        "script": {
+          "description": "The script, from the root of the repository. The one the tool's recipe names.",
+          "type": "string"
+        },
+        "started_at": {
+          "description": "`YYYY-MM-DDTHH:MM:SSZ`.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "script",
+        "latch_commit",
+        "clean_checkout",
+        "built_by_script",
+        "model",
+        "started_at",
+        "finished_at",
+        "log_sha256",
+        "rounds"
+      ]
+    },
+    "Round": {
+      "description": "One run of one scenario.",
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "description": "`pass`, `limited` or `fail`.",
+          "$ref": "#/$defs/Outcome"
+        },
+        "requests": {
+          "description": "Requests for approval that reached the phone in the round's last run of the tool.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "round": {
+          "description": "Counts from 1 for each scenario.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "scenario": {
+          "$ref": "#/$defs/Scenario"
+        },
+        "seconds": {
+          "description": "How long the round took.",
+          "type": "number",
+          "format": "double"
+        },
+        "started_at": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "scenario",
+        "round",
+        "outcome",
+        "started_at",
+        "seconds",
+        "requests"
+      ]
+    },
+    "Scenario": {
+      "description": "One thing a tester does with a tool.",
+      "type": "string",
+      "enum": [
+        "approve-runs",
+        "deny-blocks",
+        "timeout-falls-back",
+        "daemon-stopped",
+        "steer-reaches-model",
+        "bypass-mode",
+        "edit-args",
+        "unknown-prompt",
+        "alert-bridge",
+        "headless-pairing",
+        "diff-review",
+        "loop-alert",
+        "kill-stops-run",
+        "run-complete",
+        "relay-unreachable",
+        "cloud-gate"
       ]
     },
     "ScenarioResult": {

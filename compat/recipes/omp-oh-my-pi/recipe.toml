@@ -1,0 +1,50 @@
+schema_version = 1
+tool = "omp-oh-my-pi"
+adapter = "A3"
+checked = "2026-12-22"
+state = "runnable"
+script = "compat/recipes/omp-oh-my-pi/run.py"
+uses = [
+  "compat/recipes/_lib/recipe.py",
+  "compat/recipes/_lib/scripted_model.py",
+]
+
+[install]
+command = "npm install -g @oh-my-pi/pi-coding-agent"
+source = "https://www.npmjs.com/package/@oh-my-pi/pi-coding-agent"
+version_command = "omp --version"
+version_seen = "omp/19.8.9"
+
+[integration]
+steps = [
+  "Build Latch with `cargo build --release --locked -p latch-cli -p latch-daemon` and put `latch` and `latchd` on your PATH (docs/install.md).",
+  "In `integrations/`, run `npm ci` and `npm run build`.",
+  "In `integrations/pi/`, run `node dist/install.js --harness omp`.",
+  "Run `omp config set extensionHandlers.toolCallTimeoutMs 600000` and set `LATCH_GATE_TIMEOUT_MS=590000`. Without this, an answer has to come within 25 seconds.",
+  "Start omp again.",
+]
+
+[account]
+needs = "Any model provider omp supports. The script takes one of these keys and, without --model, uses an Anthropic model."
+variables = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"]
+
+[run]
+command = "omp --print --mode json --no-session --approval-mode yolo --model PROVIDER/MODEL PROMPT"
+config_variables = ["PI_CODING_AGENT_DIR"]
+
+[scenarios]
+automated = ["approve-runs", "deny-blocks", "timeout-falls-back", "daemon-stopped", "steer-reaches-model", "bypass-mode", "edit-args", "run-complete", "relay-unreachable"]
+person = []
+
+[facts]
+seen = [
+  "With the stand-in model (`run.py --scripted-model --all`), every automated scenario passed once. That tests the recipe and the hook, not a model.",
+  "omp asks several model catalogues on the internet for their lists at start, also with a local model.",
+]
+read = [
+  "integrations/pi/README.md: how the extension is built and installed, and the two time limits.",
+]
+to_verify = [
+  "To verify: Whether a real model follows the recipe's prompt, and the text sent from the phone.",
+  "To verify: omp's own approval prompt (`--approval-mode always-ask`) together with Latch, at a terminal.",
+]

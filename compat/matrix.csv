@@ -1,20 +1,20 @@
 rank,id,name,category,github_stars,tier,adapters,primary_adapter,lifecycle,repository,integration_note,lab_wave,lab_status,docs_slug
-1,opencode,OpenCode,ide,234203,T1,A1,A1,active,https://github.com/anomalyco/opencode,"OpenCode plugin at .opencode/plugins/latch.ts (permission, tool and doom_loop events)",A,not_tested,integrations/opencode
+1,opencode,OpenCode,ide,234203,T1,A1,A1,active,https://github.com/anomalyco/opencode,Plugin latch.js; it holds tool calls in tool.execute.before (OpenCode 1) or execute.before (OpenCode 2). See integrations/opencode/README.md,A,not_tested,integrations/opencode
 2,orca,Orca,desktop,194297,T1,A1;A2,A1,active,https://github.com/stablyai/orca,Hooks of the CLI harnesses it starts on the local machine,B,not_tested,integrations/orca
-3,openai-codex,OpenAI Codex,ide,139065,T1,A2,A2,active,https://github.com/openai/codex,codex app-server JSON-RPC proxy + MCP write elicitation + codex shim,A,not_tested,integrations/openai-codex
+3,openai-codex,OpenAI Codex,ide,139065,T1,A1;A2,A1,active,https://github.com/openai/codex,Codex hooks in hooks.json through `latch hook codex`; the app-server proxy is library code without a command yet. See crates/latch-adapters/docs/codex.md,A,not_tested,integrations/openai-codex
 4,t3-code,T3 Code,desktop,104810,T1,A1;A2,A1,active,https://github.com/pingdotgg/t3code,"Hooks of the Claude Code, Codex and OpenCode CLIs it starts",B,not_tested,integrations/t3-code
 5,zed,Zed,ide,97190,T1,A4;A1,A4,active,https://github.com/zed-industries/zed,latch acp-wrap in Zed agent_servers + terminal thread hooks,A,not_tested,integrations/zed
-6,cline,Cline,ide,72268,T1,A4;A6,A4,active,https://github.com/cline/cline,Latch MCP approval server + Cline CLI shim,B,not_tested,integrations/cline
+6,cline,Cline,ide,72268,T1,A4;A6,A4,active,https://github.com/cline/cline,"Terminal wrapper for the CLI, or the MCP gate. Cline's own hooks stop the whole task instead of refusing one call, so there is no hook adapter. See crates/latch-adapters/docs/hook-survey.md",B,not_tested,integrations/cline
 7,warp,Warp,terminal,66355,T1,A1;A2;A6,A1,active,https://github.com/warpdotdev/warp,Hooks of the Claude Code and Codex CLIs running inside Warp,B,not_tested,integrations/warp
 8,multica,Multica,web,60905,T1,A7;A1,A7,active,https://github.com/multica-ai/multica,latchd --headless beside the Antigravity and Claude Code workers,B,not_tested,integrations/multica
-9,goose,Goose,ide,57857,T1,A4;A6,A4,active,https://github.com/aaif-goose/goose,Goose MCP extension hook + CLI PTY wrapper,B,not_tested,integrations/goose
+9,goose,Goose,ide,57857,T1,A1;A4;A6,A1,active,https://github.com/aaif-goose/goose,"PreToolUse hook in a Goose plugin; it can refuse a call but not approve it, so Goose has to run in auto mode. See crates/latch-adapters/docs/goose.md",B,not_tested,integrations/goose
 10,herdr,Herdr,terminal,55854,T1,A5;A1;A2,A5,active,https://github.com/herdrdev/herdr,Herdr notification socket bridge + hooks of the CLIs in its panes,B,not_tested,integrations/herdr
-11,aider,Aider,ide,50521,T1,A6,A6,active,https://github.com/Aider-AI/aider,latch run -- aider VT100 prompt matcher + libgit2 auto-commit diff review,A,not_tested,integrations/aider
-12,omp-oh-my-pi,omp (Oh My Pi),ide,41410,T1,A3,A3,active,https://github.com/can1357/oh-my-pi,omp tool_call extension (can also edit arguments) + RPC mode,A,not_tested,integrations/omp-oh-my-pi
-13,continue,Continue,ide,36701,T1,A4;A6,A4,active,https://github.com/continuedev/continue,Continue cn CLI wrapper + MCP approval server,B,not_tested,integrations/continue
+11,aider,Aider,ide,50521,T1,A6,A6,active,https://github.com/Aider-AI/aider,latch-pty-run recognises aider's yes/no questions and can answer them. Aider has no hooks. See crates/latch-adapters/docs/hook-survey.md and crates/latch-pty/src/patterns.toml,A,not_tested,integrations/aider
+12,omp-oh-my-pi,omp (Oh My Pi),ide,41410,T1,A3,A3,active,https://github.com/can1357/oh-my-pi,Extension for tool_call; it can refuse a call and change its arguments. RPC mode is not used. See integrations/pi/README.md,A,not_tested,integrations/omp-oh-my-pi
+13,continue,Continue,ide,36701,T1,A4;A6,A4,active,https://github.com/continuedev/continue,"Terminal wrapper for the cn CLI, or the MCP gate. The source of the CLI defines hooks but never runs them. See crates/latch-adapters/docs/hook-survey.md",B,not_tested,integrations/continue
 14,aionui,AionUi,desktop,34922,T1,A1;A2;A6,A1,active,https://github.com/iOfficeAI/AionUi,"Starts Claude Code, Codex, OpenCode and other CLIs; their hooks and shims",B,not_tested,integrations/aionui
-15,cursor,Cursor,ide,33416,T1,A1;A4,A1,active,https://github.com/cursor/cursor,Cursor Agent CLI shim + .cursor/hooks.json / MCP elicitation gate,B,not_tested,integrations/cursor
-16,crush,Crush,ide,29765,T1,A4;A6,A4,active,https://github.com/charmbracelet/crush,Crush MCP (stdio/sse) approval gate + PTY wrapper,B,not_tested,integrations/crush
+15,cursor,Cursor,ide,33416,T1,A1;A4,A1,active,https://github.com/cursor/cursor,hooks.json hooks; the adapter is built from third-party notes only and a hook may not be able to approve. See crates/latch-adapters/docs/cursor.md,B,not_tested,integrations/cursor
+16,crush,Crush,ide,29765,T1,A1;A4;A6,A1,active,https://github.com/charmbracelet/crush,"PreToolUse hook in crush.json; it can approve, refuse and change arguments. See crates/latch-adapters/docs/crush.md",B,not_tested,integrations/crush
 17,cmux,cmux,terminal,29238,T1,A5;A1;A2,A5,active,https://github.com/manaflow-ai/cmux,Bridge from the cmux notification bus + hooks of the CLIs in its panes,B,not_tested,integrations/cmux
 18,vibe-kanban,Vibe Kanban,web,29045,T1,A8;A1;A2,A8,sunset,https://github.com/BloopAI/vibe-kanban,Hooks of the Claude Code and Codex CLIs it runs in worktrees,guide,not_tested,migrate/vibe-kanban
 19,paseo,Paseo,desktop,28401,T1,A1;A2,A1,active,https://github.com/getpaseo/paseo,Hooks of the CLI harnesses it starts,B,not_tested,integrations/paseo
@@ -425,7 +425,7 @@ rank,id,name,category,github_stars,tier,adapters,primary_adapter,lifecycle,repos
 424,agentastic,Agentastic,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/agentastic
 425,agora,Agora,web,,T4,A8,A8,sunset,https://github.com/CaffeinatedSoftwareLLC/agora,,guide,not_tested,migrate/agora
 426,aiden,AIDEN,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/aiden
-427,amp,Amp,ide,,T4,A1;A6,A1,active,,"Hooks of the Amp CLI, or the PTY wrapper",D,not_tested,integrations/amp
+427,amp,Amp,ide,,T4,A1;A6,A1,active,,"Plugin API that is said to be able to stop a call; its documentation could not be read, and there is no adapter. See crates/latch-adapters/docs/hook-survey.md",D,not_tested,integrations/amp
 428,ara,Ara,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/ara
 429,ariana,ariana,desktop,,T4,A8,A8,sunset,https://github.com/ariana-dot-dev/ariana,,guide,not_tested,migrate/ariana
 430,boxes-dev,Boxes.dev,web,,T4,A7,A7,active,,,D,not_tested,integrations/boxes-dev
@@ -449,11 +449,11 @@ rank,id,name,category,github_stars,tier,adapters,primary_adapter,lifecycle,repos
 448,farcaster,Farcaster,desktop,,T4,A1;A2;A6,A1,active,https://github.com/behzade/farcaster,,D,not_tested,integrations/farcaster
 449,frink,Frink,desktop,,T4,A1;A2;A6,A1,active,https://github.com/benord-labs/frink,,D,not_tested,integrations/frink
 450,fusion,Fusion,desktop,,T4,,,active,https://github.com/Runfusion/Fusion,,D,not_tested,integrations/fusion
-451,gemini-cli,Gemini CLI,ide,,T4,A1;A6,A1,active,https://github.com/google-gemini/gemini-cli,Gemini CLI hooks + shim,B,not_tested,integrations/gemini-cli
+451,gemini-cli,Gemini CLI,ide,,T4,A1;A4;A6,A1,active,https://github.com/google-gemini/gemini-cli,"BeforeTool hook in settings.json; it can refuse a call but not approve it, so Gemini CLI has to run in its auto-approve mode. See crates/latch-adapters/docs/gemini.md",B,not_tested,integrations/gemini-cli
 452,gemini-cli-desktop,Gemini CLI Desktop,ide,,T4,A4,A4,active,https://github.com/Piebald-AI/gemini-cli-desktop,,D,not_tested,integrations/gemini-cli-desktop
-453,github-copilot,GitHub Copilot,ide,,T4,A1;A4;A7,A1,active,,Copilot CLI wrapper + MCP approval server for VS Code and CLI agent sessions,B,not_tested,integrations/github-copilot
+453,github-copilot,GitHub Copilot,ide,,T4,A1;A4,A1,active,,Copilot CLI: PreToolUse hook in ~/.copilot/hooks/latch.json. The cloud agent runs on GitHub's machines and has no adapter. See crates/latch-adapters/docs/copilot.md and hook-survey.md,B,not_tested,integrations/github-copilot
 454,gitkraken-kepler,GitKraken Kepler,ide,,T4,A1;A2;A4,A1,active,,Parallel agent sessions; CLI hooks and MCP,D,not_tested,integrations/gitkraken-kepler
-455,google-antigravity,Google Antigravity,ide,,T4,A1;A6,A1,active,,"Hooks for the Antigravity CLI (agy), or a shim reading its stream-json output",B,not_tested,integrations/google-antigravity
+455,google-antigravity,Google Antigravity,ide,,T4,A1;A6,A1,active,,"Hooks of the Antigravity CLI (agy), known from third-party notes only; there is no adapter. See crates/latch-adapters/docs/hook-survey.md",B,not_tested,integrations/google-antigravity
 456,granular,Granular,desktop,,T4,A1;A2;A6,A1,active,https://github.com/buildwithomar/granular-releases,,D,not_tested,integrations/granular
 457,graphcode,GraphCode,desktop,,T4,A1;A2;A6,A1,active,https://github.com/scgopi/GraphCode,,D,not_tested,integrations/graphcode
 458,grok-app,Grok App,ide,,T4,A4,A4,active,https://github.com/RongleCat/grok-app,Has its own ACP session manager,D,not_tested,integrations/grok-app
@@ -466,8 +466,8 @@ rank,id,name,category,github_stars,tier,adapters,primary_adapter,lifecycle,repos
 465,jcode,Jcode,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/1jehuang/jcode,,D,not_tested,integrations/jcode
 466,jetbrains-air,JetBrains Air,ide,,T4,A4;A1;A2,A4,active,,ACP host; latch acp-wrap in its agent settings,B,not_tested,integrations/jetbrains-air
 467,kander,Kander,web,,T4,A7,A7,active,https://github.com/dualface/kander,,D,not_tested,integrations/kander
-468,kilo-code,Kilo Code,ide,,T4,A1;A4;A7,A1,active,https://github.com/Kilo-Org/kilocode,"VS Code, JetBrains and CLI versions (kilo run --auto); CLI hooks + MCP",B,not_tested,integrations/kilo-code
-469,kiro,Kiro,ide,,T4,A4;A6,A4,active,,Kiro CLI through ACP or the PTY wrapper,D,not_tested,integrations/kiro
+468,kilo-code,Kilo Code,ide,,T4,A1;A4;A7,A1,active,https://github.com/Kilo-Org/kilocode,Fork of OpenCode with its plugin API and no command hooks; whether Latch's OpenCode plugin loads in it has not been tried. See crates/latch-adapters/docs/hook-survey.md,B,not_tested,integrations/kilo-code
+469,kiro,Kiro,ide,,T4,A4;A6,A4,active,,ACP or the terminal wrapper. Whether Kiro has hooks is not known: its documentation could not be read. See crates/latch-adapters/docs/hook-survey.md,D,not_tested,integrations/kiro
 470,kodo,kodo,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/ikamensh/kodo,Orchestrator for long unattended runs; hooks of the CLIs it starts,D,not_tested,integrations/kodo
 471,kooky,Kooky,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/iAmCorey/kooky,,D,not_tested,integrations/kooky
 472,kraal,kraal,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/vodhash/kraal,,D,not_tested,integrations/kraal
@@ -515,7 +515,7 @@ rank,id,name,category,github_stars,tier,adapters,primary_adapter,lifecycle,repos
 514,pane,Pane,desktop,,T4,,,active,https://github.com/greenfield-inc/Pane,,D,not_tested,integrations/pane
 515,percho,Percho,desktop,,T4,A3,A3,active,https://github.com/Jaxton07/percho,,D,not_tested,integrations/percho
 516,phosphor,Phosphor,desktop,,T4,A8,A8,sunset,https://github.com/agustinsacco/phosphor,,guide,not_tested,migrate/phosphor
-517,pi,Pi,ide,,T4,A3,A3,active,https://github.com/earendil-works/pi,Pi tool_call extension and RPC wrapper; the directory says Pi has no permission prompts of its own,A,not_tested,integrations/pi
+517,pi,Pi,ide,,T4,A3,A3,active,https://github.com/earendil-works/pi,Extension for tool_call; it can refuse a call and change its arguments. Pi has no permission prompts of its own. See integrations/pi/README.md,A,not_tested,integrations/pi
 518,pi-agent-desktop,Pi Agent Desktop,desktop,,T4,A3,A3,active,https://github.com/DLYZZT/pi-desktop,,D,not_tested,integrations/pi-agent-desktop
 519,pi-desktop-faqfirebase,Pi Desktop (FaqFirebase),desktop,,T4,A3,A3,active,https://github.com/FaqFirebase/pi-desktop,,D,not_tested,integrations/pi-desktop-faqfirebase
 520,pi-desktop-justhil,pi Desktop (justhil),desktop,,T4,A3,A3,active,https://github.com/justhil/pi-app,,D,not_tested,integrations/pi-desktop-justhil
@@ -537,7 +537,7 @@ rank,id,name,category,github_stars,tier,adapters,primary_adapter,lifecycle,repos
 536,proliferate,Proliferate,desktop,,T4,A8,A8,sunset,https://github.com/proliferate-ai/proliferate,,guide,not_tested,migrate/proliferate
 537,prometeu,Prometeu,desktop,,T4,A1;A2;A6,A1,active,https://github.com/prometeucorp/prometeu,,D,not_tested,integrations/prometeu
 538,qm-from-yc,QM from YC,desktop,,T4,A3,A3,active,https://github.com/yc-software/qm,Workspace based on Pi; the Pi extension,D,not_tested,integrations/qm-from-yc
-539,qwen-code,Qwen Code,ide,,T4,A1;A4,A1,active,https://github.com/QwenLM/qwen-code,Qwen Code hooks (~/.qwen) and MCP,B,not_tested,integrations/qwen-code
+539,qwen-code,Qwen Code,ide,,T4,A1;A4,A1,active,https://github.com/QwenLM/qwen-code,"PermissionRequest and PreToolUse hooks in ~/.qwen/settings.json, in the format of Claude Code. See crates/latch-adapters/docs/qwen.md",B,not_tested,integrations/qwen-code
 540,rabbitty,Rabbitty,desktop,,T4,A1;A2;A6,A1,active,https://github.com/mauscoelho/rabbitty-app,,D,not_tested,integrations/rabbitty
 541,radius,Radius,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/radius
 542,ralph-tui,Ralph TUI,terminal,,T4,A5;A1;A2;A6,A5,active,https://github.com/subsy/ralph-tui,,D,not_tested,integrations/ralph-tui
@@ -615,3 +615,7 @@ rank,id,name,category,github_stars,tier,adapters,primary_adapter,lifecycle,repos
 614,zcode,ZCode,desktop,,T4,A1;A2;A6,A1,active,https://github.com/zai-org/ZCode,,D,not_tested,integrations/zcode
 615,zencoder,Zencoder,ide,,T4,A4;A6,A4,active,,MCP or CLI wrapper,D,not_tested,integrations/zencoder
 616,zodex,Zodex,desktop,,T4,A1;A2;A6,A1,active,,,D,not_tested,integrations/zodex
+617,factory-droid,Factory Droid,terminal,,T4,A1,A1,active,https://github.com/Factory-AI/factory,PreToolUse hook in ~/.factory/hooks.json. See crates/latch-adapters/docs/droid.md,B,not_tested,integrations/factory-droid
+618,auggie,Auggie,terminal,,T4,A1,A1,active,https://github.com/augmentcode/auggie,"Hooks in ~/.augment/settings.json; how a hook refuses a call could not be read, and there is no adapter. See crates/latch-adapters/docs/hook-survey.md",D,not_tested,integrations/auggie
+619,windsurf,Windsurf,ide,,T4,A1,A1,active,,"Cascade hooks that can refuse a call, known from search results only; there is no adapter. See crates/latch-adapters/docs/hook-survey.md",D,not_tested,integrations/windsurf
+620,roo-code,Roo Code,ide,,T4,,,active,https://github.com/RooCodeInc/Roo-Code,"No hooks were found in the source, last changed on 2026-05-15. See crates/latch-adapters/docs/hook-survey.md",D,not_tested,integrations/roo-code

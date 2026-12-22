@@ -1,0 +1,45 @@
+schema_version = 1
+tool = "cursor"
+adapter = "A1"
+checked = "2026-12-22"
+state = "waiting"
+waiting_for = "`latch hook cursor`; the hook is library code that no command runs"
+
+[install]
+command = "curl https://cursor.com/install -fsS | bash"
+source = "https://cursor.com/"
+version_command = "cursor-agent --version"
+
+[integration]
+steps = [
+  "Build Latch with `cargo build --release --locked -p latch-cli -p latch-daemon` and put `latch` and `latchd` on your PATH (docs/install.md).",
+]
+planned = [
+  "Add `latch hook cursor` as the command for `beforeShellExecution`, `beforeMCPExecution` and `stop` to `~/.cursor/hooks.json`.",
+]
+
+[account]
+needs = "A Cursor account and an API key."
+variables = ["CURSOR_API_KEY"]
+
+[run]
+command = "cursor-agent --print --output-format stream-json PROMPT"
+config_variables = []
+
+[scenarios]
+automated = []
+person = ["approve-runs", "deny-blocks", "timeout-falls-back", "daemon-stopped", "steer-reaches-model", "bypass-mode", "run-complete", "relay-unreachable"]
+
+[scenarios.not_possible]
+edit-args = "the notes the adapter is built from describe no way for a hook to change the arguments"
+
+[facts]
+seen = []
+read = [
+  "The hook adapter is built from third-party notes: crates/latch-adapters/docs/cursor.md.",
+]
+to_verify = [
+  "To verify: Everything in this recipe. cursor.com could not be reached from the machine it was written on, so the install command, the flags and the key variable are from memory.",
+  "To verify: Whether a hook can approve a command, or only refuse it.",
+  "To verify: Whether there is a variable for the configuration directory. Without one there can be no script.",
+]

@@ -30,5 +30,5 @@ timeout-falls-back = { outcome = "pass" }
 daemon-stopped = { outcome = "pass" }
 steer-reaches-model = { outcome = "fail", note = "The model was told that the action was denied, without the text." }
 bypass-mode = { outcome = "not_applicable", note = "The agent has no way to turn its checks off." }
-diff-review = { outcome = "pass" }
-loop-alert = { outcome = "not_run", note = "Could not make the agent repeat itself." }
+run-complete = { outcome = "pass" }
+relay-unreachable = { outcome = "not_run", note = "Could not cut the network of the test machine." }

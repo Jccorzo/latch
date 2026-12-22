@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::evidence::RecipeRun;
 use crate::matrix::{is_plain_https, is_slug, Adapter, Status};
-use crate::scenarios::{Need, Scenario};
+use crate::scenarios::{missing_command, Need, Scenario};
 
 /// One run of the test protocol against one tool on one machine.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(title = "Latch compatibility result")]
 pub struct TestResult {
@@ -32,8 +33,9 @@ pub struct TestResult {
     /// GitHub handle of the tester, without the at sign, or `ci`.
     #[schemars(regex(pattern = "^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$"), length(max = 39))]
     pub tester: String,
-    /// Links to a recording, a log or a CI run. At least one, https only.
-    #[schemars(length(min = 1), inner(regex(pattern = "^https://")))]
+    /// Links to a recording, a log or a CI run, https only. At least one, unless
+    /// `recipe_run` holds the data of every scenario that was run.
+    #[schemars(inner(regex(pattern = "^https://")))]
     pub evidence: Vec<String>,
     /// Adapter under test. Required unless the status is `not_applicable`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -68,6 +70,9 @@ pub struct TestResult {
     /// Outcome of each scenario, by its id in PROTOCOL.md.
     #[serde(default)]
     pub scenarios: BTreeMap<Scenario, ScenarioResult>,
+    /// What a recipe's script recorded. It writes this table; nobody types it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe_run: Option<RecipeRun>,
 }
 
 /// Operating system family.
@@ -205,8 +210,8 @@ impl TestResult {
         if !is_handle(&self.tester) {
             problems.push(format!("tester `{}` is not a GitHub handle or `ci`", self.tester));
         }
-        if self.evidence.is_empty() {
-            problems.push("evidence is empty; add at least one link".into());
+        if self.evidence.is_empty() && self.recipe_run.is_none() {
+            problems.push("evidence is empty; add at least one link, or attach the run of a recipe".into());
         }
         for link in self.evidence.iter().filter(|link| !is_plain_https(link)) {
             problems.push(format!("evidence `{link}` is not a plain https URL"));
@@ -231,7 +236,7 @@ impl TestResult {
             if self.not_applicable_reason.is_none() {
                 problems.push("status not_applicable needs not_applicable_reason".into());
             }
-            if !self.scenarios.is_empty() {
+            if !self.scenarios.is_empty() || self.recipe_run.is_some() {
                 problems.push("status not_applicable must not list scenarios".into());
             }
         } else {
@@ -259,8 +264,22 @@ impl TestResult {
             problems.push("adapter A8 is a migration guide and can only have the status not_applicable".into());
             return;
         }
-        for scenario in self.scenarios.keys().filter(|s| s.need(adapter) == Need::None) {
-            problems.push(format!("scenario {} does not belong to adapter {adapter}", scenario.id()));
+        if let Some(command) = missing_command(adapter) {
+            problems.push(format!("adapter {adapter} cannot have been tested: {command} is not built yet"));
+        }
+        for (scenario, result) in &self.scenarios {
+            match scenario.need(adapter) {
+                Need::None => problems.push(format!("scenario {} does not belong to adapter {adapter}", scenario.id())),
+                Need::NotYet if result.outcome != Outcome::NotRun => problems.push(format!(
+                    "scenario {} is `{}`, but Latch cannot do that yet; only `not_run` is possible",
+                    scenario.id(),
+                    result.outcome.label()
+                )),
+                _ => {}
+            }
+        }
+        if let Some(run) = &self.recipe_run {
+            problems.extend(run.problems(self));
         }
         let status = Status::from(self.status);
         problems
@@ -362,7 +381,7 @@ pub fn json_schema() -> String {
 }
 
 /// A day of the calendar written `YYYY-MM-DD`.
-fn is_date(text: &str) -> bool {
+pub(crate) fn is_date(text: &str) -> bool {
     let bytes = text.as_bytes();
     let shape = bytes.len() == 10
         && bytes.iter().enumerate().all(|(i, b)| if i == 4 || i == 7 { *b == b'-' } else { b.is_ascii_digit() });

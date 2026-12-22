@@ -1,0 +1,48 @@
+schema_version = 1
+tool = "aider"
+adapter = "A6"
+checked = "2026-12-22"
+state = "manual"
+
+[install]
+command = "python -m pip install aider-chat"
+source = "https://pypi.org/project/aider-chat/"
+version_command = "aider --version"
+version_seen = "aider 0.86.2"
+
+[integration]
+steps = [
+  "Build Latch with `cargo build --release --locked -p latch-cli -p latch-daemon -p latch-pty` and put `latch`, `latchd` and `latch-pty-run` on your PATH.",
+  "Start aider in a terminal through Latch: `latch-pty-run --type-answers --name aider -- aider --edit-format diff`.",
+]
+
+[account]
+needs = "A key for any model provider aider supports."
+variables = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"]
+
+[run]
+command = "latch-pty-run --type-answers --name aider -- aider --edit-format diff --message PROMPT"
+config_variables = []
+
+[scenarios]
+automated = []
+person = ["approve-runs", "deny-blocks", "timeout-falls-back", "daemon-stopped", "unknown-prompt", "steer-reaches-model", "run-complete", "relay-unreachable", "loop-alert"]
+
+[scenarios.not_possible]
+bypass-mode = "with --yes-always aider shows no question, so there is nothing on the screen for Latch to see"
+
+[facts]
+seen = [
+  "aider 0.86.2 was run in a terminal with a stand-in model that suggested `touch latch-probe.txt`. Its question `Run shell command?` reached the test phone; `approve` ran the command, and `deny` typed `n` and did not.",
+  "aider does not tell the model that an answer was no. For `deny-blocks` that is a limit.",
+  "The phone also gets a request for other questions of aider, with the text of the screen and not only the command.",
+  "Without an answer aider waits at its question.",
+]
+read = [
+  "aider looks for its configuration in the home directory, the repository and the current directory, and documents no variable that moves all of it. A script could not promise to stay away from yours, so there is none. Use another user account of the machine, or a container.",
+  "The package needs Python 3.10 to 3.12.",
+]
+to_verify = [
+  "To verify: `daemon-stopped`, `timeout-falls-back` and all scenarios after them.",
+  "To verify: That a real model suggests the command as a shell block; in the edit format `whole` the stand-in's block was read as a file.",
+]

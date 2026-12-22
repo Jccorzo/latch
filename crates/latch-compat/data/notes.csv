@@ -1,20 +1,20 @@
 id,integration_note
-opencode,"OpenCode plugin at .opencode/plugins/latch.ts (permission, tool and doom_loop events)"
+opencode,Plugin latch.js; it holds tool calls in tool.execute.before (OpenCode 1) or execute.before (OpenCode 2). See integrations/opencode/README.md
 orca,Hooks of the CLI harnesses it starts on the local machine
-openai-codex,codex app-server JSON-RPC proxy + MCP write elicitation + codex shim
+openai-codex,Codex hooks in hooks.json through `latch hook codex`; the app-server proxy is library code without a command yet. See crates/latch-adapters/docs/codex.md
 t3-code,"Hooks of the Claude Code, Codex and OpenCode CLIs it starts"
 zed,latch acp-wrap in Zed agent_servers + terminal thread hooks
-cline,Latch MCP approval server + Cline CLI shim
+cline,"Terminal wrapper for the CLI, or the MCP gate. Cline's own hooks stop the whole task instead of refusing one call, so there is no hook adapter. See crates/latch-adapters/docs/hook-survey.md"
 warp,Hooks of the Claude Code and Codex CLIs running inside Warp
 multica,latchd --headless beside the Antigravity and Claude Code workers
-goose,Goose MCP extension hook + CLI PTY wrapper
+goose,"PreToolUse hook in a Goose plugin; it can refuse a call but not approve it, so Goose has to run in auto mode. See crates/latch-adapters/docs/goose.md"
 herdr,Herdr notification socket bridge + hooks of the CLIs in its panes
-aider,latch run -- aider VT100 prompt matcher + libgit2 auto-commit diff review
-omp-oh-my-pi,omp tool_call extension (can also edit arguments) + RPC mode
-continue,Continue cn CLI wrapper + MCP approval server
+aider,latch-pty-run recognises aider's yes/no questions and can answer them. Aider has no hooks. See crates/latch-adapters/docs/hook-survey.md and crates/latch-pty/src/patterns.toml
+omp-oh-my-pi,Extension for tool_call; it can refuse a call and change its arguments. RPC mode is not used. See integrations/pi/README.md
+continue,"Terminal wrapper for the cn CLI, or the MCP gate. The source of the CLI defines hooks but never runs them. See crates/latch-adapters/docs/hook-survey.md"
 aionui,"Starts Claude Code, Codex, OpenCode and other CLIs; their hooks and shims"
-cursor,Cursor Agent CLI shim + .cursor/hooks.json / MCP elicitation gate
-crush,Crush MCP (stdio/sse) approval gate + PTY wrapper
+cursor,hooks.json hooks; the adapter is built from third-party notes only and a hook may not be able to approve. See crates/latch-adapters/docs/cursor.md
+crush,"PreToolUse hook in crush.json; it can approve, refuse and change arguments. See crates/latch-adapters/docs/crush.md"
 cmux,Bridge from the cmux notification bus + hooks of the CLIs in its panes
 vibe-kanban,Hooks of the Claude Code and Codex CLIs it runs in worktrees
 paseo,Hooks of the CLI harnesses it starts
@@ -146,19 +146,19 @@ tamok,Needs Tailscale
 ancilla,Muse Code
 omp-ade-el,Emacs client for omp
 zulv,"Runs Pi, omp, OpenCode and fx"
-amp,"Hooks of the Amp CLI, or the PTY wrapper"
+amp,"Plugin API that is said to be able to stop a call; its documentation could not be read, and there is no adapter. See crates/latch-adapters/docs/hook-survey.md"
 claude-code,"PreToolUse, Notification, Stop and SubagentStop hooks in ~/.claude/settings.json"
 conductor,"Worktree app for Claude Code, Codex, Cursor and OpenCode; hooks of the CLIs it starts"
 devin,Devin CLI wrapper; approval gate for the hosted agent
-gemini-cli,Gemini CLI hooks + shim
-github-copilot,Copilot CLI wrapper + MCP approval server for VS Code and CLI agent sessions
+gemini-cli,"BeforeTool hook in settings.json; it can refuse a call but not approve it, so Gemini CLI has to run in its auto-approve mode. See crates/latch-adapters/docs/gemini.md"
+github-copilot,Copilot CLI: PreToolUse hook in ~/.copilot/hooks/latch.json. The cloud agent runs on GitHub's machines and has no adapter. See crates/latch-adapters/docs/copilot.md and hook-survey.md
 gitkraken-kepler,Parallel agent sessions; CLI hooks and MCP
-google-antigravity,"Hooks for the Antigravity CLI (agy), or a shim reading its stream-json output"
+google-antigravity,"Hooks of the Antigravity CLI (agy), known from third-party notes only; there is no adapter. See crates/latch-adapters/docs/hook-survey.md"
 grok-app,Has its own ACP session manager
 ivy-tendril,Uses Cloudflare quick tunnels
 jetbrains-air,ACP host; latch acp-wrap in its agent settings
-kilo-code,"VS Code, JetBrains and CLI versions (kilo run --auto); CLI hooks + MCP"
-kiro,Kiro CLI through ACP or the PTY wrapper
+kilo-code,Fork of OpenCode with its plugin API and no command hooks; whether Latch's OpenCode plugin loads in it has not been tried. See crates/latch-adapters/docs/hook-survey.md
+kiro,ACP or the terminal wrapper. Whether Kiro has hooks is not known: its documentation could not be read. See crates/latch-adapters/docs/hook-survey.md
 kodo,Orchestrator for long unattended runs; hooks of the CLIs it starts
 lemon,Elixir/OTP daemon
 linear,Webhook from Linear agent sessions to the approval gate
@@ -168,11 +168,11 @@ multi-agent-shogun,Used over SSH; Latch is needed on the remote machine
 muxy,GPUI desktop app
 openhands,"Agent server on a laptop, VM or Docker; confirmation callback plugin"
 orc,The directory says it starts agents in bypass mode; PATH shim reports the run as unguarded
-pi,Pi tool_call extension and RPC wrapper; the directory says Pi has no permission prompts of its own
+pi,Extension for tool_call; it can refuse a call and change its arguments. Pi has no permission prompts of its own. See integrations/pi/README.md
 planweave,ACP catalog
 pokegents,Uses the Codex and Claude ACP adapters
 qm-from-yc,Workspace based on Pi; the Pi extension
-qwen-code,Qwen Code hooks (~/.qwen) and MCP
+qwen-code,"PermissionRequest and PreToolUse hooks in ~/.qwen/settings.json, in the format of Claude Code. See crates/latch-adapters/docs/qwen.md"
 raycast-agents,macOS workspace running Claude Code and Codex; their hooks
 rex,Terminal multiplexer
 scion,Orchestrates several harnesses; latchd --headless in its containers
@@ -183,3 +183,7 @@ thurbox,Lua panes that run unmodified CLIs; hooks of the CLIs in its panes
 tug,macOS canvas for Claude Code; Claude Code hooks
 vs-code,MCP write-approval server + Claude Code and Codex hooks inside the VS Code agents window
 zencoder,MCP or CLI wrapper
+factory-droid,PreToolUse hook in ~/.factory/hooks.json. See crates/latch-adapters/docs/droid.md
+auggie,"Hooks in ~/.augment/settings.json; how a hook refuses a call could not be read, and there is no adapter. See crates/latch-adapters/docs/hook-survey.md"
+windsurf,"Cascade hooks that can refuse a call, known from search results only; there is no adapter. See crates/latch-adapters/docs/hook-survey.md"
+roo-code,"No hooks were found in the source, last changed on 2026-05-15. See crates/latch-adapters/docs/hook-survey.md"

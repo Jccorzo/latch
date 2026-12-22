@@ -1,0 +1,47 @@
+schema_version = 1
+tool = "pi"
+adapter = "A3"
+checked = "2026-12-22"
+state = "runnable"
+script = "compat/recipes/pi/run.py"
+uses = [
+  "compat/recipes/_lib/recipe.py",
+  "compat/recipes/_lib/scripted_model.py",
+]
+
+[install]
+command = "npm install -g @earendil-works/pi-coding-agent"
+source = "https://www.npmjs.com/package/@earendil-works/pi-coding-agent"
+version_command = "pi --version"
+version_seen = "1.11.0"
+
+[integration]
+steps = [
+  "Build Latch with `cargo build --release --locked -p latch-cli -p latch-daemon` and put `latch` and `latchd` on your PATH (docs/install.md).",
+  "In `integrations/`, run `npm ci` and `npm run build`.",
+  "In `integrations/pi/`, run `node dist/install.js`.",
+  "Start Pi again.",
+]
+
+[account]
+needs = "Any model provider Pi supports. The script takes one of these keys and, without --model, uses an Anthropic model."
+variables = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"]
+
+[run]
+command = "pi --print --mode json --no-session --model PROVIDER/MODEL PROMPT"
+config_variables = ["PI_CODING_AGENT_DIR"]
+
+[scenarios]
+automated = ["approve-runs", "deny-blocks", "timeout-falls-back", "daemon-stopped", "steer-reaches-model", "bypass-mode", "edit-args", "run-complete", "relay-unreachable"]
+person = []
+
+[facts]
+seen = [
+  "With the stand-in model (`run.py --scripted-model --all`), every automated scenario passed once. That tests the recipe and the hook, not a model.",
+  "Pi runs the command without asking when Latch is not there: it has no prompts of its own.",
+]
+read = ["integrations/pi/README.md: how the extension is built and installed."]
+to_verify = [
+  "To verify: Whether a real model follows the recipe's prompt, and the text sent from the phone.",
+  "To verify: That the default model name of the script exists at the provider.",
+]

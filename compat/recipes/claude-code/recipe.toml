@@ -1,0 +1,47 @@
+schema_version = 1
+tool = "claude-code"
+adapter = "A1"
+checked = "2026-12-22"
+state = "runnable"
+script = "compat/recipes/claude-code/record.py"
+uses = [
+  "verify/claude-code.sh",
+  "compat/recipes/_lib/recipe.py",
+]
+
+[install]
+command = "npm install -g @anthropic-ai/claude-code"
+source = "https://www.npmjs.com/package/@anthropic-ai/claude-code"
+version_command = "claude --version"
+version_seen = "2.1.355 (Claude Code)"
+
+[integration]
+steps = [
+  "Build Latch with `cargo build --release --locked -p latch-cli -p latch-daemon` and put `latch` and `latchd` on your PATH (docs/install.md).",
+  "Run `latch init`. It adds the hooks to `~/.claude/settings.json`.",
+  "Start Claude Code again, so that new sessions read the hooks.",
+]
+
+[account]
+needs = "An Anthropic API key, or a token made with `claude setup-token`. A sign-in is not found, because the runs use a new CLAUDE_CONFIG_DIR. They use the model alias haiku."
+variables = ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"]
+
+[run]
+command = "claude -p PROMPT --model haiku --output-format stream-json --setting-sources project"
+config_variables = ["CLAUDE_CONFIG_DIR"]
+
+[scenarios]
+automated = ["approve-runs", "deny-blocks", "timeout-falls-back", "daemon-stopped", "steer-reaches-model", "bypass-mode", "edit-args"]
+person = ["run-complete", "relay-unreachable"]
+
+[facts]
+seen = [
+  "record.py ran `approve-runs` and `deny-blocks` twice each with the real Claude Code 2.1.355 and a stand-in for the model. All passed. That tests the scripts, not a model, and record.py now refuses such a set-up.",
+]
+read = [
+  "verify/README.md describes the checks. verify/claude-code.sh does them; record.py starts it once per scenario and round and writes the evidence.",
+  "The runs load the settings of the scratch project only (`--setting-sources project`).",
+]
+to_verify = [
+  "To verify: An interactive session, where Claude Code shows its own prompt after a timeout. The script has no terminal.",
+]

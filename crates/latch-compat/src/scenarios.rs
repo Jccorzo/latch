@@ -37,6 +37,9 @@ pub enum Need {
     Required,
     /// Run when possible. A failure still limits the status.
     Optional,
+    /// Belongs to the adapter, but Latch has not built what it needs. A result
+    /// may only say `not_run`, and no status depends on it.
+    NotYet,
     /// Means nothing for this adapter; a result must not list it.
     None,
 }
@@ -117,7 +120,7 @@ impl Scenario {
     /// How this scenario counts for `adapter`.
     pub fn need(self, adapter: Adapter) -> Need {
         use Adapter::*;
-        use Need::{None as Not, Optional, Required};
+        use Need::{None as Not, NotYet, Optional, Required};
         if adapter == A8 {
             // A8 is a migration guide. There is nothing to intercept.
             return Not;
@@ -128,15 +131,27 @@ impl Scenario {
             Scenario::BypassMode if matches!(adapter, A1 | A2) => Required,
             Scenario::EditArgs => match adapter {
                 A3 => Required,
-                A1 => Optional,
+                A1 | A4 => Optional,
                 _ => Not,
             },
             Scenario::UnknownPrompt if adapter == A6 => Required,
-            Scenario::AlertBridge if adapter == A5 => Required,
-            Scenario::HeadlessPairing if adapter == A7 => Required,
-            Scenario::CloudGate if adapter == A7 => Optional,
+            Scenario::AlertBridge if adapter == A5 => NotYet,
+            Scenario::HeadlessPairing | Scenario::CloudGate if adapter == A7 => NotYet,
             Scenario::UnknownPrompt | Scenario::AlertBridge | Scenario::HeadlessPairing | Scenario::CloudGate => Not,
+            Scenario::DiffReview | Scenario::KillStopsRun => NotYet,
+            // The terminal wrapper reports a repeated block. Nothing else counts repeats.
+            Scenario::LoopAlert if adapter != A6 => NotYet,
             _ => Optional,
         }
+    }
+}
+
+/// The commands an adapter needs that this version of Latch does not have.
+/// Nobody can have tested an adapter that cannot be started.
+pub fn missing_command(adapter: Adapter) -> Option<&'static str> {
+    match adapter {
+        Adapter::A2 => Some("`latch codex-server`"),
+        Adapter::A4 => Some("`latch acp-wrap` and `latch mcp-gate`"),
+        _ => None,
     }
 }

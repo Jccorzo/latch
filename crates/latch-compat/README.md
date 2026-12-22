@@ -4,11 +4,14 @@ The tool behind the compatibility lab in `compat/`. Run it from the root of the 
 
 | Command | What it does |
 |:--|:--|
-| `check` | Checks the matrix and the results. One line per problem on standard output, exit code 1 if there are any |
+| `check` | Checks the matrix, the results and the recipes. One line per problem on standard output, exit code 1 if there are any |
 | `summary` | Counts entries by status, tier, adapter and wave. `--json` for JSON |
 | `pages --out DIR` | Writes one Markdown page per entry and an index. The same lab gives the same bytes |
 | `import --input FILE` | Builds the matrix from the planning sheet |
-| `schema` | Prints the JSON Schema of a result file |
+| `schema` | Prints the JSON Schema of a result file. `--recipe` for the one of a recipe |
+| `recipe list` | One line per recipe |
+| `recipe show ID` | Prints a recipe |
+| `recipe check` | Checks only the recipes |
 
 `--compat DIR` names the lab's directory, if it is not `./compat`. Exit code 2 means the command
 could not run.
@@ -17,8 +20,12 @@ could not run.
 
 ## Templates
 
-`templates/adapter-*.md` has one file per adapter with two parts: what is expected, which is shown
-only while a tool is untested, and the setup steps. `{{name}}` is replaced by the tool's name.
+`templates/adapter-*.md` has one file per adapter with three parts: what is expected, which is
+shown only while a tool is untested; the setup steps, which use only commands that exist; and what is
+planned. `{{name}}` is replaced by the tool's name. A tool with a recipe shows the recipe's steps instead.
+
+When a command is built, remove it from `NOT_BUILT` or add it to `HOOKS` in `src/recipe.rs`. A test
+compares the first list with `docs/commands.md`.
 
 The text for untested tools says that Latch is not released. Change it in `src/pages.rs` at the
 first release.
@@ -52,8 +59,9 @@ instead, and keep `data/notes.csv` in step with its notes.
 
 ## Update the schema
 
-After a change to the types in `src/results.rs`:
+After a change to the types in `src/results.rs`, `src/evidence.rs` or `src/recipe.rs`:
 
 ```sh
 cargo run -p latch-compat -- schema > compat/schema/result.schema.json
+cargo run -p latch-compat -- schema --recipe > compat/schema/recipe.schema.json
 ```

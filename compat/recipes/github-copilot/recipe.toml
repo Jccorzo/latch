@@ -1,0 +1,55 @@
+schema_version = 1
+tool = "github-copilot"
+adapter = "A1"
+checked = "2026-12-22"
+state = "waiting"
+waiting_for = "`latch hook copilot`; the hook is library code that no command runs"
+script = "compat/recipes/github-copilot/run.py"
+uses = [
+  "compat/recipes/_lib/recipe.py",
+  "compat/recipes/_lib/scripted_model.py",
+]
+
+[install]
+command = "npm install -g @github/copilot"
+source = "https://www.npmjs.com/package/@github/copilot"
+version_command = "copilot --version"
+version_seen = "GitHub Copilot CLI 1.0.129."
+
+[integration]
+steps = [
+  "Build Latch with `cargo build --release --locked -p latch-cli -p latch-daemon` and put `latch` and `latchd` on your PATH (docs/install.md).",
+]
+planned = [
+  "Write `latch hook copilot` as the command for `PreToolUse`, `Stop` and `notification` to `~/.copilot/hooks/latch.json`.",
+]
+
+[account]
+needs = "A result needs `--model NAME`. A GitHub account with Copilot and a token for it, or a key for another provider (COPILOT_PROVIDER_BASE_URL and COPILOT_MODEL are needed with it)."
+variables = [
+  "COPILOT_GITHUB_TOKEN",
+  "COPILOT_PROVIDER_API_KEY",
+]
+
+[run]
+command = "copilot --prompt PROMPT --output-format json --no-auto-update"
+config_variables = ["COPILOT_HOME"]
+
+[scenarios]
+automated = ["approve-runs", "deny-blocks", "timeout-falls-back", "daemon-stopped", "steer-reaches-model", "bypass-mode", "edit-args", "run-complete", "relay-unreachable"]
+person = []
+
+[facts]
+seen = [
+  "With the stand-in model (`run.py --scripted-model --all`), every automated scenario passed once. That tests the recipe and the hook, not a model. The hook command was not in `latch`: a test build that connects the library code to `latch hook` was used.",
+  "Without Latch, a run without a terminal refuses the command. With an approval from the phone it ran.",
+]
+read = [
+  "`copilot help environment` names COPILOT_HOME and the provider variables.",
+  "crates/latch-adapters/docs/copilot.md: events and answers of the hooks.",
+]
+to_verify = [
+  "To verify: Whether a real model follows the recipe's prompt, and the text sent from the phone.",
+  "To verify: A run with a GitHub token; only the provider variables were used here.",
+  "To verify: The VS Code extension. This recipe is about the CLI.",
+]

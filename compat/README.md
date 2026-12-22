@@ -1,19 +1,20 @@
 # Compatibility lab
 
-Latch aims to connect to 616 agentic development environments (ADEs): terminal agents, desktop
+Latch aims to connect to 620 agentic development environments (ADEs): terminal agents, desktop
 apps that run several agents, editors, multiplexers and hosted tools. This directory records which
 of them have been tried, and what happened.
 
-**Today: 0 of 616 tested.** Latch is not released, and every entry is `not_tested`. The adapters
-and notes in the matrix are expectations. They come from the tools' descriptions, not from running
-the tools.
+**Today: 0 of 620 tested.** Latch is not released, and every entry is `not_tested`. The adapters
+and notes in the matrix are expectations. Most come from the tools' descriptions. Where a note names
+a document of this repository, that document has the evidence.
 
 | Path | What |
 |:--|:--|
 | `matrix.csv` | One row per tool, with its status |
 | `PROTOCOL.md` | What a tester does, and what each status means |
 | `results/` | One file per test run. The evidence behind every status |
-| `schema/result.schema.json` | JSON Schema of a result file |
+| `recipes/` | How to install, connect and test single tools, with scripts |
+| `schema/` | JSON Schemas of a result file and of a recipe |
 
 ## How a status is earned
 
@@ -49,13 +50,64 @@ A failure is as useful as a success. Please send those too.
 
 Do not put secrets, private code or other people's names in a result or a recording.
 
+## Recipes
+
+`recipes/<id>/recipe.toml` says how one tool is tested. `<id>` is the tool's id in the matrix. The one
+exception is `mcp-server`, which is for any MCP server and gives no result.
+
+| Table | Content |
+|:--|:--|
+| top level | The tool, its adapter (the first one of its matrix row), the day it was checked, its `state` and its `script` |
+| `[install]` | The command that installs the tool, where that command comes from, and the version seen |
+| `[integration]` | `steps` that connect Latch today, and `planned` steps that need something not built |
+| `[account]` | The account or key the tool needs, and the variables a script reads a key from. Never a value |
+| `[run]` | The command that makes the tool do one thing without a person, and the documented variables that move its configuration |
+| `[scenarios]` | What the script does, what a person does, and what cannot pass with this tool |
+| `[facts]` | `seen` by running the tool, `read` in documentation, and what is still `to_verify` |
+
+| State | Meaning |
+|:--|:--|
+| `runnable` | The script runs with the Latch in this repository |
+| `manual` | A person can follow the recipe today. There is no script |
+| `waiting` | Latch lacks something the recipe needs, named in `waiting_for`. No result is accepted yet |
+
+To run one, install the tool, put a key in the variable the recipe names, and start the script from a
+checkout without changes:
+
+```sh
+cargo run -p latch-compat -- recipe show pi
+compat/recipes/pi/run.py --help
+compat/recipes/pi/run.py --all --repeat 2 --result 2026-12-31-linux.toml
+```
+
+This calls a real model and costs a little. The script leaves a draft and its log. Follow "Contribute a
+result" from step 2 on with those, and move both files to `results/<id>/`.
+
+The scripts need Python 3.9 or newer, Linux or macOS, and cargo. What they promise:
+
+- They work in a new temporary directory and delete it at the end. `--keep` keeps it.
+- Latch, the daemon and the phone's state live in there, and so do the home directory and the
+  configuration the tool gets. Your own settings and sign-ins are not read or changed. A tool that
+  documents no variable for its configuration gets no script.
+- They stop only the processes they started.
+- `--scripted-model` puts a small program on this machine in place of the model. It tests a recipe
+  without an account. It writes no result, because it proves nothing about a model.
+
+`recipes/_lib/` is the code the scripts share. To add a recipe, copy the one that is most alike, and run
+`latch-compat recipe check`.
+
 ## The matrix
 
 The list and the star counts were taken on 2026-12-20. Stars are not updated.
 
+A row is a tool in which an agent runs actions that Latch could hold for approval. One product has one
+row: its command-line tool, its editor extension and its hosted version share it. Rows from 617 on were
+added later, because a document of this repository names the tool. They have no star count, so their
+tier is `T4`.
+
 | Column | Meaning |
 |:--|:--|
-| `rank` | Position in the original list, which starts with the most stars |
+| `rank` | Position in the list, which starts with the most stars. Rows added later are at the end |
 | `id` | Stable name of the entry, used for result directories |
 | `name` | Name of the tool |
 | `category` | `desktop`, `terminal`, `web`, `ide`, `mobile`, or `unknown` when the list did not say |
@@ -79,6 +131,7 @@ of the rows were sorted in groups. Expect mistakes, and correct them when you te
 cargo run -p latch-compat -- check
 cargo run -p latch-compat -- summary          # add --json for JSON
 cargo run -p latch-compat -- pages --out DIR  # one Markdown page per tool, and an index
+cargo run -p latch-compat -- recipe list      # also: recipe show <id>, recipe check
 ```
 
 The pages are generated and not committed.
