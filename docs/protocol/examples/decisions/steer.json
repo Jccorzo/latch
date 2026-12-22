@@ -4,13 +4,13 @@
   "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
   "decision": "STEER",
   "steer_text": "Make the column nullable and add a backfill script.",
-  "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+  "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
   "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
   "decided_at_unix_ms": 1800000031000,
   "nonce": "oKGio6SlpqeoqaqrrK2urw",
   "user_presence": "device_unlocked",
   "signature": {
     "alg": "ES256",
-    "sig": "MEUCIQDp1YdDGLTGsKGJj5z4guiCrXlewfpoQOc245kZitR87wIgbz-xxlaFETdLwK2ok9c6jy4idUn54_n0ma92bzj8apI"
+    "sig": "MEQCIEqXgFKuj5bU_IC-Fd16r42xNmwgyahR6aX-pu6Sle0kAiAoKRb2VIaNUZBZmztPMqAwGn832jfgttpU2tD2DntAzg"
   }
 }

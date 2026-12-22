@@ -3,13 +3,13 @@
   "workstation_id": "wks_00000000000000000000000001",
   "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
   "decision": "APPROVE",
-  "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+  "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
   "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
   "decided_at_unix_ms": 1800000031000,
   "nonce": "oKGio6SlpqeoqaqrrK2urw",
   "user_presence": "device_unlocked",
   "signature": {
     "alg": "ES256",
-    "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQ"
+    "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3M"
   }
 }

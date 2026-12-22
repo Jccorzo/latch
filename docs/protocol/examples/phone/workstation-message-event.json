@@ -20,10 +20,7 @@
     "action": {
       "tool": "bash",
       "command": "pnpm prisma migrate deploy",
-      "args": {
-        "background": false,
-        "timeout": 60
-      },
+      "args": "{\"background\":false,\"timeout\":60}",
       "cwd": "/src/billing-service",
       "risk_level": "MEDIUM",
       "risk_reasons": []
@@ -35,7 +32,7 @@
       "can_cancel": true
     },
     "integrity": {
-      "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+      "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
       "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
       "issued_at_unix_ms": 1800000000000,
       "expires_at_unix_ms": 1800001800000

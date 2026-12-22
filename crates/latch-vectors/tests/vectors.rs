@@ -127,7 +127,54 @@ fn decision_vectors_hold() {
         assert!(names.contains(&required), "no rejection named {required}");
     }
     assert!(file.vectors.iter().any(|v| v.name == "acknowledge_high_risk_without_biometric"));
-    assert!(file.unsigned_rejections.iter().filter(|r| r.set_edited_args_to_null).count() >= 2);
+    // Edited arguments are signed as text: one accepted text that no JSON
+    // library would write, the same arguments written again under the old
+    // signature, and texts that are not read at all.
+    let odd = file.vectors.iter().find(|v| v.name == "edit_args_text_as_written").expect("the vector exists");
+    let odd_text = odd.signed.decision.edited_args.as_ref().unwrap().as_str();
+    for part in ["1.2e2", "18446744073709551616", "1.0", "-0", "\\u00e9", "\u{e9}", "\n"] {
+        assert!(odd_text.contains(part), "the text lacks {part:?}");
+    }
+    assert!(hex::encode(odd_text.as_bytes()).len() > 2 && odd.signing_input_hex.contains(&hex::encode(odd_text)));
+    for required in [
+        "edited_args_keys_reordered",
+        "edited_args_number_rewritten",
+        "edited_args_parsed_and_written_again",
+        "edit_args_null",
+        "approve_with_null_edited_args",
+    ] {
+        assert!(names.contains(&required), "no rejection named {required}");
+    }
+    let unreadable: Vec<&str> = file.unreadable.iter().map(|u| u.name.as_str()).collect();
+    for required in ["edited_args_duplicate_key", "edited_args_not_json", "edited_args_as_a_json_object"] {
+        assert!(unreadable.contains(&required), "no unreadable decision named {required}");
+    }
+}
+
+/// A file in which a refused text became an accepted one, or the other way
+/// round, does not pass.
+#[test]
+fn json_text_vectors_cannot_be_swapped() {
+    let file = committed().digest;
+    assert!(file.json_text_accepted.len() >= 12 && file.json_text_refused.len() >= 25);
+    for reason in ["not_json", "duplicate_key", "too_deep"] {
+        assert!(file.json_text_refused.iter().any(|r| r.expected_error == reason), "no text refused as {reason}");
+    }
+    let mut swapped = file.clone();
+    swapped.json_text_refused[0].text = swapped.json_text_accepted[0].text.clone();
+    assert!(digest::verify(&swapped).unwrap_err().contains("accepted, but must be refused"));
+    let mut swapped = file.clone();
+    swapped.json_text_accepted[0].text = file.json_text_refused[0].text.clone();
+    assert!(digest::verify(&swapped).unwrap_err().contains("refused"));
+    let mut other_reason = file.clone();
+    other_reason.json_text_refused[0].expected_error = "too_deep".into();
+    assert!(digest::verify(&other_reason).is_err());
+    let mut readable = file.clone();
+    readable.unreadable_actions[0].action_json = file.actions[0].action_json.clone();
+    assert!(digest::verify(&readable).unwrap_err().contains("read as an action"));
+    // One value written in several ways: every way has its own digest.
+    let group = file.different_digests.iter().find(|g| g.contains(&"full_other_key_order".to_owned())).unwrap();
+    assert!(group.len() >= 6);
 }
 
 #[test]

@@ -33,10 +33,7 @@ Vectors: `vectors/action-digest.json`.
   "action": {
     "tool": "bash",
     "command": "pnpm prisma migrate deploy",
-    "args": {
-      "background": false,
-      "timeout": 60
-    },
+    "args": "{\"background\":false,\"timeout\":60}",
     "cwd": "/src/billing-service",
     "risk_level": "HIGH",
     "risk_reasons": [
@@ -50,7 +47,7 @@ Vectors: `vectors/action-digest.json`.
     "can_cancel": true
   },
   "integrity": {
-    "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+    "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
     "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
     "issued_at_unix_ms": 1800000000000,
     "expires_at_unix_ms": 1800001800000
@@ -214,7 +211,7 @@ by `session_id` and, inside a session, tells sub-agents apart by `agent_id`.
 |:--|:--|:--|:--|
 | `tool` | yes | yes | Tool name |
 | `command` | no | yes | The command line, when the tool runs one |
-| `args` | no | yes | Structured tool arguments, any JSON. `null` is read as absent |
+| `args` | no | yes | Structured tool arguments: a JSON string that holds JSON text ([00-conventions.md](00-conventions.md#json-text)). `null` in place of the string is read as absent. An action whose `args` is not valid JSON text is not read |
 | `cwd` | no | yes | Working directory |
 | `risk_level` | yes | no | `LOW`, `MEDIUM`, `HIGH` or `CRITICAL`. An open enumeration: a level the reader does not know counts as **above `CRITICAL`** ([00-conventions.md](00-conventions.md#open-enumerations)) |
 | `risk_reasons` | default: empty | no | Short names of why the level was chosen |
@@ -287,7 +284,7 @@ action, not the action.
     "can_cancel": true
   },
   "integrity": {
-    "action_sha256": "3601c2f100deccbfc306ecaf95b02a73e4a12d1f5c474a185c1dea4f4a52bd05",
+    "action_sha256": "867a3fb17b2fce2e060590bba5e82200571c26481990e32d10b03c6fb3de87fb",
     "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
     "issued_at_unix_ms": 1800000000000,
     "expires_at_unix_ms": 1800001800000
@@ -695,43 +692,46 @@ specification covers
 `integrity.action_sha256` is SHA-256 over these bytes:
 
 ```text
-"latch/v0/action" || 00
+"latch/v1/action" || 00
 || field(tool)            UTF-8
 || opt_field(command)     UTF-8
-|| opt_field(args)        canonical JSON
+|| opt_field(args)        the JSON text as carried, UTF-8
 || opt_field(cwd)         UTF-8
 ```
 
 `field` and `opt_field` are defined in
-[00-conventions.md](00-conventions.md#length-prefixed-fields), and canonical
-JSON in [the same file](00-conventions.md#canonical-json).
+[00-conventions.md](00-conventions.md#length-prefixed-fields), and JSON text
+in [the same file](00-conventions.md#json-text).
 
 - It covers what will be executed: the tool, the command, the arguments and
   the working directory.
 - It does **not** cover `risk_level`, `risk_reasons` or `redacted`. They describe the
   action and do not change what runs.
 - An absent field and an empty one give different digests.
-- The order of keys inside `args` does not matter; everything else does,
-  down to a trailing space in `command`.
+- **`args` goes in as the bytes of its text**, not as a value. Everything
+  matters, down to the order of keys and a space inside `args`, and a
+  trailing space in `command`. The workstation writes the text of the
+  arguments once, hashes that text, and keeps it; nobody parses it and
+  writes it again on the way to a digest.
 
 The digest input of the action in the first example of this file:
 
 <!-- include: examples/events/action-digest-input.txt -->
 ```text
-offset  length  field                          bytes
-     0      16  tag                            6c 61 74 63 68 2f 76 30 2f 61 63 74 69 6f 6e 00
-    16       4  tool: length                   00 00 00 04
-    20       4  tool                           62 61 73 68
-    24       4  command: length                00 00 00 1a
-    28      26  command                        70 6e 70 6d 20 70 72 69 73 6d 61 20 6d 69 67 72
-                                               61 74 65 20 64 65 70 6c 6f 79
-    54       4  args (canonical JSON): length  00 00 00 21
-    58      33  args (canonical JSON)          7b 22 62 61 63 6b 67 72 6f 75 6e 64 22 3a 66 61
-                                               6c 73 65 2c 22 74 69 6d 65 6f 75 74 22 3a 36 30
-                                               7d
-    91       4  cwd: length                    00 00 00 14
-    95      20  cwd                            2f 73 72 63 2f 62 69 6c 6c 69 6e 67 2d 73 65 72
-                                               76 69 63 65
+offset  length  field                              bytes
+     0      16  tag                                6c 61 74 63 68 2f 76 31 2f 61 63 74 69 6f 6e 00
+    16       4  tool: length                       00 00 00 04
+    20       4  tool                               62 61 73 68
+    24       4  command: length                    00 00 00 1a
+    28      26  command                            70 6e 70 6d 20 70 72 69 73 6d 61 20 6d 69 67 72
+                                                   61 74 65 20 64 65 70 6c 6f 79
+    54       4  args (the text, as UTF-8): length  00 00 00 21
+    58      33  args (the text, as UTF-8)          7b 22 62 61 63 6b 67 72 6f 75 6e 64 22 3a 66 61
+                                                   6c 73 65 2c 22 74 69 6d 65 6f 75 74 22 3a 36 30
+                                                   7d
+    91       4  cwd: length                        00 00 00 14
+    95      20  cwd                                2f 73 72 63 2f 62 69 6c 6c 69 6e 67 2d 73 65 72
+                                                   76 69 63 65
    115          (end)
 ```
 
@@ -743,9 +743,10 @@ is over the real action, and the event often carries a scrubbed one
 not part of the digest either.
 
 `vectors/action-digest.json` has actions with their digest inputs split into
-fields, groups of actions that MUST have equal digests (key order, risk
-fields, `null` against absent), groups that MUST differ, and the canonical
-JSON cases.
+fields, groups of actions that MUST have equal digests (risk fields, `null`
+against absent), groups that MUST differ (among them one value of `args`
+written in six ways), actions that MUST NOT be read, and the JSON text
+cases.
 
 ## Expiry
 

@@ -3,7 +3,11 @@
     "Action": {
       "properties": {
         "args": {
-          "description": "Structured tool arguments, when the harness provides them."
+          "description": "Structured tool arguments, when the harness provides them: JSON,\ncarried as text in a JSON string. The digest covers the bytes of the\ntext, so a receiver keeps the text and never writes it again.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "command": {
           "type": [

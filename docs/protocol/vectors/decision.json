@@ -2,6 +2,7 @@
   "description": "Decision signing and the checks a workstation makes (docs/protocol/04-decisions.md).",
   "notes": [
     "The signature is ES256: ECDSA over P-256 with SHA-256 of the concatenation of signing_input_parts, encoded as ASN.1 DER.",
+    "edited_args is JSON carried as text in a JSON string. The signature covers the bytes of that text. An implementation keeps the text it received and MUST NOT parse it and write it again before it verifies. The entries of unreadable MUST fail when they are read, before any check.",
     "A device has one decision key. It signs every decision, whatever the value of user_presence. user_presence is what the phone app says about itself; the signature does not prove it.",
     "Every vector is checked with device_id and decision_public_sec1_hex unless the entry gives its own.",
     "unsigned_rejections are for the check a phone runs before it signs (latch_crypto::decision::check_unsigned). That check MUST also accept the body of every entry in vectors, and MUST give the same error as the full check for every entry in rejections whose error is not bad_signature.",
@@ -33,10 +34,7 @@
       "action": {
         "tool": "bash",
         "command": "pnpm prisma migrate deploy",
-        "args": {
-          "background": false,
-          "timeout": 60
-        },
+        "args": "{\"background\":false,\"timeout\":60}",
         "cwd": "/src/billing-service",
         "risk_level": "HIGH",
         "risk_reasons": [
@@ -50,7 +48,7 @@
         "can_cancel": true
       },
       "integrity": {
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "issued_at_unix_ms": 1800000000000,
         "expires_at_unix_ms": 1800001800000
@@ -76,10 +74,7 @@
       "action": {
         "tool": "bash",
         "command": "pnpm prisma migrate deploy",
-        "args": {
-          "background": false,
-          "timeout": 60
-        },
+        "args": "{\"background\":false,\"timeout\":60}",
         "cwd": "/src/billing-service",
         "risk_level": "HIGH",
         "risk_reasons": [
@@ -93,7 +88,7 @@
         "can_cancel": true
       },
       "integrity": {
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "issued_at_unix_ms": 1800000000000,
         "expires_at_unix_ms": 1800001800000
@@ -119,10 +114,7 @@
       "action": {
         "tool": "bash",
         "command": "pnpm prisma migrate deploy",
-        "args": {
-          "background": false,
-          "timeout": 60
-        },
+        "args": "{\"background\":false,\"timeout\":60}",
         "cwd": "/src/billing-service",
         "risk_level": "MEDIUM",
         "risk_reasons": []
@@ -134,7 +126,7 @@
         "can_cancel": true
       },
       "integrity": {
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "issued_at_unix_ms": 1800000000000,
         "expires_at_unix_ms": 1800001800000
@@ -160,10 +152,7 @@
       "action": {
         "tool": "bash",
         "command": "pnpm prisma migrate deploy",
-        "args": {
-          "background": false,
-          "timeout": 60
-        },
+        "args": "{\"background\":false,\"timeout\":60}",
         "cwd": "/src/billing-service",
         "risk_level": "MEDIUM",
         "risk_reasons": []
@@ -175,7 +164,7 @@
         "can_cancel": true
       },
       "integrity": {
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "issued_at_unix_ms": 1800000000000,
         "expires_at_unix_ms": 1800001800000
@@ -201,10 +190,7 @@
       "action": {
         "tool": "bash",
         "command": "pnpm prisma migrate deploy",
-        "args": {
-          "background": false,
-          "timeout": 60
-        },
+        "args": "{\"background\":false,\"timeout\":60}",
         "cwd": "/src/billing-service",
         "risk_level": "MEDIUM",
         "risk_reasons": []
@@ -216,7 +202,7 @@
         "can_cancel": true
       },
       "integrity": {
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "issued_at_unix_ms": 1800000000000,
         "expires_at_unix_ms": 1800001800000
@@ -305,7 +291,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -348,7 +334,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -357,7 +343,7 @@
         },
         {
           "field": "action_sha256",
-          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
         },
         {
           "field": "pre_image_tree_sha256: length",
@@ -388,22 +374,22 @@
           "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
-      "signature_der_hex": "3044022072506be36da47d49ce6acc5076a0ea3b148741a7f6d041e34d0897a88b2dcece0220031b80712725ee63fb04c4bca9d8922e1b7473c6f78a3d5daf1abe0677be845d",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3045022100e034958db20bca095bd4f4fdfe40fe665b3b602da17fa585bc7badc813053234022052179f245c903b433875fd934ca2b6b2ff685497c3486cff5c43aba3cf791773",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQ"
+          "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3M"
         }
       },
       "now_unix_ms": 1800000031500
@@ -415,7 +401,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -458,7 +444,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -467,7 +453,7 @@
         },
         {
           "field": "action_sha256",
-          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
         },
         {
           "field": "pre_image_tree_sha256: length",
@@ -498,22 +484,22 @@
           "hex": "62696f6d6574726963"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
-      "signature_der_hex": "3045022066bb2f160f5c05fb6f44feed0777ae1863ca432755cfafbe1badafaba263ba100221009825486a2ea4e9f685f8940ed63da88d18e40dcff3951fc36e9191563202dad1",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
+      "signature_der_hex": "3045022017d78967aa2780ac040a8b3c9b0408e01ce7ac5d9bae466e3bf2abec7fce9560022100d47e561b8ad4fbc6d40c1d660864d4bde631f8aedb848de8680ca0fa873e6ee3",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "biometric",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIGa7LxYPXAX7b0T-7Qd3rhhjykMnVc-vvhutr6uiY7oQAiEAmCVIai6k6faF-JQO1j2ojRjkDc_zlR_DbpGRVjIC2tE"
+          "sig": "MEUCIBfXiWeqJ4CsBAqLPJsECOAc56xdm65Gbjvyq-x_zpVgAiEA1H5WG4rU-8bUDB1mCGTUveYx-K7bhI3oaAyg-oc-buM"
         }
       },
       "now_unix_ms": 1800000031500
@@ -525,7 +511,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -568,7 +554,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -577,7 +563,7 @@
         },
         {
           "field": "action_sha256",
-          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
         },
         {
           "field": "pre_image_tree_sha256: length",
@@ -608,22 +594,22 @@
           "hex": "62696f6d6574726963"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
-      "signature_der_hex": "3045022066bb2f160f5c05fb6f44feed0777ae1863ca432755cfafbe1badafaba263ba100221009825486a2ea4e9f685f8940ed63da88d18e40dcff3951fc36e9191563202dad1",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
+      "signature_der_hex": "3045022017d78967aa2780ac040a8b3c9b0408e01ce7ac5d9bae466e3bf2abec7fce9560022100d47e561b8ad4fbc6d40c1d660864d4bde631f8aedb848de8680ca0fa873e6ee3",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "biometric",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIGa7LxYPXAX7b0T-7Qd3rhhjykMnVc-vvhutr6uiY7oQAiEAmCVIai6k6faF-JQO1j2ojRjkDc_zlR_DbpGRVjIC2tE"
+          "sig": "MEUCIBfXiWeqJ4CsBAqLPJsECOAc56xdm65Gbjvyq-x_zpVgAiEA1H5WG4rU-8bUDB1mCGTUveYx-K7bhI3oaAyg-oc-buM"
         }
       },
       "now_unix_ms": 1800000031500
@@ -635,7 +621,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -678,7 +664,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -687,7 +673,7 @@
         },
         {
           "field": "action_sha256",
-          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
         },
         {
           "field": "pre_image_tree_sha256: length",
@@ -718,22 +704,22 @@
           "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000444454e59ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
-      "signature_der_hex": "3046022100bf084b9925152f889e600a24797e180bd59fb7bb1a7faadf33b5135465f18609022100ee8b6e7e5d5d996f90155d668ee795e07e0b057d12870b692c561f1e49621548",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000444454e59ffffffffffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3046022100ab3cef32e1bfa291121c5b99588388e3583230ab8dcaeeffbba999dc57a0a8da022100e6e8c1a4d9994b08ed9af08ad81d08f76990528b913ba531fa26dccca0b83fe6",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "DENY",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQC_CEuZJRUviJ5gCiR5fhgL1Z-3uxp_qt8ztRNUZfGGCQIhAO6Lbn5dXZlvkBVdZo7nleB-CwV9EocLaSxWHx5JYhVI"
+          "sig": "MEYCIQCrPO8y4b-ikRIcW5lYg4jjWDIwq43K7v-7qZncV6Co2gIhAObowaTZmUsI7ZrwitgdCPdpkFKLkTulMfom3MyguD_m"
         }
       },
       "now_unix_ms": 1800000031500
@@ -745,7 +731,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -792,7 +778,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -801,7 +787,7 @@
         },
         {
           "field": "action_sha256",
-          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
         },
         {
           "field": "pre_image_tree_sha256: length",
@@ -832,8 +818,8 @@
           "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238000000055354454552000000334d616b652074686520636f6c756d6e206e756c6c61626c6520616e64206164642061206261636b66696c6c207363726970742effffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
-      "signature_der_hex": "3045022100e9d5874318b4c6b0a1898f9cf882e882ad795ec1fa6840e736e399198ad47cef02206f3fb1c6568511374bc0ada893d73a8f2e227549f9e3f9f499af766f38fc6a92",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238000000055354454552000000334d616b652074686520636f6c756d6e206e756c6c61626c6520616e64206164642061206261636b66696c6c207363726970742effffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "304402204a978052ae8f96d4fc80be15dd7aaf8db1366c20c9a851e9a5fea6ee9295ed240220282916f654868d5190599b3b4f32a0301a7f37da37e0b6da54dad0f60e7b40ce",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
@@ -841,14 +827,14 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "STEER",
         "steer_text": "Make the column nullable and add a backfill script.",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQDp1YdDGLTGsKGJj5z4guiCrXlewfpoQOc245kZitR87wIgbz-xxlaFETdLwK2ok9c6jy4idUn54_n0ma92bzj8apI"
+          "sig": "MEQCIEqXgFKuj5bU_IC-Fd16r42xNmwgyahR6aX-pu6Sle0kAiAoKRb2VIaNUZBZmztPMqAwGn832jfgttpU2tD2DntAzg"
         }
       },
       "now_unix_ms": 1800000031500
@@ -860,7 +846,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -907,7 +893,7 @@
           "hex": "00000015706e706d20707269736d61206d696772617465202a0000038400"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -916,7 +902,7 @@
         },
         {
           "field": "action_sha256",
-          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
         },
         {
           "field": "pre_image_tree_sha256: length",
@@ -947,8 +933,8 @@
           "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f415050524f56455f5041545445524effffffff0000001e00000015706e706d20707269736d61206d696772617465202a0000038400ffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
-      "signature_der_hex": "3045022100a97f2a800a0860f4ea826563ee865af676c6717e3d2d1893e3b84dc31105b94102206826b833ad7ace5fc4d22dc59e30c35b1df5131d52bc19770ad50a7b36a13d93",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f415050524f56455f5041545445524effffffff0000001e00000015706e706d20707269736d61206d696772617465202a0000038400ffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "30440220445ae43d4b284a817f46a3cef24d6b750b8486095cc0c9b91b56b449c979aeb602202bfc69c94624ab6081a711410b67de53aff575fdc2b271b28c0db2a7321f2461",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
@@ -960,26 +946,26 @@
           "ttl_seconds": 900,
           "scope": "session"
         },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQCpfyqACghg9OqCZWPuhlr2dsZxfj0tGJPjuE3DEQW5QQIgaCa4M616zl_E0i3FnjDDWx31Ex1SvBl3CtUKezahPZM"
+          "sig": "MEQCIERa5D1LKEqBf0ajzvJNa3ULhIYJXMDJuRtWtEnJea62AiAr_GnJRiSrYIGnEUELZ95Tr_V1_cKycbKMDbKnMh8kYQ"
         }
       },
       "now_unix_ms": 1800000031500
     },
     {
       "name": "edit_args",
-      "description": "An approval with replacement arguments. They are signed in canonical JSON form.",
+      "description": "An approval with replacement arguments. The signature covers the bytes of their text.",
       "event": "approval_medium",
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -1022,11 +1008,11 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): length",
+          "field": "edited_args (the text, as UTF-8): length",
           "hex": "00000022"
         },
         {
-          "field": "edited_args (canonical JSON)",
+          "field": "edited_args (the text, as UTF-8)",
           "hex": "7b226261636b67726f756e64223a66616c73652c2274696d656f7574223a3132307d"
         },
         {
@@ -1035,7 +1021,7 @@
         },
         {
           "field": "action_sha256",
-          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
         },
         {
           "field": "pre_image_tree_sha256: length",
@@ -1066,26 +1052,483 @@
           "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000009454449545f41524753ffffffffffffffff000000227b226261636b67726f756e64223a66616c73652c2274696d656f7574223a3132307d0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
-      "signature_der_hex": "3046022100c4055029c0ff14ad30f58e8724764292a302563e587bfa9eca2d65899fe46eb0022100db60771da9da41dbb57cdc363de069066c5c71a36be5378ac86a1305517afb48",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000009454449545f41524753ffffffffffffffff000000227b226261636b67726f756e64223a66616c73652c2274696d656f7574223a3132307d00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3044022042ca84593fa65677af5ff1dd06453a77d4d6d003959b39cc0d65976f4d417cf202206e6eea575f3fea05be7dd866bfefc26ddbbca823ca6f500a58459f6f30cf7d7c",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "EDIT_ARGS",
-        "edited_args": {
-          "background": false,
-          "timeout": 120
-        },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "edited_args": "{\"background\":false,\"timeout\":120}",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQDEBVApwP8UrTD1jockdkKSowJWPlh7-p7KLWWJn-RusAIhANtgdx2p2kHbtXzcNj3gaQZsXHGja-U3ishqEwVRevtI"
+          "sig": "MEQCIELKhFk_plZ3r1_x3QZFOnfU1tADlZs5zA1ll29NQXzyAiBubupXXz_qBb592Ga_78Jt27yoI8pvUApYRZ9vMM99fA"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
+      "name": "edit_args_text_as_written",
+      "description": "Replacement arguments written the way a person or another language might: keys in no order, white space, a number with an exponent, an integer too large for 64 bits, 1.0, a negative zero, and text both as characters outside ASCII and as escapes. The signed bytes are this text as UTF-8, unchanged.",
+      "event": "approval_medium",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "decision: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "decision",
+          "hex": "454449545f41524753"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "edited_args (the text, as UTF-8): length",
+          "hex": "0000008e"
+        },
+        {
+          "field": "edited_args (the text, as UTF-8)",
+          "hex": "7b202274696d656f7574223a20312e3265322c0a2020226261636b67726f756e64223a2066616c73652c20226c696d6974223a2031383434363734343037333730393535313631362c2022726174696f223a20312e302c20227a65726f223a202d302c20226e6f7465223a2022636166c3a9205c7530306539205c75643833645c756465303020f09f988022207d"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000009454449545f41524753ffffffffffffffff0000008e7b202274696d656f7574223a20312e3265322c0a2020226261636b67726f756e64223a2066616c73652c20226c696d6974223a2031383434363734343037333730393535313631362c2022726174696f223a20312e302c20227a65726f223a202d302c20226e6f7465223a2022636166c3a9205c7530306539205c75643833645c756465303020f09f988022207d00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3045022100951fae159d17e46519adb341c375a36543c03611db18466805dd470925abfd0e02203ce3fb5cc431431967d32c895e421abfb070257a587e091b91d0da903cdcae51",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "EDIT_ARGS",
+        "edited_args": "{ \"timeout\": 1.2e2,\n  \"background\": false, \"limit\": 18446744073709551616, \"ratio\": 1.0, \"zero\": -0, \"note\": \"café \\u00e9 \\ud83d\\ude00 😀\" }",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQCVH64VnRfkZRmts0HDdaNlQ8A2EdsYRmgF3UcJJav9DgIgPOP7XMQxQxln0yyJXkIav7BwJXpYfgkbkdDakDzcrlE"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
+      "name": "edit_args_scalar",
+      "description": "The replacement is the number 0. Any JSON text but null is arguments.",
+      "event": "approval_medium",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "decision: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "decision",
+          "hex": "454449545f41524753"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "edited_args (the text, as UTF-8): length",
+          "hex": "00000001"
+        },
+        {
+          "field": "edited_args (the text, as UTF-8)",
+          "hex": "30"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000009454449545f41524753ffffffffffffffff000000013000000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3046022100dc9fc9677f5063361bc0fe557d74f5c10d2163c27d3ed2c47e7bc57d303fa8160221009479a776f57c7e559f73e9dbd8efbde74daa9becba99a25f18baf8928d7a9e40",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "EDIT_ARGS",
+        "edited_args": "0",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQDcn8lnf1BjNhvA_lV9dPXBDSFjwn0-0sR-e8V9MD-oFgIhAJR5p3b1fH5Vn3Pp29jvvedNqpvsupmiXxi6-JKNep5A"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
+      "name": "edit_args_empty_object",
+      "description": "The replacement is the empty object.",
+      "event": "approval_medium",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "decision: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "decision",
+          "hex": "454449545f41524753"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "edited_args (the text, as UTF-8): length",
+          "hex": "00000002"
+        },
+        {
+          "field": "edited_args (the text, as UTF-8)",
+          "hex": "7b7d"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000009454449545f41524753ffffffffffffffff000000027b7d00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "304502203d27c8b787e8b5a45a7e01162933396eaac1e64d7194485fd22ed3e479a13ec0022100f12671a3cb6c2f91c6d8dd4a00d0845a6e24b450519283cae0e5d4e40a923db8",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "EDIT_ARGS",
+        "edited_args": "{}",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCID0nyLeH6LWkWn4BFikzOW6qweZNcZRIX9Iu0-R5oT7AAiEA8SZxo8tsL5HG2N1KANCEWm4ktFBRkoPK4OXU5AqSPbg"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
+      "name": "edit_args_null_in_a_string",
+      "description": "The replacement is the string \"null\", which is not the value null.",
+      "event": "approval_medium",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "decision: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "decision",
+          "hex": "454449545f41524753"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "edited_args (the text, as UTF-8): length",
+          "hex": "00000006"
+        },
+        {
+          "field": "edited_args (the text, as UTF-8)",
+          "hex": "226e756c6c22"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000009454449545f41524753ffffffffffffffff00000006226e756c6c2200000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3045022027600ce35b1b6ddff4f73327568b526fc035718f773ba262c93e83d8d4758082022100ebb360f1b620e9dd26dd22b79d418c65da0196f749cecba224cc17777b7aa70e",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "EDIT_ARGS",
+        "edited_args": "\"null\"",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCICdgDONbG23f9PczJ1aLUm_ANXGPdzuiYsk-g9jUdYCCAiEA67Ng8bYg6d0m3SK3nUGMZdoBlvdJzsuiJMwXd3t6pw4"
         }
       },
       "now_unix_ms": 1800000031500
@@ -1097,7 +1540,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -1140,7 +1583,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -1176,8 +1619,8 @@
           "hex": "62696f6d6574726963"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030360000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffffffffffff000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
-      "signature_der_hex": "3045022100d542d122f2dddc4ebe9172c3e59f20c78406fc0378e93611f128c7f3e45070b902206cfa748528521b47efd5ff44c916d77c0dc5397b66a702b82e3a02139abbfbd1",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030360000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffffffffffff000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
+      "signature_der_hex": "3046022100c3e386460596615e10918a3240e66dc1a166722bb4c9dfaa6bdc1d1c515e7c11022100cad671f82b855814bd4505ab7f622df255aabbdcd7a2f910b41deb66c4d85475",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000006",
@@ -1191,7 +1634,7 @@
         "user_presence": "biometric",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQDVQtEi8t3cTr6RcsPlnyDHhAb8A3jpNhHxKMfz5FBwuQIgbPp0hShSG0fv1f9EyRbXfA3FOXtmpwK4LjoCE5q7-9E"
+          "sig": "MEYCIQDD44ZGBZZhXhCRijJA5m3BoWZyK7TJ36pr3B0cUV58EQIhAMrWcfgrhVgUvUUFq39iLfJVqrvc16L5ELQd62bE2FR1"
         }
       },
       "now_unix_ms": 1800000031500
@@ -1203,7 +1646,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -1246,7 +1689,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -1282,8 +1725,8 @@
           "hex": "62696f6d6574726963"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030360000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000006524556455254ffffffffffffffffffffffffffffffff000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
-      "signature_der_hex": "3046022100824b92bcb064900ab3df3143f642fcdc4cd0d777cbaedd82973857214145fabc022100f1f73868358ac8f7cc46fccc723b87e66ec53cd2ade192bb5217f04f24aa2b6e",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030360000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000006524556455254ffffffffffffffffffffffffffffffff000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
+      "signature_der_hex": "304402206f4a14ded6fa6c3876746a24ab503cfb01a57919de9ded66a5bbbcc7a59031010220735c693bbf421ce03f1b428d2568ea9e1d29ba40aa7d41425aaf9a1f22f7f1b7",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000006",
@@ -1297,7 +1740,7 @@
         "user_presence": "biometric",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQCCS5K8sGSQCrPfMUP2QvzcTNDXd8uu3YKXOFchQUX6vAIhAPH3OGg1isj3zEb8zHI7h-ZuxTzSreGSu1IX8E8kqitu"
+          "sig": "MEQCIG9KFN7W-mw4dnRqJKtQPPsBpXkZ3p3tZqW7vMelkDEBAiBzXGk7v0Ic4D8bQo0laOqeHSm6QKp9QUJar5ofIvfxtw"
         }
       },
       "now_unix_ms": 1800000031500
@@ -1309,7 +1752,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -1356,7 +1799,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -1392,8 +1835,8 @@
           "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030360000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f524551554553545f4348414e4745530000001a4b6565702074686520726574727920636f756e7420617420332effffffffffffffffffffffff000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
-      "signature_der_hex": "304602210086794f371806140d798fa3d505fb52940948ca70bec9e1c2cc1a13010e5fb6b3022100d0b714710d416d10d2fb0e556b0cbc5c6512f9ab32e88e84fe9a752e1aa01fc8",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030360000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f524551554553545f4348414e4745530000001a4b6565702074686520726574727920636f756e7420617420332effffffffffffffffffffffff000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "30440220126feeb5f56815366eff7d63cff2c3d7639fb9fd7a6a9531fb6584d4f718d3df02206e93e7439c11a44807d3f340fd175ddf6506d298c56616dad057fb06c4616a79",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000006",
@@ -1408,7 +1851,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQCGeU83GAYUDXmPo9UF-1KUCUjKcL7J4cLMGhMBDl-2swIhANC3FHENQW0Q0vsOVWsMvFxlEvmrMuiOhP6adS4aoB_I"
+          "sig": "MEQCIBJv7rX1aBU2bv99Y8_yw9djn7n9emqVMftlhNT3GNPfAiBuk-dDnBGkSAfT80D9F13fZQbSmMVmFtrQV_sGxGFqeQ"
         }
       },
       "now_unix_ms": 1800000031500
@@ -1420,7 +1863,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -1463,7 +1906,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -1495,8 +1938,8 @@
           "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030380000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238000000044b494c4cffffffffffffffffffffffffffffffffffffffff000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
-      "signature_der_hex": "30450221008df4e8da625bee4feeadc6e582692e13101460877681f37af483d3789ed1a30302206ac9fb07f29b20e5aa2747c6a1cfd2a142426e506f703d41d086a2096e506c3b",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030380000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238000000044b494c4cffffffffffffffffffffffffffffffffffffffff000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3045022100d1ae039471186cfe1a98a71c46153ae686300a5202de3ac07831887d9e8fa75802206a95b8ce9e96075e67d29576824ea9152525c0abc55e34634b4f8c18d0c9c261",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000008",
@@ -1510,7 +1953,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQCN9OjaYlvuT-6txuWCaS4TEBRgh3aB83r0g9N4ntGjAwIgasn7B_KbIOWqJ0fGoc_SoUJCblBvcD1B0IaiCW5QbDs"
+          "sig": "MEUCIQDRrgOUcRhs_hqYpxxGFTrmhjAKUgLeOsB4MYh9no-nWAIgapW4zp6WB15n0pV2gk6pFSUlwKvFXjRjS0-MGNDJwmE"
         }
       },
       "now_unix_ms": 1800000031500
@@ -1522,7 +1965,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -1569,7 +2012,7 @@
           "hex": "00000015706e706d20707269736d61206d696772617465202a0000708000"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -1578,7 +2021,7 @@
         },
         {
           "field": "action_sha256",
-          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
         },
         {
           "field": "pre_image_tree_sha256: length",
@@ -1609,8 +2052,8 @@
           "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f415050524f56455f5041545445524effffffff0000001e00000015706e706d20707269736d61206d696772617465202a0000708000ffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
-      "signature_der_hex": "3046022100a405b1318ff1612822fd1d9e3d4186920e65dca8a2cfc61c49f5df7c2c53b62102210093cdee0ea193d060a3a2c99177faab11fb4d1e212ef97fc9505f534567d09290",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000f415050524f56455f5041545445524effffffff0000001e00000015706e706d20707269736d61206d696772617465202a0000708000ffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3045022100a36ae654cbafcb4fd3ee754547302536a417204fe2a4bc022124650dc4c8cdc602201624bdabe5784b2e8a625be03bb8f3ab1f54f751554725b658b662559dcb9a67",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
@@ -1622,14 +2065,14 @@
           "ttl_seconds": 28800,
           "scope": "session"
         },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQCkBbExj_FhKCL9HZ49QYaSDmXcqKLPxhxJ9d98LFO2IQIhAJPN7g6hk9Bgo6LJkXf6qxH7TR4hLvl_yVBfU0Vn0JKQ"
+          "sig": "MEUCIQCjauZUy6_LT9PudUVHMCU2pBcgT-KkvAIhJGUNxMjNxgIgFiS9q-V4Sy6KYlvgO7jzqx9U91FVRyW2WLZiVZ3Lmmc"
         }
       },
       "now_unix_ms": 1800000031500
@@ -1641,7 +2084,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -1684,7 +2127,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -1693,7 +2136,7 @@
         },
         {
           "field": "action_sha256",
-          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
         },
         {
           "field": "pre_image_tree_sha256: length",
@@ -1724,22 +2167,22 @@
           "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
-      "signature_der_hex": "3044022072506be36da47d49ce6acc5076a0ea3b148741a7f6d041e34d0897a88b2dcece0220031b80712725ee63fb04c4bca9d8922e1b7473c6f78a3d5daf1abe0677be845d",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3045022100e034958db20bca095bd4f4fdfe40fe665b3b602da17fa585bc7badc813053234022052179f245c903b433875fd934ca2b6b2ff685497c3486cff5c43aba3cf791773",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQ"
+          "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3M"
         }
       },
       "now_unix_ms": 1800000031500
@@ -1751,7 +2194,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -1794,7 +2237,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -1803,7 +2246,7 @@
         },
         {
           "field": "action_sha256",
-          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
         },
         {
           "field": "pre_image_tree_sha256: length",
@@ -1834,22 +2277,22 @@
           "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
-      "signature_der_hex": "3044022072506be36da47d49ce6acc5076a0ea3b148741a7f6d041e34d0897a88b2dcece0220031b80712725ee63fb04c4bca9d8922e1b7473c6f78a3d5daf1abe0677be845d",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3045022100e034958db20bca095bd4f4fdfe40fe665b3b602da17fa585bc7badc813053234022052179f245c903b433875fd934ca2b6b2ff685497c3486cff5c43aba3cf791773",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQ"
+          "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3M"
         }
       },
       "now_unix_ms": 1800000031500
@@ -1861,7 +2304,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -1904,7 +2347,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -1913,7 +2356,7 @@
         },
         {
           "field": "action_sha256",
-          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
         },
         {
           "field": "pre_image_tree_sha256: length",
@@ -1944,22 +2387,22 @@
           "hex": "62696f6d6574726963"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
-      "signature_der_hex": "3045022066bb2f160f5c05fb6f44feed0777ae1863ca432755cfafbe1badafaba263ba100221009825486a2ea4e9f685f8940ed63da88d18e40dcff3951fc36e9191563202dad1",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000962696f6d6574726963",
+      "signature_der_hex": "3045022017d78967aa2780ac040a8b3c9b0408e01ce7ac5d9bae466e3bf2abec7fce9560022100d47e561b8ad4fbc6d40c1d660864d4bde631f8aedb848de8680ca0fa873e6ee3",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "biometric",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIGa7LxYPXAX7b0T-7Qd3rhhjykMnVc-vvhutr6uiY7oQAiEAmCVIai6k6faF-JQO1j2ojRjkDc_zlR_DbpGRVjIC2tE"
+          "sig": "MEUCIBfXiWeqJ4CsBAqLPJsECOAc56xdm65Gbjvyq-x_zpVgAiEA1H5WG4rU-8bUDB1mCGTUveYx-K7bhI3oaAyg-oc-buM"
         }
       },
       "now_unix_ms": 1800000031500
@@ -1971,7 +2414,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -2014,7 +2457,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -2023,7 +2466,7 @@
         },
         {
           "field": "action_sha256",
-          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
         },
         {
           "field": "pre_image_tree_sha256: length",
@@ -2054,22 +2497,22 @@
           "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
-      "signature_der_hex": "3044022072506be36da47d49ce6acc5076a0ea3b148741a7f6d041e34d0897a88b2dcece0220031b80712725ee63fb04c4bca9d8922e1b7473c6f78a3d5daf1abe0677be845d",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3045022100e034958db20bca095bd4f4fdfe40fe665b3b602da17fa585bc7badc813053234022052179f245c903b433875fd934ca2b6b2ff685497c3486cff5c43aba3cf791773",
       "signature_is_deterministic": true,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQ"
+          "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3M"
         }
       },
       "now_unix_ms": 1800001800000
@@ -2081,7 +2524,7 @@
       "signing_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f6465636973696f6e00"
+          "hex": "6c617463682f76312f6465636973696f6e00"
         },
         {
           "field": "event_id: length",
@@ -2124,7 +2567,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "edited_args (canonical JSON): absent",
+          "field": "edited_args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -2133,7 +2576,7 @@
         },
         {
           "field": "action_sha256",
-          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+          "hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
         },
         {
           "field": "pre_image_tree_sha256: length",
@@ -2164,22 +2607,22 @@
           "hex": "6465766963655f756e6c6f636b6564"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
-      "signature_der_hex": "3045022072506be36da47d49ce6acc5076a0ea3b148741a7f6d041e34d0897a88b2dcece022100fce47f8dd8da119d04fb3b4356276dd1a17286e6af8d6127449f0cbc84a4a0f4",
+      "signing_input_hex": "6c617463682f76312f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f3831613830613837343632636635616536333866393234633438643533616530376530613434623800000007415050524f5645ffffffffffffffffffffffff00000020a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3046022100e034958db20bca095bd4f4fdfe40fe665b3b602da17fa585bc7badc813053234022100ade860daa36fc4bdc78a026cb35d494cbd7ea615e3cf318597761f1f2cea0dde",
       "signature_is_deterministic": false,
       "signed": {
         "event_id": "evt_00000000000000000000000004",
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiEA_OR_jdjaEZ0E-ztDVidt0aFyhuavjWEnRJ8MvISkoPQ"
+          "sig": "MEYCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIhAK3oYNqjb8S9x4oCbLNdSUy9fqYV488xhZd2Hx8s6g3e"
         }
       },
       "now_unix_ms": 1800000031500
@@ -2195,14 +2638,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQC_CEuZJRUviJ5gCiR5fhgL1Z-3uxp_qt8ztRNUZfGGCQIhAO6Lbn5dXZlvkBVdZo7nleB-CwV9EocLaSxWHx5JYhVI"
+          "sig": "MEYCIQCrPO8y4b-ikRIcW5lYg4jjWDIwq43K7v-7qZncV6Co2gIhAObowaTZmUsI7ZrwitgdCPdpkFKLkTulMfom3MyguD_m"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2220,14 +2663,14 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "STEER",
         "steer_text": "Drop the column.",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQDp1YdDGLTGsKGJj5z4guiCrXlewfpoQOc245kZitR87wIgbz-xxlaFETdLwK2ok9c6jy4idUn54_n0ma92bzj8apI"
+          "sig": "MEQCIEqXgFKuj5bU_IC-Fd16r42xNmwgyahR6aX-pu6Sle0kAiAoKRb2VIaNUZBZmztPMqAwGn832jfgttpU2tD2DntAzg"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2244,14 +2687,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031001,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQ"
+          "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3M"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2268,14 +2711,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oaGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQ"
+          "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3M"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2292,14 +2735,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "biometric",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQ"
+          "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3M"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2316,14 +2759,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQCbDN9bBIo2btCagZjAk4MCRVFZAD7DnPvmAEhcxemZqgIgcIp_kvSbwz_CHI7ZxjViiFuRfzWVgElbTSlr3tMhrC8"
+          "sig": "MEYCIQCcqR86wo7eGWRWxOl8nFvWHT0iO5S19600d8Pi97fF7QIhALiQp2K9KO3HJDs7ff2_DnERZgkil9iiONkaL7pwD1NB"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2340,14 +2783,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "clBr422kfUnOasxQdqDqOxSHQaf20EHjTQiXqIstzs4DG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQ"
+          "sig": "4DSVjbILyglb1PT9_kD-Zls7YC2hf6WFvHutyBMFMjRSF58kXJA7Qzh1_ZNMoray_2hUl8NIbP9cQ6ujz3kXcw"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2364,14 +2807,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76E"
+          "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895Fw"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2388,14 +2831,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQA"
+          "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3MA"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2412,14 +2855,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQByUGvjbaR9Sc5qzFB2oOo7FIdBp_bQQeNNCJeoiy3OzgIgAxuAcScl7mP7BMS8qdiSLht0c8b3ij1drxq-Bne-hF0"
+          "sig": "MEYCIgAA4DSVjbILyglb1PT9_kD-Zls7YC2hf6WFvHutyBMFMjQCIFIXnyRckDtDOHX9k0yitrL_aFSXw0hs_1xDq6PPeRdz"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2436,7 +2879,7 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
@@ -2460,14 +2903,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIDT0SrX2Tl5Q-zpDxciIDL239aK02O5NsCojoKAbfma5AiEAu-ybu6xcckgjY6lsAZL3pwhqMblFKtK5d8RIf0SW3_4"
+          "sig": "MEYCIQCplKwsYyCHFYwRV0dKfxl2V5U3oJBJTkrN8RF-AkAo8wIhAMdP_v_Y7Fb9cnhY0KN4HDyhrQ1b92Z-Rw9qqetZSX9h"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2484,14 +2927,14 @@
         "workstation_id": "wks_00000000000000000000000009",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIDjKNW2vAI_n3JntEwVEAVM8xlVT1b4Sc-3gOX-rDrtGAiA0s2fzQxFbwvigPt9AkYSvhYioQk1QYddWvePSAwNq1w"
+          "sig": "MEQCIDGHHlozZrJcab8ApquNIIi8xRoKcT43cHj3w9A9jKLmAiA2W3sdDzC00neR28HqwSKVoJtZ4P2rW2ItywR7BgD7WA"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2508,14 +2951,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_22f2a1cdaf3ceb36496a0fdba841cbb5b3d58084",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQC0zIz2_6_5RK3I-LJe0rMVRQ7hDoYHW8kAWImd25rkggIhAOJ2yPXvmRPeJ98SdaoaMK6xnpFGJvwsiWHR3nYSwAvy"
+          "sig": "MEYCIQC3kYfF8ELSrOyWdvZ2tYx1CgOsjY65hok53CAtNJRNOAIhAO-lHO2hRIOueuoE1NsdarQGfR1RHt9gbVBLDm1ePNTC"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2532,14 +2975,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIDT0SrX3Tl5Q-zpDxciIDL239aK02O5NsCojoKAbfma5AiEAu-ybu6xcckgjY6lsAZL3pwhqMblFKtK5d8RIf0SW3_4"
+          "sig": "MEYCIQCplKwtYyCHFYwRV0dKfxl2V5U3oJBJTkrN8RF-AkAo8wIhAMdP_v_Y7Fb9cnhY0KN4HDyhrQ1b92Z-Rw9qqetZSX9h"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2563,7 +3006,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQCRJV1TU4caGQEOILb4sxFZbMt2oEdd5mic9lCT-z7JFwIgNSpd7oakLOGz3419hdd8B-4H8DjqD6VsXwfiowSGZqA"
+          "sig": "MEUCIAWPLbcrhp4b_gIqKI7YAFr1h_LayrxkOB-JLwV6RLxQAiEAqKfn5t1YdDM3_3AWKy4egqQ64f5JCU6HR1LsSq9L2UQ"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2587,7 +3030,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQCb0rtYGNO9UH7u1M7aE0inXTiCdhs6vYVhY-8NV-jsaQIgA321wn-51cllOr-law4sqanNXl06H_IiqOHm1maI89k"
+          "sig": "MEUCIQCjsaDnTQkPdu5r1CWN9l9J25p3cHqk9kwAd-mSluObHAIgIxNP5iMV8Ko-F3POtBgnSaw5NnC9YrJICU_Luh1WXAQ"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2604,14 +3047,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "9999999999999999999999999999999999999999999999999999999999999999",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQDOQtcxGA3iWv4oxuJ6E4ccgx6SSo4Lw9nPGXfWf2NkcwIhAP2VarLu1hwh4gOmBk_EoTYtewPofI7eIokltc7DqA3V"
+          "sig": "MEQCIA-HD1qNFGlCRegirZ-Wgts05ZQk-i1rSLfmoS7gautPAiB50BX_PzMBiDTTcyLM-p-ianeWg2H8f2oo73nOTrMcSg"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2635,7 +3078,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIE23w-lOlItsMizveZgfZEPFdYCRHW6VrgylPhFhrdpSAiA2lEJ2zeeU9mKPisnRX9-Emw_rIIBrtx66uAQKPNJ9cg"
+          "sig": "MEUCIDjxX-vaWVFfxsTDhvlP9_tmLF64O6OVcbA5PoH626zYAiEAvChIel9b6Czy1WCF5prkekQVXzjWXAzvKp8xCktjdiw"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2652,14 +3095,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQ"
+          "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3M"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2676,14 +3119,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "REVERT",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIBh1LfaG6tABTpsYtZhIk7Dn0SoOJiPaYA4wdZ5SrQ8YAiBkbPOCtqAhx0QSecvleS1CfiXPX-sEMlq_3VOEfQnkRw"
+          "sig": "MEUCIQC13Qh1npKkskERgQD7aBM6UNOkFXmz0tS8ukl56Wb_AAIgBs8JHonk2TPEz19AicPuGiegGY7wFl7C_nmW-HLyT90"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2701,14 +3144,14 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "STEER",
         "steer_text": "Use a transaction.",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIFV7Wqs1NhqJqvUAYmhLKzTpB8U5kdkSZry9o85KVmnSAiEAnFhcXox9pbLsjooiWTvFdmGKMsWU5s0PicSPOnn1aC4"
+          "sig": "MEYCIQCvr8Mv2_4UEZHvsl02-QbVUynSCIK6J1joBi3sEtm5fgIhAOfzfMveJz5BHK6gzwiAHQ0Na6ktXVkNhfz5JcdTfLmR"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2725,14 +3168,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQ"
+          "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3M"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2749,14 +3192,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "DENY",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "none",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQDbTlJlQnG9Qj0UlNBjtgkuOegd2pNv6XuJC1e6XJxUCQIge2hqQBoOH_J5rQQcKL_kRoEVmSC6gMr4GJJzqkJz4IQ"
+          "sig": "MEUCIC7pjzPm-RTwarrWN3zn5l-ldFzw9Br7zs0HI-Rxp59pAiEAp_TRnfDsQAo77Io6CbZw9awv780-SqeMEGoOMyHjOQE"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2773,14 +3216,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "none",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQDmwOiQ-kSjuLDWWN8DzQvYFTADw2nqynZggE5bPDu2PgIgKLscNIBDcMTl5oWc0H_y9GJIv4lenc2LLxmejV4wBOM"
+          "sig": "MEUCIQCrvFV1DKA6niTAOBnFA6WN1LP0NM99TDCheuBWc9h7aAIgaJoDsXGr3HtGDfsN5S8FjAXIt5mwSPsi1FCrv4JwWtg"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2804,7 +3247,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIHnadRaf6DyipV0dFnMFsEPx3x30b9RN9He5Zi577s2nAiBlu375jFm0IVA5My9s1m1P64NjWUpVFXuuaUZN_LJlpg"
+          "sig": "MEQCIHA6frFgSDX03Jz3J82p3oho64U60tBMaDrhE2kHgYHyAiA1q6_e6E85GShiQwHfsPy3AtDS0WfoAj6jVNwC3sRTyg"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2828,7 +3271,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIE59R5aD2A3VTDbCmvsv9ldst867Oq_rUEar70zb6GYAAiEAmGhcG00mkQMI3IuJr2wMfJHcPMVzhFQRTIQo5XBJQfY"
+          "sig": "MEYCIQD4kFrCXiYW3sxUphl8U9wiiFUYHcVTsu4H54fYfX29wAIhAOLl2ZPpeo-vGzp2vkm-4I480NqPpgmUWL-hUsm7WXES"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2845,17 +3288,15 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "EDIT_ARGS",
-        "edited_args": {
-          "timeout": 120
-        },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "edited_args": "{\"timeout\":120}",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "none",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIBE2bAgCezIa13FBhD6xaXvHg1MWA55xPbO3QcgBldQkAiEAlZi05b_yiFyr_Kbn3QuaFPRWvqSbb4F5fdsmt3lgij4"
+          "sig": "MEUCIQCgLUi1UOtELjNS8Odq5DSSYzFMAyNeETRC9P4p7HVPHgIgacMZgEau4RV_xxdmKbAZMMnxPfcAF8NNPNXlbPcV0S8"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2872,14 +3313,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "STEER",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIDMkhCFRJVo5kbyRzd9MNDUABx9NBv2tA5QNGxPZtyw1AiBn0_mjpAMrEWf5sDnQ_1tDlPEBlBjw3HJExbltQIEUcQ"
+          "sig": "MEQCIGKRFFYhiO_f5BGwpHXOV2DrLxLm20dsG7igQDv7eOL0AiAOhkC7c9-HZomTowv8b2zC4zCX_baqO3-Ow2WZcpp0KA"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2897,14 +3338,14 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "STEER",
         "steer_text": " \n\t",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCICvnSuCkQmgKlZYDh_FqWz2bjGJ2-g_TShdW3G1-QXXCAiAVQHG9k_EMbKry0Ln0oMVuEWwd5QLgdd4DCaiuXsVsAA"
+          "sig": "MEUCID3Cr9OSchHiEB-ICdpR_y_6qwEdhm89EfecPsRtn62IAiEAhgSPunFxRIGDLYnINe79g2EcBjcWYCt6FI0TWwD3XZ8"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2921,14 +3362,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE_PATTERN",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIApkkoYp8L9p1rFMlick2mn9DlhV6OUKcBIL4VzFJllkAiEAk4A0fXTnCy55mpMEz2EmR4VStXi8IpnLLMBUBIaB65Q"
+          "sig": "MEUCIGl0xOnEjlss9H3s9cZFTtd1J0nqRdoaFJIp35TWT-bJAiEAsfhIvS-R_F_PNOfKtOEdPj0yTSCQuiN1IpYTOqsdNYU"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2945,14 +3386,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "EDIT_ARGS",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIHzs1hKuYidJwrxLY1uGNVroAiFpBbET86uFwTbu_Gx2AiEAk-dR16waSeZsxjxNu4SAIH3D4WBnv_iMuGgr1smrEV8"
+          "sig": "MEUCIQDvbsgna7fR5e6pWazRBUL8ub5TN3yw_zSEWKM5bZQjIgIgeae8fNsA1g5oCQLRWEqdO5mHPz6aC1VIirJqAwEq3Vc"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2969,14 +3410,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2u",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQCnnC4VvSuer89fceXTFMRGl0qA0FCjv5yCLW0kf63tpQIhAMMjPTHMVP7scoXsVurBkvLhun8MfATWC58UApKEB9jD"
+          "sig": "MEYCIQClfkfHweBloyTmLl1Rg7sP27N_Jk2vef4Mo9jUeZ5ClgIhAPKJq9MpqhM00uNZt7xSEUBUjgkDKFDPv-lClebvfeaF"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -2994,14 +3435,14 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
         "steer_text": "Looks fine.",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQD5Ppw_2HZhRB4ZBITgDj_tPTmWoDTNcxCdTWot2rh3HAIhAOplbdYA2QL1u95VWBMKko7CuX8svE3cD_3b1FSMwp4b"
+          "sig": "MEUCIQDUlgzbu3w1GIzKsjRvCvIykSR0rt_mS-wnSB4RTddQUQIgUjdvTMNlpY14IXEIxrdKnyfKyssABk0uPsdHxohmw_g"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3019,14 +3460,14 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
         "steer_text": "",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCICklHuz4KYtNMHrnOAVdXY5dvVSrkt3UiTe1xQpAoD-2AiEAj-AhsZxo2NyO6rBnDBrcA3cIBqm9d-xD_YdMhRRmz6A"
+          "sig": "MEMCHzmtfFHFFeRZY2x8J26wC3vokMe3dPOO9HLtAfRpoTICIHhlrWk4m1V7MKDD2R1xyo_qRvF9ATg7bdYHvJjKo9L6"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3044,14 +3485,14 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "DENY",
         "steer_text": "Do not touch the database.",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQCyfgTFrVPD77pOhDxTfmmJrTdAep7ZgPxDDxXpEmmengIgMLbHuccyultro6G-EXlHqQxPXjV_lqsG5wwblko0hSk"
+          "sig": "MEYCIQC0bUs8smB7LGZ8Ss3YtyE9pYRHTdyvovX60Nrk-V4SiQIhAO8kmOUCCRPgUaWKg40k54H1gEqjm-3q4AfT-Ddv_yoF"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3068,17 +3509,15 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "edited_args": {
-          "command": "pnpm prisma migrate reset --force"
-        },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "edited_args": "{\"command\":\"pnpm prisma migrate reset --force\"}",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIG9Iz3MI5Y_zyKs6r7EWdJs9TD3tCQNREyuslEE8TjNHAiEA1YeMuK67aZF9fU9Ci9abQ2pjonb9nDzOs9PegED2XRA"
+          "sig": "MEQCIDgapiWl-ZrwlClo0Tn_EscXGrgKbEOTj_SqWvzbccFhAiARfdq0ZvsVkW5GypgSzMNl8Z-bibx8oAGJoKSU1NkN4A"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3100,14 +3539,14 @@
           "ttl_seconds": 900,
           "scope": "session"
         },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIBJnEukj3FYTUDk_SWl0_N-yk-lQ5eVDvR70CZUYkJymAiAV8azml_qMbK31Q8e_VOxewEPwllO812qHs8Ks9lWynQ"
+          "sig": "MEUCIH6E-wEEJl35iOQ21mBonQngyJJ49mi1FrjUGXSWSW8IAiEA89Fvmk54t-A60e2sj8HfUYa3wuYFglVo1obHumGxRDc"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3129,14 +3568,14 @@
           "ttl_seconds": 900,
           "scope": "session"
         },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIC8Xqac-5Qcu4zMtwsnRB9TVejF5vocc5-LU45hl7T8-AiEAqqaFYW3V0_H9JcklnyuJ3Smv2YpTT6vZ6AZzy-cD-jE"
+          "sig": "MEQCIGUaSxqoCuxGGFb2T616ndbHOHY1rZbjfcyKWzOK1UibAiAUf1_pBvgqYnd0Ds93mZDJZ-aP6Z8e3QdAzSmYpqu-0g"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3154,17 +3593,15 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "STEER",
         "steer_text": "Make the column nullable and add a backfill script.",
-        "edited_args": {
-          "timeout": 120
-        },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "edited_args": "{\"timeout\":120}",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQCPZfWgFUYi2BjU5DNZHnrKtAQi-fndpMIxeXSr9AMG0AIhAKoEbcwpOlCXDuJNJSqoypgfW-wS0CYANBYzjtNaYCQs"
+          "sig": "MEUCIH5DcTPGW5GsIKg41vKWu0g3siXJpcRz1AxaTX2R9ksnAiEAi6-fXt_cSZ4cnxsSnNW1WsclLtlXV9Ba0ML4oCBcN7U"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3182,17 +3619,15 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "EDIT_ARGS",
         "steer_text": "With a longer timeout.",
-        "edited_args": {
-          "timeout": 120
-        },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "edited_args": "{\"timeout\":120}",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIGE1yLj8VvC6imhnIHVFERp_USCYor5b5-iHMXySZYG6AiEAquFT9Hiau_RM2SKhpFHbX8fb3aVLpsF1hmCtwFv5v8c"
+          "sig": "MEQCIGW6JJiuQi27DYt7KsHroQi2PDreeWkEt3tRLDjCJJRuAiAYgKrwWNMTrzeuKlZL6rQQ1Dq-JSNCHatSBTfleXNN2w"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3217,7 +3652,7 @@
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQCvhKEMZhwhK0ErZWqS3smwdT268rE5QhheUxt-W31fqAIga9LndX3tA2Uwf5vVNa4fYHOXPCgpBBEynx2re9gNmKw"
+          "sig": "MEQCIC378ZWDhCZMk2nlQpL6aT_SnRf04fk6y3Hca4dmhp_GAiAr2Ot2SO_vdNGPtpkpgiKwGonlPV8HHE3-dn8uMO9kyw"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3234,17 +3669,15 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "STEER",
-        "edited_args": {
-          "timeout": 120
-        },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "edited_args": "{\"timeout\":120}",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQCg8paw4M1H2dGHnN8Kjc4V7Kn1kRQuX0HpWXDwZV7M6AIgcQIiK8I55lrkKFLFWghfjyFoRk3K_cuRsJmdy9vgi3A"
+          "sig": "MEQCIBy8DvK1ZUiEjSYbtARBzMc98fNtbwWEjhvb3OyPcfecAiAlTelkCeDZqSnaopoWVVrspjIs-l965NHcHJrn0m12pQ"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3266,14 +3699,14 @@
           "ttl_seconds": 28801,
           "scope": "session"
         },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQC980TkKeZlLjz1tHLgBBgNyVIcO7igYYxEt5iEjlP1vAIgFuJDZAPlb3hfiE8LtQaJbUlc8O0qbN1ceKz1VoxBv20"
+          "sig": "MEYCIQCMqL-3iZTZCAr-XNEJUSNTMcBmsvEtN0Etq08wzepBwAIhAOJxJtD3eNgQ880-nK-4HZfObswXOzy9xARUU9nAOKKd"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3295,14 +3728,14 @@
           "ttl_seconds": 4294967295,
           "scope": "session"
         },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQCKha3nWde-dGK__V7Qm-D9mN4uBq_Vm_3WV8LAawiuiQIganDULuUn54a-_kahQOvarFNiZ0AYq48_SRZFmqQUTX8"
+          "sig": "MEYCIQDPO6kSBIJiY3WD65JaY5MPvSZ3vacMsmsMYBULJqt21gIhAKM6LBz2qHfMh-2Og-iFW-zdZh6B4Gm3Emq4scmOgPCV"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3324,14 +3757,14 @@
           "ttl_seconds": 0,
           "scope": "session"
         },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQC8luhj2AvhvRMkXEqymNrz0YH2-Nt62w2UScuBl109QwIhALebpoeYn6_QaT_27zHdYRB_CGqC6xCskbxkn-xmOT85"
+          "sig": "MEYCIQDMpGtglpPYaaUZBTsH2wUPvNzEfYbDjmDpKNA3gQTh5AIhAKjixdLxL_-Fq8YcLnUvcOK8noxW2SdNbSrd8cUTZbXS"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3353,14 +3786,14 @@
           "ttl_seconds": 900,
           "scope": "session"
         },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIHlKSLMJ1dvFZ7vS6m1A15J6eXMR6OlkCdYWlkBGJ9i9AiEAgC2EvRLkBbYsySucRa7hfhD_xhxybou1RlUrrclVh5U"
+          "sig": "MEQCIBaFZpmi1nD3JS-VvAJQb4ambbZud1Y4ArX3VuevGNLAAiAa27BSNDp4v0rstlROqJYaUKvtMHQg5Spk1W8Y2Owdfw"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3382,14 +3815,14 @@
           "ttl_seconds": 900,
           "scope": "session"
         },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIAzWID-tAjH_K1dL5wVVYoZc1tyTgO7fgzIk1kkWmbnbAiEAhq0AjyWZQMDjbSluQQRsjjAJuT3Haj1_x3qpuVtPgwc"
+          "sig": "MEQCIAFtXVtFMn46pVpLaADCknbE7LTzDMCPGRMZWnPJfINgAiAdncTHLQi6lAUttUKHKxsLBEUwTsycYnvPWLUbpyCBGg"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3412,14 +3845,14 @@
           "ttl_seconds": 900,
           "scope": "session"
         },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQD9y2ENNqg9jeiBk0qUP6hlrjSg6Jcm8pBoJQmQybzvQwIhAIe4iACLdbjdVXkEg65eD8tU34BoP8Ehw5cX5etRPhCh"
+          "sig": "MEQCICaF_xFF1c9czS_FWs0Br5H6VznSJM06eAfRl6SIN6q8AiA2aboA5wOmpz1xXyqHej_U-rR1c9AAbhfNztwPjKEYbQ"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3436,14 +3869,14 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "DENY",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEYCIQC_CEuZJRUviJ5gCiR5fhgL1Z-3uxp_qt8ztRNUZfGGCQIhAO6Lbn5dXZlvkBVdZo7nleB-CwV9EocLaSxWHx5JYhVI"
+          "sig": "MEYCIQCrPO8y4b-ikRIcW5lYg4jjWDIwq43K7v-7qZncV6Co2gIhAObowaTZmUsI7ZrwitgdCPdpkFKLkTulMfom3MyguD_m"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3461,14 +3894,14 @@
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "STEER",
         "steer_text": "Use a transaction.",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIFV7Wqs1NhqJqvUAYmhLKzTpB8U5kdkSZry9o85KVmnSAiEAnFhcXox9pbLsjooiWTvFdmGKMsWU5s0PicSPOnn1aC4"
+          "sig": "MEYCIQCvr8Mv2_4UEZHvsl02-QbVUynSCIK6J1joBi3sEtm5fgIhAOfzfMveJz5BHK6gzwiAHQ0Na6ktXVkNhfz5JcdTfLmR"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3490,14 +3923,14 @@
           "ttl_seconds": 900,
           "scope": "session"
         },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIQCpfyqACghg9OqCZWPuhlr2dsZxfj0tGJPjuE3DEQW5QQIgaCa4M616zl_E0i3FnjDDWx31Ex1SvBl3CtUKezahPZM"
+          "sig": "MEQCIERa5D1LKEqBf0ajzvJNa3ULhIYJXMDJuRtWtEnJea62AiAr_GnJRiSrYIGnEUELZ95Tr_V1_cKycbKMDbKnMh8kYQ"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3514,17 +3947,15 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "EDIT_ARGS",
-        "edited_args": {
-          "timeout": 120
-        },
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "edited_args": "{\"timeout\":120}",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEUCIHbp_V-Zu1JZlLPxROoyULOpRZEqslgepDs2sDYkxf1iAiEAsLatT3d20xt6pTH0gj56GiJBXnWIzS8GjK9XEWs4SCo"
+          "sig": "MEYCIQCsXvp6QNBhhxBHDHBQnIRK4M18ASxVNGdEulpzh94U6gIhALzQIsBLlSLuz7-lw28Agjedv8t8Lu9kNnvYFyYxgTcT"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
@@ -3541,62 +3972,242 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked",
         "signature": {
           "alg": "ES256",
-          "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQ"
+          "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3M"
         }
       },
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
       "decision_key_hex": "1e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
       "now_unix_ms": 1800000031500,
       "expected_error": "bad_signature"
+    },
+    {
+      "name": "edited_args_keys_reordered",
+      "description": "The arguments of edit_args with their keys in the other order, under the same signature.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "EDIT_ARGS",
+        "edited_args": "{\"timeout\":120,\"background\":false}",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIELKhFk_plZ3r1_x3QZFOnfU1tADlZs5zA1ll29NQXzyAiBubupXXz_qBb592Ga_78Jt27yoI8pvUApYRZ9vMM99fA"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "edited_args_with_white_space",
+      "description": "The arguments of edit_args with a space after each colon, under the same signature.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "EDIT_ARGS",
+        "edited_args": "{\"background\": false,\"timeout\": 120}",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIELKhFk_plZ3r1_x3QZFOnfU1tADlZs5zA1ll29NQXzyAiBubupXXz_qBb592Ga_78Jt27yoI8pvUApYRZ9vMM99fA"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "edited_args_number_rewritten",
+      "description": "The arguments of edit_args with 120 written as 120.0, under the same signature.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "EDIT_ARGS",
+        "edited_args": "{\"background\":false,\"timeout\":120.0}",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIELKhFk_plZ3r1_x3QZFOnfU1tADlZs5zA1ll29NQXzyAiBubupXXz_qBb592Ga_78Jt27yoI8pvUApYRZ9vMM99fA"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "edited_args_escape_resolved",
+      "description": "The arguments of edit_args_text_as_written with the escape \\u00e9 replaced by the character it stands for, under the same signature.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "EDIT_ARGS",
+        "edited_args": "{ \"timeout\": 1.2e2,\n  \"background\": false, \"limit\": 18446744073709551616, \"ratio\": 1.0, \"zero\": -0, \"note\": \"café é \\ud83d\\ude00 😀\" }",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQCVH64VnRfkZRmts0HDdaNlQ8A2EdsYRmgF3UcJJav9DgIgPOP7XMQxQxln0yyJXkIav7BwJXpYfgkbkdDakDzcrlE"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "edited_args_parsed_and_written_again",
+      "description": "The arguments of edit_args_text_as_written, read by a JSON library and written again: the keys are sorted, the white space is gone, 1.2e2 became 120.0 and the large integer became a float. What the phone signed is not what this says.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "EDIT_ARGS",
+        "edited_args": "{\"background\":false,\"limit\":1.8446744073709552e+19,\"note\":\"café é 😀 😀\",\"ratio\":1.0,\"timeout\":120.0,\"zero\":-0.0}",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQCVH64VnRfkZRmts0HDdaNlQ8A2EdsYRmgF3UcJJav9DgIgPOP7XMQxQxln0yyJXkIav7BwJXpYfgkbkdDakDzcrlE"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "edited_args_trailing_newline",
+      "description": "The arguments of edit_args followed by a line feed, under the same signature.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "EDIT_ARGS",
+        "edited_args": "{\"background\":false,\"timeout\":120}\n",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIELKhFk_plZ3r1_x3QZFOnfU1tADlZs5zA1ll29NQXzyAiBubupXXz_qBb592Ga_78Jt27yoI8pvUApYRZ9vMM99fA"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "edit_args_null",
+      "description": "EDIT_ARGS whose edited_args is the text `null`. null is not arguments: a program that is handed the parsed value would take it for \"nothing was edited\".",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "EDIT_ARGS",
+        "edited_args": " null\n",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCID7yWPS0FxQIO-WH1__RM6vXg8Sm6f5yft-LoGrAQGIBAiEA9puEzdR51M3RimwQnCZ2AD_2VoYFMKnwF7XpFnooH-s"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "incomplete"
+    },
+    {
+      "name": "approve_with_null_edited_args",
+      "description": "A plain APPROVE whose edited_args is the text `null`. The field is present, so it is an extra field.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE",
+        "edited_args": " null\n",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDaMnxTnQiWCGkH_5wJxF0I-ZrLaOGOjb0SsrYnKgPzNAIgb8KrsydNE4mmNeF8d-l84o_4CxLxBuWkiE17GT_iKeY"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "unexpected_field"
     }
   ],
   "unsigned_rejections": [
     {
       "name": "edit_args_null",
-      "description": "EDIT_ARGS whose edited_args is JSON null. null is not arguments, and it does not survive a round trip: a reader takes it for an absent field.",
+      "description": "EDIT_ARGS whose edited_args is the text `null`.",
       "event": "approval_medium",
       "decision": {
         "event_id": "evt_00000000000000000000000004",
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "EDIT_ARGS",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "edited_args": "null",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked"
       },
-      "set_edited_args_to_null": true,
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
       "now_unix_ms": 1800000031500,
       "expected_error": "incomplete"
-    },
-    {
-      "name": "approve_with_null_edited_args",
-      "description": "A plain APPROVE whose edited_args is JSON null. The field is present in memory, so it is an extra field.",
-      "event": "approval_medium",
-      "decision": {
-        "event_id": "evt_00000000000000000000000004",
-        "workstation_id": "wks_00000000000000000000000001",
-        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
-        "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
-        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
-        "decided_at_unix_ms": 1800000031000,
-        "nonce": "oKGio6SlpqeoqaqrrK2urw",
-        "user_presence": "device_unlocked"
-      },
-      "set_edited_args_to_null": true,
-      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
-      "now_unix_ms": 1800000031500,
-      "expected_error": "unexpected_field"
     },
     {
       "name": "high_risk_without_biometric",
@@ -3607,13 +4218,12 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked"
       },
-      "set_edited_args_to_null": false,
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
       "now_unix_ms": 1800000031500,
       "expected_error": "presence_required"
@@ -3627,16 +4237,47 @@
         "workstation_id": "wks_00000000000000000000000001",
         "device_id": "dev_22f2a1cdaf3ceb36496a0fdba841cbb5b3d58084",
         "decision": "APPROVE",
-        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
         "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
         "decided_at_unix_ms": 1800000031000,
         "nonce": "oKGio6SlpqeoqaqrrK2urw",
         "user_presence": "device_unlocked"
       },
-      "set_edited_args_to_null": false,
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
       "now_unix_ms": 1800000031500,
       "expected_error": "wrong_target"
+    }
+  ],
+  "unreadable": [
+    {
+      "name": "edited_args_duplicate_key",
+      "description": "The text of edited_args has the same key twice. Parsers disagree on which value counts, so the phone and the agent could see different arguments.",
+      "signed_json": "{\"event_id\":\"evt_00000000000000000000000004\",\"workstation_id\":\"wks_00000000000000000000000001\",\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"decision\":\"EDIT_ARGS\",\"edited_args\":\"{\\\"timeout\\\":120,\\\"timeout\\\":86400}\",\"action_sha256\":\"a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96\",\"pre_image_tree_sha256\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"decided_at_unix_ms\":1800000031000,\"nonce\":\"oKGio6SlpqeoqaqrrK2urw\",\"user_presence\":\"device_unlocked\",\"signature\":{\"alg\":\"ES256\",\"sig\":\"MEQCIELKhFk_plZ3r1_x3QZFOnfU1tADlZs5zA1ll29NQXzyAiBubupXXz_qBb592Ga_78Jt27yoI8pvUApYRZ9vMM99fA\"}}"
+    },
+    {
+      "name": "edited_args_duplicate_key_by_escape",
+      "description": "The same key twice, once written with an escape.",
+      "signed_json": "{\"event_id\":\"evt_00000000000000000000000004\",\"workstation_id\":\"wks_00000000000000000000000001\",\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"decision\":\"EDIT_ARGS\",\"edited_args\":\"{\\\"timeout\\\":120,\\\"\\\\u0074imeout\\\":86400}\",\"action_sha256\":\"a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96\",\"pre_image_tree_sha256\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"decided_at_unix_ms\":1800000031000,\"nonce\":\"oKGio6SlpqeoqaqrrK2urw\",\"user_presence\":\"device_unlocked\",\"signature\":{\"alg\":\"ES256\",\"sig\":\"MEQCIELKhFk_plZ3r1_x3QZFOnfU1tADlZs5zA1ll29NQXzyAiBubupXXz_qBb592Ga_78Jt27yoI8pvUApYRZ9vMM99fA\"}}"
+    },
+    {
+      "name": "edited_args_not_json",
+      "description": "The text of edited_args is not JSON.",
+      "signed_json": "{\"event_id\":\"evt_00000000000000000000000004\",\"workstation_id\":\"wks_00000000000000000000000001\",\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"decision\":\"EDIT_ARGS\",\"edited_args\":\"timeout=120\",\"action_sha256\":\"a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96\",\"pre_image_tree_sha256\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"decided_at_unix_ms\":1800000031000,\"nonce\":\"oKGio6SlpqeoqaqrrK2urw\",\"user_presence\":\"device_unlocked\",\"signature\":{\"alg\":\"ES256\",\"sig\":\"MEQCIELKhFk_plZ3r1_x3QZFOnfU1tADlZs5zA1ll29NQXzyAiBubupXXz_qBb592Ga_78Jt27yoI8pvUApYRZ9vMM99fA\"}}"
+    },
+    {
+      "name": "edited_args_empty_text",
+      "description": "The text of edited_args is empty.",
+      "signed_json": "{\"event_id\":\"evt_00000000000000000000000004\",\"workstation_id\":\"wks_00000000000000000000000001\",\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"decision\":\"EDIT_ARGS\",\"edited_args\":\"\",\"action_sha256\":\"a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96\",\"pre_image_tree_sha256\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"decided_at_unix_ms\":1800000031000,\"nonce\":\"oKGio6SlpqeoqaqrrK2urw\",\"user_presence\":\"device_unlocked\",\"signature\":{\"alg\":\"ES256\",\"sig\":\"MEQCIELKhFk_plZ3r1_x3QZFOnfU1tADlZs5zA1ll29NQXzyAiBubupXXz_qBb592Ga_78Jt27yoI8pvUApYRZ9vMM99fA\"}}"
+    },
+    {
+      "name": "edited_args_as_a_json_object",
+      "description": "edited_args is a JSON object where the text belongs: the form of earlier drafts.",
+      "signed_json": "{\"event_id\":\"evt_00000000000000000000000004\",\"workstation_id\":\"wks_00000000000000000000000001\",\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"decision\":\"EDIT_ARGS\",\"edited_args\":{\"background\":false,\"timeout\":120},\"action_sha256\":\"a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96\",\"pre_image_tree_sha256\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"decided_at_unix_ms\":1800000031000,\"nonce\":\"oKGio6SlpqeoqaqrrK2urw\",\"user_presence\":\"device_unlocked\",\"signature\":{\"alg\":\"ES256\",\"sig\":\"MEQCIELKhFk_plZ3r1_x3QZFOnfU1tADlZs5zA1ll29NQXzyAiBubupXXz_qBb592Ga_78Jt27yoI8pvUApYRZ9vMM99fA\"}}"
+    },
+    {
+      "name": "edited_args_number_too_large",
+      "description": "The text of edited_args holds a number no 64-bit float holds.",
+      "signed_json": "{\"event_id\":\"evt_00000000000000000000000004\",\"workstation_id\":\"wks_00000000000000000000000001\",\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"decision\":\"EDIT_ARGS\",\"edited_args\":\"{\\\"timeout\\\":1e400}\",\"action_sha256\":\"a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96\",\"pre_image_tree_sha256\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"decided_at_unix_ms\":1800000031000,\"nonce\":\"oKGio6SlpqeoqaqrrK2urw\",\"user_presence\":\"device_unlocked\",\"signature\":{\"alg\":\"ES256\",\"sig\":\"MEQCIELKhFk_plZ3r1_x3QZFOnfU1tADlZs5zA1ll29NQXzyAiBubupXXz_qBb592Ga_78Jt27yoI8pvUApYRZ9vMM99fA\"}}"
     }
   ]
 }

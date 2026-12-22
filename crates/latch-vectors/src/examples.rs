@@ -564,7 +564,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     let action_input = ActionInput {
         tool: action.tool.clone(),
         command: action.command.clone(),
-        args: action.args.clone(),
+        args: action.args.as_ref().map(latch_proto::json_text::JsonText::to_value),
         cwd: action.cwd.clone(),
     };
     out.line(

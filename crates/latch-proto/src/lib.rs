@@ -9,6 +9,7 @@ pub mod decision;
 pub mod encoding;
 pub mod event;
 pub mod ids;
+pub mod json_text;
 pub mod local;
 pub mod notice;
 pub mod pairing;

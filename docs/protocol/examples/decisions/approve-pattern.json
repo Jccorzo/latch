@@ -8,13 +8,13 @@
     "ttl_seconds": 900,
     "scope": "session"
   },
-  "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+  "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
   "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
   "decided_at_unix_ms": 1800000031000,
   "nonce": "oKGio6SlpqeoqaqrrK2urw",
   "user_presence": "device_unlocked",
   "signature": {
     "alg": "ES256",
-    "sig": "MEUCIQCpfyqACghg9OqCZWPuhlr2dsZxfj0tGJPjuE3DEQW5QQIgaCa4M616zl_E0i3FnjDDWx31Ex1SvBl3CtUKezahPZM"
+    "sig": "MEQCIERa5D1LKEqBf0ajzvJNa3ULhIYJXMDJuRtWtEnJea62AiAr_GnJRiSrYIGnEUELZ95Tr_V1_cKycbKMDbKnMh8kYQ"
   }
 }

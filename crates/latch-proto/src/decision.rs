@@ -3,7 +3,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::encoding::{canonical_json, put_field, put_opt_field};
+use crate::encoding::{put_field, put_opt_field};
+use crate::json_text::JsonText;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -163,10 +164,12 @@ pub struct Decision {
     /// Required for `APPROVE_PATTERN`, and refused on every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern_grant: Option<PatternGrant>,
-    /// Replacement tool arguments. Required for `EDIT_ARGS`, and refused on
-    /// every other kind.
+    /// Replacement tool arguments: JSON, carried as text in a JSON string.
+    /// The signature covers the bytes of the text. Required for
+    /// `EDIT_ARGS`, and refused on every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edited_args: Option<serde_json::Value>,
+    #[schemars(with = "Option<String>")]
+    pub edited_args: Option<JsonText>,
     /// Copied from the event's `integrity` block.
     #[serde(default, with = "crate::encoding::hex32_opt")]
     #[schemars(with = "Option<String>")]
@@ -183,6 +186,9 @@ pub struct Decision {
     pub user_presence: UserPresence,
 }
 
+/// The label that starts [`Decision::signing_input`].
+pub const DECISION_LABEL: &[u8] = b"latch/v1/decision\0";
+
 impl Decision {
     /// The exact bytes the phone signs and the workstation verifies.
     ///
@@ -192,7 +198,7 @@ impl Decision {
     /// unambiguous. The specification is `docs/protocol/04-decisions.md`.
     pub fn signing_input(&self) -> Vec<u8> {
         let mut out = Vec::new();
-        out.extend_from_slice(b"latch/v0/decision\0");
+        out.extend_from_slice(DECISION_LABEL);
         put_field(&mut out, self.event_id.as_bytes());
         put_field(&mut out, self.workstation_id.as_bytes());
         put_field(&mut out, self.device_id.as_bytes());
@@ -209,8 +215,7 @@ impl Decision {
             bytes
         });
         put_opt_field(&mut out, grant.as_deref());
-        let edited = self.edited_args.as_ref().map(canonical_json);
-        put_opt_field(&mut out, edited.as_deref());
+        put_opt_field(&mut out, self.edited_args.as_ref().map(JsonText::as_bytes));
         put_opt_field(&mut out, self.action_sha256.as_ref().map(|h| h.as_slice()));
         put_opt_field(&mut out, self.pre_image_tree_sha256.as_ref().map(|h| h.as_slice()));
         out.extend_from_slice(&self.decided_at_unix_ms.to_be_bytes());
@@ -276,7 +281,14 @@ mod tests {
             Some(PatternGrant { pattern: "npm test".into(), ttl_seconds: 900, scope: GrantScope::Session });
         variants.push(d);
         let mut d = sample();
-        d.edited_args = Some(serde_json::json!({"a": 1}));
+        d.edited_args = Some(JsonText::new(r#"{"a":1}"#).unwrap());
+        variants.push(d);
+        // The same value as another text is another signing input.
+        let mut d = sample();
+        d.edited_args = Some(JsonText::new(r#"{"a": 1}"#).unwrap());
+        variants.push(d);
+        let mut d = sample();
+        d.edited_args = Some(JsonText::new(r#"{"a":1.0}"#).unwrap());
         variants.push(d);
         let mut d = sample();
         d.action_sha256 = None;

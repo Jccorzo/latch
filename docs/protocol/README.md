@@ -67,7 +67,7 @@ The rest is a limit of the design, listed in [open-items.md](open-items.md).
 
 | File | Contents |
 |:--|:--|
-| [00-conventions.md](00-conventions.md) | Encodings used everywhere: JSON rules, byte strings, length-prefixed fields, canonical JSON, identifiers, version numbers |
+| [00-conventions.md](00-conventions.md) | Encodings used everywhere: JSON rules, byte strings, length-prefixed fields, JSON text, identifiers, version numbers |
 | [01-pairing.md](01-pairing.md) | The pairing link, the Noise handshake, key derivation, the six-digit code |
 | [02-relay.md](02-relay.md) | The workstation's WebSocket: every frame, the login signature, error codes, quotas |
 | [03-envelope.md](03-envelope.md) | Envelope layout, the ratchet, sequence numbers, stored session state, blobs |
@@ -123,8 +123,8 @@ with no pattern or length, and no schema forbids extra properties.
 | `vectors/pairing.json` | Link text in both forms, the handshake message, the code, the first envelopes of the session; refused handshakes, among them device descriptions with unusable public keys; accepted and refused links |
 | `vectors/envelope.json` | Sealing in both directions with every intermediate value; out-of-order delivery; the skip limit; refused envelopes, each with whether it is answered with a "session broken" notice |
 | `vectors/notice.json` | "Session broken" notices from both sides with their signing inputs; notices that do not count, each with the reason; when the sending limit allows a notice |
-| `vectors/decision.json` | Signing inputs, signatures that verify, and a decision refused by each check |
-| `vectors/action-digest.json` | Canonical JSON and action digests |
+| `vectors/decision.json` | Signing inputs, signatures that verify, and a decision refused by each check; edited arguments signed as text, the same arguments written again under the old signature, and texts that are not read as a decision |
+| `vectors/action-digest.json` | JSON text: texts that are accepted and kept byte for byte, and texts that are refused (`not_json`, `duplicate_key`, `too_deep`). Action digests, with one value of the arguments written in several ways and a different digest for each; actions that are not read |
 | `vectors/relay-hello.json` | The workstation login signature; relay URLs and the host that is signed for each |
 | `vectors/phone-request.json` | The phone request signature; accepted and refused texts of the timestamp header |
 | `vectors/blob.json` | Blob encryption |

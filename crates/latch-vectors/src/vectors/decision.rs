@@ -7,8 +7,8 @@ use latch_proto::decision::{
     Decision, DecisionKind, DecisionSignature, GrantScope, PatternGrant, SignatureAlg, SignedDecision, UserPresence,
     MAX_GRANT_TTL_SECONDS,
 };
-use latch_proto::encoding::canonical_json;
 use latch_proto::event::{Event, RiskLevel};
+use latch_proto::json_text::JsonText;
 use serde::{Deserialize, Serialize};
 
 use crate::fixtures;
@@ -36,6 +36,19 @@ pub struct DecisionFile {
     pub rejections: Vec<DecisionRejection>,
     /// Decisions without a signature that the unsigned check MUST refuse.
     pub unsigned_rejections: Vec<UnsignedRejection>,
+    /// Texts that MUST NOT be read as a signed decision at all.
+    pub unreadable: Vec<UnreadableDecision>,
+}
+
+/// One text that is not a signed decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnreadableDecision {
+    /// Short name.
+    pub name: String,
+    /// What is wrong.
+    pub description: String,
+    /// The JSON text a workstation is given.
+    pub signed_json: String,
 }
 
 /// One decision that must be accepted.
@@ -96,10 +109,6 @@ pub struct UnsignedRejection {
     pub event: String,
     /// The decision body, with no signature.
     pub decision: Decision,
-    /// When true, set `edited_args` to JSON `null` in memory before
-    /// checking. JSON cannot say this itself: a reader takes
-    /// `"edited_args": null` for an absent field.
-    pub set_edited_args_to_null: bool,
     /// The device that is about to send it.
     pub device_id: String,
     /// The time of the check.
@@ -123,16 +132,15 @@ pub fn signing_parts(d: &Decision) -> Parts {
         });
         bytes
     });
-    let edited = d.edited_args.as_ref().map(canonical_json);
     Parts::new()
-        .raw("tag", b"latch/v0/decision\0")
+        .raw("tag", b"latch/v1/decision\0")
         .field("event_id", d.event_id.as_bytes())
         .field("workstation_id", d.workstation_id.as_bytes())
         .field("device_id", d.device_id.as_bytes())
         .field("decision", d.decision.as_wire().as_bytes())
         .opt_field("steer_text", d.steer_text.as_deref().map(str::as_bytes))
         .opt_field("pattern_grant", grant.as_deref())
-        .opt_field("edited_args (canonical JSON)", edited.as_deref())
+        .opt_field("edited_args (the text, as UTF-8)", d.edited_args.as_ref().map(JsonText::as_bytes))
         .opt_field("action_sha256", d.action_sha256.as_ref().map(|h| h.as_slice()))
         .opt_field("pre_image_tree_sha256", d.pre_image_tree_sha256.as_ref().map(|h| h.as_slice()))
         .raw("decided_at_unix_ms", &d.decided_at_unix_ms.to_be_bytes())
@@ -211,6 +219,10 @@ impl Builder {
     }
 }
 
+fn text(text: &str) -> JsonText {
+    JsonText::new(text).expect("the case is JSON text")
+}
+
 /// Builds the file.
 pub fn generate() -> DecisionFile {
     use fixtures::decision;
@@ -280,13 +292,38 @@ pub fn generate() -> DecisionFile {
         pattern,
     );
     let mut edit = decision(&medium, DecisionKind::EditArgs, UserPresence::DeviceUnlocked);
-    edit.edited_args = Some(serde_json::json!({"background": false, "timeout": 120}));
-    b.accept(
+    edit.edited_args = Some(text(r#"{"background":false,"timeout":120}"#));
+    let edit_signed = b.accept(
         "edit_args",
-        "An approval with replacement arguments. They are signed in canonical JSON form.",
+        "An approval with replacement arguments. The signature covers the bytes of their text.",
         "approval_medium",
-        edit,
+        edit.clone(),
     );
+    let odd_text = "{ \"timeout\": 1.2e2,\n  \"background\": false, \"limit\": 18446744073709551616, \"ratio\": \
+                    1.0, \"zero\": -0, \"note\": \"caf\u{e9} \\u00e9 \\ud83d\\ude00 \u{1F600}\" }";
+    let mut odd = edit.clone();
+    odd.edited_args = Some(text(odd_text));
+    let odd_signed = b.accept(
+        "edit_args_text_as_written",
+        "Replacement arguments written the way a person or another language might: keys in no order, white \
+         space, a number with an exponent, an integer too large for 64 bits, 1.0, a negative zero, and text both \
+         as characters outside ASCII and as escapes. The signed bytes are this text as UTF-8, unchanged.",
+        "approval_medium",
+        odd,
+    );
+    for (name, description, value) in [
+        ("edit_args_scalar", "The replacement is the number 0. Any JSON text but null is arguments.", "0"),
+        ("edit_args_empty_object", "The replacement is the empty object.", "{}"),
+        (
+            "edit_args_null_in_a_string",
+            "The replacement is the string \"null\", which is not the value null.",
+            "\"null\"",
+        ),
+    ] {
+        let mut d = edit.clone();
+        d.edited_args = Some(text(value));
+        b.accept(name, description, "approval_medium", d);
+    }
     b.accept(
         "diff_approve",
         "A diff review has no action, so action_sha256 is absent in the event and in the decision. An event \
@@ -572,7 +609,7 @@ pub fn generate() -> DecisionFile {
         "presence_required",
     );
     let mut d = decision(&high, DecisionKind::EditArgs, UserPresence::None);
-    d.edited_args = Some(serde_json::json!({"timeout": 120}));
+    d.edited_args = Some(text(r#"{"timeout":120}"#));
     let signed = b.sign(d);
     b.reject(
         "high_risk_edit_without_biometric",
@@ -640,7 +677,7 @@ pub fn generate() -> DecisionFile {
         "unexpected_field",
     );
     let mut d = decision(&medium, DecisionKind::Approve, UserPresence::DeviceUnlocked);
-    d.edited_args = Some(serde_json::json!({"command": "pnpm prisma migrate reset --force"}));
+    d.edited_args = Some(text(r#"{"command":"pnpm prisma migrate reset --force"}"#));
     let signed = b.sign(d);
     b.reject(
         "approve_with_edited_args",
@@ -671,7 +708,7 @@ pub fn generate() -> DecisionFile {
         "unexpected_field",
     );
     let mut d = steer.clone();
-    d.edited_args = Some(serde_json::json!({"timeout": 120}));
+    d.edited_args = Some(text(r#"{"timeout":120}"#));
     let signed = b.sign(d);
     b.reject(
         "steer_with_edited_args",
@@ -681,7 +718,7 @@ pub fn generate() -> DecisionFile {
         "unexpected_field",
     );
     let mut d = decision(&medium, DecisionKind::EditArgs, UserPresence::DeviceUnlocked);
-    d.edited_args = Some(serde_json::json!({"timeout": 120}));
+    d.edited_args = Some(text(r#"{"timeout":120}"#));
     d.steer_text = Some("With a longer timeout.".into());
     let signed = b.sign(d);
     b.reject(
@@ -696,7 +733,7 @@ pub fn generate() -> DecisionFile {
     let signed = b.sign(d);
     b.reject("kill_with_steer_text", "KILL takes no text.", "loop_detected", signed, "unexpected_field");
     let mut d = decision(&medium, DecisionKind::Steer, UserPresence::DeviceUnlocked);
-    d.edited_args = Some(serde_json::json!({"timeout": 120}));
+    d.edited_args = Some(text(r#"{"timeout":120}"#));
     let signed = b.sign(d);
     b.reject(
         "steer_without_text_with_edited_args",
@@ -797,7 +834,7 @@ pub fn generate() -> DecisionFile {
         "not_accepted",
     );
     let mut d = decision(&notice, DecisionKind::EditArgs, UserPresence::DeviceUnlocked);
-    d.edited_args = Some(serde_json::json!({"timeout": 120}));
+    d.edited_args = Some(text(r#"{"timeout":120}"#));
     let signed = b.sign(d);
     b.reject(
         "edit_args_cannot_block",
@@ -817,43 +854,140 @@ pub fn generate() -> DecisionFile {
     let stored = b.rejections.last_mut().expect("just pushed");
     stored.decision_key_hex = stored.decision_key_hex[2..].to_owned();
 
+    // The signature covers the text of the edited arguments, not their
+    // value. Each of these carries the signature of `edit_args` or of
+    // `edit_args_text_as_written` over arguments that mean the same and are
+    // written differently.
+    let rewritten: [(&str, &str, &SignedDecision, String); 6] = [
+        (
+            "edited_args_keys_reordered",
+            "The arguments of edit_args with their keys in the other order, under the same signature.",
+            &edit_signed,
+            r#"{"timeout":120,"background":false}"#.into(),
+        ),
+        (
+            "edited_args_with_white_space",
+            "The arguments of edit_args with a space after each colon, under the same signature.",
+            &edit_signed,
+            r#"{"background": false,"timeout": 120}"#.into(),
+        ),
+        (
+            "edited_args_number_rewritten",
+            "The arguments of edit_args with 120 written as 120.0, under the same signature.",
+            &edit_signed,
+            r#"{"background":false,"timeout":120.0}"#.into(),
+        ),
+        (
+            "edited_args_escape_resolved",
+            "The arguments of edit_args_text_as_written with the escape \\u00e9 replaced by the character it \
+             stands for, under the same signature.",
+            &odd_signed,
+            odd_text.replace("\\u00e9", "\u{e9}"),
+        ),
+        (
+            "edited_args_parsed_and_written_again",
+            "The arguments of edit_args_text_as_written, read by a JSON library and written again: the keys \
+             are sorted, the white space is gone, 1.2e2 became 120.0 and the large integer became a float. What \
+             the phone signed is not what this says.",
+            &odd_signed,
+            text(odd_text).to_value().to_string(),
+        ),
+        (
+            "edited_args_trailing_newline",
+            "The arguments of edit_args followed by a line feed, under the same signature.",
+            &edit_signed,
+            "{\"background\":false,\"timeout\":120}\n".into(),
+        ),
+    ];
+    for (name, description, signed, other_text) in rewritten {
+        let mut altered = signed.clone();
+        assert_ne!(altered.decision.edited_args.as_ref().map(JsonText::as_str), Some(other_text.as_str()));
+        altered.decision.edited_args = Some(text(&other_text));
+        b.reject(name, description, "approval_medium", altered, "bad_signature");
+    }
+    for (name, description, kind, error) in [
+        (
+            "edit_args_null",
+            "EDIT_ARGS whose edited_args is the text `null`. null is not arguments: a program that is handed \
+             the parsed value would take it for \"nothing was edited\".",
+            DecisionKind::EditArgs,
+            "incomplete",
+        ),
+        (
+            "approve_with_null_edited_args",
+            "A plain APPROVE whose edited_args is the text `null`. The field is present, so it is an extra field.",
+            DecisionKind::Approve,
+            "unexpected_field",
+        ),
+    ] {
+        let mut d = decision(&medium, kind, UserPresence::DeviceUnlocked);
+        d.edited_args = Some(text(" null\n"));
+        let signed = b.sign(d);
+        b.reject(name, description, "approval_medium", signed, error);
+    }
+
+    // Texts that are not a decision. The body of `edit_args` is used, with
+    // the string in `edited_args` replaced.
+    let edit_json = serde_json::to_string(&edit_signed).expect("a decision serialises");
+    let good_string = serde_json::to_string(r#"{"background":false,"timeout":120}"#).expect("a string serialises");
+    assert!(edit_json.contains(&good_string));
+    let with_args = |replacement: &str| edit_json.replace(&good_string, replacement);
+    let unreadable = |name: &str, description: &str, signed_json: String| {
+        assert!(serde_json::from_str::<SignedDecision>(&signed_json).is_err(), "{name} is read");
+        UnreadableDecision { name: name.into(), description: description.into(), signed_json }
+    };
+    let unreadable = vec![
+        unreadable(
+            "edited_args_duplicate_key",
+            "The text of edited_args has the same key twice. Parsers disagree on which value counts, so the \
+             phone and the agent could see different arguments.",
+            with_args(&serde_json::to_string(r#"{"timeout":120,"timeout":86400}"#).expect("a string serialises")),
+        ),
+        unreadable(
+            "edited_args_duplicate_key_by_escape",
+            "The same key twice, once written with an escape.",
+            with_args(&serde_json::to_string(r#"{"timeout":120,"\u0074imeout":86400}"#).expect("a string serialises")),
+        ),
+        unreadable("edited_args_not_json", "The text of edited_args is not JSON.", with_args("\"timeout=120\"")),
+        unreadable("edited_args_empty_text", "The text of edited_args is empty.", with_args("\"\"")),
+        unreadable(
+            "edited_args_as_a_json_object",
+            "edited_args is a JSON object where the text belongs: the form of earlier drafts.",
+            with_args(r#"{"background":false,"timeout":120}"#),
+        ),
+        unreadable(
+            "edited_args_number_too_large",
+            "The text of edited_args holds a number no 64-bit float holds.",
+            with_args("\"{\\\"timeout\\\":1e400}\""),
+        ),
+    ];
+
     // Decisions refused before they are signed.
-    let unsigned =
-        |name: &str, description: &str, event: &str, decision: Decision, null: bool, error: &str| UnsignedRejection {
-            name: name.into(),
-            description: description.into(),
-            event: event.into(),
-            decision,
-            set_edited_args_to_null: null,
-            device_id: fixtures::device_id(),
-            now_unix_ms: fixtures::DECIDED_AT + 500,
-            expected_error: error.into(),
-        };
+    let unsigned = |name: &str, description: &str, event: &str, decision: Decision, error: &str| UnsignedRejection {
+        name: name.into(),
+        description: description.into(),
+        event: event.into(),
+        decision,
+        device_id: fixtures::device_id(),
+        now_unix_ms: fixtures::DECIDED_AT + 500,
+        expected_error: error.into(),
+    };
     let unsigned_rejections = vec![
         unsigned(
             "edit_args_null",
-            "EDIT_ARGS whose edited_args is JSON null. null is not arguments, and it does not survive a round \
-             trip: a reader takes it for an absent field.",
+            "EDIT_ARGS whose edited_args is the text `null`.",
             "approval_medium",
-            decision(&medium, DecisionKind::EditArgs, UserPresence::DeviceUnlocked),
-            true,
+            Decision {
+                edited_args: Some(text("null")),
+                ..decision(&medium, DecisionKind::EditArgs, UserPresence::DeviceUnlocked)
+            },
             "incomplete",
-        ),
-        unsigned(
-            "approve_with_null_edited_args",
-            "A plain APPROVE whose edited_args is JSON null. The field is present in memory, so it is an extra \
-             field.",
-            "approval_medium",
-            decision(&medium, DecisionKind::Approve, UserPresence::DeviceUnlocked),
-            true,
-            "unexpected_field",
         ),
         unsigned(
             "high_risk_without_biometric",
             "The phone learns before asking for a signature that this approval needs a biometric check.",
             "approval_high",
             decision(&high, DecisionKind::Approve, UserPresence::DeviceUnlocked),
-            false,
             "presence_required",
         ),
         unsigned(
@@ -864,7 +998,6 @@ pub fn generate() -> DecisionFile {
                 device_id: fixtures::other_device_id(),
                 ..decision(&medium, DecisionKind::Approve, UserPresence::DeviceUnlocked)
             },
-            false,
             "wrong_target",
         ),
     ];
@@ -874,6 +1007,10 @@ pub fn generate() -> DecisionFile {
         notes: vec![
             "The signature is ES256: ECDSA over P-256 with SHA-256 of the concatenation of signing_input_parts, \
              encoded as ASN.1 DER."
+                .into(),
+            "edited_args is JSON carried as text in a JSON string. The signature covers the bytes of that text. \
+             An implementation keeps the text it received and MUST NOT parse it and write it again before it \
+             verifies. The entries of unreadable MUST fail when they are read, before any check."
                 .into(),
             "A device has one decision key. It signs every decision, whatever the value of user_presence. \
              user_presence is what the phone app says about itself; the signature does not prove it."
@@ -898,6 +1035,7 @@ pub fn generate() -> DecisionFile {
         vectors: b.vectors,
         rejections: b.rejections,
         unsigned_rejections,
+        unreadable,
     }
 }
 
@@ -946,10 +1084,7 @@ pub fn verify(file: &DecisionFile) -> Result<(), String> {
         }
     }
     for r in &file.unsigned_rejections {
-        let mut decision = r.decision.clone();
-        if r.set_edited_args_to_null {
-            decision.edited_args = Some(serde_json::Value::Null);
-        }
+        let decision = r.decision.clone();
         let error = match check_unsigned(event(&r.event)?, &decision, &r.device_id, r.now_unix_ms) {
             Ok(()) => return Err(format!("{}: accepted, but must be refused", r.name)),
             Err(e) => decision_error_name(&e),
@@ -962,6 +1097,20 @@ pub fn verify(file: &DecisionFile) -> Result<(), String> {
         let full = check(event(&r.event)?, &signed, &r.device_id, &public, r.now_unix_ms);
         if full.as_ref().err().map(decision_error_name) != Some(r.expected_error.as_str()) {
             return Err(format!("{}: the full check does not give {}", r.name, r.expected_error));
+        }
+    }
+    for u in &file.unreadable {
+        if serde_json::from_str::<SignedDecision>(&u.signed_json).is_ok() {
+            return Err(format!("{}: read as a decision, but must be refused", u.name));
+        }
+    }
+    // Every decision that carries edited arguments keeps their text through
+    // a round trip, so the signature still verifies afterwards.
+    for v in &file.vectors {
+        let wire = serde_json::to_string(&v.signed).map_err(|e| e.to_string())?;
+        let back: SignedDecision = serde_json::from_str(&wire).map_err(|e| format!("{}: {e}", v.name))?;
+        if back != v.signed || back.decision.signing_input() != v.signed.decision.signing_input() {
+            return Err(format!("{}: the decision changed in a round trip", v.name));
         }
     }
     Ok(())

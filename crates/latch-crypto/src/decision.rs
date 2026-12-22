@@ -117,9 +117,9 @@ pub fn check_unsigned(event: &Event, d: &Decision, device_id: &str, now_unix_ms:
         return Err(DecisionError::PresenceRequired);
     }
     let kind = d.decision;
-    // JSON `null` is not arguments. It also does not survive a round trip:
-    // a reader takes `"edited_args": null` for an absent field, and the
-    // signing input of the two differs.
+    // The text `null` is not arguments: a program that is handed the parsed
+    // value would take it for "nothing was edited" and run the action as it
+    // was.
     let has_edited_args = d.edited_args.as_ref().is_some_and(|args| !args.is_null());
     let complete = d.nonce.len() >= 16
         && (!kind.takes_steer_text() || d.steer_text.as_deref().is_some_and(|t| !t.trim().is_empty()))
@@ -153,8 +153,8 @@ pub fn check_unsigned(event: &Event, d: &Decision, device_id: &str, now_unix_ms:
 ///    `latch_proto::event::required_presence` asks for: `device_unlocked`
 ///    for every decision, and `biometric` for `REVERT` and for a decision
 ///    that lets a high or critical action run;
-/// 7. it carries the fields its kind needs (`edited_args` that is JSON
-///    `null` counts as missing);
+/// 7. it carries the fields its kind needs (`edited_args` whose text is the
+///    JSON value `null` counts as missing);
 /// 8. it carries no field its kind does not use;
 /// 9. a pattern grant has a pattern and a lifetime of at most eight hours.
 ///
@@ -239,7 +239,13 @@ mod tests {
     use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence, MAX_GRANT_TTL_SECONDS};
     use latch_proto::event::{Action, Capabilities, EventType, Integrity, RiskLevel, WorkstationRef};
 
+    use latch_proto::json_text::JsonText;
+
     use super::*;
+
+    fn json_text(text: &str) -> JsonText {
+        JsonText::new(text).expect("the test's text is JSON")
+    }
 
     fn event(risk: RiskLevel) -> Event {
         let action = Action {
@@ -427,7 +433,7 @@ mod tests {
             d.pattern_grant = Some(grant("npm test*", 900));
         }
         if kind.takes_edited_args() {
-            d.edited_args = Some(serde_json::json!({"command": "ls"}));
+            d.edited_args = Some(json_text(r#"{"command":"ls"}"#));
         }
         d
     }
@@ -472,7 +478,7 @@ mod tests {
             }
             if !kind.takes_edited_args() {
                 let mut d = complete(&event, kind);
-                d.edited_args = Some(serde_json::json!({"command": "rm -rf /"}));
+                d.edited_args = Some(json_text(r#"{"command":"rm -rf /"}"#));
                 assert_eq!(
                     check(&event, &key.sign(d), "dev_1", &pk, 1_500),
                     Err(DecisionError::UnexpectedField),
@@ -612,21 +618,66 @@ mod tests {
         }
     }
 
+    /// The signature is over the bytes of the edited text. Someone who
+    /// reads the arguments and writes them again, with the same meaning and
+    /// other bytes, has made a decision the phone did not sign.
+    #[test]
+    fn edited_args_written_again_do_not_verify() {
+        let key = SoftwareDecisionKey::generate();
+        let public = key.public_sec1();
+        let event = event_for(DecisionKind::EditArgs);
+        let mut edit = complete(&event, DecisionKind::EditArgs);
+        let signed_text = r#"{"timeout":1e3,"command":"ls","big":12345678901234567890123,"neg":-0,"one":1.0}"#;
+        edit.edited_args = Some(json_text(signed_text));
+        let signed = key.sign(edit);
+        assert_eq!(check(&event, &signed, "dev_1", &public, 1_500), Ok(()));
+        // Through the wire and back: the text is the same, and it verifies.
+        let wire = serde_json::to_string(&signed).unwrap();
+        let back: SignedDecision = serde_json::from_str(&wire).unwrap();
+        assert_eq!(back.decision.edited_args.as_ref().unwrap().as_str(), signed_text);
+        assert_eq!(check(&event, &back, "dev_1", &public, 1_500), Ok(()));
+
+        let rewritten = [
+            // Parsed and written by a JSON library: keys sorted, numbers in
+            // its own form.
+            JsonText::from_value(&json_text(signed_text).to_value()).unwrap(),
+            json_text(r#"{"timeout":1000.0,"command":"ls","big":12345678901234567890123,"neg":-0,"one":1.0}"#),
+            json_text(r#"{"timeout":1e3,"command":"ls","big":12345678901234567890123,"neg":0,"one":1.0}"#),
+            json_text(r#"{"timeout":1e3,"command":"ls","big":12345678901234567890123,"neg":-0,"one":1}"#),
+            json_text(r#"{"command":"ls","timeout":1e3,"big":12345678901234567890123,"neg":-0,"one":1.0}"#),
+            json_text(r#"{"timeout":1e3, "command":"ls","big":12345678901234567890123,"neg":-0,"one":1.0}"#),
+            json_text(r#"{"timeout":1e3,"command":"l\u0073","big":12345678901234567890123,"neg":-0,"one":1.0}"#),
+        ];
+        for text in rewritten {
+            assert_ne!(text.as_str(), signed_text);
+            let mut other = signed.clone();
+            other.decision.edited_args = Some(text.clone());
+            assert_eq!(check(&event, &other, "dev_1", &public, 1_500), Err(DecisionError::BadSignature), "{text:?}");
+        }
+        // A decision whose edited text is not JSON text is not read at all.
+        for bad in [r#"{\"a\":1,\"a\":2}"#, "{", ""] {
+            let wire = wire.replace(&serde_json::to_string(signed_text).unwrap(), &format!("\"{bad}\""));
+            assert!(serde_json::from_str::<SignedDecision>(&wire).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn edited_args_that_are_json_null_are_refused() {
         let key = SoftwareDecisionKey::generate();
         let public = key.public_sec1();
         let event = event_for(DecisionKind::EditArgs);
-        let mut edit = complete(&event, DecisionKind::EditArgs);
-        edit.edited_args = Some(serde_json::Value::Null);
-        assert_eq!(check(&event, &key.sign(edit), "dev_1", &public, 1_500), Err(DecisionError::Incomplete));
-        for falsy in [serde_json::json!(false), serde_json::json!(0), serde_json::json!(""), serde_json::json!({})] {
+        for null in ["null", " null\n"] {
             let mut edit = complete(&event, DecisionKind::EditArgs);
-            edit.edited_args = Some(falsy);
+            edit.edited_args = Some(json_text(null));
+            assert_eq!(check(&event, &key.sign(edit), "dev_1", &public, 1_500), Err(DecisionError::Incomplete));
+        }
+        for falsy in ["false", "0", "\"\"", "{}", "[]", "[null]", "\"null\""] {
+            let mut edit = complete(&event, DecisionKind::EditArgs);
+            edit.edited_args = Some(json_text(falsy));
             assert_eq!(check(&event, &key.sign(edit), "dev_1", &public, 1_500), Ok(()));
         }
         let mut approve = complete(&event, DecisionKind::Approve);
-        approve.edited_args = Some(serde_json::Value::Null);
+        approve.edited_args = Some(json_text("null"));
         assert_eq!(check(&event, &key.sign(approve), "dev_1", &public, 1_500), Err(DecisionError::UnexpectedField));
     }
 
@@ -646,7 +697,7 @@ mod tests {
             cases.push((event.clone(), complete(&event, kind), "dev_1", 2_001));
             let mut extra = complete(&event, kind);
             extra.steer_text = Some("text".into());
-            extra.edited_args = Some(serde_json::Value::Null);
+            extra.edited_args = Some(json_text("null"));
             cases.push((event.clone(), extra, "dev_1", 1_500));
             let mut other_action = complete(&event, kind);
             other_action.action_sha256 = Some([9; 32]);

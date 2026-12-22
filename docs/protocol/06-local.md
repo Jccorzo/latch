@@ -96,7 +96,7 @@ call.
 | `agent` | yes | Who is asking; the same object as in an event ([07-events.md](07-events.md#agent)) |
 | `action.tool` | yes | Tool name |
 | `action.command` | no | The command line, when the tool runs one |
-| `action.args` | no | Structured tool arguments, any JSON |
+| `action.args` | no | Structured tool arguments, any JSON value. The daemon writes them as text once; that text is what the action digest covers and, when nothing had to be hidden, what the phone is sent ([07-events.md](07-events.md#the-action-digest)) |
 | `action.cwd` | no | Working directory |
 | `capabilities` | yes | What the adapter can carry out ([07-events.md](07-events.md#capabilities)). An adapter that waits for the verdict before it lets the action run MUST send `can_block: true`; with `false`, the phone can only acknowledge the action ([07-events.md](07-events.md#events-that-cannot-be-blocked)) |
 | `diff` | no | A diff summary to show with the request ([07-events.md](07-events.md#diff_summary)) |
@@ -129,7 +129,7 @@ decided, or when the wait ends:
 | `outcome.verdict` | yes | `allow`: let the action run. `deny`: do not run it; `reason` is shown to the agent. `ask`: Latch has no decision; the harness uses its own prompt |
 | `outcome.decided_by` | yes | See below |
 | `outcome.reason` | no | Denial reason or steering text, for the agent |
-| `outcome.edited_args` | no | Replacement arguments, when the phone edited them |
+| `outcome.edited_args` | no | Replacement arguments, when the phone edited them: a JSON value. The phone signed these arguments as text ([00-conventions.md](00-conventions.md#json-text)); the daemon verified the signature over that text and parsed it once to give the value here. They are never the JSON value `null` |
 | `outcome.event_id` | no | The event raised for this request, if one was |
 | `outcome.stop_run` | default `false`; left out when `false` | `true` when the user asked for the whole run to stop, not only this action. Only with `deny`. See [Stopping a run](#stopping-a-run) |
 

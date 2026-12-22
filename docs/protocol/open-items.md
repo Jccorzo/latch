@@ -286,21 +286,20 @@ was observed and what change is suggested. G-1, G-3, G-4 and G-7 have since
 been fixed in the crates and are listed under [Settled](#settled); what is
 left of G-5 is below.
 
-### G-2. `canonical_json` depends on build features of `serde_json`
+### G-2. The JSON text check depends on build features of `serde_json`
 
-`canonical_json` writes numbers through `serde_json`. If any crate in the same
-build enables `serde_json`'s `arbitrary_precision` feature, numbers keep their
-original text (`1e2` stays `1e2`, `2.50` stays `2.50`) and every action digest
-and decision signing input that contains such a number changes. Cargo unifies
-features across a workspace, so a dependency added elsewhere can do this
-without touching `latch-proto`. `float_roundtrip` can change how some
-fractions are read.
+`latch_proto::json_text::check` reads a text with `serde_json`. If any crate
+in the same build enables `serde_json`'s `arbitrary_precision` feature,
+numbers are handed to the check in another form: a number too large for a
+double (`1e400`) would be accepted, and a number would count as one level of
+nesting. Cargo unifies features across a workspace, so a dependency added
+elsewhere can do this without touching `latch-proto`. The cases
+`number_too_large` and `deepest` in `vectors/action-digest.json` fail if that
+happens, which is the only guard. Hashes and signatures are not affected:
+they cover the text, whatever a parser makes of it.
 
-The case `numbers_with_a_fraction_or_exponent` in
-`vectors/action-digest.json` fails if that happens, which is the only guard.
-
-*Suggested:* have `canonical_json` format numbers itself, or refuse numbers
-that are not 64-bit integers. See R-3.
+*Suggested:* a scanner for JSON text written for this purpose, with no
+dependency on a parser's features.
 
 ### G-3. `verify_signature` accepts a compressed decision key
 
@@ -376,23 +375,6 @@ Questions:
   terminal say so?
 - Six digits from 32 bits by `mod 1000000` has a bias of under one part in
   four thousand; it does not matter here.
-
-### R-3. Canonical JSON depends on float formatting
-
-Signing a JSON value needs one byte form. The form chosen is "whatever
-`serde_json` prints", which for integers, strings and structure is easy to
-match and for other numbers is not: it depends on a shortest-round-trip
-algorithm, on the exponent style (`1e+21`), and on build features (G-2).
-Duplicate keys are resolved silently.
-
-Only two fields use it: an action's `args` and a decision's `edited_args`. The
-first is hashed and checked by the workstation alone. The second is produced
-by the phone and verified by the workstation, so that is where two
-implementations must agree, unless the phone uses the published bindings.
-
-Questions: restrict signed JSON to integers, strings, booleans, null, arrays
-and objects, and refuse the rest? Or sign the exact bytes of `edited_args` as
-sent, and carry them as a string?
 
 ### R-4. What the decision check leaves open
 
@@ -583,6 +565,21 @@ stays 1). The largest envelope that fits in a push, five blocks, grew from
 would give some of that back; 16 bytes was chosen so that two sessions never
 share one by chance.
 
+### C-4. To confirm: what counts as JSON text
+
+Three choices were made for the text of `args` and `edited_args`
+([00-conventions.md](00-conventions.md#json-text)):
+
+- Any JSON value is allowed, not only an object. Tool arguments are objects
+  in every harness seen so far; a rule that says so would be stricter, and
+  would refuse a harness that passes something else.
+- Nesting is limited to 64 levels.
+- A number too large for an IEEE 754 double is refused, because the parser
+  the reference crates use cannot read it. Every other number is accepted as
+  text, also when a parser would read it inexactly (an integer of 30
+  digits). The stricter choice is to refuse every number that a double does
+  not hold exactly; it was not taken because it would refuse `0.1`.
+
 ---
 
 ## Planned
@@ -628,7 +625,7 @@ it is written.
 | R-8. Sealing without committing | `Session::prepare_seal` builds an envelope without changing the session; `Session::commit_seal` advances the chain and refuses an envelope that is not the next one (`not_next`). A sender commits only after the relay took the message and sends the same bytes again until then. `seal` is prepare and commit together | [03-envelope.md](03-envelope.md#when-to-commit) |
 | What presence each decision needs | One function, `latch_proto::event::required_presence(event, kind)`: at least `device_unlocked` for every decision, `biometric` for `REVERT` and for a kind that lets an action of risk `HIGH` or above run (no risk level counts as `HIGH`, an unknown level as above `CRITICAL`); an acknowledgement needs `device_unlocked` only. One decision key per device signs every decision; that presence is the app's own claim stays a known limit, R-5 above | [04-decisions.md](04-decisions.md#user_presence) |
 | R-4 (part). Acknowledging a notice | The `APPROVE` of an acknowledge-only event never needs `biometric`, whatever the risk (`Event::requires_biometric`) | [07-events.md](07-events.md#events-that-cannot-be-blocked) |
-| R-4 (part). `edited_args: null` | Refused by the check: `incomplete` on `EDIT_ARGS`, `unexpected_field` elsewhere. It does not survive a round trip through JSON | [04-decisions.md](04-decisions.md#fields-by-kind) |
+| R-4 (part). `edited_args` that is null | Refused by the check when the text of `edited_args` is the value `null`: `incomplete` on `EDIT_ARGS`, `unexpected_field` elsewhere | [04-decisions.md](04-decisions.md#fields-by-kind) |
 | R-14, R-2, G-6. Device identifiers | A device identifier is derived from the device's `auth_key` (`dev_` and 40 hex characters of a labelled SHA-256), and a phone makes a new key for every pairing. The workstation, the relay and the phone each check an identifier against its key wherever they learn both; a mismatch is refused (`device_id` at pairing, `bad_request` at the relay). A relay refuses an identifier it already has, so a device's queue belongs to one workstation. The workstation refuses a pairing whose relay copy differs from the payload. `replaces_device_id` lets a phone that pairs again have its earlier entry removed, after the user confirms | [00-conventions.md](00-conventions.md#device-identifiers), [01-pairing.md](01-pairing.md#pairing-again) |
 | A check without the signature | `decision::check_unsigned(event, decision, device_id, now)` runs every rule but the signature; `check` is built on it, and the phone binding uses it before asking for a signature | [04-decisions.md](04-decisions.md#the-check-without-the-signature) |
 | The phone learns that its decision was refused | `WorkstationMessage::DecisionRefused { event_id, reason }`, with `reason` one of the ten check names. No `resolved` message was added: the relay's `resolved` list and `EVENT_RESOLVED` already say that an event is over (N-13) | [04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused) |
@@ -639,4 +636,5 @@ it is written.
 | Diff summary additions | `secrets_hidden`, `hidden_by_repository_rules`, `nested_repositories` and `patch_omitted`, all optional | [07-events.md](07-events.md#diff_summary) |
 | A notice for "the agent needs you" | `EventType::ATTENTION` with an `attention { message }` object; it accepts no decision. `agent` gains optional `agent_id` and `agent_type` for sub-agents | [07-events.md](07-events.md#attention) |
 | A session identifier, and a signed notice when a session is broken | Every session has a 16-byte identifier derived at pairing (`latch/v1/session-id`). It is in the header of every envelope and authenticated with it, so a receiver that holds no such session knows at once (`unknown_session`), without trying a key. A party that cannot use the session an envelope names (`unknown_session`, `too_far_ahead`, or a workstation that holds no pairing with the device) says so in a notice signed with its long-lived key (`latch/v1/session-broken`), at most once per device in 10 minutes. A notice that verifies has one effect: the pairing is marked as broken and the user is told to pair again. What is left is under [To confirm](#to-confirm), C-1 to C-3 | [03-envelope.md](03-envelope.md#session-identifier), [03-envelope.md](03-envelope.md#a-session-that-is-broken) |
+| R-3, G-2. JSON is signed as text | There is no canonical JSON any more. `args` and `edited_args` are JSON strings that hold JSON text, and the action digest and the decision signature cover the bytes of that text (labels `latch/v1/action`, `latch/v1/decision`). A receiver keeps the text and parses it only after verifying. Text that is not one JSON value, that has the same key twice in an object, that nests deeper than 64 or that holds a number too large for a double is refused when the message is read. `canonical_json` is gone from the crates. What is left is the new G-2 above and C-4 under [To confirm](#to-confirm) | [00-conventions.md](00-conventions.md#json-text) |
 | Local protocol version 1 | `away` takes `duration_ms` and the daemon ends the mode; `withdraw` takes back an event; `gate` has `mode` (`decide` or `observe_only`) and its answer has `stop_run` and the causes `cannot_block`, `no_device` and `withdrawn`; `notify` takes `capabilities`, so that a loop notice can be answered with `KILL`, `PAUSE` or `STEER`; `status` reports why and since when the relay is down, why the user counts as away and until when, the quota and a configuration problem; `pair.code` carries the platform; `pair.confirm` with `accept: false` answers `ok`; a refused pairing has the error `pairing_refused` | [06-local.md](06-local.md) |

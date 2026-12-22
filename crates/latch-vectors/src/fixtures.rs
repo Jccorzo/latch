@@ -10,6 +10,7 @@ use latch_proto::event::{
     Action, AgentInfo, Attention, BlobRef, Capabilities, DiffSummary, Event, EventType, HunkEncoding, InlineHunks,
     Integrity, LoopInfo, LoopKind, RiskLevel, RunSummary, WorkstationRef, INLINE_PATCH_MAX_BYTES,
 };
+use latch_proto::json_text::JsonText;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform};
 use latch_proto::SCHEMA_VERSION;
 
@@ -166,7 +167,7 @@ pub fn action(risk_level: RiskLevel) -> Action {
     Action {
         tool: "bash".into(),
         command: Some("pnpm prisma migrate deploy".into()),
-        args: Some(serde_json::json!({"background": false, "timeout": 60})),
+        args: Some(JsonText::new(r#"{"background":false,"timeout":60}"#).expect("the fixture is JSON text")),
         cwd: Some("/src/billing-service".into()),
         risk_level: risk_level.clone(),
         risk_reasons: match risk_level {

@@ -210,7 +210,7 @@ POST /v1/events/evt_00000000000000000000000004/decision HTTP/1.1
 content-type: application/json
 latch-device: dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8
 latch-timestamp: 1800000032000
-latch-signature: 7SCdCGCEkfl-nTZ2Q15b3yamPBmWKxR2zrj5x2OMe7V0mPgrPbBjcT5PCrZk62n_4PdnKi0jDwfwrROJApB4DQ
+latch-signature: A-XG_ljIW4R8iqNwxPyKmeYNfqYfBfEoARAWEdwXCGSn3xUGRlSUT-qmTL-EDqVqyy_4wlmr9QRQUF9sHVHNBA
 ```
 
 <!-- include: examples/phone/request-signing-input.txt -->
@@ -230,8 +230,8 @@ offset  length  field                        bytes
     98      44  device_id                    64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
                                              66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
                                              33 61 65 30 37 65 30 61 34 34 62 38
-   142      32  sha256(body)                 17 4c 82 f7 5b 89 79 91 e9 8a 4c 4b 78 d3 75 81
-                                             26 6f 59 ad 86 d9 29 98 72 ed df e1 37 2f 85 77
+   142      32  sha256(body)                 17 da d8 b4 92 74 d5 0e 1f 04 5d 0a 2c d6 18 a9
+                                             b6 ab 18 a2 c5 6c 34 74 16 be 15 cd e8 2a ba 81
    174          (end)
 ```
 
@@ -354,7 +354,7 @@ Signed. Returns what the relay holds for the device.
       "event_id": "evt_00000000000000000000000004",
       "kind": "alert",
       "expires_at_unix_ms": 1800001800000,
-      "ciphertext": "AgEARQBrtCDXnCfD6I3mxEKQjwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGhyruFlcejAHdniH67aCiYh0TZu6ZH1lNsGBmcnv95M3qtvoVxgtLfhBxTaw6j46KtZ0XzBBg13MBwPjELqzSRi64-KMRjlLuKiUu4SPZq_NkKA4tIfVTXLBx8w6VxVyMkltCI0bxps0VdEeure6n6dwiWqymN-30Dg6Xeo8owuXF1CAemjK0lNO3jQuptVYCLWcJRN2Ip_cvdAkIO-b6uTIduUSuwWw2hfiah9TdUCEou0oiz2UTJcM4PXzEMPrz1-hBZt_7cC01Xzg81r8jI594ZJxbXTyZCfWVPdPFuoXJjaFHsfDOoUBiNKKaUxbFzX-BzYKPtql8KfZZbRVBXM9vMe7VYg2Rh4veWFBmJx5GCfZFBMYBrUJncIq5h3SB3YWLpzHtdGDeYhhFX7VSLW543BGHaI5MsUMEWgz8xmQNpam2LuCgPxqqjsv76hSgtHCI5EchhZzd406WwSBCVIXMbcEOb0knGBY9cHvKSIChGcwX2qZ1u5GXXO1z0UIf7Sl8y77O9yrWHa24j5Kwu7iEmR5O3I1hBTq7zAv71lBVRWOeXvsdwWcTSNfj2EBzi5cFHUVmA_n_RGIl8xv3MXjbBBMKE_D40azdsVdv3J5xNxXz7Tz7ETDh18o19aIhw6NIDy85DyJwlD-P9xNU3pC3zVDUgRn-DHpmt5KdjVzgcLgfMelr775mLT6QWju1pqfs1nAZz1BK1JLs6VfpZcOavNm7dMAJf-7f4pxXyucL4UU-hH-youWMkzQzus0cl_1HWjPLrmTWdDjUEqF3D7xy4rSTL0enEFVYgopHldf_O_eJupEPrSmXKvhe6Yh6CMg9tJS5RLA4qQixq-pZhT_f-HLqBjxjr4VQx-6r_h7Mb3MIbb9isMl3v27PxH9meiRB1Ateq5N-WaAcDg6yuPSRAhf4cI3FVLLMNuFTVb3bNeg5GNTzG-eetIBeiVQBcc_mE2nF0HxprpNTL6PdFAtbxy85L4uvQos7B-LhxtSBuXJ-QIFQtNddObjKnRgAOKgGKKlmrami3oomD4AMUlPN0hEzhZO9PlcR-OwN798Gyyd7UPwrsdB9ICBubVJm2y8gIFpU7a5k_udJ9X3rwNAs5AtYSjf7AeGIfvT9G4sUbocQcfPyDiS2ftZqd8BAKE9rraGnURKRCSvEnzH7pXUVFF0bqXwhACnwS13ty2nwbLRPmRCQk0lTbAuYCCqWhNoQW2n_kalZlUjfNOCds8Iu1OdTQJcBl0T63nvfU8Bnkw1P038j0eyDVI4CzKxoaUVlXr5TZI4mCDKPk7VgJFg4LatkVFxAbBonyTzAXVoJssavfbxjyBpqqraDJW_M8-fNiL_AfDYtiKEOr_IS8Qe72FVLb8y3wGh04CoeDAp6"
+      "ciphertext": "AgEARQBrtCDXnCfD6I3mxEKQjwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGhyruFlcEjAHdniH67aCiYh0TZu6ZH1lNsGBmcnv95M3qtvoVxgtLfhBxTaw6j46KtZ0XzBBg13MBwPjELqzSRi64-KMRjlLuKiUu4SPZq_NkKA4tIfVTXLBx8w6VxVyMkltCI0bxps0VdEeure6n6dwiWqymN-30Dg6Xeo8owuXF1CAemjK0lNO3jQuptVYCLWcJRN2Ip_cvdAkIO-b6uTIduUSuwWw2hfiah9TdUCEou0oiz2UTJcM4PXzEMPrz1-hBZt_7cC01Xzg81r8jI594ZJxbXTyZCfWVPdPFuoXJjaFHsfDOoUBiNKKaUxbFzX-BzYKPtql8KfZZbRVBXM9vMe7VYg2Rh4veWFBmJx5GCfZFBMYBrUJncIq5h3SB3YWLpzHtdGDeYhhFX7VSLW543BGHaI5MsUMEWgz8xmQNpam2LuCgPxqqjsv76hSgtHCI5EchhZzd406WwSBCVIXMbcEOb0knGBY9cHvKSIChGcwX2qZ1u5GXXO1z0UIf7Sl8y77O9yrWHa24j5Kwu7iEmR5O3I1hBTq7zAv71lBVRWOeXvsdwWcTSNfj2EBzi5cFHUVmA_n_RGIl8xv3MXjbBBMKE_D40azdsVdv3J4obiuw7Db_CDjm1tt5q5hilbZMT34oShM3jyOWsEYXmrG51QWTmBnoDDZiodOIzRr_brJeNK105qV-I3CGHWXhva36nwNX2E9c0--6rmzJTaj107bSEvs1QaessotfyuM64AJlrE2h_eXVqRkv9IYTn_lPXSmF_WudciqYd7g5A753n-yLMlGpHk1PkZF9yoH5P-v085EYvT6ZMu9N8rIzTsIohaquR6puzB2xufxXnSjM40ilRTFhpLYRnPS67heTeSUTdq56-5l3pWOImXYtbz4Xhx8SlYNiUf1HZ1_g-_6WUVT7MdXLD-WRZu0EVOGDN-g9F9ymFrWe5IJZiQNRc8qzED7B3H45_MMOKqaLFAgNy345cN_ySIw3ALO0loWTrGZtC9It8ZhMLLjKgAcEOpIqNLox_cDzjMkmWYRNWhLN0hEzhZO9PlcR-OwN798Gyyd7UPwrsdB9ICBubVJm2y8gIFpU7a5k_udJ9X3rwNAs5AtYSjf7AeGIbrvtEcoEOc5WR-H1JDS8SM9BRcYMewYM8OK1WxOZCSvEnzHntyBdVARF7moGETTdW0Db0kLCavgc0HfN0FtZbAuYCCqWhZ9dFlnPodQk6EjfNOCds8Iu1OdTQJcBl0T63nvfU8Bnkw1P038j0eyDVI4CzKxoaUVlXr5TZI4mCDKPk7VgJFg4LatkVFxAbBonyTzAXVoJssavfbxjyBpqqraDJW_M8-fNiL_AfDYtiKEOr_IS8QdYfz9QV9QCQ8woXmpHsBhY"
     }
   ],
   "resolved": [
@@ -480,7 +480,7 @@ Signed. The body holds one envelope.
 <!-- include: examples/phone/decision-request.json -->
 ```json
 {
-  "ciphertext": "AgEBRQBrtCDXnCfD6I3mxEKQjwAAAAAAAAAAAAAAAJCRkpOUlZaXmJmam5ydnp-goaKjpKWmpySebfVeJOBjyI8pg-URIz9c0YRAJWwq0z3PggBKUIG0ByY3AiBCHKkTHoeYO4bUPkUvnBLdr7cI1MthUz1EMSMurDxW40ES8TITf0cJKcpn20GivTZXUfd6F5fxPu-zAU6eMwFnGEZjUf_WS0DlPzlASz_flS_P50zTuy2U4gy49MIGizw-yER-GP2egRYn5Mr71sV74KCz3gjbT1R79vDltkzV4w1AW3zk7c7ie6w7Ft3fdFT6F-ki_Tq9hdYzSCADUv2Kikh5DeYT_vyk34a4IXGjzNMaEM0NjX1zTnUK-BepvGSvPzU7RoRBcVR1RwbsLwJd9UymJ6RQkSNPORBhqjJccIPakUmcZs3esO6dduUem57bt7AMtnCqk9PNrgLhlbL0lssj3L4Oa40PgCNsYSqXPA2GlRD82-c43rr1TM7bSangajoOverosH_ksEwCPjwaFhjsSPpPDqkc_kuWKQEXGvIG7VoIzQ2uvPtdioUtVO3LsXW-BfI-gb-6QpZ29SfLEqhNkyla-ahq0TfjqT818C4DMHRw_k1fb3ppA1srKpNMyIJL1M_YadtyAU1G6doW-diFTSb0VmA0R0LJZjmEhGrgh4X0qDIjN0PMMuqbSiJgtj11aJzav70MDbgxscYyo_KnzE2CoWvMAETc0rQPU9AIBaTmvPKzy-5TIM-Xa5b59GQgp_oXUV5yJpcl0sFHMzmrV0UFRaaaVn3Ai-_MwkHazfWApr4AfIzbA4zTK4RPvI7xF360jcHGUpu4q182I4jX_WB_0UxFqywljDhkQGBHWNCGHYgjVO1pJD2RGWpqO17WCqNfhoT5hYNvpUVCdk5HgY6W_IeGOM3yordEhQTylvBmrXIkEHvqNikyIFI1hWnFlOX-fCKIlXQ_EzqCVeWMTWq5wuMpTs8BZ5tmI5ywqJRjbshUjXgvyFJixuSV7ZJ-kMPHMSmtp5XD6-JDZuTnNylNNFcAU1VrA5gXApFmgsqkkSut44iJSM6_Nn44D09olTvCOhI0pCPkV5qaqEqn5MSxKLz_A3FWnK0RXX4hbnnhTaxLqaQQTvB4K8K_17ZznG9sMv9h3vGFR9AKIrhxEOtEjLveSfQKRqqiSsYMakQB6xIBg6eb3VBrLAdWAawUvXVNSOQRHpNXO0UA1TAhsdeHx0u08vCXtT7cPsU6l9G_odxggRCo3lbmaYFYwsnjW57p4b8ybpPl1UvtB0gOhOuKPQh06vqkon3PIx3Tr1c_6ybe39DijYcdZnNB09THOox0GqxHCa2dyY6YccquZImWObyhB2ir7RTdI0koNXZyfChiF7T4fVBfXorud-UxsyqlDVVDVSLuszmUM0KJ4CDVUM0q6hLRSlOMHxrhvXWx0W23YEGE"
+  "ciphertext": "AgEBRQBrtCDXnCfD6I3mxEKQjwAAAAAAAAAAAAAAAJCRkpOUlZaXmJmam5ydnp-goaKjpKWmpySebfVdJOBjyI8pg-URIz9c0YRAJWwq0z3PggBKUIG0ByY3AiBCHKkTHoeYO4bUPkUvnBLdr7cI1MthUz1EMSMurDxW40ES8TITf0cJKcpn20GivTZXUfd6F5fxPu-zAU6eMwFnGEZjUf_WS0DlPzlASz_flS_P50zTuy2U4gy49MIGizw-yER-GP2egRYn5Mr71sV74KCz3gjbT1R79vDltkzV4w1AW3zk7c7ie6w7Ft3fdFT6F-ki_Tq9hdYzSCADUv2Kikh5DeYT_vyk34a4IXGjzNMaEM0NjX1zTnUK-Bep5W-pajRrRodBKwgkFAfje1dZ8BKtKqMPkilOOkYyqmMJc4OOkEaVYsjb57icdeFNzsPasOAEsib9kNrC-wftk7L0lssj3L4Oa40PgCNsYSqXPA2GlRD82-c43rr1TM7bSangajoOverosH_ksEwCPjwaFhjsSPpPDqkc_kuWKQEXGvIG7VoIzQ2uvPtdioUtVO3LsXW-BfI-gb-6QpZ29SfLEqhNkyla-ahq0TfjqT818C4DMHRw_k1fb3ppA1srKpNMyIJL1M_YadtyAU1G6doW-diFTSb0VmA0R0LJZjmEhGrgh4X0qDIjN0PMMuqbSiJgtj11aJzav70MDbgxscYyo_KnzE2CoWvMAETc0rQPU9AIBaTmvPKzy-5TIM-Xa5b59GQgp_4XUUd8ELhCy_tEHH6qbn4BXcqCBDensan0_QvpxICVoqNEFeuqCoyJLo1b3rj-P3aXn53hTJuHinsgTLam4Uo09SpEqWsRyVNxblxEV9OXVaE8Y5ZcLzKeaXQIVAHWCt5fhoT5hYNvpUVCdk5HgY6W_IeGOM3yordEhQTylvBmrXIkEHvqNikyIFI1hWnFlOX-fCKIlXQ_EzqCVeWMTWq5wuMpTs8BZ5tmI5ywqJRjbshUjXgvyFJixuSV7ZJ-kMPHMSmtp5XD6-JDZuTnNylNNFcAU1VrA5gXApFmgsqkkSut44iJSM6_Nn44D09olTvCOhI0pCPkV5qaqEqn5MSxKLz_A3FWnK0RXX4hbnnhTaxLqaQQTvB4K8K_17ZznG9sMv9h3vGFR9AKIrhxEOtEjLveSfQKRqqiSsYMakQB6xIBg6eb3VBrLAdWAawUvXVNSOQRHpNXO0UA1TAhsdeHx0u08vCXtT7cPsU6l9G_odxggRCo3lbmaYFYwsnjW57p4b8ybpPl1UvtB0gOhOuKPQh06vqkon3PIx3Tr1c_6ybe39DijYcdZnNB09THOox0GqxHCa2dyY6YccquZImWObyhB2ir7RTdI0koNXZyfChiF7T4fVBfXorud-UxsyqlDVVDVSLuszmUM0KJ4CDVUM0q6hKn5udHXf8euAGrVwOsdGO6"
 }
 ```
 
@@ -579,10 +579,7 @@ number is used.
     "action": {
       "tool": "bash",
       "command": "pnpm prisma migrate deploy",
-      "args": {
-        "background": false,
-        "timeout": 60
-      },
+      "args": "{\"background\":false,\"timeout\":60}",
       "cwd": "/src/billing-service",
       "risk_level": "MEDIUM",
       "risk_reasons": []
@@ -594,7 +591,7 @@ number is used.
       "can_cancel": true
     },
     "integrity": {
-      "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+      "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
       "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
       "issued_at_unix_ms": 1800000000000,
       "expires_at_unix_ms": 1800001800000
@@ -639,14 +636,14 @@ whole and never applied ([04-decisions.md](04-decisions.md#decision-kinds)).
     "workstation_id": "wks_00000000000000000000000001",
     "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
     "decision": "APPROVE",
-    "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+    "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
     "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
     "decided_at_unix_ms": 1800000031000,
     "nonce": "oKGio6SlpqeoqaqrrK2urw",
     "user_presence": "device_unlocked",
     "signature": {
       "alg": "ES256",
-      "sig": "MEQCIHJQa-NtpH1JzmrMUHag6jsUh0Gn9tBB400Il6iLLc7OAiADG4BxJyXuY_sExLyp2JIuG3RzxveKPV2vGr4Gd76EXQ"
+      "sig": "MEUCIQDgNJWNsgvKCVvU9P3-QP5mWztgLaF_pYW8e63IEwUyNAIgUhefJFyQO0M4df2TTKK2sv9oVJfDSGz_XEOro895F3M"
     }
   }
 }
@@ -684,9 +681,9 @@ blocks  largest payload  envelope bytes  base64url characters
 
 example message                                            payload bytes  blocks  base64url characters
 paired                                                               109       1                   778
-event (the approval request example)                                 910       2                  1460
-decision (the approve example)                                       613       2                  1460
-event (that request with a 1024-byte inline diff)                   2405       5                  3508
+event (the approval request example)                                 916       2                  1460
+decision (the approve example)                                       614       2                  1460
+event (that request with a 1024-byte inline diff)                   2411       5                  3508
 ```
 
 To verify: APNs and FCM limit a payload to about 4 kilobytes (4096 bytes for

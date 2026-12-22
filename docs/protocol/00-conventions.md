@@ -122,8 +122,8 @@ rule of this document.
 | Label (ASCII) | Zero byte after it | Used for |
 |:--|:--|:--|
 | `latch/v1/device-id` | yes | Device identifier, from the device's `auth_key` ([Device identifiers](#device-identifiers)) |
-| `latch/v0/action` | yes | Action digest ([07-events.md](07-events.md)) |
-| `latch/v0/decision` | yes | Decision signing input ([04-decisions.md](04-decisions.md)) |
+| `latch/v1/action` | yes | Action digest ([07-events.md](07-events.md)) |
+| `latch/v1/decision` | yes | Decision signing input ([04-decisions.md](04-decisions.md)) |
 | `latch/v0/relay-hello` | yes | Workstation login signature ([02-relay.md](02-relay.md)) |
 | `latch/v0/device-request` | yes | Phone request signature ([05-phone-api.md](05-phone-api.md)) |
 | `latch/v0/pair` | yes | Noise prologue ([01-pairing.md](01-pairing.md)) |
@@ -136,41 +136,72 @@ rule of this document.
 "Zero byte after it: yes" means the label is followed by one byte `0x00`
 before the first field.
 
-## Canonical JSON
+## JSON text
 
-Two places hash or sign a JSON value: the `args` of an action and the
-`edited_args` of a decision. Both first turn the value into canonical bytes:
+Tool arguments are free-form JSON: the `args` of an action and the
+`edited_args` of a decision. Both are covered by a hash or a signature. Two
+programs that read the same JSON and write it again do not always write the
+same bytes: they differ on numbers (`1.0` or `1`, `1e3` or `1000.0`, large
+integers), on the order of keys and on escapes. So:
 
-1. No white space between tokens.
-2. Object members sorted by key. Keys are compared as their UTF-8 bytes. This
-   is the same as ordering by Unicode code point. It is **not** the default
-   string order of languages that compare UTF-16 code units, which differs for
-   characters above U+FFFF.
-3. If the input had the same key twice in one object, the last value is used.
-4. Array order is kept.
-5. Strings: `"` and `\` are escaped as `\"` and `\\`. The control characters
-   U+0008, U+0009, U+000A, U+000C and U+000D are written `\b`, `\t`, `\n`,
-   `\f`, `\r`. Other characters below U+0020 are written `\u00xx` with
-   lowercase hex digits. Every other character, `/` and all non-ASCII
-   characters included, is written as itself in UTF-8.
-6. `true`, `false` and `null` are written so.
-7. A number written without fraction and exponent that fits a signed or
-   unsigned 64-bit integer is written in decimal, with a leading `-` when
-   negative.
-8. Any other number is read as an IEEE 754 double and written in the shortest
-   decimal form that reads back as the same double. This is the form the Rust
-   `ryu` library produces through `serde_json`: `1.0` stays `1.0`, `1e2`
-   becomes `100.0`, `1e21` becomes `1e+21`.
+**Nothing in this protocol hashes or signs a JSON value. Free-form JSON is
+carried as a JSON string that holds JSON text, and a hash or a signature
+covers exactly the bytes of that text, as UTF-8.**
 
-Rule 8 depends on one library's float formatting and is the weakest part of
-this definition. An implementation that signs or hashes through the published
-bindings is not affected. One that reimplements canonical JSON MUST pass every
-case in `vectors/action-digest.json`, and SHOULD keep fractions and exponents
-out of tool arguments. See
-[open-items.md](open-items.md#r-3-canonical-json-depends-on-float-formatting).
+```json
+"args": "{\"background\":false,\"timeout\":60}"
+```
 
-Note that `args: null` is read as "no arguments", not as a JSON null value:
-there is no way to hash a top-level `null`.
+The rules:
+
+1. **The party that creates the text writes it once**, in any way it likes.
+   White space, key order and number forms are its choice.
+2. **Everyone else keeps the text as received.** A receiver MUST NOT parse
+   the text and write it again before it hashes it, verifies a signature
+   over it, or passes it on. Two texts with the same meaning are different
+   texts.
+3. **A receiver parses the text only to show it or to act on it, and only
+   after it has verified what covers it.**
+4. **Text that is not valid JSON text is refused** when the message is read:
+   a message with such a field is not an event or a decision at all.
+
+Valid JSON text (`latch_proto::json_text::check`) is:
+
+- exactly one JSON value as RFC 8259 defines it, of any type, with optional
+  white space (space, tab, line feed, carriage return) before and after it,
+  and nothing else. No byte order mark, no comments, no trailing comma;
+- with **no object that has the same key twice.** Keys are compared after
+  their escapes are resolved, so `"a"` and `"\u0061"` are the same key.
+  Nothing else is folded: `"é"` as one code point and as `e` followed by
+  U+0301 are different keys. The same key may appear in different objects;
+- with no escape that is half of a surrogate pair without its other half;
+- with arrays and objects nested at most 64 deep (`JSON_TEXT_MAX_DEPTH`): a
+  scalar alone has depth 0, `[]` has depth 1;
+- with no number so large that an IEEE 754 double cannot hold it (`1e400`).
+  Every other number is accepted whatever its form: `-0`, `1.0`, `1e3`, an
+  integer of any length, any number of digits.
+
+Why duplicate keys are refused and not resolved: parsers disagree on which of
+two values counts. A phone that showed the first and an agent that ran the
+second would break the one promise this protocol makes, that what the user
+approved is what runs.
+
+Why large integers are accepted: the text is what is signed, so no party has
+to represent the number to verify it. A party that acts on the text reads it
+with its own parser, and one that cannot hold a number exactly SHOULD show
+the text itself to the user and not a value it parsed.
+
+There is no size limit of its own: the text is inside an envelope, which
+holds 65,536 bytes.
+
+The text `null` is valid JSON text. In an action, `"args": "null"` is present
+arguments whose value is null, and `"args": null` (the JSON null, not a
+string) is no arguments. A decision's `edited_args` whose text is `null` is
+refused by the decision check ([04-decisions.md](04-decisions.md#fields-by-kind)).
+
+`vectors/action-digest.json` has texts that MUST be accepted and kept byte
+for byte, texts that MUST be refused, and one value written in several ways
+with a different digest for each.
 
 ## Identifiers
 

@@ -378,3 +378,90 @@ fn the_envelope_header_carries_the_session_identifier() {
         assert_eq!(envelope.len(), 31 + 24 + v.framed_len + 16);
     }
 }
+
+/// A length-prefixed field, or the four bytes that stand for an absent one.
+fn opt_field(out: &mut Vec<u8>, bytes: Option<&[u8]>) {
+    match bytes {
+        Some(bytes) => {
+            out.extend_from_slice(&(bytes.len() as u32).to_be_bytes());
+            out.extend_from_slice(bytes);
+        }
+        None => out.extend_from_slice(&[0xff; 4]),
+    }
+}
+
+#[test]
+fn the_action_digest_covers_the_text_of_the_arguments() {
+    // 07-events.md, "The action digest", from the committed JSON alone: the
+    // action is read as plain JSON, and `args` is the content of a string.
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(docs_dir().join("vectors/action-digest.json")).unwrap()).unwrap();
+    let cases = raw["actions"].as_array().unwrap();
+    assert!(cases.len() >= 12);
+    let mut with_args = 0;
+    for case in cases {
+        let action: serde_json::Value = serde_json::from_str(case["action_json"].as_str().unwrap()).unwrap();
+        let text = |name: &str| action[name].as_str().map(str::as_bytes);
+        // The arguments are never a JSON value in the action.
+        assert!(action["args"].is_string() || action["args"].is_null() || action.get("args").is_none());
+        with_args += usize::from(action["args"].is_string());
+        let mut input = b"latch/v1/action\0".to_vec();
+        opt_field(&mut input, Some(text("tool").unwrap()));
+        opt_field(&mut input, text("command"));
+        opt_field(&mut input, text("args"));
+        opt_field(&mut input, text("cwd"));
+        assert_eq!(hex::encode(&input), case["digest_input_hex"].as_str().unwrap(), "{}", case["name"]);
+        assert_eq!(hex::encode(Sha256::digest(&input)), case["sha256_hex"].as_str().unwrap(), "{}", case["name"]);
+    }
+    assert!(with_args >= 9);
+}
+
+#[test]
+fn a_decision_is_signed_over_the_text_of_its_edited_arguments() {
+    // 04-decisions.md, "The signing input", from the committed JSON alone.
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(docs_dir().join("vectors/decision.json")).unwrap()).unwrap();
+    let public = unhex(raw["decision_public_sec1_hex"].as_str().unwrap()).unwrap();
+    let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(&public).unwrap();
+    let decode = |text: &str| latch_proto::encoding::b64_decode(text).unwrap();
+    let mut edits = 0;
+    for case in raw["vectors"].as_array().unwrap() {
+        let d = &case["signed"];
+        let text = |name: &str| d[name].as_str().map(str::as_bytes);
+        let hash = |name: &str| d[name].as_str().map(|hex| unhex(hex).unwrap());
+        let grant = d.get("pattern_grant").filter(|g| !g.is_null()).map(|g| {
+            let mut bytes = Vec::new();
+            opt_field(&mut bytes, g["pattern"].as_str().map(str::as_bytes));
+            bytes.extend_from_slice(&(g["ttl_seconds"].as_u64().unwrap() as u32).to_be_bytes());
+            bytes.push(match g["scope"].as_str().unwrap() {
+                "session" => 0,
+                "repository" => 1,
+                other => panic!("scope {other}"),
+            });
+            bytes
+        });
+        let mut input = b"latch/v1/decision\0".to_vec();
+        opt_field(&mut input, Some(text("event_id").unwrap()));
+        opt_field(&mut input, Some(text("workstation_id").unwrap()));
+        opt_field(&mut input, Some(text("device_id").unwrap()));
+        opt_field(&mut input, Some(text("decision").unwrap()));
+        opt_field(&mut input, text("steer_text"));
+        opt_field(&mut input, grant.as_deref());
+        // The content of the string, as it is: not parsed, not rewritten.
+        assert!(d.get("edited_args").is_none_or(|e| e.is_string() || e.is_null()));
+        opt_field(&mut input, text("edited_args"));
+        edits += usize::from(d["edited_args"].is_string());
+        opt_field(&mut input, hash("action_sha256").as_deref());
+        opt_field(&mut input, hash("pre_image_tree_sha256").as_deref());
+        input.extend_from_slice(&d["decided_at_unix_ms"].as_u64().unwrap().to_be_bytes());
+        opt_field(&mut input, Some(&decode(d["nonce"].as_str().unwrap())));
+        opt_field(&mut input, Some(text("user_presence").unwrap()));
+        assert_eq!(hex::encode(&input), case["signing_input_hex"].as_str().unwrap(), "{}", case["name"]);
+
+        use p256::ecdsa::signature::Verifier;
+        let signature =
+            p256::ecdsa::DerSignature::from_bytes(&decode(d["signature"]["sig"].as_str().unwrap())).unwrap();
+        key.verify(&input, &signature).unwrap_or_else(|e| panic!("{}: {e}", case["name"]));
+    }
+    assert!(edits >= 4, "too few decisions with edited arguments");
+}

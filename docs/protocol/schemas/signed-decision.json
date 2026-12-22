@@ -129,7 +129,11 @@
       "type": "string"
     },
     "edited_args": {
-      "description": "Replacement tool arguments. Required for `EDIT_ARGS`, and refused on\nevery other kind."
+      "description": "Replacement tool arguments: JSON, carried as text in a JSON string.\nThe signature covers the bytes of the text. Required for\n`EDIT_ARGS`, and refused on every other kind.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "event_id": {
       "type": "string"

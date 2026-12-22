@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::decision::{DecisionKind, UserPresence};
-use crate::encoding::{canonical_json, put_field, put_opt_field};
+use crate::encoding::{put_field, put_opt_field};
+use crate::json_text::JsonText;
 
 /// Largest patch, in bytes, that travels inside an event as `inline_hunks`.
 ///
@@ -141,9 +142,12 @@ pub struct Action {
     pub tool: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// Structured tool arguments, when the harness provides them.
+    /// Structured tool arguments, when the harness provides them: JSON,
+    /// carried as text in a JSON string. The digest covers the bytes of the
+    /// text, so a receiver keeps the text and never writes it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub args: Option<serde_json::Value>,
+    #[schemars(with = "Option<String>")]
+    pub args: Option<JsonText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub risk_level: RiskLevel,
@@ -166,20 +170,38 @@ fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+/// The label that starts the input of [`Action::digest`].
+pub const ACTION_DIGEST_LABEL: &[u8] = b"latch/v1/action\0";
+
 impl Action {
     /// SHA-256 over the parts of the action that will be executed: tool,
     /// command, arguments and working directory. Risk fields are excluded,
-    /// because they describe the action and do not change what runs.
+    /// because they describe the action and do not change what runs. The
+    /// arguments go in as the bytes of their text, exactly as carried.
     pub fn digest(&self) -> [u8; 32] {
-        let mut input = Vec::new();
-        input.extend_from_slice(b"latch/v0/action\0");
-        put_field(&mut input, self.tool.as_bytes());
-        put_opt_field(&mut input, self.command.as_deref().map(str::as_bytes));
-        let args = self.args.as_ref().map(canonical_json);
-        put_opt_field(&mut input, args.as_deref());
-        put_opt_field(&mut input, self.cwd.as_deref().map(str::as_bytes));
-        Sha256::digest(&input).into()
+        action_digest(
+            &self.tool,
+            self.command.as_deref(),
+            self.args.as_ref().map(JsonText::as_bytes),
+            self.cwd.as_deref(),
+        )
     }
+}
+
+/// The action digest from its parts. `args_text` is the text of the
+/// arguments as UTF-8, taken as bytes: this function does not look inside.
+///
+/// A workstation uses it for the action that will run, whose arguments it
+/// wrote as text itself. Everyone else has an [`Action`] and calls
+/// [`Action::digest`].
+pub fn action_digest(tool: &str, command: Option<&str>, args_text: Option<&[u8]>, cwd: Option<&str>) -> [u8; 32] {
+    let mut input = Vec::new();
+    input.extend_from_slice(ACTION_DIGEST_LABEL);
+    put_field(&mut input, tool.as_bytes());
+    put_opt_field(&mut input, command.map(str::as_bytes));
+    put_opt_field(&mut input, args_text);
+    put_opt_field(&mut input, cwd.map(str::as_bytes));
+    Sha256::digest(&input).into()
 }
 
 /// How the bytes of an inline patch are to be read. An open enumeration: a
@@ -443,7 +465,7 @@ mod tests {
         Action {
             tool: "bash".into(),
             command: Some("pnpm prisma migrate deploy".into()),
-            args: Some(serde_json::json!({"timeout": 60, "background": false})),
+            args: Some(JsonText::new(r#"{"background":false,"timeout":60}"#).unwrap()),
             cwd: Some("/src/billing".into()),
             risk_level: RiskLevel::High,
             risk_reasons: vec!["database_migration".into()],
@@ -536,7 +558,7 @@ mod tests {
         a.command = Some("pnpm prisma migrate reset".into());
         assert_ne!(a.digest(), base);
         let mut b = action();
-        b.args = Some(serde_json::json!({"timeout": 61, "background": false}));
+        b.args = Some(JsonText::new(r#"{"background":false,"timeout":61}"#).unwrap());
         assert_ne!(b.digest(), base);
         let mut c = action();
         c.cwd = None;
@@ -544,10 +566,45 @@ mod tests {
     }
 
     #[test]
-    fn digest_ignores_argument_key_order() {
-        let mut a = action();
-        a.args = Some(serde_json::from_str(r#"{"background":false,"timeout":60}"#).unwrap());
-        assert_eq!(a.digest(), action().digest());
+    fn the_digest_covers_the_text_of_the_arguments_and_not_their_value() {
+        // Each of these is the same value as the arguments of `action()`,
+        // written differently. The digest is over the bytes, so each has
+        // its own: nobody has to agree on one way to write JSON.
+        let same_value = [
+            r#"{"timeout":60,"background":false}"#,
+            r#"{"background": false, "timeout": 60}"#,
+            r#"{"background":false,"timeout":60.0}"#,
+            r#"{"background":false,"timeout":6e1}"#,
+            r#"{"background":false,"timeout":60} "#,
+            r#"{"background":false,"\u0074imeout":60}"#,
+        ];
+        let mut seen = std::collections::BTreeSet::from([action().digest()]);
+        for text in same_value {
+            let mut a = action();
+            let args = JsonText::new(text).unwrap();
+            a.args = Some(args);
+            assert!(seen.insert(a.digest()), "{text} has the digest of another text");
+        }
+        // The same text gives the same digest.
+        assert_eq!(action().digest(), action().digest());
+    }
+
+    #[test]
+    fn an_action_whose_arguments_are_not_json_text_is_not_read() {
+        let good = r#"{"tool":"bash","args":"{\"a\":1}","risk_level":"LOW"}"#;
+        assert!(serde_json::from_str::<Action>(good).is_ok());
+        let refused = [
+            // The same key twice.
+            r#"{"tool":"bash","args":"{\"a\":1,\"a\":2}","risk_level":"LOW"}"#,
+            // Not JSON.
+            r#"{"tool":"bash","args":"{","risk_level":"LOW"}"#,
+            r#"{"tool":"bash","args":"","risk_level":"LOW"}"#,
+            // A JSON value where the text belongs: the form before this one.
+            r#"{"tool":"bash","args":{"a":1},"risk_level":"LOW"}"#,
+        ];
+        for text in refused {
+            assert!(serde_json::from_str::<Action>(text).is_err(), "{text}");
+        }
     }
 
     fn event(event_type: EventType, capabilities: Capabilities) -> Event {
