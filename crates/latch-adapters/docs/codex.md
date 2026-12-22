@@ -3,19 +3,35 @@
 This file records where each fact used by `src/codex/` comes from, which
 design was chosen, and what still has to be checked against a real Codex.
 
-**Read this first.** "Verified" below means "the Codex source code says so,
-in the file and at the commit given". Nothing in this adapter has been run
-against a real Codex: no Codex binary and no signed-in account were available
-when it was written. The tests drive the code with hand-written payloads, a
-scripted stand-in for `codex app-server`, and a stand-in daemon. Everything
-that needs a real Codex is listed under [To verify](#to-verify).
+**Read this first.** There are three levels of knowledge in this file, and
+each statement belongs to one of them:
+
+- **Read in the source.** "Verified in the source" means "the Codex source
+  code says so, in the file and at the commit given".
+- **Run with a real Codex binary, without an account.** Codex CLI 0.179.0
+  was run for everything that does not need a model: its version, its
+  feature list, the app-server handshake, how it loads `hooks.json`, how it
+  names and trusts a hook, and its generated schemas. Those results are in
+  [Checked with a real Codex binary, without an account](#checked-with-a-real-codex-binary-without-an-account).
+  Several of them changed the adapter; see
+  [What the real binary changed](#what-the-real-binary-changed).
+- **Not checked.** No signed-in account was available, so **no turn was
+  ever run**: Codex has never called Latch's hook, and the proxy has never
+  seen a real approval request. Everything of that kind is listed under
+  [To verify](#to-verify).
+
+The automated tests drive the code with hand-written payloads, a scripted
+stand-in for `codex app-server`, and a stand-in daemon. They do not start
+Codex.
 
 ## Sources
 
-One source was used: the public repository `openai/codex` on GitHub, at
-commit `5724afb4a6b58ac06794e1cbae1ab4c633555245` (committed 2026-12-22),
-read on 2026-12-22. Paths below are relative to `codex-rs/` in that
-repository.
+Two sources were used. The first is the public repository `openai/codex` on
+GitHub, at commit `5724afb4a6b58ac06794e1cbae1ab4c633555245` (committed
+2026-12-22), read on 2026-12-22. Paths below are relative to `codex-rs/` in
+that repository. The second is the Codex CLI 0.179.0 binary itself, as
+described above. The binary and the commit are not known to be the same
+code; where they were seen to differ, the section on the binary says so.
 
 The official documentation site (`developers.openai.com/codex/...`) could not
 be reached from the machine this was written on. The files under `docs/` in
@@ -48,10 +64,11 @@ about stability is not known. That is item 1 under [To verify](#to-verify).
 | Codex has lifecycle hooks modelled on Claude Code's. The events are `PreModelRequest`, `PostModelRequest`, `PreToolUse`, `PermissionRequest`, `PostToolUse`, `PreCompact`, `PostCompact`, `SessionStart`, `SessionEnd`, `UserPromptSubmit`, `SubagentStart`, `SubagentStop`, `Stop`, `Interrupt`. There is no `Notification` event. | hooks, `HOOK_EVENT_NAMES` |
 | The feature is on by default and marked stable (`Feature::CodexHooks`, key `hooks`, `Stage::Stable`, `default_enabled: true`). | features |
 | Hooks are read from `hooks.json` in a configuration folder (`~/.codex/hooks.json` for the user) and from a `[hooks]` table in `config.toml`. When one layer has both, both are loaded and a warning is shown: "prefer a single representation for this layer". | hooks, `engine/discovery.rs` |
-| `hooks.json` is `{"description": ..., "hooks": {<Event>: [ {"matcher": ..., "hooks": [handler, ...]} ]}}`. No other top-level key is allowed. | hook config, `HooksFile` |
+| `hooks.json` is `{"description": ..., "hooks": {<Event>: [ {"matcher": ..., "hooks": [handler, ...]} ]}}`. No other top-level key is allowed: the type refuses unknown fields, and a file that does not parse gives no hooks at all. | hook config, `HooksFile` (`deny_unknown_fields`) |
 | A command handler is `{"type": "command", "command": "...", "timeout": <seconds>, ...}`. The command line is run by a shell (`<shell> -lc <command>` on Unix). | hook config, `HookHandlerConfig`; hooks, `engine/command_runner.rs` |
+| A handler may also have `commandWindows` (also read as `command_windows`). On Windows Codex runs that line in place of `command` when it is there. The shell on Windows is the one named by `COMSPEC`, else `cmd.exe`, started with `/C` and the line. | hook config, `HookHandlerConfig`; hooks, `engine/discovery.rs`, `engine/command_runner.rs` (`default_shell_program`) |
 | `timeout` defaults to 600 seconds. No upper limit is applied, except for `SessionEnd` and `Interrupt`. | hooks, `engine/discovery.rs`, `normalize_command_hook` |
-| A handler from a user file runs only when it is enabled and its hash equals the `trusted_hash` recorded under `[hooks.state."<key>"]` in the user's `config.toml`. A new or changed handler is "untrusted" or "modified" and is skipped. The key is `<file path>:<event>:<group index>:<handler index>`. | hooks, `engine/discovery.rs` (`hook_trust_status`, the `enabled && ...` check), `lib.rs` (`hook_key`), `config_rules.rs` |
+| A handler from a user file runs only when it is enabled and its hash equals the `trusted_hash` recorded under `[hooks.state."<key>"]` in the user's `config.toml`. A new or changed handler is "untrusted" or "modified" and is skipped. The key is `<file path>:<event>:<group index>:<handler index>`. Every group of the event is counted, also one with no handlers. | hooks, `engine/discovery.rs` (`hook_trust_status`, the `enabled && ...` check), `lib.rs` (`hook_key`), `config_rules.rs` |
 | `--dangerously-bypass-hook-trust` runs hooks without that check. | cli |
 | Managed settings can restrict hooks to managed ones (`allow_managed_hooks_only` in `requirements.toml`). | repository `docs/config.md`; hooks, `engine/discovery.rs` |
 | A hook that fails, times out or prints something invalid does not block, unless its handler sets `onFailure: "block"`. Latch does not set it. | hooks, `events/common.rs` (`apply_failure_policy`); hook config |
@@ -150,6 +167,19 @@ Not possible with the binary alone: Codex 0.179.0 has no command that prints
 the JSON Schemas of hook input and output. The files under
 `tests/fixtures/codex/hooks/` could therefore not be checked this way.
 
+### What the real binary changed
+
+Each of these was a fault found by the runs above. Each has a test that
+failed before the fix.
+
+| Seen | What the adapter does now |
+|:--|:--|
+| `turn.durationMs` is a signed 64-bit integer. The adapter read it as unsigned, so one negative value made the whole `turn/completed` notification unreadable, and no `run_complete` was sent. | A field that only describes a message is read leniently everywhere in this crate: a value of the wrong type or out of range counts as missing, and the rest of the message is used. The fields that say which message it is or what is being approved (method, thread id, command, changes) stay strict. A duration that does not fit is left out of the report. |
+| A warning can come on standard error before the version. | Version detection reads standard output only (`codex::query_version`); standard error is thrown away. `version_from_output` must be given standard output alone. |
+| One extra top-level key in `hooks.json` makes Codex load no hook from the file. | The installer writes only `hooks` at the top level and never adds a key. It refuses to install into a file that has a top-level key other than `description` and `hooks`, and names the key: Codex is already ignoring that file, and removing the user's key is the user's decision. Uninstalling still works on such a file. |
+| An event name Codex does not have is ignored without a warning. | The installer holds the list of Codex's 14 event names and checks, as its last step before writing, that every event it added is on it. A test compares the list with the events it registers. |
+| Trust belongs to position and content together. | See "Installing" below: Latch's group is always the last one of its event, and nothing else is moved. |
+
 Where the generated schema of 0.179.0 has more than the tables above say.
 None of these breaks the adapter, which ignores fields it does not know:
 
@@ -226,6 +256,10 @@ Decisions made in the hook:
   approve.
 - **`review_only` calls are not gated.** The field's exact meaning was not
   traced; the hook does nothing when it is true.
+- **One odd field does not cost the call.** A field of the hook input that
+  only describes the call, with a value of the wrong type, is treated as
+  missing. `hook_event_name`, `tool_name` and `tool_input` are read
+  strictly; when one of them cannot be read the hook does nothing.
 - **Patches.** For `apply_patch` the patch text is sent in `args`, not as
   `command`, and the files and changed lines are counted into `diff`. The
   hunks themselves are not put into `diff`.
@@ -241,9 +275,35 @@ Installing:
   key order kept, a backup named `hooks.json.latch-backup` before the first
   change, replacement in one step. `config.toml` is never written, so no TOML
   editor is needed.
-- Latch's group is added after the user's groups. Codex names a hook by its
-  position in the file when it records the user's review, so the user's own
-  hooks keep their names and their review.
+- **Only what Codex loads is written.** The top level gets `hooks` and
+  nothing else. A file with a top-level key other than `description` and
+  `hooks` is refused with a message that names the key, because Codex loads
+  no hook from such a file and Latch will not delete what the user wrote.
+  Event names are checked against Codex's list before the file is written.
+- **Positions.** Codex names a hook by its position in the file
+  (`<path>:<event>:<group index>:<handler index>`) when it records the
+  user's review. So:
+  - Install puts Latch's group **last** in each event. Groups already there
+    keep their index, their name and their review. An older Latch group
+    that is not last is brought up to date where it is, not moved.
+  - Uninstall removes Latch's group, and the event when nothing is left in
+    it, and changes nothing else: no group is reordered, and a group the
+    user left empty stays.
+  - **The case that remains:** a group the user adds *after* Latch's in
+    the same event. Removing Latch's group lowers the index of each such
+    group by one, Codex sees them as new, and the user has to approve them
+    again. Latch cannot avoid this without leaving something behind in the
+    file. `uninstall` reports these in `Change::moved_user_hooks`, as
+    `<Event> group <n>` with the index they had, so the caller can tell
+    the user which hooks to approve again. Checked with 0.179.0 only as
+    far as the table above goes (a moved handler is listed as `untrusted`);
+    what the user is then shown was not seen.
+- **Windows.** An install on Windows also writes `commandWindows`:
+  `"<path of latch.exe>" hook codex`, quoted for `cmd.exe`. A path with a
+  `"`, a `%` or a control character is refused, because no quoting makes
+  those safe in a `cmd.exe /C` line. An install on another system leaves a
+  `commandWindows` that is already there alone. Nothing here was run on
+  Windows; see item 11 under [To verify](#to-verify).
 - **The user has to approve the hooks in Codex before they run.** Codex
   skips a user hook whose hash is not recorded as trusted. Latch does not
   write that record itself: the review is Codex's safety check and the
@@ -253,6 +313,11 @@ Installing:
 - `detect` reports `toml_hooks: true` when `config.toml` appears to define
   hooks. Codex then warns about hooks in two places. The check is a line
   scan for a `[hooks.<Event>]` header, not a TOML parser.
+- `detect` does not start Codex. `codex::query_version` does, on request,
+  with a deadline, and reads standard output only.
+- The home directory is found the same way for every adapter
+  (`system::home_dir`): `HOME` first, except on Windows, where
+  `USERPROFILE` comes first because only some shells there set `HOME`.
 
 ### 2. The app-server proxy: `latch codex-server`
 
@@ -300,6 +365,16 @@ What it does:
 - A line longer than 4 MiB is passed on in pieces without being looked at,
   so memory stays bounded. An approval request that long is therefore left
   to the front end.
+- One odd field does not cost the message. In an approval request, a
+  `cwd`, `reason`, `turnId` or `itemId` of the wrong type is treated as
+  missing and the question is still sent to `latchd`. The command, the
+  changes and the thread id are not treated that way: when one of those
+  cannot be read, Latch does not ask about something it cannot describe,
+  and the front end's prompt is the only way to answer.
+- A request id is free again once it was answered. When the server sends
+  any new request, approval or not, with an id Latch answered earlier, the
+  front end's reply to the new request is passed on. (Codex counts its ids
+  up, so this is not expected from Codex itself.)
 - When the app-server closes, the proxy ends. When the front end closes, the
   app-server's input is closed, what it still writes is passed on for up to
   5 seconds, and it is given 10 more seconds to exit before it is stopped.
@@ -417,12 +492,15 @@ documentation. What could be run without an account is under
 10. **To verify:** `Stop` fires at the end of every turn, also in `exec`,
     and not when the user interrupts.
 11. **To verify:** the hook command is run with a shell that understands the
-    POSIX quoting the installer uses. On Windows it is not: the installer
-    does not write `commandWindows`, and the daemon client has no named-pipe
-    transport yet, so the hook always fails open there.
+    POSIX quoting the installer uses. **To verify (Windows):** everything.
+    The Windows code is only compiled and linted for that target, never
+    run. In particular: that Codex on Windows takes `commandWindows` and
+    runs it with `cmd.exe /C` as the source says, that the quoted path
+    survives that, and that the hook's standard input reaches `latch.exe`.
 12. Checked with 0.179.0: `codex --version` prints `codex-cli 0.179.0` as
-    the first line of standard output. **To verify:** the same for other
-    versions and for builds that are not from npm.
+    the first line of standard output, and a warning, when there is one,
+    goes to standard error. **To verify:** the same for other versions and
+    for builds that are not from npm.
 13. **To verify (proxy):** front ends that start `codex app-server` over
     standard input and output can be pointed at another command, and keep
     working behind the proxy. Checked without an account: the handshake and
@@ -450,7 +528,10 @@ documentation. What could be run without an account is under
 ## Sample payloads
 
 Nothing in `tests/fixtures/codex/` was captured from a running Codex. Every
-file was written by hand.
+file was written by hand. The files in `appserver/`, except
+`future_message.json`, were then checked against the JSON Schema that Codex
+0.179.0 generates, and all are valid. The files in `hooks/` could not be
+checked that way.
 
 "From the schema" means every field name and value type is in the generated
 schema or type named, at the commit above. The values are invented, and the

@@ -312,6 +312,15 @@ taken from the specification guard the parts that are used.
   Latch answered the old one, and the editor's late answer to the old one is
   still on its way, that answer is taken for the new request. Ids are counted
   up by every implementation known to the author.
+- What the proxy remembers about a request id (that it is a prompt whose
+  answer ends a turn, that Latch answered it) is dropped when a new request
+  with the same id is seen from the same side. An answer to the new request
+  is then read for what it is, and passed on.
+- One odd field does not cost the message. A title, a description, a list
+  of options, a working directory or a version of the wrong type is treated
+  as missing, and the permission request is still sent to `latchd`. The
+  session id and the tool call of a permission request are not treated that
+  way: when they cannot be read, the request is left to the editor.
 - ACP's `elicitation/create` (the agent asks the user for information) is not
   a permission request and passes through.
 - Version 2 is a preview. What is handled is what the documentation said at

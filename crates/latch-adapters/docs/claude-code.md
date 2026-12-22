@@ -110,7 +110,12 @@ tried. See [Observed in real runs](#observed-in-real-runs).
 | Fact | Source |
 |:--|:--|
 | The native installer makes `~/.local/bin/claude` a link to `~/.local/share/claude/versions/<version>`. | setup |
-| `claude --version` prints the version first, as in `2.1.89 (Claude Code)`. | setup; observed: `2.1.355 (Claude Code)` |
+| `claude --version` prints the version first, as in `2.1.89 (Claude Code)`. | setup; observed: `2.1.355 (Claude Code)` on standard output |
+
+Observed on the machine of the real runs: neither documented layout. There
+`claude` is a link to `<directory>/bin/claude`, with no `versions`
+directory and no `package.json` above it. The file system says nothing
+about the version on such an install.
 
 ## Observed in real runs
 
@@ -176,10 +181,28 @@ with the real daemon, relay and test phone.
   call through `PreToolUse`. The handler accepts a `PostToolUse` payload and
   does nothing. See [PreToolUse or PermissionRequest](#pretooluse-or-permissionrequest)
   for why `PermissionRequest` is handled but not registered by default.
-- **Shell form, not exec form.** The command is written as one string,
-  `<binary> hook claude`, quoted for a POSIX shell when the path needs it. A
-  Claude Code that did not know `args` would run the binary with no
-  arguments. The documentation does not say when `args` was added.
+- **Shell form away from Windows, exec form on Windows.** Away from
+  Windows the command is written as one string, `<binary> hook claude`,
+  quoted for a POSIX shell when the path needs it. A Claude Code that did
+  not know `args` would run the binary with no arguments, and the
+  documentation does not say when `args` was added, so the shell form is
+  kept where it works. On Windows it does not: POSIX quoting is wrong for
+  both `cmd.exe` and PowerShell. There the installer writes
+  `{"type": "command", "command": "C:\\...\\latch.exe", "args": ["hook", "claude"], "timeout": 600}`,
+  which Claude Code starts without a shell, so nothing needs quoting.
+  Install, update and uninstall recognise a Latch entry in either form. An
+  entry in the other form is rewritten into the platform's form, and `args`
+  is removed only when the form being written has none. The exec form has
+  not been run anywhere; see item 13 under [To verify](#to-verify).
+- **The version.** `detect_in` looks only at the file system: the
+  `versions` directory of the native installer, or a `package.json` above
+  the program. Where that finds nothing, `detect` runs `claude --version`
+  for at most 2 seconds and reads standard output only. `latch hook claude`
+  calls `detect` on every hook call, so the answer is kept in
+  `<latch home>/cache/claude-version.json` together with the program's
+  path, size and modification time: a version for a day, "no version" for
+  an hour, and neither once the program file changes. Observed: on the
+  machine of the real runs this gives `2.1.355`.
 - **Timeouts.** `PreToolUse` gets `"timeout": 600`, the documented default,
   written out so the hook's own deadline (590 seconds) is known to be below
   it. The other hooks get `"timeout": 10` and a 6 second deadline. The hook
@@ -202,6 +225,14 @@ with the real daemon, relay and test phone.
   answer it. `ExitPlanMode` is gated: `allow` sends the plan's input back,
   which approves the plan, and `deny` gives the model the user's feedback.
 - **`bypass_mode`** is true only for `permission_mode: "bypassPermissions"`.
+- **One odd field does not cost the call.** A field that only describes the
+  call (`session_id`, `cwd`, `permission_mode`, the message of a
+  notification, and so on) with a value of the wrong type is treated as
+  missing, and the call is still sent to the daemon. `hook_event_name`,
+  `tool_name` and `tool_input` are read strictly: when one of them is not
+  what it should be, Latch does not know what is being asked, logs "the
+  hook input is not understood" and leaves the call to Claude Code. The
+  other hook adapters follow the same rule.
 - **Repository and worktree.** `repo_name` is the directory name of the
   repository that holds `cwd` (for a linked worktree, of the main
   repository). `worktree` is the checked-out branch, or the linked
@@ -322,19 +353,24 @@ system, or information the documentation does not give. What was run is under
 9. **To verify:** in some setups a "mod" can approve a call that a
    `PreToolUse` hook denied (guide, "Hooks and permission modes"). What
    that means for a Latch `deny` has not been looked at.
-10. **To verify:** the two install layouts assumed by version detection. The
-    machine used for the real runs had neither: `claude` was a link to
-    `<directory>/bin/claude` with no `versions` directory and no
-    `package.json` above it, so `detect` found the program and no version.
-    `latch init` still worked. Asking the program itself with
-    `claude --version` is the only way that worked there.
+10. **To verify:** the two install layouts that version detection reads
+    from the file system. The machine used for the real runs had neither,
+    and there `detect` now gets the version by running `claude --version`.
+    The two documented layouts themselves were never seen on a real
+    install; the tests build them by hand.
 11. **To verify:** payloads from older Claude Code versions. Every field
     except `hook_event_name` is optional in the parser, but only 2.1.355 was
     run.
 12. **To verify:** macOS. Nothing here was run on a Mac.
-13. **To verify:** Windows. The daemon client has no named-pipe transport
-    yet, so the hook always fails open there. The shell-form command would
-    also need different quoting when Claude Code runs hooks in PowerShell.
+13. **To verify:** Windows. Nothing here was run on Windows; the code is
+    only compiled and linted for that target. Not known: that Claude Code
+    on Windows starts an exec-form command as documented and passes the
+    hook input on standard input; and what a Claude Code too old to know
+    `args` does with an exec-form entry. If such a version runs `latch.exe`
+    with no arguments, no hook runs and every call goes ahead without
+    Latch, and it is then important that `latch` with no arguments does not
+    exit with code 2, which Claude Code reads as "block". Also not known:
+    the first version that understands `args`.
 14. **To verify:** the `latch` binary keeps unwinding panics. If it were
     built with `panic = "abort"`, a bug would end the hook with a signal,
     which Claude Code treats as a non-blocking error and shows as a "hook

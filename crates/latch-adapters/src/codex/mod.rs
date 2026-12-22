@@ -17,8 +17,11 @@
 //!   Latch left to the user would be asked about twice.
 //!
 //! What was read in Codex's source, and what is still an assumption, is
-//! written down in `docs/codex.md` in this crate. Nothing here has been run
-//! against a real Codex.
+//! written down in `docs/codex.md` in this crate. A real Codex binary
+//! (0.179.0) was run without an account: its version output, how it loads
+//! and trusts `hooks.json`, the app-server handshake and its schemas were
+//! checked that way. No turn was run, so Codex has never called the hook
+//! and the proxy has never seen a real approval request.
 
 pub mod appserver;
 mod daemon;

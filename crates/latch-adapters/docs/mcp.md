@@ -213,6 +213,14 @@ Withdrawing uses the same function as the ACP adapter; see `docs/acp.md`,
 - At most 32 calls wait at once (`GateEnv::max_pending_calls`). Each holds its
   request line, so the gate holds at most about 128 MiB of requests.
 - Hints are kept for at most 4096 tools.
+- What the gate remembers about a request id from the client (for example
+  that it is a `tools/list` whose answer carries hints) is dropped when the
+  client sends a new request with the same id, so the answer to the new
+  request is not read as something else.
+- An odd `_meta` in a tool call is treated as missing and the call is still
+  sent for a decision. Hints are stricter on purpose: an `annotations`
+  object with one hint of the wrong type is ignored as a whole, which
+  leaves the tool with the cautious defaults.
 - A call waits at most 10 minutes (`GateEnv::gate_deadline`).
 
 ### Ends
