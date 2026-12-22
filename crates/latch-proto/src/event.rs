@@ -24,7 +24,10 @@ pub const INLINE_PATCH_MAX_BYTES: usize = 1024;
 /// carries the counts and says that the patch was left out.
 pub const BLOB_MAX_BYTES: usize = 5_000_000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+/// What an event is. An open enumeration: a type this version does not know
+/// is read as [`EventType::Unknown`]. Such an event accepts no decision, and
+/// a phone shows it as an event its version cannot show.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum EventType {
     /// A tool call needs a human decision.
@@ -40,6 +43,9 @@ pub enum EventType {
     /// The agent needs its user: it waits for input, or has something to
     /// say. Informational; the text is in [`Event::attention`].
     Attention,
+    /// A value this version does not know, kept as it was read.
+    #[serde(untagged)]
+    Unknown(String),
 }
 
 impl EventType {
@@ -55,30 +61,41 @@ impl EventType {
 
     /// Decisions the workstation accepts for this event type. An adapter's
     /// capabilities narrow the list further; see [`Event::accepted_decisions`].
-    pub fn accepted_decisions(self) -> &'static [DecisionKind] {
+    pub fn accepted_decisions(&self) -> &'static [DecisionKind] {
         use DecisionKind::*;
         match self {
             EventType::ApprovalRequest => &[Approve, ApprovePattern, Deny, Steer, EditArgs],
             EventType::DiffReview => &[Approve, RequestChanges, Revert],
             EventType::LoopDetected => &[Pause, Steer, Kill, Continue],
             EventType::RunComplete | EventType::EventResolved | EventType::Attention => &[],
+            // Nobody may decide about something they could not be shown.
+            EventType::Unknown(_) => &[],
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+/// How risky an action is. An open enumeration: a level this version does
+/// not know is read as [`RiskLevel::Unknown`], and counts as **above
+/// `CRITICAL`** wherever levels are compared or acted on. The order of the
+/// cases below is that order; two unknown levels have no order that means
+/// anything.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum RiskLevel {
     Low,
     Medium,
     High,
     Critical,
+    /// A level this version does not know, kept as it was read. Treated as
+    /// the strictest case: above `CRITICAL`.
+    #[serde(untagged)]
+    Unknown(String),
 }
 
 impl RiskLevel {
     /// High and critical decisions must carry biometric user presence.
-    pub fn requires_biometric(self) -> bool {
-        self >= RiskLevel::High
+    pub fn requires_biometric(&self) -> bool {
+        *self >= RiskLevel::High
     }
 }
 
@@ -163,11 +180,17 @@ impl Action {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// How the bytes of an inline patch are to be read. An open enumeration: a
+/// phone that meets an encoding it does not know shows the diff summary
+/// without the patch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum HunkEncoding {
     /// UTF-8 unified diff.
     Plain,
+    /// A value this version does not know, kept as it was read.
+    #[serde(untagged)]
+    Unknown(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -335,7 +358,7 @@ pub struct Event {
 impl Event {
     /// Risk level of the pending action, or `Low` when the event has none.
     pub fn risk_level(&self) -> RiskLevel {
-        self.action.as_ref().map(|a| a.risk_level).unwrap_or(RiskLevel::Low)
+        self.action.as_ref().map(|a| a.risk_level.clone()).unwrap_or(RiskLevel::Low)
     }
 
     /// True for an `APPROVAL_REQUEST` whose adapter cannot stop the action

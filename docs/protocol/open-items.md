@@ -483,57 +483,29 @@ for one relay is valid at any relay that knows the same device and key.
 
 Questions: add the relay host and a per-device counter or nonce?
 
-### R-7. Unknown enumeration values
+### R-7. What is left of unknown values
 
-The reference types refuse any enumeration value, frame type, operation or
-result they do not know, and the whole message with it. So:
+Since protocol version 1 the enumerations a newer peer is most likely to
+extend are open: a receiver keeps a value it does not know and never fails
+on it ([00-conventions.md](00-conventions.md#open-enumerations)). Left open:
 
-- a relay that sends a new `error` code is unreadable to older workstations;
-- a new event type cannot be shown as "something new" by an older phone: the
-  message fails to parse and the session still advances;
-- a new `platform`, `kind`, `urgency` or `status` breaks older readers.
-
-**The rule for version 0 is written down**
-([README.md](README.md#versioning)): every new enumeration value, frame type,
-message type and error code is an incompatible change and needs a new
-`PROTOCOL_VERSION`. That makes `PROTOCOL_VERSION` do a lot of work, and there
-is no version exchange between phone and workstation at all.
-
-**Proposal for the next version.** Not decided, and not implemented:
-
-1. Give each *open* enumeration an "unknown" case that keeps the text it
-   read, in the manner of serde's `#[serde(other)]` or an untagged
-   `Unknown(String)` variant:
-   - `ErrorCode`: an unknown code is kept and treated as `internal` (the
-     request failed, do not assume why);
-   - `EventType`: an unknown type parses; the phone shows "an event this
-     version of the app cannot show" and the event accepts no decision;
-   - `DevicePlatform`, `PushService`, `LiveActivityStatus`, the local
-     protocol's notices and error codes: kept and shown as text or ignored;
-   - a relay frame with an unknown `type` is ignored by the workstation, and
-     logged; the same for an unknown message `type` inside an envelope, which
-     must still advance the session.
-2. Keep these enumerations *closed*, because guessing would be unsafe: an
-   unknown value still refuses the message.
-   - `DecisionKind`: a workstation must never act on a decision it does not
-     understand;
-   - `UserPresence`, `GrantScope`, `SignatureAlg`;
-   - `RiskLevel`: a phone that cannot tell how risky an action is must not
-     offer to approve it. Alternatively an unknown level could be read as
-     `CRITICAL`; that needs its own decision;
-   - `DeliveryKind` and `Urgency` as sent *by the workstation* to the relay.
-3. Say in each field table which kind an enumeration is.
-4. Sign nothing that depends on the unknown case: a value that is signed or
-   hashed (`risk_level` in the action digest, `decision`, `user_presence`,
-   `scope`) is always used as the exact text that was received.
-5. Add a version or feature exchange between phone and workstation (the
-   `paired` message is the natural place), so that a workstation knows which
-   event types a phone can show before it sends one.
-
-What this costs: every `match` on an open enumeration gains a case, the
-generated schemas change from `enum` to "any string, these are known", and
-the phone bindings must expose the unknown case. It should be done in one
-step, with the version bump, not piecemeal.
+- **No version or feature exchange between phone and workstation.** A
+  workstation cannot know which event types a phone can show before it sends
+  one. An older phone shows a generic notice and offers no decision, so the
+  workstation must not depend on an answer to a new type. The `paired`
+  message is the natural place for such an exchange.
+- **Enumerations that are still closed and could be opened:** the `kind` and
+  `urgency` of a delivery as the relay reads them, the Live Activity
+  `status`, the push `service` and `environment`, the reason of a refused
+  decision, and the notices and error codes of the local protocol. A new
+  value of any of them needs a new version.
+- **The unknown text is not limited.** Except for a device platform, which
+  must be an identifier, an unknown value is any string. An implementation
+  that shows one treats it as untrusted text.
+- **A relay that answers every unknown frame with `error`** lets a newer
+  workstation learn that a frame was not understood, but the `error` frame
+  has no `reference` then, so the workstation cannot tell which frame it
+  was when it sent several.
 
 ### R-9. No recovery after a key is copied
 
@@ -651,7 +623,7 @@ it is written.
 | N-11. Text of `Latch-Timestamp` | Plain decimal digits: no sign, no leading zero, no white space, at most 2^64 - 1. A relay refuses any other form with 401 | [05-phone-api.md](05-phone-api.md#request-signing) |
 | N-14 (part). Pattern grant limits | A grant lasts 1 to 28800 seconds (eight hours) and its pattern is not blank; otherwise the decision is refused with `invalid_grant`. The workstation does not shorten a grant | [04-decisions.md](04-decisions.md#pattern_grant) |
 | R-4 (part). Extra fields in a decision | Each of `steer_text`, `pattern_grant` and `edited_args` is required or refused for each kind; none is optional. A decision with a field its kind does not use is refused with `unexpected_field` | [04-decisions.md](04-decisions.md#fields-by-kind) |
-| R-7 (part). The rule for new enumeration values | Written down as it stands: any new enumeration value, frame type or error code is an incompatible change and needs a new `PROTOCOL_VERSION`. Relaxing it is a proposal under R-7 | [README.md](README.md#versioning) |
+| R-7. Unknown values | Event types, risk levels, hunk encodings, device platforms, error codes, the frame types in both directions and the message types in both directions are open: a receiver keeps a value it does not know, writes it back unchanged, and never fails on it. An unknown risk level counts as above `CRITICAL`; an event of an unknown type accepts no decision; an unknown frame or message is ignored; an unknown error code means "refused, reason not known". The decision kind stays closed. `web` is a device platform. What is left is the new R-7 above | [00-conventions.md](00-conventions.md#open-enumerations) |
 | N-1. Re-keying | Decided, not built: no re-keying in this version. Forward secrecy comes from the hash ratchet; recovery after a key compromise needs a new pairing; `epoch` is reserved and must be 0. An asymmetric ratchet is listed under [Planned](#planned) | [03-envelope.md](03-envelope.md#epoch) |
 | R-8. A long gap no longer ends a session | A receiver accepts an envelope up to 65536 numbers ahead (`MAX_GAP`) and keeps keys for the 256 highest skipped numbers (`MAX_SKIP_STORED`). An older skipped envelope fails with `too_old` and the session carries on. A jump costs at most about 66,000 HMAC computations | [03-envelope.md](03-envelope.md#sequence-numbers-late-messages-and-limits) |
 | R-8. Sealing without committing | `Session::prepare_seal` builds an envelope without changing the session; `Session::commit_seal` advances the chain and refuses an envelope that is not the next one (`not_next`). A sender commits only after the relay took the message and sends the same bytes again until then. `seal` is prepare and commit together | [03-envelope.md](03-envelope.md#when-to-commit) |

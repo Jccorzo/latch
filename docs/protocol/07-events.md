@@ -64,7 +64,7 @@ Vectors: `vectors/action-digest.json`.
 |:--|:--|:--|
 | `schema_version` | yes | Version of the event and decision bodies. Now `"1.0"` |
 | `event_id` | yes | The event's identifier |
-| `event_type` | yes | One of the types below |
+| `event_type` | yes | One of the types below. An open enumeration: a type the reader does not know is read, shown as an event this version cannot show, and accepts no decision ([00-conventions.md](00-conventions.md#open-enumerations)) |
 | `workstation` | yes | `id` and `label` of the workstation |
 | `agent` | no | Which agent raised it |
 | `action` | no | The pending action |
@@ -131,6 +131,7 @@ LOOP_DETECTED     all                   PAUSE, STEER, KILL, CONTINUE
 RUN_COMPLETE      all                   (none)
 EVENT_RESOLVED    all                   (none)
 ATTENTION         all                   (none)
+(any unknown type)  all                   (none)
 ```
 
 ### Events that cannot be blocked
@@ -215,7 +216,7 @@ by `session_id` and, inside a session, tells sub-agents apart by `agent_id`.
 | `command` | no | yes | The command line, when the tool runs one |
 | `args` | no | yes | Structured tool arguments, any JSON. `null` is read as absent |
 | `cwd` | no | yes | Working directory |
-| `risk_level` | yes | no | `LOW`, `MEDIUM`, `HIGH` or `CRITICAL` |
+| `risk_level` | yes | no | `LOW`, `MEDIUM`, `HIGH` or `CRITICAL`. An open enumeration: a level the reader does not know counts as **above `CRITICAL`** ([00-conventions.md](00-conventions.md#open-enumerations)) |
 | `risk_reasons` | default: empty | no | Short names of why the level was chosen |
 | `redacted` | default `false`; left out when `false` | no | `true` when `tool`, `command`, `args` or `cwd` as sent differ from the action that will run |
 
@@ -340,7 +341,7 @@ download a blob whose `size` is over `BLOB_MAX_BYTES`.
 
 | Field | Value |
 |:--|:--|
-| `encoding` | `plain`: a UTF-8 unified diff. No other value is defined |
+| `encoding` | `plain`: a UTF-8 unified diff. No other value is defined. An open enumeration: a phone that does not know the encoding shows the summary without the patch |
 | `data` | The diff bytes, base64url |
 
 <!-- include: examples/events/diff-review-inline.json -->

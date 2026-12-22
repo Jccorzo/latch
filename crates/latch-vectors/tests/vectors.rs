@@ -5,7 +5,7 @@
 use latch_crypto::session::Role;
 use latch_crypto::CryptoError;
 use latch_vectors::parts::unhex;
-use latch_vectors::vectors::{blob, decision, digest, envelope, identifiers, pairing, signing};
+use latch_vectors::vectors::{blob, decision, digest, envelope, identifiers, pairing, signing, unknown};
 use latch_vectors::{docs_dir, fixtures, manual, Vectors};
 
 fn committed() -> Vectors {
@@ -167,6 +167,42 @@ fn relay_hello_vectors_hold() {
     // Some URL keeps its port and some URL drops it.
     assert!(file.signing_hosts.iter().any(|h| h.relay_host.ends_with(":8443")));
     assert!(file.signing_hosts.iter().any(|h| h.url.contains(":443") && !h.relay_host.contains(':')));
+}
+
+#[test]
+fn unknown_value_vectors_hold() {
+    let file = committed().unknown;
+    unknown::verify(&file).unwrap();
+    // One kept case for each open enumeration, and the decision kind that
+    // must be refused.
+    for name in [
+        "event_type",
+        "risk_level",
+        "hunk_encoding",
+        "device_platform",
+        "error_code_in_a_frame",
+        "relay_frame",
+        "workstation_frame",
+        "workstation_message",
+        "phone_message",
+    ] {
+        let case = file.cases.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no case {name}"));
+        assert_eq!(case.expect, unknown::Expect::Kept, "{name}");
+        assert!(case.input.contains(&case.unknown_value), "{name}");
+    }
+    let refused = file.cases.iter().find(|c| c.name == "decision_kind").unwrap();
+    assert_eq!(refused.expect, unknown::Expect::Refused);
+    // A changed file is caught: a kept case that is refused, and a refused
+    // case that is read.
+    let mut broken = file.clone();
+    broken.cases[0].input = "{}".into();
+    assert!(unknown::verify(&broken).is_err());
+    let mut broken = file.clone();
+    broken.cases.iter_mut().find(|c| c.name == "decision_kind").unwrap().input = r#"{"type":"stop_request"}"#.into();
+    assert!(unknown::verify(&broken).is_err());
+    let mut broken = file;
+    broken.risk_order.swap(3, 4);
+    assert!(unknown::verify(&broken).is_err());
 }
 
 #[test]

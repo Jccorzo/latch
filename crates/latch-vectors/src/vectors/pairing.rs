@@ -5,7 +5,7 @@ use latch_crypto::pairing::{respond_with_ephemeral, PairingOffer};
 use latch_proto::decision::{DecisionKind, UserPresence};
 use latch_proto::encoding::b64_encode;
 use latch_proto::event::RiskLevel;
-use latch_proto::pairing::{DeviceDescription, PairingLink};
+use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{PhoneMessage, WorkstationMessage};
 use serde::{Deserialize, Serialize};
 
@@ -561,6 +561,13 @@ pub fn generate() -> PairingFile {
             "device_id_with_slash",
             "The device identifier holds a character outside `A-Z a-z 0-9 _ - .`.",
             changed_device(&|d| d.device_id = "dev_1/../dev_2".into()),
+            "pairing_payload",
+        ),
+        reject(
+            "platform_text_not_plain",
+            "The platform is one this version does not know, which is allowed, but its text holds a space and a \
+             control character. An unknown platform is shown to the user, so it must be an identifier.",
+            changed_device(&|d| d.platform = DevicePlatform::Unknown("vision os\u{1b}[2J".into())),
             "pairing_payload",
         ),
         reject(

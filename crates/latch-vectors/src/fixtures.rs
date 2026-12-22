@@ -170,7 +170,7 @@ pub fn action(risk_level: RiskLevel) -> Action {
         command: Some("pnpm prisma migrate deploy".into()),
         args: Some(serde_json::json!({"background": false, "timeout": 60})),
         cwd: Some("/src/billing-service".into()),
-        risk_level,
+        risk_level: risk_level.clone(),
         risk_reasons: match risk_level {
             RiskLevel::High | RiskLevel::Critical => vec!["database_migration".into()],
             _ => Vec::new(),
@@ -330,6 +330,19 @@ pub fn attention_event() -> Event {
         capabilities: Capabilities::default(),
         integrity: integrity(None, None),
         redacted: false,
+    }
+}
+
+/// An event of a type this version does not know, as a newer workstation
+/// might send it. It accepts no decision.
+pub fn unknown_event(event_type: &str) -> Event {
+    Event {
+        event_id: id(latch_proto::ids::EVENT_PREFIX, 15),
+        event_type: EventType::Unknown(event_type.into()),
+        agent: Some(agent()),
+        attention: None,
+        capabilities: all_capabilities(),
+        ..attention_event()
     }
 }
 

@@ -165,6 +165,23 @@
       ],
       "type": "object"
     },
+    "UnknownPhoneMessage": {
+      "description": "An object whose `type` this version does not know. A reader keeps or ignores it; it never fails on it.",
+      "properties": {
+        "type": {
+          "not": {
+            "enum": [
+              "decision"
+            ]
+          },
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
     "UserPresence": {
       "description": "How the phone established that its owner made the decision.",
       "oneOf": [
@@ -187,8 +204,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "Plaintext of an envelope from phone to workstation.",
-  "oneOf": [
+  "anyOf": [
     {
       "properties": {
         "decision": {
@@ -204,7 +220,12 @@
         "decision"
       ],
       "type": "object"
+    },
+    {
+      "$ref": "#/$defs/UnknownPhoneMessage",
+      "description": "A message of a type this version does not know. The workstation\nignores it and notes it in its log. The session has advanced all the\nsame: the envelope was opened.\n\nA `decision` this version cannot read is not this case: it is an\nerror, and the workstation does not act on it."
     }
   ],
+  "description": "Plaintext of an envelope from phone to workstation.",
   "title": "PhoneMessage"
 }

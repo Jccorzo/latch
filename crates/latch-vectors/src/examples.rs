@@ -141,9 +141,10 @@ fn accepted_decisions() -> String {
         EventType::RunComplete => fixtures::run_complete_event(),
         EventType::EventResolved => fixtures::event_resolved_event(),
         EventType::Attention => fixtures::attention_event(),
+        EventType::Unknown(name) => fixtures::unknown_event(&name),
     };
     let none = Capabilities::default();
-    let rows: [(EventType, &str, Capabilities); 12] = [
+    let rows: [(EventType, &str, Capabilities); 13] = [
         (EventType::ApprovalRequest, "none", none),
         (
             EventType::ApprovalRequest,
@@ -160,10 +161,11 @@ fn accepted_decisions() -> String {
         (EventType::RunComplete, "all", fixtures::all_capabilities()),
         (EventType::EventResolved, "all", fixtures::all_capabilities()),
         (EventType::Attention, "all", fixtures::all_capabilities()),
+        (EventType::Unknown("(any unknown type)".into()), "all", fixtures::all_capabilities()),
     ];
     let mut out = String::from("event type        capabilities          accepted decisions\n");
     for (event_type, label, capabilities) in rows {
-        let mut event = event_of(event_type);
+        let mut event = event_of(event_type.clone());
         assert_eq!(event.event_type, event_type);
         event.capabilities = capabilities;
         let kinds: Vec<&str> = event.accepted_decisions().iter().map(|kind| kind.as_wire()).collect();
@@ -177,7 +179,7 @@ fn accepted_decisions() -> String {
 fn error_statuses() -> String {
     let mut out = String::from("code                 status\n");
     for code in ErrorCode::ALL {
-        out.push_str(&format!("{:<19}  {}\n", wire_name(&code), http_status(code)));
+        out.push_str(&format!("{:<19}  {}\n", wire_name(&code), http_status(&code)));
     }
     out
 }

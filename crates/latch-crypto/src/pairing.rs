@@ -20,7 +20,7 @@
 
 use hkdf::Hkdf;
 use latch_proto::encoding::put_field;
-use latch_proto::pairing::{DeviceDescription, PairingLink};
+use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use sha2::Sha256;
 use zeroize::Zeroize;
 
@@ -161,6 +161,9 @@ impl PairingOffer {
     ///
     /// - `device_id` passes `latch_proto::ids::is_valid_id`, or the error is
     ///   [`CryptoError::PairingPayload`];
+    /// - a `platform` this version does not know is accepted and kept, if
+    ///   its text passes `latch_proto::ids::is_valid_id`; if not, the error
+    ///   is [`CryptoError::PairingPayload`];
     /// - `decision_key` and `presence_key` pass
     ///   [`crate::decision::validate_device_keys`] (each a usable P-256 key,
     ///   and not the same key) and `auth_key` passes
@@ -194,6 +197,13 @@ impl PairingOffer {
         let device: DeviceDescription = serde_json::from_slice(&payload).map_err(|_| CryptoError::PairingPayload)?;
         if !latch_proto::ids::is_valid_id(&device.device_id) {
             return Err(CryptoError::PairingPayload);
+        }
+        // A platform this version does not know is kept and shown, so its
+        // text must be plain.
+        if let DevicePlatform::Unknown(text) = &device.platform {
+            if !latch_proto::ids::is_valid_id(text) {
+                return Err(CryptoError::PairingPayload);
+            }
         }
         crate::decision::validate_device_keys(crate::decision::DecisionKeys {
             decision_key: &device.decision_key,
@@ -448,6 +458,19 @@ pub(crate) mod tests {
         assert!(accept_changed(|_| {}).is_ok());
         for bad_id in ["", "..", "dev/1", "dev 1", &"d".repeat(65)] {
             assert_eq!(accept_changed(|d| d.device_id = bad_id.into()).unwrap_err(), CryptoError::PairingPayload);
+        }
+    }
+
+    #[test]
+    fn a_platform_this_version_does_not_know_is_kept_if_its_text_is_plain() {
+        use latch_proto::pairing::DevicePlatform;
+        let unknown = DevicePlatform::Unknown("visionos".into());
+        let accepted = accept_changed(|d| d.platform = DevicePlatform::Unknown("visionos".into())).unwrap();
+        assert_eq!(accepted.device.platform, unknown);
+        assert_eq!(accept_changed(|d| d.platform = DevicePlatform::Web).unwrap().device.platform, DevicePlatform::Web);
+        for text in ["", "vision os", "watch\u{1b}[2J", "x\u{202e}", &"p".repeat(65)] {
+            let result = accept_changed(|d| d.platform = DevicePlatform::Unknown(text.to_owned()));
+            assert_eq!(result.unwrap_err(), CryptoError::PairingPayload, "{text:?}");
         }
     }
 

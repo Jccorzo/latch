@@ -244,13 +244,18 @@
       ]
     },
     "HunkEncoding": {
-      "oneOf": [
+      "anyOf": [
         {
           "const": "plain",
           "description": "UTF-8 unified diff.",
           "type": "string"
+        },
+        {
+          "description": "A value this version does not know, kept as it was read.",
+          "type": "string"
         }
-      ]
+      ],
+      "description": "How the bytes of an inline patch are to be read. An open enumeration: a\nphone that meets an encoding it does not know shows the diff summary\nwithout the patch."
     },
     "InlineHunks": {
       "properties": {

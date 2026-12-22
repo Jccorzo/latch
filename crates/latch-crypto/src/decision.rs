@@ -714,7 +714,7 @@ mod tests {
         let key = SoftwareDecisionKeys::generate();
         let public = key.public();
         for risk in [RiskLevel::High, RiskLevel::Critical] {
-            let mut event = event(risk);
+            let mut event = event(risk.clone());
             let approve = key.sign(decision(&event, DecisionKind::Approve, UserPresence::None));
             assert_eq!(
                 check(&event, &approve, "dev_1", public.as_keys(), 1_500),

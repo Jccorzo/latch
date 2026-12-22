@@ -192,13 +192,34 @@ fn key32(text: &str) -> Result<[u8; 32], ProtoError> {
     bytes.try_into().map_err(|_| ProtoError::PairingLink("key is not 32 bytes".into()))
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// What kind of device paired. The device's own word, for display only. An
+/// open enumeration: a platform this version does not know is kept and
+/// shown as its text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DevicePlatform {
     Ios,
     Android,
+    /// A browser.
+    Web,
     /// The command-line test phone.
     Test,
+    /// A value this version does not know, kept as it was read.
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+impl DevicePlatform {
+    /// The text on the wire.
+    pub fn as_wire(&self) -> &str {
+        match self {
+            DevicePlatform::Ios => "ios",
+            DevicePlatform::Android => "android",
+            DevicePlatform::Web => "web",
+            DevicePlatform::Test => "test",
+            DevicePlatform::Unknown(text) => text,
+        }
+    }
 }
 
 /// What the phone tells the workstation about itself. It travels encrypted

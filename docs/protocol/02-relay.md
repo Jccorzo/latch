@@ -45,7 +45,7 @@ The first frame on every connection.
   "type": "challenge",
   "nonce": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
   "protocol_versions": [
-    0
+    1
   ]
 }
 ```
@@ -61,7 +61,7 @@ The first frame on every connection.
 ```json
 {
   "type": "hello",
-  "protocol_version": 0,
+  "protocol_version": 1,
   "workstation_id": "wks_00000000000000000000000001",
   "identity_key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
   "signature": "c5TGfN7WX6M0eTtp-hLuhLd6x9Wl_xXpmcGKirNs_CDUubNoMXwXXuIeR9qYURhUCgEnouzzMUEX77hyCsQpDA",
@@ -564,10 +564,12 @@ meanings above follow the names. The same codes are used in the body of a
 refused phone request, where each has a fixed HTTP status
 ([05-phone-api.md](05-phone-api.md#errors)).
 
-An error code is an enumeration value, so a workstation built from the
-reference types cannot read an `error` frame with a code it does not know. A
-relay MUST NOT send a code that is not in this table; a new code needs a new
-protocol version ([README.md](README.md#versioning)).
+The error codes are an open enumeration
+([00-conventions.md](00-conventions.md#open-enumerations)). A workstation
+that receives a code it does not know treats what `reference` names as
+refused and assumes nothing about why. It does not read the code as "later":
+only `rate_limited` and `internal` leave open whether a frame will be taken
+([03-envelope.md](03-envelope.md#when-to-commit)).
 
 ## Keep-alive
 
@@ -615,3 +617,16 @@ say what `t` means, whether the relay echoes it, or how often to ping.
 | `error` | relay | A frame was refused |
 | `ping` | workstation | Keep-alive |
 | `pong` | relay | Answer to `ping` |
+
+The frame types are open enumerations in both directions
+([00-conventions.md](00-conventions.md#open-enumerations)):
+
+- A workstation that receives a frame whose `type` it does not know ignores
+  it, notes the type in its log and keeps the connection.
+- A relay that receives a frame whose `type` it does not know does not act
+  on it and keeps the connection. It answers with an `error` frame of code
+  `bad_request` and no `reference`.
+- A frame of a known `type` that cannot be read (a field is missing or has
+  the wrong form) is a broken frame. The relay answers `bad_request`; the
+  workstation ignores it, except that an `error` frame it cannot read in
+  full still refuses what its `reference` names.

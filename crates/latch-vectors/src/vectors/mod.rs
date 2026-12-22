@@ -9,3 +9,4 @@ pub mod envelope;
 pub mod identifiers;
 pub mod pairing;
 pub mod signing;
+pub mod unknown;

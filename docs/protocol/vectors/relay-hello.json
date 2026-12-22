@@ -14,7 +14,7 @@
         "type": "challenge",
         "nonce": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl8",
         "protocol_versions": [
-          0
+          1
         ]
       },
       "nonce_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
@@ -56,7 +56,7 @@
       "signature_hex": "7394c67cded65fa334793b69fa12ee84b77ac7d5a5ff15e999c18a8ab36cfc20d4b9b368317c175ee21e47da985118540a0127a2ecf3314117efb8720ac4290c",
       "hello": {
         "type": "hello",
-        "protocol_version": 0,
+        "protocol_version": 1,
         "workstation_id": "wks_00000000000000000000000001",
         "identity_key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
         "signature": "c5TGfN7WX6M0eTtp-hLuhLd6x9Wl_xXpmcGKirNs_CDUubNoMXwXXuIeR9qYURhUCgEnouzzMUEX77hyCsQpDA",

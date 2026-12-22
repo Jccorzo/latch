@@ -128,6 +128,7 @@ with no pattern or length, and no schema forbids extra properties.
 | `vectors/phone-request.json` | The phone request signature; accepted and refused texts of the timestamp header |
 | `vectors/blob.json` | Blob encryption |
 | `vectors/identifiers.json` | Identifiers built from stated inputs; texts that are and are not identifiers |
+| `vectors/unknown-values.json` | One text for each open enumeration with a value this version does not know, which a receiver must read and write back unchanged; a decision of an unknown kind, which must be refused |
 
 In every file, binary values are lowercase hex in fields whose name ends in
 `_hex`. A value split into named parts (`*_parts`) is the concatenation of the
@@ -163,7 +164,7 @@ list, with the stated result, and refuses every text in the second.
 Several version numbers exist. All are listed in
 [00-conventions.md](00-conventions.md#version-numbers).
 
-- `PROTOCOL_VERSION` (now `0`) covers relay frames, envelopes and signing
+- `PROTOCOL_VERSION` (now `1`) covers relay frames, envelopes and signing
   inputs. The relay lists the versions it accepts in its first frame and the
   workstation states the one it uses. It is bumped on any incompatible change.
 - A change is **compatible** when an implementation of the old version still
@@ -172,36 +173,37 @@ Several version numbers exist. All are listed in
 - A change is **incompatible** when it alters a byte layout, a signing input, a
   key derivation or the meaning of an existing field, when it makes a
   receiver refuse something it took before or take something it refused
-  before, or when it adds a value to an enumeration.
-- **Every new enumeration value is incompatible.** This is the rule as it
-  stands in version 0, and it has no exceptions:
-  - a new value of any enumeration (`event_type`, `decision`, `risk_level`,
-    `kind`, `urgency`, `platform`, `service`, `user_presence`, `scope`, a
-    Live Activity `status`, and every other field whose values are listed in
-    these files);
-  - a new frame `type` on the WebSocket, a new message `type` inside an
-    envelope, a new `op` or `result` in the local protocol;
-  - a new error `code`, in an `error` frame or in the body of a refused phone
-    request.
+  before, or when it adds a value to a closed enumeration.
+- **A new value of an open enumeration is compatible.** Since version 1
+  these are open: event types, risk levels, hunk encodings, device
+  platforms, error codes, the frame types in both directions on the
+  WebSocket, and the message types in both directions inside envelopes. A
+  receiver that meets a value it does not know **never fails on it**: it
+  ignores the frame or message, shows a generic notice, or treats the value
+  as the strictest case, as the table in
+  [00-conventions.md](00-conventions.md#open-enumerations) says for each
+  one, and it writes the value back unchanged wherever it passes it on. So a
+  later version can add an event type, a frame or an error code without a
+  new `PROTOCOL_VERSION`, and an older peer degrades in the stated way
+  instead of breaking.
 
-  The reason is how receivers read: a message that holds a value the
-  receiver does not know fails to parse as a whole
-  ([00-conventions.md](00-conventions.md#json)). An old workstation that
-  receives an `error` frame with a new code cannot read the frame at all; an
-  old phone that receives an event with a new `event_type` cannot show it.
-  So a sender MUST NOT send a value that is not in the specification of the
-  `PROTOCOL_VERSION` in use, and adding one requires a new
-  `PROTOCOL_VERSION`. A relay MUST NOT send a workstation a frame type or an
-  error code that the version the workstation stated in `hello` does not
-  have. There is no version exchange between phone and workstation yet, so
-  for the messages inside envelopes the rule can only be kept by releasing
-  both sides together.
-
-  A proposal for the next version, in which receivers keep unknown values
-  instead of refusing them, is in
-  [open-items.md](open-items.md#r-7-unknown-enumeration-values). It is not
-  part of version 0.
-- While the version is `0`, nothing is promised between two commits. The rule
+  Adding a value is compatible; relying on it is not. A sender that needs
+  the receiver to *act* on a new value (a workstation that needs an answer
+  to a new event type, say) cannot assume that an older receiver will.
+  There is no version exchange between phone and workstation yet
+  ([open-items.md](open-items.md#r-7-what-is-left-of-unknown-values)).
+- **A new value of a closed enumeration is incompatible** and needs a new
+  `PROTOCOL_VERSION`. Closed are: the decision kind, `user_presence`, the
+  scope of a pattern grant, the signature algorithm, the reason of a refused
+  decision, the `kind` and `urgency` of a delivery, a Live Activity
+  `status`, the push `service` and `environment`, and everything in the
+  local protocol. A receiver refuses a message that holds a value of these
+  that it does not know. For the decision kind this is a safety rule and
+  will not change: a workstation never acts on a decision it does not
+  understand.
+- Version 1 is not compatible with version 0; what changed is in
+  [CHANGELOG.md](CHANGELOG.md). Until a first release, nothing is promised
+  between two commits. The rule
   for contributors is in `CONTRIBUTING.md`: a change to `latch-proto`,
   `latch-crypto` or this directory updates the text, regenerates the vectors,
   and bumps `PROTOCOL_VERSION` when it is incompatible.

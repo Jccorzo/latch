@@ -426,8 +426,8 @@ link in its `latch://` form. The caller shows it as a QR code.
 
 The caller shows `code`, `device_label` and `platform` and asks the user
 whether the phone shows the same code. `device_label` and `platform` (`ios`,
-`android` or `test`) come from the decrypted handshake payload and are the
-phone's own words: show the label as untrusted text, and do not treat the
+`android`, `web`, `test`, or a text this version does not know) come from the
+decrypted handshake payload and are the phone's own words: show the label as untrusted text, and do not treat the
 platform as proven.
 
 `pair.confirm` reports the user's answer:

@@ -52,6 +52,12 @@ A signed decision is one flat JSON object: the decision's fields and a
 
 ### Decision kinds
 
+The decision kinds are a **closed** enumeration, and stay one
+([00-conventions.md](00-conventions.md#open-enumerations)): a workstation
+MUST refuse a decision whose kind it does not know. It does not read it as
+an unknown message, does not apply it, and the event keeps waiting.
+`vectors/unknown-values.json` has such a decision.
+
 | `decision` | Meaning | Lets the action run | Needs |
 |:--|:--|:--|:--|
 | `APPROVE` | Approve | yes | |

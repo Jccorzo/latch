@@ -239,7 +239,7 @@
       "type": "object"
     },
     "EventType": {
-      "oneOf": [
+      "anyOf": [
         {
           "const": "APPROVAL_REQUEST",
           "description": "A tool call needs a human decision.",
@@ -269,17 +269,27 @@
           "const": "ATTENTION",
           "description": "The agent needs its user: it waits for input, or has something to\nsay. Informational; the text is in [`Event::attention`].",
           "type": "string"
+        },
+        {
+          "description": "A value this version does not know, kept as it was read.",
+          "type": "string"
         }
-      ]
+      ],
+      "description": "What an event is. An open enumeration: a type this version does not know\nis read as [`EventType::Unknown`]. Such an event accepts no decision, and\na phone shows it as an event its version cannot show."
     },
     "HunkEncoding": {
-      "oneOf": [
+      "anyOf": [
         {
           "const": "plain",
           "description": "UTF-8 unified diff.",
           "type": "string"
+        },
+        {
+          "description": "A value this version does not know, kept as it was read.",
+          "type": "string"
         }
-      ]
+      ],
+      "description": "How the bytes of an inline patch are to be read. An open enumeration: a\nphone that meets an encoding it does not know shows the diff summary\nwithout the patch."
     },
     "InlineHunks": {
       "properties": {
@@ -375,13 +385,22 @@
       ]
     },
     "RiskLevel": {
-      "enum": [
-        "LOW",
-        "MEDIUM",
-        "HIGH",
-        "CRITICAL"
+      "anyOf": [
+        {
+          "enum": [
+            "LOW",
+            "MEDIUM",
+            "HIGH",
+            "CRITICAL"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "A level this version does not know, kept as it was read. Treated as\nthe strictest case: above `CRITICAL`.",
+          "type": "string"
+        }
       ],
-      "type": "string"
+      "description": "How risky an action is. An open enumeration: a level this version does\nnot know is read as [`RiskLevel::Unknown`], and counts as **above\n`CRITICAL`** wherever levels are compared or acted on. The order of the\ncases below is that order; two unknown levels have no order that means\nanything."
     },
     "RunSummary": {
       "properties": {

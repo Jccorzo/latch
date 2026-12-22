@@ -72,7 +72,7 @@ pub struct ErrorBody {
 ///
 /// A phone reads the code from the body and uses the status only when there
 /// is no body it can read.
-pub fn http_status(code: ErrorCode) -> u16 {
+pub fn http_status(code: &ErrorCode) -> u16 {
     match code {
         ErrorCode::BadRequest | ErrorCode::UnsupportedVersion => 400,
         ErrorCode::Unauthorized => 401,
@@ -80,7 +80,9 @@ pub fn http_status(code: ErrorCode) -> u16 {
         ErrorCode::Expired => 410,
         ErrorCode::TooLarge => 413,
         ErrorCode::RateLimited | ErrorCode::QuotaExceeded => 429,
-        ErrorCode::Internal => 500,
+        // No relay sends a code it does not know. If one had to, 500 says
+        // the least.
+        ErrorCode::Internal | ErrorCode::Unknown(_) => 500,
     }
 }
 
@@ -257,14 +259,47 @@ pub enum WorkstationMessage {
         /// Why. One of a fixed list; there is no free text.
         reason: RefusalReason,
     },
+    /// A message of a type this version does not know. The phone ignores
+    /// it, or says that the app is older than the workstation. The session
+    /// has advanced all the same: the envelope was opened.
+    #[serde(untagged)]
+    Unknown(UnknownWorkstationMessage),
 }
+
+/// The `type` values of [`WorkstationMessage`] this version knows.
+pub const WORKSTATION_MESSAGE_TYPES: [&str; 3] = ["paired", "event", "decision_refused"];
+
+crate::unknown::unknown_typed!(
+    /// A message from the workstation whose `type` this version does not know.
+    UnknownWorkstationMessage,
+    WORKSTATION_MESSAGE_TYPES
+);
 
 /// Plaintext of an envelope from phone to workstation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum PhoneMessage {
-    Decision { decision: Box<SignedDecision> },
+    Decision {
+        decision: Box<SignedDecision>,
+    },
+    /// A message of a type this version does not know. The workstation
+    /// ignores it and notes it in its log. The session has advanced all the
+    /// same: the envelope was opened.
+    ///
+    /// A `decision` this version cannot read is not this case: it is an
+    /// error, and the workstation does not act on it.
+    #[serde(untagged)]
+    Unknown(UnknownPhoneMessage),
 }
+
+/// The `type` values of [`PhoneMessage`] this version knows.
+pub const PHONE_MESSAGE_TYPES: [&str; 1] = ["decision"];
+
+crate::unknown::unknown_typed!(
+    /// A message from a phone whose `type` this version does not know.
+    UnknownPhoneMessage,
+    PHONE_MESSAGE_TYPES
+);
 
 #[cfg(test)]
 mod tests {
@@ -336,10 +371,10 @@ mod tests {
         use ErrorCode::*;
         for code in ErrorCode::ALL {
             let expected = if code == Internal { 500..600 } else { 400..500 };
-            assert!(expected.contains(&http_status(code)), "{code:?}");
+            assert!(expected.contains(&http_status(&code)), "{code:?}");
         }
-        assert_eq!(http_status(Unauthorized), 401);
-        assert_eq!(http_status(Expired), 410);
-        assert_eq!(http_status(QuotaExceeded), http_status(RateLimited));
+        assert_eq!(http_status(&Unauthorized), 401);
+        assert_eq!(http_status(&Expired), 410);
+        assert_eq!(http_status(&QuotaExceeded), http_status(&RateLimited));
     }
 }

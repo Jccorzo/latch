@@ -64,7 +64,7 @@ A refused request is answered with a 4xx or 5xx status and this JSON body:
 
 | Field | Value |
 |:--|:--|
-| `code` | One of the error codes of the `error` frame ([02-relay.md](02-relay.md#errors)) |
+| `code` | One of the error codes of the `error` frame ([02-relay.md](02-relay.md#errors)). An open enumeration: a phone that does not know the code goes by the HTTP status, as when there is no body it can read |
 | `message` | Text for a developer's log. Not for parsing, and not for showing to a user |
 
 Reference type: `latch_proto::phone::ErrorBody`. The status for each code is
@@ -437,6 +437,12 @@ not matter to the reader.
 | `event` | `event` | An event ([07-events.md](07-events.md)) |
 | `decision_refused` | `event_id`, `reason` | The workstation read a decision from this device and did not accept it. `reason` is one of `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant` ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)) |
 
+The message types are an open enumeration
+([00-conventions.md](00-conventions.md#open-enumerations)). A phone that
+opens an envelope and finds a `type` it does not know ignores the message.
+It MUST keep the session state as it is after the opening: the sequence
+number is used.
+
 <!-- include: examples/phone/workstation-message-paired.json -->
 ```json
 {
@@ -514,6 +520,12 @@ identifier of its own, is not fixed by the code
 | `type` | Fields | Meaning |
 |:--|:--|:--|
 | `decision` | `decision` | A signed decision ([04-decisions.md](04-decisions.md)) |
+
+The message types are an open enumeration here too: a workstation ignores a
+message whose `type` it does not know and notes the type in its log; the
+session has advanced. The **decision kind** inside a `decision` is closed: a
+`decision` message whose kind the workstation does not know is refused as a
+whole and never applied ([04-decisions.md](04-decisions.md#decision-kinds)).
 
 <!-- include: examples/phone/phone-message-decision.json -->
 ```json

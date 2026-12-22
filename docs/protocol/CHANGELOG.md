@@ -8,6 +8,45 @@ The version numbers are defined in
 [00-conventions.md](00-conventions.md#version-numbers), and the rule for
 when one changes in [README.md](README.md#versioning).
 
+## Protocol version 1
+
+`PROTOCOL_VERSION` goes from 0 to 1. It covers relay frames, envelopes and
+signing inputs. A relay lists the versions it accepts in `challenge`; a
+workstation of version 1 does not log in to a relay that accepts only 0.
+
+No signing input and no key derivation changed. The labels keep their `v0`
+(`latch/v0/...`): a signature or a digest made by version 0 over the same
+fields is the same bytes in version 1.
+
+Not compatible:
+
+| Change | Before | Now |
+|:--|:--|:--|
+| A long gap in a session | More than 256 undelivered envelopes in one direction made every later envelope unreadable for good | A receiver accepts an envelope up to 65,536 numbers ahead (`MAX_GAP`) and keeps keys for the 256 highest skipped numbers (`MAX_SKIP_STORED`). An older skipped envelope fails with `too_old`, and the session carries on ([03-envelope.md](03-envelope.md#sequence-numbers-late-messages-and-limits)) |
+| Stored session state | `state_version` 1 | `state_version` 2, with `recv_floor`. A stored state of version 1 is refused: pair again |
+| `edited_args: null` in a decision | Accepted | Refused: `incomplete` on `EDIT_ARGS`, `unexpected_field` elsewhere |
+| The `APPROVE` of an event that cannot be blocked | Needed `biometric` for `HIGH` and `CRITICAL` | Never needs `biometric`: it acknowledges a notice |
+| A new message to the phone, `decision_refused` | A phone was not told that its decision was refused | `{"type":"decision_refused","event_id":…,"reason":…}` ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)). A phone of version 0 cannot read it |
+| A new event type, `ATTENTION` | "The agent needs you" was sent as `RUN_COMPLETE` with the outcome `needs_attention` | Its own type, with `attention.message`. Accepts no decision |
+| Inline patch limit | Not stated; the reference workstation sent up to 3 KiB | `INLINE_PATCH_MAX_BYTES` = 1,024 bytes before base64. `BLOB_MAX_BYTES` = 5,000,000, and `external_blob.size` is the stored size |
+| Open enumerations | A value the receiver did not know made it refuse the whole message | Event types, risk levels, hunk encodings, device platforms, error codes, frame types and message types are open: a receiver keeps the value and never fails on it ([00-conventions.md](00-conventions.md#open-enumerations)). An unknown risk level counts as above `CRITICAL`. The decision kind stays closed |
+| A new device platform, `web` | `ios`, `android`, `test` | Also `web` |
+
+Compatible (a field that may be left out):
+
+| Change | Meaning |
+|:--|:--|
+| `event.redacted`, `action.redacted` | The phone is shown a scrubbed form. `integrity.action_sha256` covers the real action, so a phone never compares it with what it displays |
+| `diff_summary.secrets_hidden`, `hidden_by_repository_rules`, `nested_repositories`, `patch_omitted` | What the diff the phone sees leaves out |
+| `agent.agent_id`, `agent.agent_type` | Name a sub-agent |
+| `event.attention` | The text of an `ATTENTION` event |
+
+New in the reference crates, with no change on the wire: `Session::prepare_seal`
+and `Session::commit_seal` (seal without committing, so that a sender
+commits only after the relay took the message), and
+`decision::check_unsigned` (every rule of the decision check except the
+signature).
+
 ## Local protocol version 1
 
 `LOCAL_PROTOCOL_VERSION` goes from 0 to 1. This is the protocol between

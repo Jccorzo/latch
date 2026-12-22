@@ -1,0 +1,135 @@
+{
+  "description": "Values a reader does not know. One case for each open enumeration, which a reader keeps, and the cases a reader still refuses.",
+  "notes": [
+    "The rule is in README.md (Versioning) and 00-conventions.md (Open enumerations).",
+    "For a case with `expect: kept`, read `input` as the type `read_as` names. This MUST succeed, and writing what was read MUST give a JSON value equal to `input`.",
+    "For a case with `expect: refused`, reading MUST fail.",
+    "The unknown values here are invented. A later version may give any of them a meaning."
+  ],
+  "risk_order": [
+    "LOW",
+    "MEDIUM",
+    "HIGH",
+    "CRITICAL",
+    "CATASTROPHIC"
+  ],
+  "cases": [
+    {
+      "name": "event_type",
+      "enumeration": "EventType, in `event.event_type`",
+      "unknown_value": "BUDGET_WARNING",
+      "reader": "The event is read. It accepts no decision. A phone shows it as an event its version cannot show.",
+      "read_as": "event",
+      "expect": "kept",
+      "input": "{\"schema_version\":\"1.0\",\"event_id\":\"evt_00000000000000000000000015\",\"event_type\":\"BUDGET_WARNING\",\"workstation\":{\"id\":\"wks_00000000000000000000000001\",\"label\":\"Test laptop & café\"},\"agent\":{\"adapter\":\"A1\",\"harness\":\"example-harness\",\"version\":\"1.2.3\",\"session_id\":\"ses_example\",\"repo_name\":\"billing-service\",\"worktree\":\"feat/webhook-retry\",\"bypass_mode\":false},\"capabilities\":{\"can_block\":true,\"can_steer\":true,\"can_edit_args\":true,\"can_cancel\":true},\"integrity\":{\"action_sha256\":null,\"pre_image_tree_sha256\":null,\"issued_at_unix_ms\":1800000000000,\"expires_at_unix_ms\":1800001800000}}"
+    },
+    {
+      "name": "risk_level",
+      "enumeration": "RiskLevel, in `event.action.risk_level`",
+      "unknown_value": "CATASTROPHIC",
+      "reader": "The event is read. The level counts as above CRITICAL wherever levels are compared: a decision that lets the action run needs `biometric`, and a phone shows the action as the most dangerous kind.",
+      "read_as": "event",
+      "expect": "kept",
+      "input": "{\"schema_version\":\"1.0\",\"event_id\":\"evt_00000000000000000000000016\",\"event_type\":\"APPROVAL_REQUEST\",\"workstation\":{\"id\":\"wks_00000000000000000000000001\",\"label\":\"Test laptop & café\"},\"agent\":{\"adapter\":\"A1\",\"harness\":\"example-harness\",\"version\":\"1.2.3\",\"session_id\":\"ses_example\",\"repo_name\":\"billing-service\",\"worktree\":\"feat/webhook-retry\",\"bypass_mode\":false},\"action\":{\"tool\":\"bash\",\"command\":\"pnpm prisma migrate deploy\",\"args\":{\"background\":false,\"timeout\":60},\"cwd\":\"/src/billing-service\",\"risk_level\":\"CATASTROPHIC\",\"risk_reasons\":[]},\"capabilities\":{\"can_block\":true,\"can_steer\":true,\"can_edit_args\":true,\"can_cancel\":true},\"integrity\":{\"action_sha256\":\"82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50\",\"pre_image_tree_sha256\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"issued_at_unix_ms\":1800000000000,\"expires_at_unix_ms\":1800001800000}}"
+    },
+    {
+      "name": "hunk_encoding",
+      "enumeration": "HunkEncoding, in `event.diff_summary.inline_hunks.encoding`",
+      "unknown_value": "zstd",
+      "reader": "The event is read. A phone shows the diff summary and says that it cannot show the patch.",
+      "read_as": "event",
+      "expect": "kept",
+      "input": "{\"schema_version\":\"1.0\",\"event_id\":\"evt_00000000000000000000000017\",\"event_type\":\"DIFF_REVIEW\",\"workstation\":{\"id\":\"wks_00000000000000000000000001\",\"label\":\"Test laptop & café\"},\"agent\":{\"adapter\":\"A1\",\"harness\":\"example-harness\",\"version\":\"1.2.3\",\"session_id\":\"ses_example\",\"repo_name\":\"billing-service\",\"worktree\":\"feat/webhook-retry\",\"bypass_mode\":false},\"diff_summary\":{\"files_changed\":1,\"insertions\":1,\"deletions\":1,\"inline_hunks\":{\"encoding\":\"zstd\",\"data\":\"LS0tIGEvc3JjL3JldHJ5LnJzCisrKyBiL3NyYy9yZXRyeS5ycwpAQCAtMSwzICsxLDMgQEAKIGZuIHJldHJpZXMoKSAtPiB1MzIgewotICAgIDMKKyAgICA1CiB9Cg\"}},\"capabilities\":{\"can_block\":true,\"can_steer\":true,\"can_edit_args\":true,\"can_cancel\":true},\"integrity\":{\"action_sha256\":null,\"pre_image_tree_sha256\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"issued_at_unix_ms\":1800000000000,\"expires_at_unix_ms\":1800001800000}}"
+    },
+    {
+      "name": "device_platform",
+      "enumeration": "DevicePlatform, in `platform` of a device description",
+      "unknown_value": "visionos",
+      "reader": "The description is read and the pairing goes on. The platform is shown as its text.",
+      "read_as": "device_description",
+      "expect": "kept",
+      "input": "{\"device_id\":\"dev_00000000000000000000000002\",\"label\":\"Test phone\",\"platform\":\"visionos\",\"decision_key\":\"BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM\",\"presence_key\":\"BJ00aqvhRm21AGdJrlJR91kSojNrUCJUDynx29yY6jI2LBKWtwJ7tZIU1ZcXe3zJDsxyrr6icpsWGAu6ich8h1c\",\"auth_key\":\"iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc\",\"app_version\":\"0.0.1\"}"
+    },
+    {
+      "name": "error_code_in_a_frame",
+      "enumeration": "ErrorCode, in `code` of an `error` frame",
+      "unknown_value": "maintenance",
+      "reader": "The frame is read. What `reference` names was refused, and nothing is assumed about why: the workstation does not treat it as \"later\".",
+      "read_as": "relay_frame",
+      "expect": "kept",
+      "input": "{\"type\":\"error\",\"code\":\"maintenance\",\"message\":\"The relay is being moved. Try again in a minute.\",\"reference\":\"evt_00000000000000000000000004\"}"
+    },
+    {
+      "name": "error_code_in_a_body",
+      "enumeration": "ErrorCode, in `code` of the body of a refused phone request",
+      "unknown_value": "maintenance",
+      "reader": "The body is read. The phone goes by the HTTP status of the answer, as when there is no body.",
+      "read_as": "error_body",
+      "expect": "kept",
+      "input": "{\"code\":\"maintenance\",\"message\":\"The relay is being moved. Try again in a minute.\"}"
+    },
+    {
+      "name": "relay_frame",
+      "enumeration": "RelayFrame, in `type` of a frame from the relay",
+      "unknown_value": "maintenance.notice",
+      "reader": "The workstation ignores the frame, notes it in its log and keeps the connection.",
+      "read_as": "relay_frame",
+      "expect": "kept",
+      "input": "{\"type\":\"maintenance.notice\",\"starts_at_unix_ms\":1800000600000,\"regions\":[\"eu\",\"us\"]}"
+    },
+    {
+      "name": "workstation_frame",
+      "enumeration": "WorkstationFrame, in `type` of a frame from a workstation",
+      "unknown_value": "presence.update",
+      "reader": "The relay does not act on the frame and keeps the connection. It answers with an `error` frame of code `bad_request`.",
+      "read_as": "workstation_frame",
+      "expect": "kept",
+      "input": "{\"type\":\"presence.update\",\"away\":true,\"since_unix_ms\":1800000000000}"
+    },
+    {
+      "name": "workstation_message",
+      "enumeration": "WorkstationMessage, in `type` of the plaintext of an envelope to a phone",
+      "unknown_value": "settings_changed",
+      "reader": "The phone ignores the message. The envelope was opened, so the session has advanced.",
+      "read_as": "workstation_message",
+      "expect": "kept",
+      "input": "{\"type\":\"settings_changed\",\"settings\":{\"quiet_hours\":{\"from\":22,\"to\":7}}}"
+    },
+    {
+      "name": "phone_message",
+      "enumeration": "PhoneMessage, in `type` of the plaintext of an envelope to a workstation",
+      "unknown_value": "stop_request",
+      "reader": "The workstation ignores the message and notes it in its log. The envelope was opened, so the session has advanced.",
+      "read_as": "phone_message",
+      "expect": "kept",
+      "input": "{\"type\":\"stop_request\",\"session_id\":\"sess_42\",\"nonce\":\"AAECAwQFBgcICQoLDA0ODw\"}"
+    },
+    {
+      "name": "decision_kind",
+      "enumeration": "DecisionKind, in `decision.decision.decision` of a `decision` message. A closed enumeration",
+      "unknown_value": "APPROVE_FOREVER",
+      "reader": "The message is refused as a whole. A workstation never acts on a decision of a kind it does not know.",
+      "read_as": "phone_message",
+      "expect": "refused",
+      "input": "{\"decision\":{\"action_sha256\":\"82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50\",\"decided_at_unix_ms\":1800000031000,\"decision\":\"APPROVE_FOREVER\",\"device_id\":\"dev_00000000000000000000000002\",\"event_id\":\"evt_00000000000000000000000004\",\"nonce\":\"oKGio6SlpqeoqaqrrK2urw\",\"pre_image_tree_sha256\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"signature\":{\"alg\":\"ES256\",\"sig\":\"MEUCIQCx-M4EpMZzqfcNypNb9rClDcJ00dTk1Kx5mT8YjBp8KwIgJ1VerWbXp6m5sznhlbunxF2rqrKgKTxYDl2DkIkmjiI\"},\"user_presence\":\"device_unlocked\",\"workstation_id\":\"wks_00000000000000000000000001\"},\"type\":\"decision\"}"
+    },
+    {
+      "name": "known_type_with_a_missing_field",
+      "enumeration": "RelayFrame, a `pong` without its field",
+      "unknown_value": "pong",
+      "reader": "The frame is refused. A known type that cannot be read is a broken frame, not an unknown one.",
+      "read_as": "relay_frame",
+      "expect": "refused",
+      "input": "{\"type\":\"pong\"}"
+    },
+    {
+      "name": "a_value_that_is_not_text",
+      "enumeration": "RiskLevel, in `event.action.risk_level`",
+      "unknown_value": "5",
+      "reader": "The event is refused. An unknown value is a text; a number where a text belongs is a broken event.",
+      "read_as": "event",
+      "expect": "refused",
+      "input": "{\"schema_version\":\"1.0\",\"event_id\":\"evt_00000000000000000000000016\",\"event_type\":\"APPROVAL_REQUEST\",\"workstation\":{\"id\":\"wks_00000000000000000000000001\",\"label\":\"Test laptop & café\"},\"agent\":{\"adapter\":\"A1\",\"harness\":\"example-harness\",\"version\":\"1.2.3\",\"session_id\":\"ses_example\",\"repo_name\":\"billing-service\",\"worktree\":\"feat/webhook-retry\",\"bypass_mode\":false},\"action\":{\"tool\":\"bash\",\"command\":\"pnpm prisma migrate deploy\",\"args\":{\"background\":false,\"timeout\":60},\"cwd\":\"/src/billing-service\",\"risk_level\":5,\"risk_reasons\":[]},\"capabilities\":{\"can_block\":true,\"can_steer\":true,\"can_edit_args\":true,\"can_cancel\":true},\"integrity\":{\"action_sha256\":\"82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50\",\"pre_image_tree_sha256\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"issued_at_unix_ms\":1800000000000,\"expires_at_unix_ms\":1800001800000}}"
+    }
+  ]
+}

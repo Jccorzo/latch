@@ -13,11 +13,12 @@ pub mod local;
 pub mod pairing;
 pub mod phone;
 pub mod relay;
+pub mod unknown;
 mod url;
 
 /// Version exchanged in the first relay frame. Bumped on any incompatible
 /// change to frames, envelopes or signing inputs.
-pub const PROTOCOL_VERSION: u32 = 0;
+pub const PROTOCOL_VERSION: u32 = 1;
 
 /// Version of the event and decision JSON bodies.
 pub const SCHEMA_VERSION: &str = "1.0";

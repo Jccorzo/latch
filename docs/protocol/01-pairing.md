@@ -341,7 +341,7 @@ The payload is one JSON object, as UTF-8 text.
 |:--|:--|:--|
 | `device_id` | yes | The identifier the phone chose for itself. An identifier as in [00-conventions.md](00-conventions.md#identifiers) |
 | `label` | yes | A name for the phone, shown on the workstation |
-| `platform` | yes | `ios`, `android` or `test` (the command-line test phone) |
+| `platform` | yes | `ios`, `android`, `web` (a browser) or `test` (the command-line test phone). The device's own word, for display. An open enumeration: a value the workstation does not know is kept and shown as its text, if that text is an identifier ([00-conventions.md](00-conventions.md#open-enumerations)) |
 | `decision_key` | yes | P-256 public key that signs decisions whose `user_presence` is `none` or `device_unlocked`: uncompressed SEC1 point, exactly 65 bytes that start with `04`, base64url |
 | `presence_key` | yes | P-256 public key that signs decisions whose `user_presence` is `biometric`, in the same form. Not the same key as `decision_key` |
 | `auth_key` | yes | Ed25519 public key that signs the phone's requests to the relay: exactly 32 bytes, base64url |
