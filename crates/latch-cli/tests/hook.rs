@@ -81,6 +81,7 @@ fn a_hook_asks_the_daemon_and_prints_its_decision() {
                 reason: Some("use a transaction".into()),
                 edited_args: None,
                 event_id: None,
+                stop_run: false,
             },
         })),
         _ => None,

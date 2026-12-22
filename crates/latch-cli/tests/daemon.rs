@@ -33,10 +33,56 @@ Devices      1 paired
 Pending      1 waiting for a decision
   evt_1  HIGH  claude-code  Bash: pnpm prisma migrate deploy  (expires in 30m 29s)
 Decide with `latch approve <event>` or `latch deny <event>`.
-Quota        not reported by the daemon yet
+Quota        not reported by the relay yet
 "
         .replace("30m 29s", &expiry(&ran.stdout))
     );
+}
+
+#[test]
+fn status_shows_what_the_daemon_reports_about_its_troubles() {
+    use latch_proto::local::{AwayReason, QuotaStatus, RelayDisconnectReason};
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let scratch = Scratch::new();
+    let mut event = pending("evt_1", "git push");
+    event.repository = Some("orders-api".into());
+    event.cwd = Some("/src/orders-api".into());
+    let mut troubled = status(vec![], vec![event]);
+    troubled.relay_connected = false;
+    troubled.relay_disconnect_reason = Some(RelayDisconnectReason::LoginRefused);
+    troubled.relay_disconnected_since_unix_ms = Some(now - 3 * 3_600_000 - 5_000);
+    troubled.away_mode = AwayMode::On;
+    troubled.away = true;
+    troubled.away_reason = AwayReason::ManualOn;
+    troubled.away_until_unix_ms = Some(now + 2 * 3_600_000 + 30_000);
+    troubled.quota = Some(QuotaStatus { used: 1000, limit: Some(1000), resets_at_unix_ms: now + 86_400_000 + 30_000 });
+    let problem = "config.toml, line 3, column 1: unknown key. Until this is fixed, every action is asked about";
+    troubled.config_problem = Some(problem.into());
+    let _daemon = with_status(&scratch, troubled.clone());
+    let text = scratch.run(&["status"]).exits(0).stdout;
+    for line in [
+        "Relay        https://relay.example (not connected: the relay refused the login, for 3h)",
+        "Away mode    on (requests go to the phone, back to auto in 2h)",
+        "Config       config.toml, line 3, column 1: unknown key. Until this is fixed, every action is asked about",
+        "Quota        1000 of 1000 pushes used, starts again in 1d",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line:?} is not in:\n{text}");
+    }
+    assert!(text.contains("  claude-code in orders-api  Bash: git push  "), "{text}");
+
+    // Without a repository name the working directory says where.
+    let scratch = Scratch::new();
+    let mut event = pending("evt_1", "git push");
+    event.cwd = Some("/src/orders-api".into());
+    let mut idle = status(vec![], vec![event]);
+    idle.away = true;
+    idle.away_reason = AwayReason::Idle;
+    idle.quota = Some(QuotaStatus { used: 7, limit: None, resets_at_unix_ms: now + 1000 });
+    let _daemon = with_status(&scratch, idle);
+    let text = scratch.run(&["status"]).exits(0).stdout;
+    assert!(text.contains("Away mode    auto (the keyboard is idle, so requests go to the phone)\n"), "{text}");
+    assert!(text.contains("  claude-code in /src/orders-api  Bash: git push  "), "{text}");
+    assert!(text.contains("Quota        7 pushes used, no limit\n"), "{text}");
 }
 
 /// The time left, which depends on how fast the test ran. Checked loosely.
@@ -52,6 +98,7 @@ fn an_empty_status_says_what_to_do() {
     let mut empty = status(vec![], vec![]);
     empty.relay_connected = false;
     empty.away_mode = AwayMode::Off;
+    empty.away_reason = latch_proto::local::AwayReason::ManualOff;
     let _daemon = with_status(&scratch, empty);
     let text = scratch.run(&["status"]).exits(0).stdout;
     for line in [
@@ -275,13 +322,16 @@ fn without_an_id_nothing_is_decided_when_it_is_not_clear_which() {
     assert_eq!(daemon.operations(), [Operation::Status]);
 }
 
-/// A daemon that remembers its away mode.
+/// A daemon that remembers its away mode, and ends `on` and `off` after
+/// the time it is given or after eight hours.
 fn with_mode(scratch: &Scratch, first: AwayMode) -> FakeDaemon {
     let mut current = status(vec![], vec![]);
     current.away_mode = first;
     FakeDaemon::start(scratch, move |operation| match operation {
-        Operation::Away { mode } => {
+        Operation::Away { mode, duration_ms } => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
             current.away_mode = *mode;
+            current.away_until_unix_ms = (*mode != AwayMode::Auto).then(|| now + duration_ms.unwrap_or(8 * 3_600_000));
             None
         }
         Operation::Status => Some(Reply::Send(Outcome::Status { status: Box::new(current.clone()) })),
@@ -289,12 +339,13 @@ fn with_mode(scratch: &Scratch, first: AwayMode) -> FakeDaemon {
     })
 }
 
-fn modes(daemon: &FakeDaemon) -> Vec<AwayMode> {
+/// The `away` requests the daemon got: the mode and the duration.
+fn modes(daemon: &FakeDaemon) -> Vec<(AwayMode, Option<u64>)> {
     daemon
         .operations()
         .into_iter()
         .filter_map(|operation| match operation {
-            Operation::Away { mode } => Some(mode),
+            Operation::Away { mode, duration_ms } => Some((mode, duration_ms)),
             _ => None,
         })
         .collect()
@@ -304,80 +355,37 @@ fn modes(daemon: &FakeDaemon) -> Vec<AwayMode> {
 fn away_sets_the_mode() {
     let scratch = Scratch::new();
     let daemon = with_mode(&scratch, AwayMode::Auto);
-    assert!(scratch.run(&["away"]).exits(0).stdout.starts_with("Away mode is on:"));
+    let on = scratch.run(&["away"]).exits(0).stdout;
+    assert!(on.starts_with("Away mode is on:"), "{on}");
+    // Without --for the daemon's own time is used, and the command says
+    // what the daemon answered.
+    assert!(on.contains("\nIn 7h 59m it goes back to auto.") || on.contains("\nIn 8h it goes back to auto."), "{on}");
     assert!(scratch.run(&["away", "off"]).exits(0).stdout.starts_with("Away mode is off:"));
-    assert!(scratch.run(&["away", "auto"]).exits(0).stdout.starts_with("Away mode is auto:"));
-    assert_eq!(modes(&daemon), [AwayMode::On, AwayMode::Off, AwayMode::Auto]);
+    let auto = scratch.run(&["away", "auto"]).exits(0).stdout;
+    assert!(auto.starts_with("Away mode is auto:") && auto.lines().count() == 1, "{auto}");
+    assert_eq!(modes(&daemon), [(AwayMode::On, None), (AwayMode::Off, None), (AwayMode::Auto, None)]);
 }
 
+/// The daemon ends the mode, so the command does not stay running.
 #[test]
-fn away_for_a_time_goes_back_to_the_mode_from_before() {
-    for (before, asked, after) in [
-        (AwayMode::Off, "on", AwayMode::Off),
-        (AwayMode::Auto, "off", AwayMode::Auto),
-        // The mode was already on: it ends in the default.
-        (AwayMode::On, "on", AwayMode::Auto),
-    ] {
-        let scratch = Scratch::new();
-        let daemon = with_mode(&scratch, before);
-        let started = Instant::now();
-        let ran = scratch.run(&["away", asked, "--for", "1s"]).exits(0);
-        assert!(started.elapsed() >= Duration::from_secs(1));
-        assert!(ran.stdout.trim_end().ends_with(" again."), "{}", ran.stdout);
-        assert_eq!(modes(&daemon)[1..], [after]);
-    }
+fn away_for_a_time_tells_the_daemon_and_returns() {
     let scratch = Scratch::new();
     let daemon = with_mode(&scratch, AwayMode::Auto);
-    scratch.run(&["away", "auto", "--for", "1h"]).exits(1);
-    assert!(modes(&daemon).is_empty());
-}
+    let started = Instant::now();
+    let ran = scratch.run(&["away", "on", "--for", "1h30m"]).exits(0);
+    assert!(started.elapsed() < Duration::from_secs(30), "the command waited");
+    assert_eq!(
+        ran.stdout,
+        "Away mode is on: every request that needs a decision goes to the phone.\n\
+         In 1h 30m it goes back to auto. `latch away auto` goes back now.\n"
+    );
+    scratch.run(&["away", "off", "--for", "45s"]).exits(0);
+    assert_eq!(modes(&daemon), [(AwayMode::On, Some(5_400_000)), (AwayMode::Off, Some(45_000))]);
 
-#[test]
-fn away_for_a_time_goes_back_early_when_interrupted() {
-    use rustix::process::{kill_process, Pid, Signal};
-    for signal in [Signal::INT, Signal::TERM, Signal::HUP] {
-        let scratch = Scratch::new();
-        let daemon = with_mode(&scratch, AwayMode::Auto);
-        let child = scratch
-            .latch(&["away", "on", "--for", "1h"])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .unwrap();
-        let started = Instant::now();
-        while modes(&daemon).is_empty() {
-            assert!(started.elapsed() < Duration::from_secs(10), "the mode was never set");
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        kill_process(Pid::from_child(&child), signal).unwrap();
-        let ran = common::Ran::from(child.wait_with_output().unwrap()).exits(0);
-        assert!(ran.stdout.ends_with("Away mode is auto again.\n"), "{}", ran.stdout);
-        assert_eq!(modes(&daemon), [AwayMode::On, AwayMode::Auto]);
-    }
-}
-
-#[test]
-fn away_for_a_time_respects_a_later_choice() {
+    // `auto` has no end to set.
     let scratch = Scratch::new();
-    let mut current = AwayMode::Auto;
-    let mut statuses = 0;
-    let daemon = FakeDaemon::start(&scratch, move |operation| match operation {
-        Operation::Away { mode } => {
-            current = *mode;
-            None
-        }
-        Operation::Status => {
-            statuses += 1;
-            if statuses == 2 {
-                current = AwayMode::Off; // set from somewhere else
-            }
-            let mut now = status(vec![], vec![]);
-            now.away_mode = current;
-            Some(Reply::Send(Outcome::Status { status: Box::new(now) }))
-        }
-        _ => None,
-    });
-    let ran = scratch.run(&["away", "on", "--for", "1s"]).exits(0);
-    assert!(ran.stdout.contains("left as it is"), "{}", ran.stdout);
-    assert_eq!(modes(&daemon), [AwayMode::On]);
+    let daemon = with_mode(&scratch, AwayMode::On);
+    let ran = scratch.run(&["away", "auto", "--for", "1h"]).exits(1);
+    assert!(ran.stderr.contains("--for has no meaning"), "{}", ran.stderr);
+    assert!(modes(&daemon).is_empty());
 }

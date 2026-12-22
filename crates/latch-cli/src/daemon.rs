@@ -104,6 +104,7 @@ fn refused(code: LocalErrorCode, message: &str) -> Failure {
     let failure = Failure::new(wire_name(&code), safe_short(message, 500));
     match code {
         LocalErrorCode::RelayUnavailable => failure.hint("Check the network connection, then try again."),
+        LocalErrorCode::PairingRefused => failure.hint("No device was paired. Run `latch pair` again."),
         LocalErrorCode::Internal => failure.hint("Run `latch doctor`, and look at the daemon's output."),
         _ => failure,
     }
@@ -140,6 +141,12 @@ fn describe(error: ClientError, wait: Duration) -> Failure {
 }
 
 /// How long until a time the daemon gave. Zero when it has passed.
+/// How long ago a time was. Zero for a time that is still to come.
+pub fn since_then(unix_ms: u64) -> Duration {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    now.saturating_sub(Duration::from_millis(unix_ms))
+}
+
 pub fn until(unix_ms: u64) -> Duration {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     Duration::from_millis(unix_ms).saturating_sub(now)
