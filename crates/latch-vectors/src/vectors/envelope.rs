@@ -356,6 +356,9 @@ fn build() -> EnvelopeFile {
     let base = (manual::chain_key_at(&fixtures::CHAIN_WORKSTATION_TO_PHONE, 65_279), 65_279);
     let far: Vec<Vec<u8>> =
         [65_279, 65_280, 65_535, 65_536, 65_537].iter().map(|seq| far_envelope(&base, *seq)).collect();
+    // Workstation messages 9743, 9744, 10000 and 10001.
+    let mid_base = (manual::chain_key_at(&fixtures::CHAIN_WORKSTATION_TO_PHONE, 9_743), 9_743);
+    let mid: Vec<Vec<u8>> = [9_743, 9_744, 10_000, 10_001].iter().map(|seq| far_envelope(&mid_base, *seq)).collect();
     let w = |seq: u64| from_workstation[seq as usize].as_slice();
     let p = |seq: u64| from_phone[seq as usize].as_slice();
 
@@ -404,6 +407,18 @@ fn build() -> EnvelopeFile {
             .deliver("Message 0 has no key.", 0, w(0))
             .deliver("Message 1 opens.", 1, w(1))
             .finish("jump_of_257", "One more than the store holds: the session carries on and the oldest is lost."),
+        Scenario::new(Role::Phone)
+            .deliver(
+                "10000 ahead: a phone that was off while the workstation sent ten thousand messages. The receiver \
+                 walks the chain 10000 steps and keeps keys for 9744 to 9999.",
+                10_000,
+                &mid[2],
+            )
+            .deliver("The next message in order opens as usual.", 10_001, &mid[3])
+            .deliver("Inside the stored window: 9744 opens.", 9_744, &mid[1])
+            .deliver("Outside it: 9743 has no key.", 9_743, &mid[0])
+            .deliver("Message 10000 again: a replay.", 10_000, &mid[2])
+            .finish("jump_of_10000", "A long gap well inside the limit: the session carries on."),
         Scenario::new(Role::Phone)
             .deliver(
                 "65536 ahead, the largest jump allowed. The receiver walks the chain 65536 steps and keeps keys for \

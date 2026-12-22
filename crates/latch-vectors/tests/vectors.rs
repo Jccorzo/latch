@@ -63,10 +63,12 @@ fn envelope_vectors_hold() {
     ] {
         assert!(names.contains(&required), "no rejection named {required}");
     }
-    // Jumps of exactly 256, 257, 65536 and 65537, each from a fresh receiver.
+    // Jumps of exactly 256, 257, 10000, 65536 and 65537, each from a fresh
+    // receiver.
     for (name, first_seq, opens) in [
         ("jump_of_256", 256, true),
         ("jump_of_257", 257, true),
+        ("jump_of_10000", 10_000, true),
         ("jump_of_65536", 65_536, true),
         ("jump_of_65537", 65_537, false),
     ] {
@@ -76,6 +78,13 @@ fn envelope_vectors_hold() {
         assert_eq!(first.payload_hex.is_some(), opens, "{name}");
         assert!(first.skipped_after.iter().map(|r| r[1] - r[0] + 1).sum::<u64>() <= 256);
     }
+    // After a gap of 10,000 the session works: the next message opens, and
+    // the 256 numbers before the jump still have keys.
+    let gap = file.sequences.iter().find(|s| s.name == "jump_of_10000").unwrap();
+    assert_eq!(gap.steps[0].skipped_after, vec![[9_744, 9_999]]);
+    assert!(gap.steps.iter().any(|s| s.seq == 10_001 && s.payload_hex.is_some()));
+    assert!(gap.steps.iter().any(|s| s.seq == 9_744 && s.payload_hex.is_some()));
+    assert!(gap.steps.iter().any(|s| s.seq == 9_743 && s.expected_error.as_deref() == Some("too_old: 9743")));
     // A late envelope inside the stored window opens; one outside does not.
     let long = file.sequences.iter().find(|s| s.name == "jump_of_65536").unwrap();
     assert!(long.steps.iter().any(|s| s.seq == 65_280 && s.payload_hex.is_some()));

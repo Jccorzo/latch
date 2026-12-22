@@ -367,7 +367,7 @@ and the two sides pair again. At one event a minute that is 45 days of
 events with not one delivered.
 
 `vectors/envelope.json`, `sequences`, shows the session state after each step
-of several delivery orders: jumps of exactly 256, 257, 65536 and 65537
+of several delivery orders: jumps of exactly 256, 257, 10000, 65536 and 65537
 positions from a fresh receiver, and late envelopes inside and outside the
 range of kept keys.
 
