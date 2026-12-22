@@ -1,0 +1,319 @@
+//! An in-process relay with the phone-facing endpoints only, and the
+//! workstation behind it. The relay checks request signatures as a real one
+//! does, so a signing bug fails the tests.
+
+#![allow(dead_code)]
+
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use latch_crypto::decision::DecisionError;
+use latch_crypto::keys::{verify_signature, SigningIdentity};
+use latch_crypto::pairing::PairingOffer;
+use latch_crypto::session::Session;
+use latch_proto::decision::SignedDecision;
+use latch_proto::encoding::b64_decode;
+use latch_proto::event::*;
+use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX};
+use latch_proto::pairing::DeviceDescription;
+use latch_proto::phone::*;
+use latch_proto::relay::DeliveryKind;
+
+#[derive(Default)]
+pub struct Inner {
+    /// Open slots, and the answer once a phone gave one.
+    slots: HashMap<String, Option<PairCompleteRequest>>,
+    devices: HashMap<String, Device>,
+    blobs: HashMap<String, Vec<u8>>,
+    /// Events a decision may name.
+    events: HashSet<String>,
+    /// Decisions accepted: event, device, envelope.
+    pub decisions: Vec<(String, String, Vec<u8>)>,
+    /// Why requests were refused.
+    pub refused: Vec<String>,
+    /// Answer this many requests with status 500.
+    pub fail: u32,
+    /// Phone state file to copy at the moment each decision arrives.
+    pub watch_state: Option<PathBuf>,
+    pub state_snapshots: Vec<Vec<u8>>,
+}
+
+struct Device {
+    auth_key: Vec<u8>,
+    paired: bool,
+    queue: Vec<QueuedEvent>,
+    resolved: Vec<String>,
+}
+
+pub struct Relay {
+    pub url: String,
+    inner: Arc<Mutex<Inner>>,
+    server: Arc<tiny_http::Server>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Relay {
+    pub fn start() -> Relay {
+        let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
+        let url = format!("http://{}", server.server_addr().to_ip().unwrap());
+        let inner = Arc::new(Mutex::new(Inner::default()));
+        let (s, i) = (server.clone(), inner.clone());
+        let thread = std::thread::spawn(move || {
+            for mut request in s.incoming_requests() {
+                let (status, body) = i.lock().unwrap().handle(&mut request);
+                let _ = request.respond(tiny_http::Response::from_data(body).with_status_code(status));
+            }
+        });
+        Relay { url, inner, server, thread: Some(thread) }
+    }
+
+    pub fn inner(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap()
+    }
+
+    /// Queues an envelope and returns its delivery counter.
+    pub fn enqueue(&self, device_id: &str, event_id: &str, ciphertext: Vec<u8>) -> u64 {
+        let mut inner = self.inner();
+        inner.events.insert(event_id.to_owned());
+        let queue = &mut inner.devices.get_mut(device_id).unwrap().queue;
+        let seq = queue.len() as u64 + 1;
+        queue.push(QueuedEvent {
+            seq,
+            event_id: event_id.to_owned(),
+            kind: DeliveryKind::Alert,
+            expires_at_unix_ms: unix_ms() + 60_000,
+            ciphertext,
+        });
+        seq
+    }
+
+    pub fn resolve(&self, device_id: &str, event_id: &str) {
+        self.inner().devices.get_mut(device_id).unwrap().resolved.push(event_id.to_owned());
+    }
+
+    pub fn put_blob(&self, id: &str, ciphertext: Vec<u8>) {
+        self.inner().blobs.insert(id.to_owned(), ciphertext);
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.server.unblock();
+        let _ = self.thread.take().unwrap().join();
+    }
+}
+
+impl Inner {
+    fn handle(&mut self, request: &mut tiny_http::Request) -> (u16, Vec<u8>) {
+        let mut body = Vec::new();
+        request.as_reader().read_to_end(&mut body).unwrap();
+        let method = request.method().as_str().to_owned();
+        let url = request.url().to_owned();
+        if self.fail > 0 {
+            self.fail -= 1;
+            return (500, b"broken on purpose".to_vec());
+        }
+        let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+        let parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+
+        if let ("POST", ["v1", "pair", slot, "complete"]) = (method.as_str(), parts.as_slice()) {
+            let parsed: PairCompleteRequest = serde_json::from_slice(&body).unwrap();
+            return match self.slots.get_mut(*slot) {
+                Some(answer @ None) => {
+                    let device = Device {
+                        auth_key: parsed.device.auth_key.clone(),
+                        paired: false,
+                        queue: vec![],
+                        resolved: vec![],
+                    };
+                    self.devices.insert(parsed.device.device_id.clone(), device);
+                    *answer = Some(parsed);
+                    (204, vec![])
+                }
+                _ => (404, b"no such slot".to_vec()),
+            };
+        }
+
+        let device_id = match self.authenticate(request, &method, &url, &body) {
+            Ok(id) => id,
+            Err(why) => {
+                self.refused.push(why.to_owned());
+                return (401, why.as_bytes().to_vec());
+            }
+        };
+        match (method.as_str(), parts.as_slice()) {
+            ("GET", ["v1", "devices", id, "events"]) if *id == device_id => {
+                let after: u64 = query.strip_prefix("after=").unwrap().parse().unwrap();
+                let device = &self.devices[&device_id];
+                let mut events: Vec<QueuedEvent> = device.queue.iter().filter(|e| e.seq > after).cloned().collect();
+                // The protocol does not promise an order inside a response.
+                events.reverse();
+                let response =
+                    DeviceEventsResponse { events, resolved: device.resolved.clone(), paired: device.paired };
+                (200, serde_json::to_vec(&response).unwrap())
+            }
+            ("POST", ["v1", "events", event_id, "decision"]) if self.events.contains(*event_id) => {
+                let parsed: DecisionRequest = serde_json::from_slice(&body).unwrap();
+                self.decisions.push(((*event_id).to_owned(), device_id, parsed.ciphertext));
+                if let Some(path) = &self.watch_state {
+                    self.state_snapshots.push(std::fs::read(path).unwrap());
+                }
+                (202, vec![])
+            }
+            ("GET", ["v1", "blobs", id]) if self.blobs.contains_key(*id) => (200, self.blobs[*id].clone()),
+            _ => (404, b"not found".to_vec()),
+        }
+    }
+
+    fn authenticate(
+        &self,
+        request: &tiny_http::Request,
+        method: &str,
+        url: &str,
+        body: &[u8],
+    ) -> Result<String, &'static str> {
+        let header = |name: &str| {
+            request
+                .headers()
+                .iter()
+                .find(|h| h.field.as_str().as_str().eq_ignore_ascii_case(name))
+                .map(|h| h.value.as_str().to_owned())
+                .ok_or("missing header")
+        };
+        let device_id = header(HEADER_DEVICE)?;
+        let timestamp: u64 = header(HEADER_TIMESTAMP)?.parse().map_err(|_| "bad timestamp")?;
+        let signature = b64_decode(&header(HEADER_SIGNATURE)?).map_err(|_| "bad signature encoding")?;
+        if timestamp.abs_diff(unix_ms()) > MAX_CLOCK_SKEW_MS {
+            return Err("clock skew");
+        }
+        let device = self.devices.get(&device_id).ok_or("unknown device")?;
+        let input = request_signing_input(method, url, timestamp, &device_id, body);
+        verify_signature(&device.auth_key, &input, &signature).map_err(|_| "bad signature")?;
+        Ok(device_id)
+    }
+}
+
+/// The workstation: it offers a pairing, then holds the other end of the
+/// session.
+pub struct Workstation {
+    pub relay: Relay,
+    pub offer: PairingOffer,
+    slot: String,
+    pub peer: Option<Peer>,
+}
+
+pub struct Peer {
+    pub device: DeviceDescription,
+    pub session: Session,
+    pub code: String,
+}
+
+pub const WORKSTATION: &str = "wks_01TEST";
+
+impl Workstation {
+    pub fn start() -> Workstation {
+        let relay = Relay::start();
+        let slot = new_id("slot_");
+        relay.inner().slots.insert(slot.clone(), None);
+        let identity = SigningIdentity::generate();
+        let offer = PairingOffer::new(&relay.url, &slot, WORKSTATION, "laptop", identity.public(), None);
+        Workstation { relay, offer, slot, peer: None }
+    }
+
+    /// Reads the phone's handshake. The user has not confirmed the code yet.
+    pub fn read_handshake(&mut self) {
+        let answer = self.relay.inner().slots[&self.slot].clone().expect("no phone answered the slot");
+        let accepted = self.offer.accept(&answer.handshake).unwrap();
+        assert_eq!(accepted.device.device_id, answer.device.device_id);
+        assert_eq!(accepted.device.auth_key, answer.device.auth_key);
+        assert_eq!(answer.push.unwrap().service, PushService::None);
+        self.peer = Some(Peer { device: accepted.device, session: accepted.session, code: accepted.code });
+    }
+
+    /// Accepts the pairing and sends the confirmation.
+    pub fn accept(&mut self) {
+        let device_id = self.device_id();
+        self.relay.inner().devices.get_mut(&device_id).unwrap().paired = true;
+        let envelope = self.seal(&WorkstationMessage::Paired {
+            workstation_id: WORKSTATION.into(),
+            workstation_label: "laptop".into(),
+        });
+        self.relay.enqueue(&device_id, "evt_paired", envelope);
+    }
+
+    pub fn has_answer(&self) -> bool {
+        self.relay.inner().slots[&self.slot].is_some()
+    }
+
+    pub fn device_id(&self) -> String {
+        self.peer.as_ref().unwrap().device.device_id.clone()
+    }
+
+    pub fn seal(&mut self, message: &WorkstationMessage) -> Vec<u8> {
+        self.peer.as_mut().unwrap().session.seal(&serde_json::to_vec(message).unwrap()).unwrap()
+    }
+
+    pub fn seal_event(&mut self, event: &Event) -> Vec<u8> {
+        self.seal(&WorkstationMessage::Event { event: Box::new(event.clone()) })
+    }
+
+    pub fn send(&mut self, event: &Event) {
+        let envelope = self.seal_event(event);
+        self.relay.enqueue(&self.device_id(), &event.event_id, envelope);
+    }
+
+    /// Opens every decision the relay has accepted since the last call.
+    pub fn decisions(&mut self) -> Vec<SignedDecision> {
+        let taken = std::mem::take(&mut self.relay.inner().decisions);
+        taken
+            .into_iter()
+            .map(|(event_id, device_id, envelope)| {
+                assert_eq!(device_id, self.device_id());
+                let plaintext = self.peer.as_mut().unwrap().session.open(&envelope).unwrap();
+                let PhoneMessage::Decision { decision } = serde_json::from_slice(&plaintext).unwrap();
+                assert_eq!(decision.decision.event_id, event_id);
+                *decision
+            })
+            .collect()
+    }
+
+    pub fn check(&self, event: &Event, decision: &SignedDecision) -> Result<(), DecisionError> {
+        let device = &self.peer.as_ref().unwrap().device;
+        latch_crypto::decision::check(event, decision, &device.device_id, &device.decision_key, unix_ms())
+    }
+}
+
+pub fn event(event_type: EventType, command: &str, risk: RiskLevel) -> Event {
+    let action = (event_type == EventType::ApprovalRequest).then(|| Action {
+        tool: "bash".into(),
+        command: Some(command.into()),
+        args: Some(serde_json::json!({"timeout": 60})),
+        cwd: Some("/src/app".into()),
+        risk_level: risk,
+        risk_reasons: vec![],
+    });
+    Event {
+        schema_version: latch_proto::SCHEMA_VERSION.into(),
+        event_id: new_id(EVENT_PREFIX),
+        event_type,
+        workstation: WorkstationRef { id: WORKSTATION.into(), label: "laptop".into() },
+        agent: None,
+        integrity: Integrity {
+            action_sha256: action.as_ref().map(Action::digest),
+            pre_image_tree_sha256: Some([7; 32]),
+            issued_at_unix_ms: unix_ms(),
+            expires_at_unix_ms: unix_ms() + 60_000,
+        },
+        action,
+        diff_summary: None,
+        loop_info: None,
+        run_summary: None,
+        resolves_event_id: None,
+        capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true },
+    }
+}
+
+pub fn approval(command: &str, risk: RiskLevel) -> Event {
+    event(EventType::ApprovalRequest, command, risk)
+}

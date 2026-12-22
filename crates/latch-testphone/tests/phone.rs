@@ -1,0 +1,493 @@
+//! The phone against an in-process relay and the workstation's half of the
+//! cryptography.
+
+mod common;
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use common::{approval, event, Workstation};
+use latch_crypto::decision::DecisionError;
+use latch_crypto::session::EnvelopeHeader;
+use latch_crypto::CryptoError;
+use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence};
+use latch_proto::encoding::b64_decode;
+use latch_proto::event::{BlobRef, Event, EventType, RiskLevel};
+use latch_testphone::auto::{self, AutoOptions, Policy, Summary};
+use latch_testphone::{DecideOptions, Error, Item, OpenError, TestPhone};
+
+fn paired(dir: &Path) -> (Workstation, TestPhone) {
+    let mut wks = Workstation::start();
+    let link = wks.offer.link().to_app_url();
+    let (mut phone, code) = TestPhone::pair(&link, dir, "CI phone").unwrap();
+    wks.read_handshake();
+    assert_eq!(wks.peer.as_ref().unwrap().code, code);
+    wks.accept();
+    phone.poll().unwrap();
+    assert!(phone.is_paired());
+    (wks, phone)
+}
+
+/// Polls once and returns the identifiers of the events received.
+fn received(phone: &mut TestPhone) -> Vec<String> {
+    let items = phone.poll().unwrap().items;
+    items
+        .into_iter()
+        .map(|item| match item {
+            Item::Event(e) => e.event_id,
+            other => panic!("expected an event, got {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn pairs_with_either_link_form() {
+    for web in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut wks = Workstation::start();
+        let link = wks.offer.link();
+        let text = if web { link.to_web_url("https://latch.example") } else { link.to_app_url() };
+        let (mut phone, code) = TestPhone::pair(&text, dir.path(), "CI phone").unwrap();
+        assert_eq!(code.len(), 6);
+        wks.read_handshake();
+        let peer = wks.peer.as_ref().unwrap();
+        assert_eq!(peer.code, code);
+        assert_eq!(peer.device.label, "CI phone");
+
+        let poll = phone.poll().unwrap();
+        assert!(!poll.paired && poll.items.is_empty() && !phone.is_paired());
+
+        wks.accept();
+        let poll = phone.poll().unwrap();
+        assert!(poll.paired && phone.is_paired());
+        assert!(
+            matches!(&poll.items[..], [Item::Paired { workstation_id, .. }] if workstation_id == common::WORKSTATION)
+        );
+    }
+}
+
+#[test]
+fn a_used_slot_or_a_used_directory_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (wks, phone) = paired(dir.path());
+    let link = wks.offer.link().to_app_url();
+    drop(phone);
+    assert!(matches!(TestPhone::pair(&link, dir.path(), "x"), Err(Error::AlreadyPaired(_))));
+
+    let other = tempfile::tempdir().unwrap();
+    // Twice: a pairing that failed must not block the directory.
+    for _ in 0..2 {
+        assert!(matches!(TestPhone::pair(&link, other.path(), "x"), Err(Error::Relay { status: 404, .. })));
+    }
+
+    let foreign = tempfile::tempdir().unwrap();
+    std::fs::write(foreign.path().join("notes.txt"), "mine").unwrap();
+    assert!(matches!(TestPhone::pair(&link, foreign.path(), "x"), Err(Error::ForeignDirectory(_))));
+}
+
+#[test]
+fn state_survives_restarts() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let first = approval("ls", RiskLevel::Low);
+    wks.send(&first);
+    assert_eq!(received(&mut phone), std::slice::from_ref(&first.event_id));
+    let device_id = phone.device_id().to_owned();
+    drop(phone);
+
+    for round in 0..3 {
+        let mut phone = TestPhone::open(dir.path()).unwrap();
+        assert_eq!(phone.device_id(), device_id);
+        // Its envelope cannot be opened twice, so the event must be on disk.
+        assert_eq!(phone.pending_event(&first.event_id).unwrap().event, first);
+        let next = approval(&format!("echo {round}"), RiskLevel::Low);
+        wks.send(&next);
+        assert_eq!(received(&mut phone), std::slice::from_ref(&next.event_id));
+        phone.decide(&next, DecisionKind::Approve, DecideOptions::default()).unwrap();
+        let decisions = wks.decisions();
+        assert_eq!(decisions.len(), 1);
+        assert_eq!(wks.check(&next, &decisions[0]), Ok(()));
+    }
+}
+
+#[test]
+fn only_one_process_may_use_a_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_wks, phone) = paired(dir.path());
+    assert!(matches!(TestPhone::open(dir.path()), Err(Error::InUse(_))));
+    drop(phone);
+    TestPhone::open(dir.path()).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn files_are_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let parent = tempfile::tempdir().unwrap();
+    let dir = parent.path().join("phone");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (_wks, _phone) = paired(&dir);
+    let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode(&dir), 0o700);
+    let files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+    assert!(files.iter().any(|p| p.ends_with("phone.json")));
+    for file in files {
+        assert_eq!(mode(&file), 0o600, "{}", file.display());
+    }
+}
+
+#[test]
+fn the_relay_refuses_a_request_signed_with_another_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (wks, phone) = paired(dir.path());
+    assert!(wks.relay.inner().refused.is_empty());
+    drop(phone);
+    let path = dir.path().join("phone.json");
+    let mut state: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    state["auth_secret"] = state["agreement_private"].clone();
+    std::fs::write(&path, serde_json::to_vec(&state).unwrap()).unwrap();
+    let mut phone = TestPhone::open(dir.path()).unwrap();
+    assert!(matches!(phone.poll(), Err(Error::Relay { status: 401, .. })));
+    assert_eq!(wks.relay.inner().refused, ["bad signature"]);
+}
+
+#[test]
+fn every_decision_kind_passes_the_workstation_check() {
+    use DecisionKind::*;
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let text = Some("use a transaction".to_owned());
+    let cases = [
+        (EventType::ApprovalRequest, vec![Approve, ApprovePattern, Deny, Steer, EditArgs]),
+        (EventType::DiffReview, vec![Approve, RequestChanges, Revert]),
+        (EventType::LoopDetected, vec![Pause, Steer, Kill, Continue]),
+    ];
+    for (event_type, kinds) in cases {
+        for kind in kinds {
+            let event = event(event_type, "npm test", RiskLevel::Medium);
+            wks.send(&event);
+            assert_eq!(received(&mut phone), std::slice::from_ref(&event.event_id));
+            let options = DecideOptions {
+                presence: UserPresence::DeviceUnlocked,
+                steer_text: text.clone().filter(|_| matches!(kind, Steer | RequestChanges)),
+                pattern_grant: (kind == ApprovePattern).then(|| PatternGrant {
+                    pattern: "npm test*".into(),
+                    ttl_seconds: 900,
+                    scope: GrantScope::Session,
+                }),
+                edited_args: (kind == EditArgs).then(|| serde_json::json!({"timeout": 5})),
+            };
+            let received_event = phone.pending_event(&event.event_id).unwrap().event.clone();
+            let sent = phone.decide(&received_event, kind, options.clone()).unwrap();
+            assert_eq!(phone.pending_event(&event.event_id).unwrap().answered, Some(kind));
+
+            let decisions = wks.decisions();
+            assert_eq!(decisions, [sent]);
+            assert_eq!(wks.check(&event, &decisions[0]), Ok(()), "{event_type:?} {kind:?}");
+            let decision = &decisions[0].decision;
+            assert_eq!(decision.steer_text, options.steer_text);
+            assert_eq!(decision.pattern_grant, options.pattern_grant);
+            assert_eq!(decision.edited_args, options.edited_args);
+        }
+    }
+}
+
+#[test]
+fn high_risk_approval_needs_biometric_presence() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let event = approval("terraform apply", RiskLevel::High);
+    wks.send(&event);
+    phone.poll().unwrap();
+    for (presence, expected) in [
+        (UserPresence::None, Err(DecisionError::PresenceRequired)),
+        (UserPresence::DeviceUnlocked, Err(DecisionError::PresenceRequired)),
+        (UserPresence::Biometric, Ok(())),
+    ] {
+        phone.decide(&event, DecisionKind::Approve, DecideOptions { presence, ..Default::default() }).unwrap();
+        let decision = wks_one(&mut wks);
+        assert_eq!(wks.check(&event, &decision), expected);
+    }
+}
+
+fn wks_one(wks: &mut Workstation) -> latch_proto::decision::SignedDecision {
+    let mut decisions = wks.decisions();
+    assert_eq!(decisions.len(), 1);
+    decisions.remove(0)
+}
+
+#[test]
+fn out_of_order_and_duplicate_envelopes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let device = wks.device_id();
+    let events: Vec<Event> = (0..3).map(|i| approval(&format!("echo {i}"), RiskLevel::Low)).collect();
+    let envelopes: Vec<Vec<u8>> = events.iter().map(|e| wks.seal_event(e)).collect();
+
+    wks.relay.enqueue(&device, &events[2].event_id, envelopes[2].clone());
+    assert_eq!(received(&mut phone), [events[2].event_id.clone()]);
+    // The keys of the two skipped messages must survive a restart.
+    drop(phone);
+    let mut phone = TestPhone::open(dir.path()).unwrap();
+    wks.relay.enqueue(&device, &events[1].event_id, envelopes[1].clone());
+    let duplicate = wks.relay.enqueue(&device, &events[2].event_id, envelopes[2].clone());
+    wks.relay.enqueue(&device, &events[0].event_id, envelopes[0].clone());
+
+    let items = phone.poll().unwrap().items;
+    assert!(matches!(&items[0], Item::Event(e) if **e == events[1]), "{items:?}");
+    assert!(
+        matches!(&items[1], Item::Failed { seq, error: OpenError::Crypto(CryptoError::Replay(_)), .. } if *seq == duplicate),
+        "{items:?}"
+    );
+    assert!(matches!(&items[2], Item::Event(e) if **e == events[0]), "{items:?}");
+    assert_eq!(phone.pending().len(), 3);
+    assert!(phone.poll().unwrap().items.is_empty(), "processed envelopes were asked for again");
+}
+
+#[test]
+fn a_failed_open_does_not_lose_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let device = wks.device_id();
+    let good = approval("ls", RiskLevel::Low);
+    let envelope = wks.seal_event(&good);
+    let mut corrupt = envelope.clone();
+    *corrupt.last_mut().unwrap() ^= 1;
+    wks.relay.enqueue(&device, &good.event_id, corrupt);
+    wks.relay.enqueue(&device, "evt_short", vec![1, 2, 3]);
+    // Authentic, but not a message the phone knows.
+    let unknown = wks.peer.as_mut().unwrap().session.seal(br#"{"type":"from_the_future"}"#).unwrap();
+    wks.relay.enqueue(&device, "evt_unknown", unknown);
+    let items = phone.poll().unwrap().items;
+    assert!(matches!(&items[0], Item::Failed { error: OpenError::Crypto(CryptoError::Authentication), .. }));
+    assert!(matches!(&items[1], Item::Failed { error: OpenError::Crypto(CryptoError::Envelope(_)), .. }));
+    assert!(matches!(&items[2], Item::Failed { error: OpenError::Message(_), .. }));
+    assert_eq!(items.len(), 3);
+
+    drop(phone);
+    let mut phone = TestPhone::open(dir.path()).unwrap();
+    wks.relay.enqueue(&device, &good.event_id, envelope);
+    assert_eq!(received(&mut phone), [good.event_id]);
+}
+
+#[test]
+fn state_is_on_disk_before_an_envelope_leaves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let event = approval("ls", RiskLevel::Low);
+    wks.send(&event);
+    phone.poll().unwrap();
+    wks.relay.inner().watch_state = Some(dir.path().join("phone.json"));
+    phone.decide(&event, DecisionKind::Approve, DecideOptions::default()).unwrap();
+
+    let inner = wks.relay.inner();
+    let used = EnvelopeHeader::parse(&inner.decisions[0].2).unwrap().seq;
+    let state: serde_json::Value = serde_json::from_slice(&inner.state_snapshots[0]).unwrap();
+    let session = b64_decode(state["session"].as_str().unwrap()).unwrap();
+    let session: serde_json::Value = serde_json::from_slice(&session).unwrap();
+    assert_eq!(session["send"]["next_seq"].as_u64().unwrap(), used + 1);
+}
+
+#[test]
+fn a_failed_save_loses_no_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let event = approval("ls", RiskLevel::Low);
+    wks.send(&event);
+    // A directory in the place of the temporary file makes saving fail.
+    let blocker = dir.path().join("phone.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    assert!(matches!(phone.poll(), Err(Error::Io { .. })));
+    assert!(phone.pending().is_empty());
+    assert!(phone.decide(&event, DecisionKind::Approve, DecideOptions::default()).is_err());
+    assert!(wks.relay.inner().decisions.is_empty(), "an envelope left before the state was saved");
+    std::fs::remove_dir(&blocker).unwrap();
+    assert_eq!(received(&mut phone), [event.event_id]);
+}
+
+#[test]
+fn a_decision_that_did_not_arrive_can_be_sent_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let event = approval("ls", RiskLevel::Low);
+    wks.send(&event);
+    phone.poll().unwrap();
+    wks.relay.inner().fail = 1;
+    let error = phone.decide(&event, DecisionKind::Approve, DecideOptions::default()).unwrap_err();
+    assert!(error.is_temporary());
+    assert_eq!(phone.pending_event(&event.event_id).unwrap().answered, None);
+    phone.decide(&event, DecisionKind::Approve, DecideOptions::default()).unwrap();
+    let decision = wks_one(&mut wks);
+    assert_eq!(wks.check(&event, &decision), Ok(()));
+}
+
+#[test]
+fn resolved_and_expired_events_leave_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let by_relay = approval("a", RiskLevel::Low);
+    let by_message = approval("b", RiskLevel::Low);
+    let stays = approval("c", RiskLevel::Low);
+    let mut expired = approval("d", RiskLevel::Low);
+    expired.integrity.expires_at_unix_ms = 1;
+    for event in [&by_relay, &by_message, &stays, &expired] {
+        wks.send(event);
+    }
+    assert_eq!(received(&mut phone).len(), 4);
+    assert_eq!(phone.pending().len(), 3);
+
+    wks.relay.resolve(&wks.device_id(), &by_relay.event_id);
+    let mut resolution = event(EventType::EventResolved, "", RiskLevel::Low);
+    resolution.resolves_event_id = Some(by_message.event_id.clone());
+    wks.send(&resolution);
+    let items = phone.poll().unwrap().items;
+    assert!(matches!(&items[1], Item::Resolved(id) if *id == by_relay.event_id), "{items:?}");
+    let left: Vec<&str> = phone.pending().iter().map(|p| p.event.event_id.as_str()).collect();
+    assert_eq!(left, [stays.event_id.as_str()]);
+}
+
+#[test]
+fn blobs_are_verified_and_decrypted() {
+    let dir = tempfile::tempdir().unwrap();
+    let (wks, phone) = paired(dir.path());
+    let sealed = latch_crypto::blob::seal(b"--- a/x\n+++ b/x\n");
+    wks.relay.put_blob("blob_1", sealed.ciphertext.clone());
+    let mut blob = BlobRef {
+        blob_id: "blob_1".into(),
+        key: sealed.key.to_vec(),
+        ciphertext_sha256: sealed.ciphertext_sha256,
+        size: sealed.ciphertext.len() as u64,
+    };
+    assert_eq!(phone.fetch_blob(&blob).unwrap(), b"--- a/x\n+++ b/x\n");
+
+    wks.relay.put_blob("blob_1", latch_crypto::blob::seal(b"other").ciphertext);
+    assert!(matches!(phone.fetch_blob(&blob), Err(Error::BlobHash)));
+    blob.blob_id = "../devices".into();
+    assert!(matches!(phone.fetch_blob(&blob), Err(Error::BadId(_))));
+}
+
+fn options(max_events: Option<u64>, idle: Duration) -> AutoOptions {
+    AutoOptions {
+        max_events,
+        idle_timeout: Some(idle),
+        poll_interval: Duration::from_millis(10),
+        presence: UserPresence::Biometric,
+    }
+}
+
+const LONG: Duration = Duration::from_secs(20);
+
+#[test]
+fn script_rules_choose_the_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let policy = Policy::parse_script(
+        r#"[
+            {"tool": "Bash", "command_contains": "drop table", "action": "steer", "text": "Keep the table."},
+            {"risk": "CRITICAL", "action": "deny"},
+            {"risk": "HIGH", "action": "approve", "presence": "none"},
+            {"event_type": "LOOP_DETECTED", "action": "kill"},
+            {"command_contains": "npm", "action": "approve", "delay_ms": 150}
+        ]"#,
+    )
+    .unwrap();
+    let events = [
+        approval("psql -c 'drop table users'", RiskLevel::Critical),
+        approval("rm -rf /", RiskLevel::Critical),
+        approval("terraform apply", RiskLevel::High),
+        event(EventType::LoopDetected, "", RiskLevel::Low),
+        approval("ls", RiskLevel::Low),
+        approval("npm test", RiskLevel::Low),
+    ];
+    events.iter().for_each(|e| wks.send(e));
+    let start = Instant::now();
+    let summary = auto::run(&mut phone, &policy, &options(Some(6), LONG), |_| {}).unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(150));
+    assert_eq!(summary, Summary { answered: 5, unanswered: 1 });
+
+    let decisions = wks.decisions();
+    let checked: Vec<_> = decisions
+        .iter()
+        .map(|d| {
+            let event = events.iter().find(|e| e.event_id == d.decision.event_id).unwrap();
+            (
+                event.action.as_ref().map_or("loop", |a| a.command.as_deref().unwrap()),
+                d.decision.decision,
+                wks.check(event, d),
+            )
+        })
+        .collect();
+    assert_eq!(
+        checked,
+        [
+            ("psql -c 'drop table users'", DecisionKind::Steer, Ok(())),
+            ("rm -rf /", DecisionKind::Deny, Ok(())),
+            ("terraform apply", DecisionKind::Approve, Err(DecisionError::PresenceRequired)),
+            ("loop", DecisionKind::Kill, Ok(())),
+            ("npm test", DecisionKind::Approve, Ok(())),
+        ]
+    );
+    assert_eq!(decisions[0].decision.steer_text.as_deref(), Some("Keep the table."));
+}
+
+#[test]
+fn fixed_policies_answer_every_event_type_acceptably() {
+    use DecisionKind::*;
+    for (policy, expected) in
+        [(Policy::ApproveAll, [Approve, Approve, Continue]), (Policy::DenyAll, [Deny, RequestChanges, Kill])]
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut wks, mut phone) = paired(dir.path());
+        let events = [
+            approval("terraform apply", RiskLevel::High),
+            event(EventType::DiffReview, "", RiskLevel::Low),
+            event(EventType::LoopDetected, "", RiskLevel::Low),
+        ];
+        // Informational events are neither answered nor counted.
+        wks.send(&event(EventType::RunComplete, "", RiskLevel::Low));
+        events.iter().for_each(|e| wks.send(e));
+        let summary = auto::run(&mut phone, &policy, &options(Some(3), LONG), |_| {}).unwrap();
+        assert_eq!(summary, Summary { answered: 3, unanswered: 0 });
+        let decisions = wks.decisions();
+        assert_eq!(decisions.iter().map(|d| d.decision.decision).collect::<Vec<_>>(), expected);
+        for (event, decision) in events.iter().zip(&decisions) {
+            assert_eq!(wks.check(event, decision), Ok(()));
+        }
+    }
+}
+
+#[test]
+fn the_responder_stops_at_its_limits_and_retries_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    for i in 0..3 {
+        wks.send(&approval(&format!("echo {i}"), RiskLevel::Low));
+    }
+    wks.relay.inner().fail = 2;
+    let summary = auto::run(&mut phone, &Policy::ApproveAll, &options(Some(2), LONG), |_| {}).unwrap();
+    assert_eq!(summary.answered, 2);
+    // The third is still waiting; answered events are not answered again.
+    let idle = options(None, Duration::from_millis(100));
+    let summary = auto::run(&mut phone, &Policy::ApproveAll, &idle, |_| {}).unwrap();
+    assert_eq!(summary.answered, 1);
+    assert_eq!(wks.decisions().len(), 3);
+    // A relay that stays broken does not hold the responder past its timeout.
+    wks.relay.inner().fail = u32::MAX;
+    let summary = auto::run(&mut phone, &Policy::ApproveAll, &idle, |_| {}).unwrap();
+    assert_eq!(summary, Summary::default());
+}
+
+#[test]
+fn bad_scripts_are_refused() {
+    for script in [
+        r#"{"action": "approve"}"#,
+        r#"[{"action": "explode"}]"#,
+        r#"[{"tool": "bash"}]"#,
+        r#"[{"action": "steer"}]"#,
+        r#"[{"action": "steer", "text": " "}]"#,
+        r#"[{"action": "approve", "comand_contains": "typo"}]"#,
+    ] {
+        assert!(Policy::parse_script(script).is_err(), "{script} was accepted");
+    }
+}
