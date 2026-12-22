@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
 import { FakeDaemon, NO_UNIX_SOCKET, noLatchd, startLatchd, until } from "../../latch-client-js/test/support.ts";
@@ -342,7 +343,9 @@ describe("OpenCode 1 only", { skip: NO_UNIX_SOCKET }, () => {
 
 test("with the real daemon", { skip: noLatchd() }, async () => {
   const daemon = await startLatchd();
-  const host = await HostV2.start(daemon.home, daemon.home);
+  // Not the daemon's own directory: an agent may not touch that one at all.
+  const project = mkdtempSync(join(tmpdir(), "latch-project-"));
+  const host = await HostV2.start(daemon.home, project);
   try {
     assert.equal((await host.run("shell", { command: "git status" }, { checks: [ask("shell", "git status")] })).prompted, false);
     // No phone is paired and OpenCode would not ask either, so Latch says no.
@@ -351,5 +354,6 @@ test("with the real daemon", { skip: noLatchd() }, async () => {
   } finally {
     await host.dispose();
     await daemon.stop();
+    rmSync(project, { recursive: true, force: true });
   }
 });

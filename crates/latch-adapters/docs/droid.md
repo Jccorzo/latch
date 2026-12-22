@@ -46,7 +46,10 @@ The public repository `Factory-AI/factory` at commit
 - **`SubagentStop`** is reported as a finished run with the text
   `Subagent finished`. The input does not say which sub-droid it was or
   what it answered.
-- Capabilities: block, steer, edit arguments. Not cancel.
+- Capabilities: block, steer, edit arguments, cancel. When the user stops the
+  run on the phone, the hook adds `"continue": false` and `stopReason` to the
+  refusal. The hooks reference says that Droid then stops processing and
+  shows the reason to the user. **To verify** with a real Droid.
 - The hook always exits with 0.
 - Timeouts written: 600 seconds for `PreToolUse`, 10 for the others.
 - `bypass_mode` is set when `permission_mode` is `auto-high`.

@@ -56,16 +56,18 @@ pub fn ask(socket: &Path, client_name: &str, request: GateRequest, deadline: Dea
 }
 
 /// Connects, greets, and reports something that needs no decision.
+/// `capabilities` say what the caller does with later `gate` answers.
 pub fn tell(
     socket: &Path,
     client_name: &str,
     agent: AgentInfo,
     notice: Notice,
+    capabilities: Capabilities,
     deadline: Deadline,
 ) -> Result<(), String> {
     let mut client = connect(socket, client_name, deadline)?;
     match client
-        .call(Operation::Notify { agent, notice, capabilities: Capabilities::default() }, deadline.remaining())
+        .call(Operation::Notify { agent, notice, capabilities }, deadline.remaining())
         .map_err(|e| e.to_string())?
     {
         Outcome::Ok => Ok(()),
@@ -176,6 +178,8 @@ mod tests {
                 worktree: None,
                 launched_by: None,
                 bypass_mode: false,
+                agent_id: None,
+                agent_type: None,
             },
             action: ActionInput { tool: "Bash".into(), command: Some("ls".into()), args: None, cwd: None },
             capabilities: Capabilities::default(),

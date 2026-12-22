@@ -16,7 +16,8 @@ use common::{fixture, fixture_dir, fixture_in, hello, FakeDaemon, Reply, Scratch
 use latch_adapters::claude::{run_hook, GateOn, HookEnv, CLIENT_NAME, EXIT_OK};
 use latch_proto::event::{AgentInfo, Capabilities, RunSummary};
 use latch_proto::local::{
-    ActionInput, DecidedBy, GateOutcome, LocalErrorCode, Notice, Operation, Outcome, Verdict, LOCAL_PROTOCOL_VERSION,
+    ActionInput, DecidedBy, GateMode, GateOutcome, LocalErrorCode, Notice, Operation, Outcome, Verdict,
+    LOCAL_PROTOCOL_VERSION,
 };
 use serde_json::json;
 
@@ -56,6 +57,7 @@ fn outcome(verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>) -> Gat
         reason: reason.map(str::to_owned),
         edited_args: None,
         event_id: Some("evt_0001".into()),
+        stop_run: false,
     }
 }
 
@@ -102,7 +104,7 @@ fn allow_prints_the_allow_decision_and_sends_the_full_action() {
         requests[0].operation,
         Operation::Hello { client: CLIENT_NAME.into(), local_protocol_version: LOCAL_PROTOCOL_VERSION }
     );
-    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms } = &requests[1].operation else {
+    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode } = &requests[1].operation else {
         panic!("expected gate, got {:?}", requests[1].operation);
     };
     assert_eq!(
@@ -116,6 +118,8 @@ fn allow_prints_the_allow_decision_and_sends_the_full_action() {
             worktree: Some("fix/retry-backoff".into()),
             launched_by: Some("example-wrapper".into()),
             bypass_mode: false,
+            agent_id: None,
+            agent_type: None,
         }
     );
     assert_eq!(
@@ -127,11 +131,9 @@ fn allow_prints_the_allow_decision_and_sends_the_full_action() {
             cwd: Some(cwd.to_str().unwrap().to_owned()),
         }
     );
-    assert_eq!(
-        capabilities,
-        &Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false }
-    );
+    assert_eq!(capabilities, &Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true });
     assert_eq!(diff, &None);
+    assert_eq!(mode, &GateMode::Decide);
     // The daemon is told to answer before the hook's own deadline.
     let max_wait = max_wait_ms.expect("max_wait_ms must be sent");
     let deadline = env.gate_deadline.as_millis() as u64;
@@ -253,6 +255,9 @@ fn tool_calls_inside_a_subagent_and_from_mcp_servers_are_gated_like_any_other() 
         let Operation::Gate { agent, action, .. } = &operations[0] else { panic!("{operations:?}") };
         assert_eq!(action.tool, tool);
         assert_eq!(agent.session_id, SESSION, "a subagent's call belongs to the main session");
+        let subagent =
+            (name == "captured_pre_tool_use_subagent.json").then_some(("a0123456789abcdef", "general-purpose"));
+        assert_eq!(agent.agent_id.as_deref().zip(agent.agent_type.as_deref()), subagent, "{name}");
         assert_eq!(action.args, Some(fixture(name)["tool_input"].clone()));
     }
 }
@@ -462,7 +467,8 @@ fn notification_is_forwarded_as_attention() {
     assert_silent(&result);
     let operations = daemon.operations();
     assert_eq!(operations.len(), 1);
-    let Operation::Notify { agent, notice } = &operations[0] else { panic!("{operations:?}") };
+    let Operation::Notify { agent, notice, capabilities } = &operations[0] else { panic!("{operations:?}") };
+    assert!(capabilities.can_steer && capabilities.can_cancel, "{capabilities:?}");
     assert_eq!(notice, &Notice::Attention { message: "Claude needs your permission".into() });
     assert_eq!(agent.session_id, SESSION);
     assert_eq!(agent.repo_name.as_deref(), Some("orders-api"));
@@ -528,8 +534,10 @@ fn subagent_stop_is_forwarded_only_for_real_subagents() {
     assert_silent(&result);
     let operations = daemon.operations();
     assert_eq!(operations.len(), 1);
-    let Operation::Notify { agent, notice } = &operations[0] else { panic!("{operations:?}") };
+    let Operation::Notify { agent, notice, .. } = &operations[0] else { panic!("{operations:?}") };
     assert_eq!(agent.session_id, SESSION, "reported under the main session");
+    assert_eq!(agent.agent_id.as_deref(), Some("a0123456789abcdef"));
+    assert_eq!(agent.agent_type.as_deref(), Some("general-purpose"));
     assert_eq!(
         notice,
         &Notice::RunComplete {

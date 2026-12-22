@@ -12,7 +12,9 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use latch_proto::local::{DecidedBy, GateOutcome, Operation, Outcome, Request, Response, Verdict};
+use latch_proto::local::{
+    DecidedBy, GateOutcome, Operation, Outcome, Request, Response, Verdict, LOCAL_PROTOCOL_VERSION,
+};
 use latch_shim::{CommandRule, Mode, ShimConfig};
 
 pub const BINARY: &str = env!("CARGO_BIN_EXE_latch-shim");
@@ -109,9 +111,10 @@ pub fn daemon(socket: &Path, answer: Answer) -> Arc<Mutex<Vec<Operation>>> {
                     log.lock().unwrap().push(request.operation.clone());
                     let outcome = match (&request.operation, answer) {
                         (_, Answer::Silent) => continue,
-                        (Operation::Hello { .. }, _) => {
-                            Outcome::Hello { daemon_version: "0".into(), local_protocol_version: 0 }
-                        }
+                        (Operation::Hello { .. }, _) => Outcome::Hello {
+                            daemon_version: "0".into(),
+                            local_protocol_version: LOCAL_PROTOCOL_VERSION,
+                        },
                         (Operation::Gate { .. }, Answer::Give(verdict)) => Outcome::Gate {
                             outcome: GateOutcome {
                                 verdict,
@@ -119,6 +122,7 @@ pub fn daemon(socket: &Path, answer: Answer) -> Arc<Mutex<Vec<Operation>>> {
                                 reason: Some("not today".into()),
                                 edited_args: None,
                                 event_id: None,
+                                stop_run: false,
                             },
                         },
                         (Operation::Gate { .. }, Answer::NoDecision) => continue,

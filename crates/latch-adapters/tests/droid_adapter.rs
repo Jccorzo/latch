@@ -149,15 +149,15 @@ mod hook {
     }
 
     #[allow(dead_code)]
-    const FULL: Capabilities =
-        Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false };
+    const FULL: Capabilities = Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true };
     #[allow(dead_code)]
     const VETO: Capabilities =
         Capabilities { can_block: true, can_steer: true, can_edit_args: false, can_cancel: false };
 
     fn run_complete(operations: &[Operation]) -> (String, Option<String>) {
         match operations {
-            [Operation::Notify { agent, notice: Notice::RunComplete { summary } }] => {
+            [Operation::Notify { agent, notice: Notice::RunComplete { summary }, capabilities }] => {
+                assert_eq!(*capabilities, FULL);
                 assert_eq!(agent.harness, "droid");
                 assert_eq!(agent.adapter, "A1");
                 (summary.outcome.clone(), summary.message.clone())
@@ -224,6 +224,12 @@ mod hook {
         ));
         assert_eq!(gate.action.tool, "Write");
         assert_eq!(gate.action.command, None);
+        let (result, _) = decide(&fixture("pre_tool_use_create.json"), kit::stop("enough"));
+        result.assert_prints(concat!(
+            r#"{"continue":false,"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","#,
+            r#""permissionDecisionReason":"User feedback via Latch: enough"},"#,
+            r#""stopReason":"User feedback via Latch: enough"}"#
+        ));
 
         let (result, _) = decide(&fixture("pre_tool_use_create.json"), ask());
         result.assert_silent();

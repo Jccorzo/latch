@@ -23,7 +23,7 @@ use acp_support::{fixture, fixture_line, line, lines_of, outcome, parsed, text, 
 use common::{hello, FakeDaemon, Fate, Reply, Scratch};
 use latch_adapters::acp::{run_acp_wrap, run_proxy, ProxyEnd, ProxyEnv, CLIENT_NAME, EXIT_NOT_STARTED};
 use latch_proto::event::Capabilities;
-use latch_proto::local::{DecidedBy, Notice, Operation, Outcome, Verdict};
+use latch_proto::local::{DecidedBy, GateMode, GateOutcome, Notice, Operation, Outcome, Verdict};
 use serde_json::{json, Value};
 
 const SESSION: &str = "sess_abc123def456";
@@ -191,7 +191,7 @@ fn a_rule_that_allows_answers_the_agent_and_the_editor_is_not_asked() {
     rig.nothing_more_for_server();
 
     let seen = gates(&daemon, 1);
-    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms } = &seen[0] else { panic!("{seen:?}") };
+    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode } = &seen[0] else { panic!("{seen:?}") };
     assert_eq!(agent.adapter, "A4");
     assert_eq!(agent.harness, "my-agent");
     assert_eq!(agent.version.as_deref(), Some("1.0.0"));
@@ -212,9 +212,10 @@ fn a_rule_that_allows_answers_the_agent_and_the_editor_is_not_asked() {
     );
     assert_eq!(
         *capabilities,
-        Capabilities { can_block: true, can_steer: false, can_edit_args: false, can_cancel: false }
+        Capabilities { can_block: true, can_steer: false, can_edit_args: false, can_cancel: true }
     );
     assert_eq!(*diff, None);
+    assert_eq!(*mode, GateMode::Decide);
     assert!(max_wait_ms.is_some_and(|wait| wait > 0 && wait < 10_000), "{max_wait_ms:?}");
     // The greeting names this adapter.
     let greeting = daemon.requests().into_iter().find_map(|request| match request.operation {
@@ -401,6 +402,67 @@ fn the_phone_denies_first_and_words_from_the_user_cannot_be_delivered() {
     // The editor answers with a result this time. It is dropped as well.
     rig.client_says(&line(&selected(json!(6), "allow-always")));
     rig.nothing_more_for_server();
+}
+
+#[test]
+fn a_stopped_run_cancels_the_turn_and_every_open_request_of_the_session() {
+    let scratch = Scratch::new();
+    let desk = FakeDaemon::holding(&scratch.path);
+    let mut env = env_in(&scratch.path);
+    env.early_answer_window = SHORT_WINDOW;
+    let mut rig = start(env);
+    let cancelled = |id: Value| json!({"jsonrpc": "2.0", "id": id, "result": {"outcome": {"outcome": "cancelled"}}});
+    let stop =
+        || GateOutcome { stop_run: true, ..outcome(Verdict::Deny, DecidedBy::Phone, Some("that is not the task")) };
+    let session_cancel = json!({"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": SESSION}});
+
+    // Two requests of one session, and one of another, all shown in the editor.
+    let mut elsewhere = parsed(&acp("request_permission_execute.json"));
+    elsewhere["id"] = json!(8);
+    elsewhere["params"]["sessionId"] = json!("another_session");
+    for (count, request) in
+        [acp("request_permission_execute.json"), acp("request_permission_edit.json"), line(&elsewhere)]
+            .iter()
+            .enumerate()
+    {
+        rig.server_says(request);
+        assert_eq!(text(&rig.client_hears()), text(request));
+        desk.gates(count + 1);
+    }
+
+    desk.answer(0, stop());
+    assert_eq!(parsed(&rig.server_hears()), session_cancel, "the agent hears first that the turn is over");
+    let id = |message: &Value| message["id"].to_string();
+    let mut answers = [parsed(&rig.server_hears()), parsed(&rig.server_hears())];
+    answers.sort_by_key(id);
+    assert_eq!(answers, [cancelled(json!("perm-7")), cancelled(json!(6))]);
+    let mut prompts = [parsed(&rig.client_hears()), parsed(&rig.client_hears())];
+    prompts.sort_by_key(|message| message["params"]["requestId"].to_string());
+    assert_eq!(prompts, [cancel_request(json!("perm-7")), cancel_request(json!(6))]);
+    // Late answers of the editor are dropped, and the other session goes on.
+    rig.client_says(&line(&selected(json!(6), "allow-once")));
+    rig.client_says(&line(&selected(json!("perm-7"), "allow-once")));
+    rig.nothing_more_for_server();
+    rig.nothing_more_for_client();
+    let answer = line(&selected(json!(8), "allow-once"));
+    rig.client_says(&answer);
+    assert_eq!(text(&rig.server_hears()), text(&answer));
+}
+
+#[test]
+fn a_run_stopped_before_the_editor_is_asked_is_cancelled_without_a_prompt() {
+    let scratch = Scratch::new();
+    let stop = GateOutcome { stop_run: true, ..outcome(Verdict::Deny, DecidedBy::Phone, None) };
+    let _daemon = FakeDaemon::answering(&scratch.path, stop);
+    let mut env = env_in(&scratch.path);
+    env.early_answer_window = WAIT;
+    let mut rig = start(env);
+    rig.server_says(&acp("request_permission_execute.json"));
+    assert_eq!(parsed(&rig.server_hears())["method"], "session/cancel");
+    assert_eq!(parsed(&rig.server_hears())["result"]["outcome"]["outcome"], "cancelled");
+    // The editor is told about the tool call and is asked nothing.
+    assert_eq!(parsed(&rig.client_hears())["method"], "session/update");
+    rig.nothing_more_for_client();
 }
 
 #[test]
@@ -845,9 +907,10 @@ fn the_end_of_a_turn_is_reported() {
         assert_eq!(text(&rig.client_hears()), text(&response));
 
         let seen = gates(&daemon, count + 1);
-        let Operation::Notify { agent, notice: Notice::RunComplete { summary } } = &seen[count] else {
+        let Operation::Notify { agent, notice: Notice::RunComplete { summary }, capabilities } = &seen[count] else {
             panic!("{seen:?}")
         };
+        assert!(capabilities.can_cancel && !capabilities.can_steer, "{capabilities:?}");
         assert_eq!(agent.adapter, "A4");
         assert_eq!(agent.harness, "my-agent");
         assert_eq!(agent.session_id, SESSION);
@@ -935,7 +998,7 @@ fn version_two_requests_and_turn_ends_are_understood() {
         assert_eq!(text(&rig.client_hears()), text(&acp("state_update_idle_v2.json")));
     }
     let seen = gates(&daemon, 2);
-    let Operation::Notify { agent, notice: Notice::RunComplete { summary } } = &seen[1] else { panic!("{seen:?}") };
+    let Operation::Notify { agent, notice: Notice::RunComplete { summary }, .. } = &seen[1] else { panic!("{seen:?}") };
     assert_eq!(agent.session_id, SESSION);
     assert_eq!(summary.outcome, "completed");
     rig.nothing_more_for_client();

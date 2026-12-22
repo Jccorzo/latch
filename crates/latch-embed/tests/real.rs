@@ -124,7 +124,8 @@ async fn notices_reach_the_phone() {
     let agent = agent("ses_1", "one");
     latch.notify(&agent, Notice::Attention { message: "Which region?".into() }).await.unwrap();
     let event = phone.next_event().await;
-    assert_eq!(event.run_summary.unwrap().message.as_deref(), Some("Which region?"));
+    assert_eq!(event.event_type, EventType::Attention);
+    assert_eq!(event.attention.unwrap().message, "Which region?");
     let done = Notice::Finished {
         outcome: RunOutcome::Completed,
         message: Some("Tests pass.".into()),

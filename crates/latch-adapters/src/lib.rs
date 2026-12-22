@@ -50,8 +50,11 @@
 //! | Any ACP agent under an editor | [`acp`] | protocol bridge | yes | no | no | yes, when the agent offers an "allow once" option | Read (specification and sources) |
 //! | Any MCP server under a client | [`mcp`] | protocol bridge | yes | yes | yes | no: the gate sits behind the client's own prompt | Read (specification and sources) |
 //!
-//! No adapter can cancel a running turn: the daemon has no verdict that
-//! asks for it.
+//! When the user stops a run on the phone, the daemon says so in the answer to
+//! the run's next `gate` (`stop_run`). Claude Code, the Codex app-server
+//! proxy, Gemini CLI, Qwen Code, Crush, Factory Droid and the ACP bridge then
+//! end the turn; the vendors' way to do it was read and not run. The other
+//! adapters can only refuse that one call, and say so with `can_cancel: false`.
 //!
 //! # What the adapters share
 //!

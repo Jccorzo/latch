@@ -228,7 +228,10 @@ fn an_mcp_tool_call_from_a_subagent_is_sent_with_its_arguments() {
     let result = run(fixture_in("permission_request_mcp_subagent.json", &scratch.path), &env_in(&scratch.path));
     assert_eq!(printed(&result)["hookSpecificOutput"]["decision"]["message"], "Blocked by the user's Latch policy.");
     let operations = daemon.operations();
-    let Operation::Gate { action, diff, .. } = &operations[0] else { panic!("expected gate") };
+    let Operation::Gate { agent, action, diff, .. } = &operations[0] else { panic!("expected gate") };
+    let input = fixture("permission_request_mcp_subagent.json");
+    assert_eq!(agent.agent_id.as_deref(), Some(input["agent_id"].as_str().unwrap()));
+    assert_eq!(agent.agent_type.as_deref(), Some(input["agent_type"].as_str().unwrap()));
     assert_eq!(action.tool, "mcp__tracker__create_issue");
     assert_eq!(action.command, None);
     assert_eq!(action.args, Some(json!({"title": "Retry backoff is not capped", "labels": ["bug"]})));
@@ -361,9 +364,12 @@ fn subagent_stop_names_the_subagent() {
     let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Ask, DecidedBy::Present, None));
     assert_silent(&run(fixture_in("subagent_stop.json", &scratch.path), &env_in(&scratch.path)));
     let operations = daemon.operations();
-    let Operation::Notify { notice: Notice::RunComplete { summary }, .. } = &operations[0] else {
+    let Operation::Notify { agent, notice: Notice::RunComplete { summary }, .. } = &operations[0] else {
         panic!("expected run_complete, got {operations:?}")
     };
+    assert_eq!(agent.agent_type.as_deref(), Some("reviewer"));
+    assert_eq!(agent.agent_id.as_deref(), fixture("subagent_stop.json")["agent_id"].as_str());
+    assert!(agent.agent_id.is_some());
     assert_eq!(summary.message.as_deref(), Some("Subagent reviewer finished: No blocking findings."));
 }
 

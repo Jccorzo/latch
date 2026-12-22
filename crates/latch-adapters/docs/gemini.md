@@ -72,7 +72,11 @@ the complete edited arguments, which is right under both readings.
   `BeforeAgent`, `AfterAgent`, `BeforeModel`, `BeforeToolSelection`,
   `AfterModel`, `SessionStart`, `SessionEnd`, `Notification` and
   `PreCompress`, and nothing for sub-agents.
-- Capabilities sent to the daemon: block, steer, edit arguments. Not cancel.
+- Capabilities sent to the daemon: block, steer, edit arguments, cancel. When
+  the user stops the run on the phone, the hook adds `"continue": false` and
+  `stopReason` to the refusal, which ends the whole agent loop (hooks
+  reference; `shouldStopExecution` in the hook source). **To verify** with a
+  real Gemini CLI.
 - The hook always exits with 0. Exit code 2 would block, so it is never used.
 - Timeouts written: 600000 ms for `BeforeTool`, 10000 ms for the other two.
   The hook's own deadlines end 10 and 2 seconds earlier.

@@ -10,7 +10,7 @@ use crate::interim;
 use crate::types::*;
 
 /// The versions of the local protocol this crate speaks, newest first.
-pub(crate) const VERSIONS: &[u32] = &[0];
+pub(crate) const VERSIONS: &[u32] = &[1];
 
 /// Longest answer accepted, in bytes.
 pub(crate) const MAX_LINE: usize = 32 * 1024 * 1024;
@@ -202,7 +202,10 @@ pub(crate) fn read_decision(value: &Value, accepts_edited_args: bool) -> Decisio
         "present" => Source::Present,
         "timeout" => Source::Timeout,
         "offline" => Source::Offline,
+        "no_device" => Source::NoDevice,
         "quota" => Source::Quota,
+        "withdrawn" => Source::Withdrawn,
+        "cannot_block" => Source::CannotBlock,
         other => Source::Other(other.to_owned()),
     };
     Decision { verdict, source, event_id: text(outcome, "event_id") }
@@ -299,11 +302,12 @@ mod tests {
              integrations/embed-js/src/wire.ts against it, then add it to both version lists",
             reference::LOCAL_PROTOCOL_VERSION
         );
-        let reference::Operation::Hello { client, local_protocol_version } = read(&hello(1, &embedder(), 0)).operation
+        let reference::Operation::Hello { client, local_protocol_version } =
+            read(&hello(1, &embedder(), VERSIONS[0])).operation
         else {
             panic!()
         };
-        assert_eq!((client.as_str(), local_protocol_version), ("example-ade/1.4.0", 0));
+        assert_eq!((client.as_str(), local_protocol_version), ("example-ade/1.4.0", reference::LOCAL_PROTOCOL_VERSION));
     }
 
     #[test]
@@ -321,7 +325,7 @@ mod tests {
             .directory("/src/orders")
             .diff(Diff { files_changed: 1, insertions: 2, deletions: 3, text: Some("+é\n-b\n".into()) })
             .accept_edited_args();
-        let reference::Operation::Gate { agent, action, capabilities, diff, max_wait_ms } =
+        let reference::Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode } =
             read(&gate(2, &embedder(), &request, 5000)).operation
         else {
             panic!()
@@ -336,6 +340,7 @@ mod tests {
         assert_eq!(action.cwd.as_deref(), Some("/src/orders"));
         assert!(capabilities.can_block && capabilities.can_steer && capabilities.can_edit_args);
         assert_eq!(max_wait_ms, Some(5000));
+        assert_eq!(mode, reference::GateMode::Decide);
         let hunks = diff.unwrap().inline_hunks.unwrap();
         assert_eq!((hunks.encoding, hunks.data), (HunkEncoding::Plain, "+é\n-b\n".as_bytes().to_vec()));
     }
@@ -385,7 +390,7 @@ mod tests {
     #[test]
     fn every_reference_source_has_a_name_here() {
         use reference::DecidedBy::*;
-        for by in [Policy, Phone, Local, Present, Timeout, Offline, Quota] {
+        for by in [Policy, Phone, Local, Present, Timeout, Offline, NoDevice, Quota, Withdrawn, CannotBlock] {
             let outcome = reference::GateOutcome {
                 verdict: reference::Verdict::Allow,
                 decided_by: by,
@@ -428,8 +433,14 @@ mod tests {
             workstation_id: "wks_1".into(),
             relay: "https://relay.example".into(),
             relay_connected: true,
+            relay_disconnect_reason: None,
+            relay_disconnected_since_unix_ms: None,
             away_mode: reference::AwayMode::Auto,
             away: true,
+            away_reason: reference::AwayReason::Idle,
+            away_until_unix_ms: None,
+            quota: Some(reference::QuotaStatus { used: 3, limit: Some(100), resets_at_unix_ms: 9 }),
+            config_problem: None,
             devices: vec![reference::DeviceSummary {
                 device_id: "dev_1".into(),
                 label: "Phone".into(),
@@ -443,6 +454,8 @@ mod tests {
                 command: None,
                 risk_level: latch_proto::event::RiskLevel::High,
                 expires_at_unix_ms: 7,
+                repository: Some("orders".into()),
+                cwd: Some("/src/orders".into()),
             }],
         };
         let read = read_status(&answer(reference::Outcome::Status { status: Box::new(status) })).unwrap();
@@ -459,7 +472,7 @@ mod tests {
         let refused = read_greeting(&error(reference::LocalErrorCode::UnsupportedVersion));
         assert!(matches!(refused, Ok(Greeting::OtherVersion(why)) if why == "why"));
         assert!(read_greeting(&error(reference::LocalErrorCode::Internal)).is_err());
-        let welcome = reference::Outcome::Hello { daemon_version: "9".into(), local_protocol_version: 0 };
+        let welcome = reference::Outcome::Hello { daemon_version: "9".into(), local_protocol_version: VERSIONS[0] };
         assert!(matches!(read_greeting(&answer(welcome)), Ok(Greeting::Welcome(v)) if v == "9"));
         let odd = json!({"result": "hello", "daemon_version": "9", "local_protocol_version": 77});
         assert!(matches!(read_greeting(&odd), Ok(Greeting::OtherVersion(_))));

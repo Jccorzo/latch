@@ -175,7 +175,7 @@ mod hook {
         assert_eq!(gate.action.cwd.as_deref(), Some("/work/project"));
         assert_eq!(
             gate.capabilities,
-            Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false }
+            Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true }
         );
         let wait = gate.max_wait_ms.expect("the daemon is told how long it may take");
         assert!((7_000..10_000).contains(&wait), "{wait}");
@@ -186,6 +186,11 @@ mod hook {
         let answer = kit::outcome(Verdict::Deny, DecidedBy::Phone, Some("run only the parser tests"));
         let (result, _) = decide(&fixture("before_tool_shell.json"), answer);
         result.assert_prints(r#"{"decision":"deny","reason":"User feedback via Latch: run only the parser tests"}"#);
+        let (result, _) = decide(&fixture("before_tool_shell.json"), kit::stop("enough"));
+        result.assert_prints(concat!(
+            r#"{"continue":false,"decision":"deny","reason":"User feedback via Latch: enough","#,
+            r#""stopReason":"User feedback via Latch: enough"}"#
+        ));
         let answer = kit::outcome(Verdict::Deny, DecidedBy::Policy, None);
         let (result, _) = decide(&fixture("before_tool_write.json"), answer);
         result.assert_prints(r#"{"decision":"deny","reason":"Blocked by the user's Latch policy."}"#);
@@ -251,7 +256,8 @@ mod hook {
         let (result, operations) = exchange(&fixture("after_agent.json"), kit::allow());
         result.assert_silent();
         match operations.as_slice() {
-            [Operation::Notify { agent, notice: Notice::RunComplete { summary } }] => {
+            [Operation::Notify { agent, notice: Notice::RunComplete { summary }, capabilities }] => {
+                assert_eq!(*capabilities, harness::CAPABILITIES);
                 assert_eq!(agent.harness, "gemini");
                 assert_eq!(summary.outcome, "completed");
                 assert_eq!(

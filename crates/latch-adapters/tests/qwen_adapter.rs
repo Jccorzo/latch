@@ -138,15 +138,15 @@ mod hook {
     }
 
     #[allow(dead_code)]
-    const FULL: Capabilities =
-        Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false };
+    const FULL: Capabilities = Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true };
     #[allow(dead_code)]
     const VETO: Capabilities =
         Capabilities { can_block: true, can_steer: true, can_edit_args: false, can_cancel: false };
 
     fn run_complete(operations: &[Operation]) -> (String, Option<String>) {
         match operations {
-            [Operation::Notify { agent, notice: Notice::RunComplete { summary } }] => {
+            [Operation::Notify { agent, notice: Notice::RunComplete { summary }, capabilities }] => {
+                assert_eq!(*capabilities, FULL);
                 assert_eq!(agent.harness, "qwen");
                 assert_eq!(agent.adapter, "A1");
                 (summary.outcome.clone(), summary.message.clone())
@@ -208,6 +208,11 @@ mod hook {
             r#""message":"User feedback via Latch: keep three retries"},"hookEventName":"PermissionRequest"}}"#
         ));
         assert_eq!(gate.action.tool, "Edit");
+        let (result, _) = decide(&fixture("permission_request_edit.json"), kit::stop("enough"));
+        result.assert_prints(concat!(
+            r#"{"hookSpecificOutput":{"decision":{"behavior":"deny","interrupt":true,"#,
+            r#""message":"User feedback via Latch: enough"},"hookEventName":"PermissionRequest"}}"#
+        ));
 
         let (result, _) = decide(&fixture("permission_request_shell.json"), ask());
         result.assert_silent();
@@ -249,6 +254,9 @@ mod hook {
             r#"{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","#,
             r#""permissionDecisionReason":"User feedback via Latch: do not delete the build"}}"#
         ));
+        // A deny next to `continue: false` would let the turn go on.
+        let (result, _) = decide(&fixture("pre_tool_use_shell_yolo.json"), kit::stop("enough"));
+        result.assert_prints(r#"{"continue":false,"stopReason":"User feedback via Latch: enough"}"#);
         let (result, gate) = decide(&fixture("pre_tool_use_mcp_yolo.json"), ask());
         result.assert_silent();
         assert_eq!(gate.action.tool, "mcp__github__create_issue");
@@ -299,6 +307,7 @@ mod hook {
         // The report belongs to the session the subagent ran in.
         let [Operation::Notify { agent, .. }] = operations.as_slice() else { panic!("{operations:?}") };
         assert_eq!(agent.session_id, "3f0e8a55-93c1-4a55-8d0c-6f6f3e0f1a02");
+        assert_eq!((agent.agent_id.as_deref(), agent.agent_type.as_deref()), (Some("agent-41c2"), Some("Explorer")));
 
         let mut bare = fixture("subagent_stop.json");
         bare.as_object_mut().unwrap().remove("last_assistant_message");

@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use common::{Daemon, User};
 use latch_proto::event::LoopKind;
-use latch_proto::local::{DecidedBy, Notice, Operation, Verdict};
+use latch_proto::local::{DecidedBy, GateOutcome, Notice, Operation, Verdict};
 use latch_pty::{ExitKind, RunOptions};
 
 /// Two questions as aider asks them, and what was read as the answers.
@@ -135,6 +135,33 @@ fn without_the_option_the_user_is_only_told() {
     assert_eq!(daemon.notices(2).len(), 2, "and the next one again");
     user.types("\r");
     running.ends();
+}
+
+#[test]
+fn a_run_stopped_on_the_phone_ends_and_nothing_is_typed() {
+    let daemon = Daemon::start(true);
+    let user = User::new();
+    let running = user.runs(&format!("{TWO_QUESTIONS}; sleep 60"), quick(&daemon, true));
+    daemon.question(1);
+    daemon.answers_with(GateOutcome { stop_run: true, ..GateOutcome::new(Verdict::Deny, DecidedBy::Phone) });
+    assert_eq!(running.ends(), ExitKind::Signal(2));
+    // A plain "no" would have been typed.
+    assert!(!user.text().contains("a.py="), "{}", user.text());
+}
+
+#[test]
+fn stopping_is_offered_only_when_questions_are_asked() {
+    let block = "echo '$ make test'; echo 'FAIL parser took 0.31s'; echo 'expected 2, got 3'; echo";
+    for answers in [true, false] {
+        let daemon = Daemon::start(true);
+        let user = User::new();
+        let script = format!("for i in 1 2 3 4 5 6 7 8 9 10 11 12; do {block}; done; sleep 0.3");
+        let running = user.runs(&script, quick(&daemon, answers));
+        assert!(matches!(daemon.notices(1)[0], Notice::LoopDetected { .. }));
+        let capabilities = &daemon.notice_capabilities()[0];
+        assert_eq!((capabilities.can_cancel, capabilities.can_steer), (answers, false));
+        running.ends();
+    }
 }
 
 #[test]

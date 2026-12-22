@@ -152,6 +152,10 @@ impl Harness for Codex {
         CLIENT_NAME
     }
 
+    fn capabilities(&self) -> Capabilities {
+        PERMISSION_CAPABILITIES
+    }
+
     fn decode(&self, raw: &[u8], env: &hookkit::HookEnv) -> Result<Decoded, serde_json::Error> {
         let input = HookInput::parse(raw)?;
         let Some(event) = input.event() else {
@@ -223,7 +227,9 @@ fn notice_for(event: Event, input: &HookInput) -> Option<Notice> {
 }
 
 fn agent_info(env: &hookkit::HookEnv, input: &HookInput) -> AgentInfo {
-    hookkit::agent_info(env, HARNESS, input.session_id.as_deref(), input.cwd.as_deref(), input.bypass_mode())
+    let session =
+        hookkit::agent_info(env, HARNESS, input.session_id.as_deref(), input.cwd.as_deref(), input.bypass_mode());
+    hookkit::of_subagent(session, &input.agent_id, &input.agent_type)
 }
 
 #[cfg(test)]

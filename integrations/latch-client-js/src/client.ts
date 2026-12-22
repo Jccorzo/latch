@@ -88,8 +88,9 @@ const MAX_REPLY_CHARS = 32 * 1024 * 1024;
  * Several requests may be under way at the same time: replies are matched by
  * id, in whatever order they arrive. Closing the connection cancels the gate
  * requests that are still open on it, and the daemon then withdraws them from
- * the user's phones. Protocol version 0 has no other way to withdraw one, so
- * use one connection for each gate that may have to be cancelled.
+ * the user's phones. The protocol's `withdraw` needs the event's identifier,
+ * which a waiting gate does not know yet, so use one connection for each gate
+ * that may have to be cancelled.
  */
 export class LatchClient {
   /** The version of the daemon, as it reports it. */

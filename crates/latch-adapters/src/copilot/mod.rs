@@ -112,6 +112,12 @@ pub struct HookInput {
     /// The arguments, as an object or as a string holding JSON.
     #[serde(default, alias = "toolArgs")]
     pub tool_input: Option<Value>,
+    /// `SubagentStop`: the subagent's id.
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    pub agent_id: Option<String>,
+    /// `SubagentStop`: the kind of subagent.
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    pub agent_type: Option<String>,
     /// `SubagentStop`: the subagent's name, for example `explore`.
     #[serde(default, alias = "agentName", deserialize_with = "crate::lenient::lenient")]
     pub agent_name: Option<String>,
@@ -167,10 +173,15 @@ impl Harness for Copilot {
         CLIENT_NAME
     }
 
+    fn capabilities(&self) -> Capabilities {
+        CAPABILITIES
+    }
+
     fn decode(&self, raw: &[u8], env: &HookEnv) -> Result<Decoded, serde_json::Error> {
         let input: HookInput = serde_json::from_slice(raw)?;
         // Copilot CLI does not tell the hook whether it runs without asking.
         let agent = hookkit::agent_info(env, HARNESS, input.session_id.as_deref(), input.cwd.as_deref(), false);
+        let agent = hookkit::of_subagent(agent, &input.agent_id, &input.agent_type);
         let event = input.hook_event_name.clone();
         Ok(match event.as_str() {
             "PreToolUse" | "preToolUse" => {

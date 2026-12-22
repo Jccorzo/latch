@@ -14,8 +14,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use latch_adapters::hooklog::HookLog;
+use latch_proto::event::Capabilities;
 use latch_proto::local::{
-    AwayMode, DaemonStatus, DecidedBy, GateOutcome, Operation, Outcome, Request, Response, Verdict,
+    AwayMode, AwayReason, DaemonStatus, DecidedBy, GateOutcome, Operation, Outcome, Request, Response, Verdict,
+    LOCAL_PROTOCOL_VERSION,
 };
 use latch_pty::{pty, run, Ended, ExitKind, RunOptions, Terminal};
 use rustix::process::{Pid, WaitOptions};
@@ -213,11 +215,23 @@ impl Daemon {
 
     /// Answers the newest question, also when it was taken back.
     pub fn answers(&self, verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>) {
+        self.answers_with(GateOutcome { reason: reason.map(str::to_owned), ..GateOutcome::new(verdict, decided_by) });
+    }
+
+    /// The same, with every part of the answer.
+    pub fn answers_with(&self, outcome: GateOutcome) {
         let (id, mut stream) = self.state.0.lock().unwrap().gates.pop().unwrap();
-        let reason = reason.map(str::to_owned);
-        let outcome =
-            Outcome::Gate { outcome: GateOutcome { verdict, decided_by, reason, edited_args: None, event_id: None } };
+        let outcome = Outcome::Gate { outcome };
         let _ = writeln!(stream, "{}", serde_json::to_string(&Response { id, outcome }).unwrap());
+    }
+
+    /// The capabilities that came with each notice so far.
+    pub fn notice_capabilities(&self) -> Vec<Capabilities> {
+        let of = |o: &Operation| match o {
+            Operation::Notify { capabilities, .. } => Some(*capabilities),
+            _ => None,
+        };
+        self.state.0.lock().unwrap().operations.iter().filter_map(of).collect()
     }
 
     /// The notices received so far, once there are at least `count`.
@@ -257,7 +271,9 @@ fn serve(stream: std::os::unix::net::UnixStream, state: &Arc<(Mutex<State>, Cond
                 continue;
             }
             match operation {
-                Operation::Hello { .. } => Outcome::Hello { daemon_version: "0".into(), local_protocol_version: 0 },
+                Operation::Hello { .. } => {
+                    Outcome::Hello { daemon_version: "0".into(), local_protocol_version: LOCAL_PROTOCOL_VERSION }
+                }
                 Operation::Status => Outcome::Status { status: Box::new(status(state.away)) },
                 Operation::Gate { .. } => {
                     asked = true;
@@ -281,8 +297,14 @@ fn status(away: bool) -> DaemonStatus {
         workstation_id: "ws".into(),
         relay: "none".into(),
         relay_connected: true,
+        relay_disconnect_reason: None,
+        relay_disconnected_since_unix_ms: None,
         away_mode: AwayMode::Auto,
         away,
+        away_reason: if away { AwayReason::Idle } else { AwayReason::Active },
+        away_until_unix_ms: None,
+        quota: None,
+        config_problem: None,
         devices: Vec::new(),
         pending: Vec::new(),
     }

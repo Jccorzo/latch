@@ -370,6 +370,8 @@ struct Prepared {
     /// policy files could not be read.
     ignored_settings: usize,
     locked_down: bool,
+    /// What is wrong with the policy files, for the log.
+    problems: Vec<String>,
     /// The repository's policy file, when the request came from one.
     repo_file: Option<PathBuf>,
 }
@@ -973,10 +975,9 @@ impl Engine {
             let repo_file = root.as_ref().map(|root| root.join(".latch.toml"));
             let user_file = home.join("config.toml");
             // A policy file that cannot be read must not weaken the policy.
-            let (config, locked_down) = match PolicyConfig::load(Some(&user_file), repo_file.as_deref()) {
-                Ok(config) => (config, false),
-                Err(_) => (PolicyConfig::locked_down(), true),
-            };
+            let (config, problems) = PolicyConfig::load_tightened(Some(&user_file), repo_file.as_deref());
+            let locked_down = !problems.is_empty();
+            let problems: Vec<String> = problems.iter().map(ToString::to_string).collect();
             let general = config.general.clone();
             let ignored_settings = config.ignored.len();
             let context = Context {
@@ -989,7 +990,7 @@ impl Engine {
                 deleted_lines: diff.as_ref().map(|d| d.deletions),
                 now_unix_ms: now,
             };
-            let policy = Arc::new(Policy::new(config));
+            let policy = Arc::new(Policy::new(config).with_latch_home(home.to_string_lossy()));
             let decision = policy.evaluate_with_grants(&action, &context, &grants);
             let options = general.redact_secrets.then_some(&*scrub);
             // Only an action that will be sent needs to be made showable.
@@ -1005,7 +1006,18 @@ impl Engine {
                 }),
             };
             let diff = diff.as_ref().map(|d| display::show_diff(d, options));
-            Prepared { decision, policy, context, general, shown, diff, ignored_settings, locked_down, repo_file }
+            Prepared {
+                decision,
+                policy,
+                context,
+                general,
+                shown,
+                diff,
+                ignored_settings,
+                locked_down,
+                problems,
+                repo_file,
+            }
         });
         match tokio::time::timeout(limit, task).await {
             Ok(Ok(prepared)) => Some(prepared),
@@ -1062,6 +1074,7 @@ impl Engine {
                 "policy.config",
                 &[
                     ("locked_down", json!(prepared.locked_down)),
+                    ("problems", json!(prepared.problems)),
                     ("ignored_repository_settings", json!(prepared.ignored_settings)),
                 ],
             );

@@ -56,10 +56,10 @@ const NOT_GATED: &[&str] = &["AskUserQuestion"];
 const QUIET_NOTIFICATIONS: &[&str] =
     &["auth_success", "elicitation_complete", "elicitation_response", "quota_auto_resume_fired"];
 
-/// What this adapter can carry out for a pending tool call. It cannot stop a
-/// running session from outside a hook call, so `can_cancel` is false.
+/// What this adapter can carry out for a pending tool call. It can end the
+/// turn with the answer to a hook call, not between two of them.
 const CAPABILITIES: Capabilities =
-    Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false };
+    Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true };
 
 /// Which hook events ask `latchd` for a decision.
 ///
@@ -185,6 +185,10 @@ impl Harness for ClaudeCode {
         CLIENT_NAME
     }
 
+    fn capabilities(&self) -> Capabilities {
+        CAPABILITIES
+    }
+
     fn decode(&self, raw: &[u8], env: &hookkit::HookEnv) -> Result<Decoded, serde_json::Error> {
         let input = HookInput::parse(raw)?;
         let Some(event) = input.event() else {
@@ -250,7 +254,9 @@ impl ClaudeCode {
 }
 
 fn agent_info(env: &hookkit::HookEnv, input: &HookInput) -> latch_proto::event::AgentInfo {
-    hookkit::agent_info(env, HARNESS, input.session_id.as_deref(), input.cwd.as_deref(), input.bypass_mode())
+    let session =
+        hookkit::agent_info(env, HARNESS, input.session_id.as_deref(), input.cwd.as_deref(), input.bypass_mode());
+    hookkit::of_subagent(session, &input.agent_id, &input.agent_type)
 }
 
 fn notice_for(event: Event, input: &HookInput) -> Option<Notice> {

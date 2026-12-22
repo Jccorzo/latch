@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use latch_proto::event::{AgentInfo, RunSummary};
+use latch_proto::event::{AgentInfo, Capabilities, RunSummary};
 use latch_proto::local::{GateOutcome, Notice};
 use serde_json::Value;
 
@@ -214,6 +214,10 @@ pub trait Harness {
     /// The name given to the daemon in `hello`.
     fn client_name(&self) -> &'static str;
 
+    /// What this adapter does with a `gate` answer, sent along with every
+    /// notice. `can_cancel` says that it acts on `stop_run`.
+    fn capabilities(&self) -> Capabilities;
+
     /// Reads one hook input. An error means the bytes are not a hook input
     /// of this harness; the hook then gives no answer.
     ///
@@ -388,7 +392,10 @@ fn notify(
     let name = label(event);
     let socket = env.socket_path.clone();
     let client_name = harness.client_name();
-    let sent = run_with_deadline(deadline.remaining(), move || tell(&socket, client_name, agent, notice, deadline));
+    let capabilities = harness.capabilities();
+    let sent = run_with_deadline(deadline.remaining(), move || {
+        tell(&socket, client_name, agent, notice, capabilities, deadline)
+    });
     match sent {
         Guarded::Done(Ok(())) => log.info(&format!("{name}: sent")),
         Guarded::Done(Err(problem)) => log.warn(&format!("{name}: not sent: {problem}")),
@@ -422,6 +429,15 @@ pub fn agent_info(
         bypass_mode,
         agent_id: None,
         agent_type: None,
+    }
+}
+
+/// `agent`, marked as the sub-agent that raised the event. A harness may name
+/// a type for the session itself too, so the type counts only with an id.
+pub fn of_subagent(agent: AgentInfo, agent_id: &Option<String>, agent_type: &Option<String>) -> AgentInfo {
+    match text(agent_id) {
+        Some(id) => AgentInfo { agent_id: Some(id), agent_type: text(agent_type), ..agent },
+        None => agent,
     }
 }
 
@@ -582,6 +598,9 @@ mod tests {
         fn client_name(&self) -> &'static str {
             "latch-test"
         }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::default()
+        }
         fn decode(&self, _raw: &[u8], _env: &HookEnv) -> Result<Decoded, serde_json::Error> {
             (self.0)()
         }
@@ -646,5 +665,19 @@ mod tests {
         assert_eq!(agent.session_id, "unknown");
         assert_eq!((agent.adapter.as_str(), agent.harness.as_str()), ("A1", "example"));
         assert_eq!((agent.repo_name, agent.worktree), (None, None));
+    }
+
+    #[test]
+    fn a_type_without_an_id_does_not_make_a_sub_agent() {
+        let env = HookEnv::with_timeouts(Path::new("/latch-home"), 600, 10);
+        let named = |id: Option<&str>, kind: Option<&str>| {
+            let agent = agent_info(&env, "example", Some("s"), None, false);
+            let agent = of_subagent(agent, &id.map(str::to_owned), &kind.map(str::to_owned));
+            (agent.agent_id, agent.agent_type)
+        };
+        assert_eq!(named(Some("a-1"), Some("explore")), (Some("a-1".into()), Some("explore".into())));
+        assert_eq!(named(Some("a-1"), Some("")), (Some("a-1".into()), None));
+        assert_eq!(named(Some(" "), Some("explore")), (None, None));
+        assert_eq!(named(None, Some("reviewer")), (None, None));
     }
 }

@@ -125,6 +125,10 @@ impl Harness for Goose {
         CLIENT_NAME
     }
 
+    fn capabilities(&self) -> Capabilities {
+        CAPABILITIES
+    }
+
     fn decode(&self, raw: &[u8], env: &HookEnv) -> Result<Decoded, serde_json::Error> {
         let input: HookInput = serde_json::from_slice(raw)?;
         let event = hookkit::event_name(&[&input.event, &input.hook_event_name])?;

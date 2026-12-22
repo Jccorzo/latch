@@ -141,15 +141,15 @@ mod hook {
     }
 
     #[allow(dead_code)]
-    const FULL: Capabilities =
-        Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false };
+    const FULL: Capabilities = Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true };
     #[allow(dead_code)]
     const VETO: Capabilities =
         Capabilities { can_block: true, can_steer: true, can_edit_args: false, can_cancel: false };
 
     fn run_complete(operations: &[Operation]) -> (String, Option<String>) {
         match operations {
-            [Operation::Notify { agent, notice: Notice::RunComplete { summary } }] => {
+            [Operation::Notify { agent, notice: Notice::RunComplete { summary }, capabilities }] => {
+                assert_eq!(*capabilities, FULL);
                 assert_eq!(agent.harness, "crush");
                 assert_eq!(agent.adapter, "A1");
                 (summary.outcome.clone(), summary.message.clone())
@@ -210,6 +210,9 @@ mod hook {
         result
             .assert_prints(r#"{"decision":"deny","reason":"User feedback via Latch: keep three retries","version":1}"#);
         assert_eq!(gate.action.tool, "Edit");
+        let (result, _) = decide(&fixture("pre_tool_use_edit.json"), kit::stop("enough"));
+        result
+            .assert_prints(r#"{"decision":"deny","halt":true,"reason":"User feedback via Latch: enough","version":1}"#);
 
         let (result, _) = decide(&fixture("pre_tool_use_bash.json"), ask());
         result.assert_silent();

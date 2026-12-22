@@ -175,7 +175,8 @@ mod hook {
 
     fn run_complete(operations: &[Operation]) -> (String, Option<String>) {
         match operations {
-            [Operation::Notify { agent, notice: Notice::RunComplete { summary } }] => {
+            [Operation::Notify { agent, notice: Notice::RunComplete { summary }, capabilities }] => {
+                assert_eq!(*capabilities, VETO);
                 assert_eq!(agent.harness, "goose");
                 assert_eq!(agent.adapter, "A1");
                 (summary.outcome.clone(), summary.message.clone())

@@ -18,6 +18,11 @@
 //!   "decision": {"behavior": "deny", "message": "..."}}}
 //! ```
 //!
+//! To end the turn, the first object also has `"continue": false` and
+//! `"stopReason"` next to `hookSpecificOutput`, and the second has
+//! `"interrupt": true` in its deny decision. Inside a subagent this ends the
+//! subagent only.
+//!
 //! Printing nothing and exiting with success means "no decision": Claude Code
 //! then handles the call as if no hook were installed.
 //!
@@ -42,6 +47,12 @@ const EDIT_NOT_APPLIED: &str = "Latch: the user approved a changed version of th
 
 #[derive(Serialize)]
 struct PreToolUseOutput {
+    /// `false` ends the turn. It does not stop the call by itself.
+    #[serde(rename = "continue", skip_serializing_if = "Option::is_none")]
+    go_on: Option<bool>,
+    /// With `continue: false`: shown to the user.
+    #[serde(rename = "stopReason", skip_serializing_if = "Option::is_none")]
+    stop_reason: Option<String>,
     #[serde(rename = "hookSpecificOutput")]
     hook_specific_output: PreToolUseDecision,
 }
@@ -80,6 +91,9 @@ struct PermissionDecision {
     /// With `allow`: replaces the whole input object.
     #[serde(skip_serializing_if = "Option::is_none")]
     updated_input: Option<Value>,
+    /// With `deny`: true ends the turn.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    interrupt: Option<bool>,
 }
 
 /// What an allowed call runs with.
@@ -111,15 +125,21 @@ fn allowed_input(tool_name: &str, tool_input: Option<&Value>, outcome: &GateOutc
 ///
 /// `tool_name` and `tool_input` are the ones Claude Code sent.
 pub fn permission_request_output(tool_name: &str, tool_input: Option<&Value>, outcome: &GateOutcome) -> Option<String> {
-    let refuse = |message: String| PermissionDecision { behavior: "deny", message: Some(message), updated_input: None };
+    let allow = |updated_input| PermissionDecision { behavior: "allow", message: None, updated_input, interrupt: None };
+    let refuse = |message: String, interrupt: Option<bool>| PermissionDecision {
+        behavior: "deny",
+        message: Some(message),
+        updated_input: None,
+        interrupt,
+    };
     let decision = match outcome.verdict {
-        Verdict::Deny => refuse(deny_reason(outcome.decided_by, outcome.reason.as_deref())),
+        Verdict::Deny => {
+            refuse(deny_reason(outcome.decided_by, outcome.reason.as_deref()), outcome.stop_run.then_some(true))
+        }
         Verdict::Allow => match allowed_input(tool_name, tool_input, outcome) {
-            Input::Unusable => refuse(EDIT_NOT_APPLIED.to_owned()),
-            Input::Replaced(input) => {
-                PermissionDecision { behavior: "allow", message: None, updated_input: Some(input) }
-            }
-            Input::Unchanged => PermissionDecision { behavior: "allow", message: None, updated_input: None },
+            Input::Unusable => refuse(EDIT_NOT_APPLIED.to_owned(), None),
+            Input::Replaced(input) => allow(Some(input)),
+            Input::Unchanged => allow(None),
         },
         // `ask`, and any verdict this build does not know: no opinion.
         _ => return None,
@@ -136,11 +156,22 @@ pub fn permission_request_output(tool_name: &str, tool_input: Option<&Value>, ou
 /// `tool_name` and `tool_input` are the ones Claude Code sent.
 pub fn pre_tool_use_output(tool_name: &str, tool_input: Option<&Value>, outcome: &GateOutcome) -> Option<String> {
     let decision = match outcome.verdict {
-        Verdict::Deny => deny(deny_reason(outcome.decided_by, outcome.reason.as_deref())),
+        Verdict::Deny => {
+            let reason = deny_reason(outcome.decided_by, outcome.reason.as_deref());
+            if outcome.stop_run {
+                let output = PreToolUseOutput {
+                    go_on: Some(false),
+                    stop_reason: Some(reason.clone()),
+                    hook_specific_output: deny(reason),
+                };
+                return Some(to_line(output));
+            }
+            deny(reason)
+        }
         Verdict::Allow => {
             let updated_input = match allowed_input(tool_name, tool_input, outcome) {
                 Input::Replaced(input) => Some(input),
-                Input::Unusable => return Some(to_line(deny(EDIT_NOT_APPLIED.to_owned()))),
+                Input::Unusable => return Some(to_line(decided(deny(EDIT_NOT_APPLIED.to_owned())))),
                 Input::Unchanged => None,
             };
             PreToolUseDecision {
@@ -157,7 +188,7 @@ pub fn pre_tool_use_output(tool_name: &str, tool_input: Option<&Value>, outcome:
         // `ask`, and any verdict this build does not know: no opinion.
         _ => return None,
     };
-    Some(to_line(decision))
+    Some(to_line(decided(decision)))
 }
 
 fn deny(reason: String) -> PreToolUseDecision {
@@ -169,8 +200,13 @@ fn deny(reason: String) -> PreToolUseDecision {
     }
 }
 
-fn to_line(decision: PreToolUseDecision) -> String {
-    serde_json::to_string(&PreToolUseOutput { hook_specific_output: decision }).expect("hook output always serialises")
+/// An answer about this call only: the turn goes on.
+fn decided(decision: PreToolUseDecision) -> PreToolUseOutput {
+    PreToolUseOutput { go_on: None, stop_reason: None, hook_specific_output: decision }
+}
+
+fn to_line(output: PreToolUseOutput) -> String {
+    serde_json::to_string(&output).expect("hook output always serialises")
 }
 
 /// The text Claude Code shows the model for a denied call. The model reads
@@ -200,7 +236,14 @@ mod tests {
     use super::*;
 
     fn outcome(verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>, edited: Option<Value>) -> GateOutcome {
-        GateOutcome { verdict, decided_by, reason: reason.map(str::to_owned), edited_args: edited, event_id: None }
+        GateOutcome {
+            verdict,
+            decided_by,
+            reason: reason.map(str::to_owned),
+            edited_args: edited,
+            event_id: None,
+            stop_run: false,
+        }
     }
 
     #[test]
@@ -258,6 +301,26 @@ mod tests {
                 "permissionDecision": "deny",
                 "permissionDecisionReason": "User feedback via Latch: say \"no\"\nthen stop"
             }})
+        );
+    }
+
+    #[test]
+    fn a_stopped_run_ends_the_turn_at_either_event() {
+        let stop = GateOutcome { stop_run: true, ..outcome(Verdict::Deny, DecidedBy::Phone, Some("enough"), None) };
+        assert_eq!(
+            pre_tool_use_output("Bash", None, &stop).unwrap(),
+            concat!(
+                r#"{"continue":false,"stopReason":"User feedback via Latch: enough","#,
+                r#""hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","#,
+                r#""permissionDecisionReason":"User feedback via Latch: enough"}}"#
+            )
+        );
+        assert_eq!(
+            permission_request_output("Bash", None, &stop).unwrap(),
+            concat!(
+                r#"{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"deny","#,
+                r#""message":"User feedback via Latch: enough","interrupt":true}}}"#
+            )
         );
     }
 

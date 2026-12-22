@@ -59,8 +59,10 @@ The public repository `charmbracelet/crush` at commit
   Its turn events (`TurnStart`, `Interrupt`, `TurnEnd`, `StopFailure`) fire
   only for the top-level agent. A sub-agent's tool calls do reach
   `PreToolUse` and are gated like any other.
-- Capabilities: block, steer, edit arguments. Not cancel (`halt` exists, but
-  the daemon has no verdict that asks for it).
+- Capabilities: block, steer, edit arguments, cancel. When the user stops the
+  run on the phone, the hook adds `"halt": true` to the refusal, which ends
+  the turn (docs, and `internal/agent/hooked_tool.go`). **To verify** with a
+  real Crush.
 - The hook always exits with 0, and the entry has no `on_error`, so a hook
   that fails leaves the decision to Crush.
 - Timeouts written: 600 seconds for `PreToolUse`, 10 for the others.

@@ -14,7 +14,7 @@ use latch_adapters::hookkit::HookEnv;
 use latch_adapters::ordered_json::Node;
 use latch_adapters::settings_file::SettingsError;
 use latch_proto::event::{AgentInfo, Capabilities};
-use latch_proto::local::{ActionInput, DecidedBy, GateOutcome, Operation, Verdict};
+use latch_proto::local::{ActionInput, DecidedBy, GateMode, GateOutcome, Operation, Verdict};
 
 use crate::common::Scratch;
 
@@ -57,7 +57,13 @@ pub fn outcome(verdict: Verdict, decided_by: DecidedBy, reason: Option<&str>) ->
         reason: reason.map(str::to_owned),
         edited_args: None,
         event_id: Some("evt_0001".into()),
+        stop_run: false,
     }
+}
+
+/// The user stopped the run on the phone, with these words.
+pub fn stop(reason: &str) -> GateOutcome {
+    GateOutcome { stop_run: true, event_id: None, ..outcome(Verdict::Deny, DecidedBy::Phone, Some(reason)) }
 }
 
 /// An approval from the phone.
@@ -104,8 +110,9 @@ pub struct Gate {
 pub fn only_gate(operations: Vec<Operation>) -> Gate {
     assert_eq!(operations.len(), 1, "expected one request, got {operations:?}");
     match operations.into_iter().next() {
-        Some(Operation::Gate { agent, action, capabilities, diff, max_wait_ms }) => {
+        Some(Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode }) => {
             assert_eq!(diff, None);
+            assert_eq!(mode, GateMode::Decide);
             Gate { agent, action, capabilities, max_wait_ms }
         }
         other => panic!("expected a gate request, got {other:?}"),

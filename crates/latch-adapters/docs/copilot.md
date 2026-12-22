@@ -71,8 +71,10 @@ Both were read on 2026-12-22.
   `Subagent <name> finished: <last message>`. The name is
   `agent_display_name` when the input has one, else `agent_name`. Nothing
   arrives for the built-in `general-purpose` agent, because Copilot CLI
-  sends no such event for it.
-- Capabilities: block, steer, edit arguments. Not cancel.
+  sends no such event for it. `agent_id` and `agent_type` go on the event.
+- Capabilities: block, steer, edit arguments. Not cancel: the answer to
+  `PreToolUse` has no field that ends the turn, so when the user stops the
+  run on the phone only the next call is refused.
 - Timeouts written: `timeoutSec` 600 for `PreToolUse`, 10 for the others.
 - The input does not say whether autopilot or "allow all" is on, so
   `bypass_mode` is never set.

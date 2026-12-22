@@ -124,10 +124,9 @@ impl PermissionRequest {
     /// - Block: yes, by selecting a reject option.
     /// - Steer: no. The answer selects an option and has no place for text.
     /// - Edit arguments: no. The answer cannot change the tool call.
-    /// - Cancel: the protocol can stop the turn (`session/cancel`), but a
-    ///   `gate` answer has no verdict that asks for it, so this is false.
+    /// - Cancel: yes. The proxy sends the agent `session/cancel`.
     pub fn capabilities() -> Capabilities {
-        Capabilities { can_block: true, can_steer: false, can_edit_args: false, can_cancel: false }
+        Capabilities { can_block: true, can_steer: false, can_edit_args: false, can_cancel: true }
     }
 
     fn field(&self, key: &str) -> Option<&Value> {
@@ -378,7 +377,7 @@ mod tests {
     use super::*;
 
     fn outcome(verdict: Verdict, decided_by: DecidedBy) -> GateOutcome {
-        GateOutcome { verdict, decided_by, reason: None, edited_args: None, event_id: None }
+        GateOutcome { verdict, decided_by, reason: None, edited_args: None, event_id: None, stop_run: false }
     }
 
     fn options() -> Value {
@@ -413,7 +412,7 @@ mod tests {
         assert_eq!(request.answer(&edited), Some(Answer::Selected("no".into())));
         assert_eq!(
             PermissionRequest::capabilities(),
-            Capabilities { can_block: true, can_steer: false, can_edit_args: false, can_cancel: false }
+            Capabilities { can_block: true, can_steer: false, can_edit_args: false, can_cancel: true }
         );
     }
 

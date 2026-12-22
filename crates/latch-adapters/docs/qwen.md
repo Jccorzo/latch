@@ -54,9 +54,15 @@ The design is the same as the Codex adapter's.
   **`Notification`** is reported as "needs attention", except `auth_success`.
 - **`SubagentStop`** is reported as a finished run with the text
   `Subagent <agent_type> finished: <last message>`, under the session the
-  subagent ran in. This is the wording the Claude Code adapter uses.
+  subagent ran in, with `agent_id` and `agent_type` on the event. This is the wording the Claude Code adapter uses.
 - `ask_user_question` is not gated.
-- Capabilities: block, steer, edit arguments. Not cancel.
+- Capabilities: block, steer, edit arguments, cancel. When the user stops the
+  run on the phone, `PermissionRequest` is answered `deny` with
+  `"interrupt": true`, and `PreToolUse` with `"continue": false` and
+  `stopReason` and **no** deny: the documentation says that this stops the
+  call and ends the turn, and `core/toolHookTriggers.ts` (main branch, read on
+  2026-12-22) treats an answer that also denies as a plain denial.
+  **To verify** with a real Qwen Code, both forms.
 - The hook always exits with 0.
 - Timeouts written: 600 seconds for the two gating hooks, 10 for the others.
 - `bypass_mode` is set on events when `permission_mode` is `yolo`.

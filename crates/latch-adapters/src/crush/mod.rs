@@ -55,7 +55,7 @@ const NOT_GATED: &[&str] = &["AskUserQuestion"];
 
 /// What the `PreToolUse` hook can do.
 pub const CAPABILITIES: Capabilities =
-    Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false };
+    Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true };
 
 /// How the hooks are written in `crush.json`.
 pub const SPEC: Spec = Spec {
@@ -117,6 +117,10 @@ pub fn canonical_tool(native: &str) -> String {
 pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
     let deny = |reason: &str| json!({ "version": 1, "decision": "deny", "reason": reason });
     let answer = match (outcome.verdict, &outcome.edited_args) {
+        // `halt` ends the turn, not only this call.
+        (Verdict::Deny, _) if outcome.stop_run => {
+            json!({ "version": 1, "decision": "deny", "reason": hookkit::deny_reason(outcome), "halt": true })
+        }
         (Verdict::Deny, _) => deny(&hookkit::deny_reason(outcome)),
         (Verdict::Allow, None) => json!({ "version": 1, "decision": "allow" }),
         (Verdict::Allow, Some(args)) if args.is_object() => {
@@ -138,6 +142,10 @@ impl Harness for Crush {
 
     fn client_name(&self) -> &'static str {
         CLIENT_NAME
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        CAPABILITIES
     }
 
     fn decode(&self, raw: &[u8], env: &HookEnv) -> Result<Decoded, serde_json::Error> {

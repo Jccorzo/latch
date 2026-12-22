@@ -137,8 +137,8 @@ the daemon does not run. On Windows there is no transport yet.
 **`hello`** comes first. Go on only when the answer is `hello`.
 
 ```json
-{"id":"1","op":"hello","client":"example-ade/1.4.0","local_protocol_version":0}
-{"id":"1","result":"hello","daemon_version":"0.0.1","local_protocol_version":0}
+{"id":"1","op":"hello","client":"example-ade/1.4.0","local_protocol_version":1}
+{"id":"1","result":"hello","daemon_version":"0.0.1","local_protocol_version":1}
 ```
 
 **`gate`** asks for a decision ([fields](protocol/06-local.md#gate)).
@@ -185,7 +185,7 @@ at the workstation, when no phone can be reached and when the quota is used up.
 
 ```json
 {"id":"4","op":"status"}
-{"id":"4","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":true,"away_mode":"auto","away":true,"devices":[{"device_id":"dev_00000000000000000000000002","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}],"pending":[]}}
+{"id":"4","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":true,"away_mode":"auto","away":true,"away_reason":"idle","devices":[{"device_id":"dev_00000000000000000000000002","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}],"pending":[]}}
 ```
 
 A request made now would normally go to a phone when `away` and
@@ -231,7 +231,7 @@ connection. A request that was waiting is not sent again by itself.
 
 Latch is before 1.0, and nothing here is frozen.
 
-- The **local protocol** has a version number, now `0`. A daemon accepts only
+- The **local protocol** has a version number, now `1`. A daemon accepts only
   its own number. Fields may be added without changing it; ignore the ones you
   do not know. When the number changes, a client that knows only the old one
   is told `unsupported_version` and has to be updated. There is no promise yet

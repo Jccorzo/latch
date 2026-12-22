@@ -64,10 +64,11 @@ impl Question {
 /// Takes back a question that may still be with the daemon. The thread in
 /// [`ask`] returns [`AskError::Withdrawn`] at once.
 ///
-/// This is the one place a bridge withdraws a pending event. Today it closes
-/// the connection the `gate` is on: the daemon withdraws the event of a
-/// `gate` whose caller went away, so the phone stops showing it. When the
-/// local protocol has a `withdraw` operation, it is sent from here.
+/// This is the one place a bridge withdraws a pending event. It closes the
+/// connection the `gate` is on: the daemon withdraws the event of a `gate`
+/// whose caller went away, so the phone stops showing it. The protocol's
+/// `withdraw` operation needs the event's id, which a caller learns only from
+/// the answer it is still waiting for.
 pub(crate) fn withdraw(question: &Question) {
     question.inner.withdrawn.store(true, Ordering::SeqCst);
     #[cfg(unix)]
@@ -237,6 +238,8 @@ mod tests {
                 worktree: None,
                 launched_by: None,
                 bypass_mode: false,
+                agent_id: None,
+                agent_type: None,
             },
             action: latch_proto::local::ActionInput { tool: "t".into(), command: None, args: None, cwd: None },
             capabilities: Default::default(),

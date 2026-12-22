@@ -19,7 +19,10 @@
 //! ([`patterns`]), the user is told that the program waits, with the last
 //! lines of the screen, scrubbed. It also reports a long time without output
 //! and input, and the same block of lines printed again and again. It never
-//! stops a program for any of these.
+//! stops a program for any of these by itself. When it may type answers, the
+//! user can stop the run from the phone: the daemon says so in the answer to
+//! the next question, and the program is ended as [`Control::Stop`] does. A
+//! program that never asks again is not reached that way.
 //!
 //! A notice reaches a phone only when the user is away. The daemon does not
 //! say whether it dropped one, so the wrapper asks for the daemon's status

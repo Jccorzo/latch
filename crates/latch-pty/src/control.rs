@@ -18,9 +18,9 @@ pub enum Control {
 
 /// Asks a running program to stop or pause. Clones control the same run.
 ///
-/// The local protocol has no message yet with which the daemon could ask for
-/// this, so nothing in this crate calls it. It is for whoever connects the
-/// two. What is asked before the program runs is done once it does.
+/// The wrapper itself asks for [`Control::Stop`] when the user stopped the run
+/// on the phone, which the daemon says in the answer to a question. The rest is
+/// for the caller. What is asked before the program runs is done once it does.
 #[derive(Debug, Clone, Default)]
 pub struct Controller {
     state: Arc<Mutex<State>>,

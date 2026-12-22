@@ -40,7 +40,7 @@ use std::time::{Duration, Instant};
 use latch_proto::event::{AgentInfo, RunSummary};
 use latch_proto::local::Notice;
 
-use super::approval::{ApprovalRequest, Session};
+use super::approval::{ApprovalRequest, Session, CAPABILITIES};
 use super::protocol::{
     InitializeParams, ServerRequestResolvedParams, TurnCompletedParams, INITIALIZE, SERVER_REQUEST_RESOLVED,
     TURN_COMPLETED,
@@ -546,7 +546,8 @@ fn report_turn(shared: &Arc<Shared>, params: TurnCompletedParams) {
     let _ = std::thread::Builder::new().name("latch-codex-notify".into()).spawn(move || {
         let deadline = Deadline::after(Instant::now(), worker.env.notify_deadline);
         let notice = Notice::RunComplete { summary };
-        match catch_unwind(AssertUnwindSafe(|| tell(&worker.env.socket_path, CLIENT_NAME, agent, notice, deadline))) {
+        let socket = &worker.env.socket_path;
+        match catch_unwind(AssertUnwindSafe(|| tell(socket, CLIENT_NAME, agent, notice, CAPABILITIES, deadline))) {
             Ok(Ok(())) => worker.log.info("turn/completed: sent"),
             Ok(Err(problem)) => worker.log.warn(&format!("turn/completed: not sent: {problem}")),
             Err(payload) => {

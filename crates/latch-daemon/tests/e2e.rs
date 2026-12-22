@@ -552,6 +552,42 @@ async fn a_policy_deny_never_reaches_the_relay() {
     world.stop().await;
 }
 
+/// A repository's file is written by whoever wrote the repository, perhaps the
+/// agent itself. Breaking it must not lift the user's own rules.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_broken_repository_file_does_not_lift_the_users_deny_rules() {
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    std::fs::write(world.home.path().join("config.toml"), "[rules]\ndeny_bash_patterns = [\"terraform destroy\"]\n")
+        .unwrap();
+    let repository = tempfile::tempdir().unwrap();
+    std::fs::create_dir(repository.path().join(".git")).unwrap();
+    std::fs::write(repository.path().join(".latch.toml"), "this is not a policy file").unwrap();
+    let in_repository = |command: &str| {
+        let mut gate = Gate::bash(command).max_wait(5_000);
+        gate.cwd = Some(repository.path().to_string_lossy().into_owned());
+        gate
+    };
+
+    let pushes_before = pushes(&world);
+    let outcome = answer(world.gate(in_repository("terraform destroy -auto-approve"))).await;
+    assert_eq!(verdict(&outcome), (Verdict::Deny, DecidedBy::Policy), "{outcome:?}");
+    // The daemon's own directory is protected as well, whatever its name.
+    let state = world.home.path().join("state.json");
+    let outcome = answer(world.gate(in_repository(&format!("rm {}", state.display())))).await;
+    assert_eq!(verdict(&outcome), (Verdict::Deny, DecidedBy::Policy), "{outcome:?}");
+    assert_eq!(pushes(&world), pushes_before);
+    // The log says which file is broken.
+    world.wait_for_log(&["policy.config", "\"locked_down\":true", ".latch.toml"]).await;
+
+    // Everything else asks, also what no rule would ask about.
+    let gate = world.gate(in_repository(LOW));
+    let event = phone.next_event().await;
+    phone.approve(&event).await;
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    world.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn secrets_in_a_command_do_not_leave_the_workstation() {
     let world = World::start().await;

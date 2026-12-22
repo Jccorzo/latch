@@ -285,7 +285,7 @@ fn what_only_looks_similar_is_not_denied() {
         let mut expected: Vec<&str> = reasons.split_whitespace().collect();
         names.sort_unstable();
         expected.sort_unstable();
-        if (found.risk_level, &names) != (*level, &expected) || denied(&action, &placed()) {
+        if (&found.risk_level, &names) != (level, &expected) || denied(&action, &placed()) {
             wrong.push(format!(
                 "{command:?}\n  expected {level:?} {expected:?}\n  found    {:?} {names:?}",
                 found.risk_level

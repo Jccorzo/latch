@@ -62,7 +62,7 @@ const QUIET_NOTIFICATIONS: &[&str] = &["auth_success"];
 /// What the `PermissionRequest` hook can do: approve, refuse with a message,
 /// and replace the arguments.
 pub const PERMISSION_CAPABILITIES: Capabilities =
-    Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false };
+    Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true };
 
 /// What the `PreToolUse` hook can do. The same, but an `allow` there does
 /// not skip Qwen Code's own checks, which is why it is only used in `yolo`
@@ -113,6 +113,9 @@ pub struct HookInput {
     /// subagent.
     #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub last_assistant_message: Option<String>,
+    /// `SubagentStop`: the subagent's id.
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    pub agent_id: Option<String>,
     /// `SubagentStop`: the kind of subagent, for example `Explorer`.
     #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub agent_type: Option<String>,
@@ -141,6 +144,10 @@ pub fn canonical_tool(native: &str) -> String {
 /// Qwen Code show its own dialog.
 pub fn permission_request_output(outcome: &GateOutcome) -> Option<String> {
     let decision = match (outcome.verdict, &outcome.edited_args) {
+        // `interrupt` ends the turn, not only this call.
+        (Verdict::Deny, _) if outcome.stop_run => {
+            json!({ "behavior": "deny", "message": hookkit::deny_reason(outcome), "interrupt": true })
+        }
         (Verdict::Deny, _) => json!({ "behavior": "deny", "message": hookkit::deny_reason(outcome) }),
         (Verdict::Allow, None) => json!({ "behavior": "allow" }),
         (Verdict::Allow, Some(args)) if args.is_object() => json!({ "behavior": "allow", "updatedInput": args }),
@@ -156,6 +163,12 @@ pub fn permission_request_output(outcome: &GateOutcome) -> Option<String> {
 /// The line printed for a `PreToolUse` verdict, or `None` for no opinion.
 /// A plain `allow` prints nothing: in `yolo` mode the call runs anyway.
 pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
+    if outcome.stop_run && outcome.verdict == Verdict::Deny {
+        // Without a deny next to it: `continue: false` alone stops the call
+        // and then ends the turn, and with a deny the turn goes on.
+        let answer = json!({ "continue": false, "stopReason": hookkit::deny_reason(outcome) });
+        return Some(hookkit::line(&answer));
+    }
     let deny = |reason: &str| json!({ "permissionDecision": "deny", "permissionDecisionReason": reason });
     let mut specific = match (outcome.verdict, &outcome.edited_args) {
         (Verdict::Allow, None) => return None,
@@ -186,10 +199,15 @@ impl Harness for Qwen {
         CLIENT_NAME
     }
 
+    fn capabilities(&self) -> Capabilities {
+        PERMISSION_CAPABILITIES
+    }
+
     fn decode(&self, raw: &[u8], env: &HookEnv) -> Result<Decoded, serde_json::Error> {
         let input: HookInput = serde_json::from_slice(raw)?;
         let bypass = input.bypass_mode();
         let agent = hookkit::agent_info(env, HARNESS, input.session_id.as_deref(), input.cwd.as_deref(), bypass);
+        let agent = hookkit::of_subagent(agent, &input.agent_id, &input.agent_type);
         let event = input.hook_event_name.clone();
         Ok(match event.as_str() {
             // With the dialog on, `PermissionRequest` is the one place to

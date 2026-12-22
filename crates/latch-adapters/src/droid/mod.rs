@@ -42,7 +42,7 @@ const NOT_GATED: &[&str] = &["AskUserQuestion"];
 
 /// What the `PreToolUse` hook can do.
 pub const CAPABILITIES: Capabilities =
-    Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false };
+    Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true };
 
 /// How the hooks are written in `hooks.json`.
 pub const SPEC: Spec = Spec {
@@ -122,7 +122,13 @@ pub fn pre_tool_use_output(outcome: &GateOutcome) -> Option<String> {
         // `ask`, and any verdict this build does not know: no opinion.
         _ => return None,
     };
-    Some(hookkit::line(&json!({ "hookSpecificOutput": specific })))
+    let mut answer = json!({ "hookSpecificOutput": specific });
+    if outcome.stop_run && outcome.verdict == Verdict::Deny {
+        // Droid stops working, and shows the reason to the user.
+        answer["continue"] = json!(false);
+        answer["stopReason"] = json!(hookkit::deny_reason(outcome));
+    }
+    Some(hookkit::line(&answer))
 }
 
 struct Droid;
@@ -134,6 +140,10 @@ impl Harness for Droid {
 
     fn client_name(&self) -> &'static str {
         CLIENT_NAME
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        CAPABILITIES
     }
 
     fn decode(&self, raw: &[u8], env: &HookEnv) -> Result<Decoded, serde_json::Error> {
