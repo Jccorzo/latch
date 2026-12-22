@@ -35,7 +35,7 @@ fn pair(socket: &Path, dir: &Path) -> TestPhone {
     client.call(Operation::PairWait { slot_id: slot_id.clone() }, STEP).unwrap();
     let done = client.call(Operation::PairConfirm { slot_id, accept: true }, STEP).unwrap();
     assert!(matches!(done, Outcome::PairDone { .. }), "{done:?}");
-    assert_eq!(client.call(Operation::Away { mode: AwayMode::On }, STEP).unwrap(), Outcome::Ok);
+    assert_eq!(client.call(Operation::Away { mode: AwayMode::On, duration_ms: None }, STEP).unwrap(), Outcome::Ok);
     phone
 }
 
@@ -112,16 +112,42 @@ async fn a_prompt_reaches_the_phone_and_its_answer_reaches_the_program() {
         let running = wrapped(&user, &socket, false);
         let told = loop {
             let event = next_event(&mut phone);
-            if event.event_type == EventType::RunComplete {
+            if event.event_type == EventType::Attention {
                 break event;
             }
         };
-        let summary = told.run_summary.unwrap();
-        assert_eq!(summary.outcome, "needs_attention");
-        assert!(summary.message.unwrap().contains("Create new file?"));
+        assert!(told.attention.unwrap().message.contains("Create new file?"));
         assert!(!user.text().contains("first="));
         user.types("\r\r");
         running.ends();
+
+        // Stopped from the phone: the answer to a loop notice arrives with the
+        // next question, and the program does not get to do more.
+        let user = User::new();
+        let block = "echo '$ make test'; echo 'FAIL parser took 0.31s'; echo 'expected 2, got 3'; echo";
+        let script = format!(
+            "for i in 1 2 3 4 5 6 7 8 9 10 11 12; do {block}; done; read x; \
+             printf 'Create new file? (Y)es/(N)o [Yes]: '; read x; echo \"went on\"; sleep 60"
+        );
+        let running = user.runs(&script, |o| {
+            o.harness = Some("aider".into());
+            o.socket = socket.clone();
+            o.type_answers = true;
+            o.quiet = Duration::from_millis(100);
+        });
+        let event = loop {
+            let event = next_event(&mut phone);
+            if event.event_type == EventType::LoopDetected {
+                break event;
+            }
+        };
+        assert!(event.capabilities.can_cancel && !event.capabilities.can_steer);
+        phone.decide(&event, DecisionKind::Kill, DecideOptions::default()).unwrap();
+        // The daemon has the decision once it tells the phone.
+        wait_for(&mut phone, |item| matches!(item, Item::Resolved(id) if id == event.event_id).then_some(()));
+        user.types("\r");
+        assert_eq!(running.ends(), latch_pty::ExitKind::Signal(2));
+        assert!(!user.text().contains("went on"));
     })
     .await
     .unwrap();

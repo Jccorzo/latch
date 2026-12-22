@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use latch_adapters::hooklog::HookLog;
 use latch_proto::event::AgentInfo;
+use latch_proto::local::Verdict;
 use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, WaitIdStatus};
 use rustix::termios::{OptionalActions, Termios, Winsize};
 
@@ -290,6 +291,7 @@ struct Watcher {
     model: Model,
     tracker: Tracker,
     link: Link,
+    controller: Controller,
     repeats: RepeatDetector,
     log: HookLog,
     /// Bytes of output that the model has seen.
@@ -331,7 +333,16 @@ impl Watcher {
                         // Read once: the check before typing must be about
                         // the same moment as this one.
                         let typed = self.wire.typed();
-                        match self.tracker.answered(id, outcome, typed, now) {
+                        let stop = outcome.as_ref().is_some_and(|o| o.stop_run && o.verdict == Verdict::Deny);
+                        let verified = self.tracker.answered(id, outcome, typed, now);
+                        if stop {
+                            // Also when the screen has changed since: it is
+                            // about the run, not about this question.
+                            self.log.info("the user stopped the run");
+                            self.controller.request(Control::Stop);
+                            continue;
+                        }
+                        match verified {
                             Verified::Type(answer) => {
                                 let done = !self.lost && self.wire.type_answer(&answer, typed, self.seen);
                                 self.log.info(if done { "an answer was typed" } else { "an answer was not typed" });
@@ -460,6 +471,8 @@ pub(crate) fn run(command: &[OsString], options: RunOptions) -> io::Result<Ended
         repo_name: repo.repo_name,
         launched_by: None,
         bypass_mode: false,
+        agent_id: None,
+        agent_type: None,
     };
     let timing = Timing { quiet: options.quiet, hang_after: options.hang_after, recheck: options.recheck };
     let log = options.log.clone();
@@ -469,7 +482,16 @@ pub(crate) fn run(command: &[OsString], options: RunOptions) -> io::Result<Ended
         wire: wire.clone(),
         model: Model::new(rows, columns),
         tracker: Tracker::new(options.patterns, &session.harness, timing, options.type_answers, Instant::now()),
-        link: Link::new(options.socket, agent, cwd, options.answer_wait, tap.clone(), log.clone()),
+        link: Link::new(
+            options.socket,
+            agent,
+            cwd,
+            options.answer_wait,
+            options.type_answers,
+            tap.clone(),
+            log.clone(),
+        ),
+        controller: options.controller.clone(),
         repeats: RepeatDetector::new(options.repeat_limit),
         log: log.clone(),
         seen: 0,
