@@ -105,7 +105,7 @@ impl World {
         let (phone, phone_code) =
             blocking(move || TestPhone::pair(&app_url, &dir, &phone_label).expect("the phone answers the link")).await;
         match conn.call(Operation::PairWait { slot_id: slot_id.clone() }).await {
-            Outcome::PairCode { slot_id: answered, code, device_label } => {
+            Outcome::PairCode { slot_id: answered, code, device_label, .. } => {
                 assert_eq!(answered, slot_id);
                 assert_eq!(code, phone_code, "both sides must show the same code");
                 assert_eq!(device_label, label);
@@ -240,6 +240,7 @@ impl Gate {
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false },
             diff: self.diff.clone(),
             max_wait_ms: self.max_wait_ms,
+            mode: Default::default(),
         }
     }
 }

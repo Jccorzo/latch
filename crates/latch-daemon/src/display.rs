@@ -194,7 +194,14 @@ pub fn show_action(action: &ActionInput, options: Option<&Options>) -> Result<Sh
         }
         None => None,
     };
-    let cwd = action.cwd.clone().map(|cwd| counter.cut(cwd, MAX_TEXT_CHARS));
+    // A path can hold a secret too, and it is also shown in `status`.
+    let cwd = match &action.cwd {
+        Some(cwd) => {
+            let scrubbed = counter.scrub(cwd)?;
+            Some(counter.cut(scrubbed, MAX_TEXT_CHARS))
+        }
+        None => None,
+    };
     Ok(Shown { tool, command, args, cwd, altered: counter.altered, redactions: counter.redactions })
 }
 

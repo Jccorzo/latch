@@ -30,10 +30,15 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use latch_crypto::decision::{DecisionError, DecisionKeys};
 use latch_policy::{Context, TimeoutAction};
 use latch_proto::decision::{DecisionKind, PatternGrant, SignedDecision};
-use latch_proto::event::{Action, Event, RiskLevel};
+use latch_proto::event::{Action, Event, EventType, RiskLevel};
 use latch_proto::local::{ActionInput, DecidedBy, GateOutcome, PendingSummary, Verdict};
 use latch_proto::phone::RefusalReason;
 use serde_json::Value;
+
+/// What the agent is told when the user stops its run from the phone.
+const KILL_TEXT: &str = "The user stopped this run from their phone.";
+/// What the agent is told when the user pauses its run from the phone.
+const PAUSE_TEXT: &str = "The user paused this run from their phone.";
 
 /// Most events that may wait for a decision at the same time.
 pub const MAX_PENDING: usize = 256;
@@ -64,7 +69,7 @@ pub fn action_digest(action: &ActionInput) -> [u8; 32] {
 /// reason, so that the hook uses its own wording for it.
 pub fn no_decision(cause: DecidedBy, bypass_mode: bool, event_id: Option<String>, why: &str) -> GateOutcome {
     if !bypass_mode {
-        return GateOutcome { verdict: Verdict::Ask, decided_by: cause, reason: None, edited_args: None, event_id };
+        return GateOutcome { event_id, ..GateOutcome::new(Verdict::Ask, cause) };
     }
     let reason = (cause != DecidedBy::Timeout).then(|| {
         format!(
@@ -72,19 +77,15 @@ pub fn no_decision(cause: DecidedBy, bypass_mode: bool, event_id: Option<String>
              permission prompts, so the action was not run"
         )
     });
-    GateOutcome { verdict: Verdict::Deny, decided_by: cause, reason, edited_args: None, event_id }
+    GateOutcome { reason, event_id, ..GateOutcome::new(Verdict::Deny, cause) }
 }
 
 /// The answer when an event's time runs out.
 pub fn timeout_outcome(on_timeout: OnTimeout, bypass_mode: bool, event_id: Option<String>) -> GateOutcome {
     match on_timeout {
-        OnTimeout::Approval(TimeoutAction::Deny) => GateOutcome {
-            verdict: Verdict::Deny,
-            decided_by: DecidedBy::Timeout,
-            reason: None,
-            edited_args: None,
-            event_id,
-        },
+        OnTimeout::Approval(TimeoutAction::Deny) => {
+            GateOutcome { event_id, ..GateOutcome::new(Verdict::Deny, DecidedBy::Timeout) }
+        }
         OnTimeout::Approval(TimeoutAction::FallbackLocal) | OnTimeout::CallerLimit => {
             no_decision(DecidedBy::Timeout, bypass_mode, event_id, "nobody answered in time")
         }
@@ -149,6 +150,20 @@ pub enum Ending {
     Withdrawn,
 }
 
+/// What the phone asked for a whole session when it answered a notice that
+/// nobody waits on. The session's next request for a decision carries it out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Directive {
+    /// The harness of the session.
+    pub harness: String,
+    /// The harness's session identifier.
+    pub session_id: String,
+    /// The run should stop, not only one action.
+    pub stop_run: bool,
+    /// Text for the agent.
+    pub reason: Option<String>,
+}
+
 /// The one answer to an event.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resolution {
@@ -162,6 +177,8 @@ pub struct Resolution {
     pub had_waiter: bool,
     /// A temporary allow rule to store, with the context it belongs to.
     pub grant: Option<(PatternGrant, Context)>,
+    /// Something to do at the session's next request.
+    pub directive: Option<Directive>,
 }
 
 /// Why a decision was not applied. The event stays pending.
@@ -274,6 +291,7 @@ impl Core {
             ending,
             had_waiter: pending.has_waiter,
             grant: None,
+            directive: None,
         }
     }
 
@@ -319,11 +337,9 @@ impl Core {
 
         let id = Some(event_id.to_owned());
         let phone = |verdict, reason: Option<String>| GateOutcome {
-            verdict,
-            decided_by: DecidedBy::Phone,
             reason,
-            edited_args: None,
             event_id: id.clone(),
+            ..GateOutcome::new(verdict, DecidedBy::Phone)
         };
         // Only the fields that belong to the decision's kind are read. The
         // check above has already refused a decision that carries others.
@@ -350,17 +366,15 @@ impl Core {
                 });
                 match denied {
                     Some(reason) => GateOutcome {
-                        verdict: Verdict::Deny,
-                        decided_by: DecidedBy::Policy,
                         reason: Some(format!("the arguments edited on the phone are {reason}")),
-                        edited_args: None,
                         event_id: id.clone(),
+                        ..GateOutcome::new(Verdict::Deny, DecidedBy::Policy)
                     },
                     None => GateOutcome { edited_args: Some(edited), ..phone(Verdict::Allow, None) },
                 }
             }
-            DecisionKind::Kill => phone(Verdict::Deny, Some("The user stopped this run from their phone.".into())),
-            DecisionKind::Pause => phone(Verdict::Deny, Some("The user paused this run from their phone.".into())),
+            DecisionKind::Kill => GateOutcome { stop_run: true, ..phone(Verdict::Deny, Some(KILL_TEXT.into())) },
+            DecisionKind::Pause => GateOutcome { stop_run: true, ..phone(Verdict::Deny, Some(PAUSE_TEXT.into())) },
             DecisionKind::Revert => {
                 phone(Verdict::Deny, Some("The user asked to undo these changes from their phone.".into()))
             }
@@ -372,9 +386,22 @@ impl Core {
         } else {
             outcome
         };
+        // Nobody waits on a loop notice. What the phone asked for is kept
+        // for the session's next request.
+        let directive = (!pending.has_waiter && pending.event.event_type == EventType::LoopDetected)
+            .then(|| match decision.decision {
+                DecisionKind::Kill | DecisionKind::Pause | DecisionKind::Steer => Some(Directive {
+                    harness: pending.context.harness.clone(),
+                    session_id: pending.context.session_id.clone(),
+                    stop_run: outcome.stop_run,
+                    reason: outcome.reason.clone(),
+                }),
+                _ => None,
+            })
+            .flatten();
         let ending = Ending::Decision { device_id: device_id.to_owned(), kind: decision.decision };
         let pending = self.finish(event_id).expect("the event was found above");
-        Ok(Resolution { grant, ..Self::end(&pending, outcome, ending) })
+        Ok(Resolution { grant, directive, ..Self::end(&pending, outcome, ending) })
     }
 
     /// Applies a decision made on the workstation. Without `event_id`, the
@@ -401,11 +428,9 @@ impl Core {
             return Err(LocalRefusal::Expired);
         }
         let outcome = GateOutcome {
-            verdict: if allow { Verdict::Allow } else { Verdict::Deny },
-            decided_by: DecidedBy::Local,
             reason: reason.filter(|r| !r.trim().is_empty()),
-            edited_args: None,
             event_id: Some(event_id.clone()),
+            ..GateOutcome::new(if allow { Verdict::Allow } else { Verdict::Deny }, DecidedBy::Local)
         };
         let pending = self.finish(&event_id).expect("the event was found above");
         Ok(Self::end(&pending, outcome, Ending::Local))
@@ -432,6 +457,17 @@ impl Core {
     pub fn withdraw(&mut self, event_id: &str, cause: DecidedBy, why: &str) -> Option<Resolution> {
         let pending = self.finish(event_id)?;
         let outcome = no_decision(cause, pending.bypass(), Some(event_id.to_owned()), why);
+        Some(Self::end(&pending, outcome, Ending::Withdrawn))
+    }
+
+    /// Ends an event because the adapter that raised it took it back: the
+    /// harness got its answer some other way. The answer for a hook that
+    /// still waits is `ask`, also in bypass mode, because the adapter
+    /// itself says the question is settled.
+    pub fn take_back(&mut self, event_id: &str) -> Option<Resolution> {
+        let pending = self.finish(event_id)?;
+        let outcome =
+            GateOutcome { event_id: Some(event_id.to_owned()), ..GateOutcome::new(Verdict::Ask, DecidedBy::Withdrawn) };
         Some(Self::end(&pending, outcome, Ending::Withdrawn))
     }
 
@@ -472,6 +508,8 @@ impl Core {
                 command: p.event.action.as_ref().and_then(|a| a.command.clone()),
                 risk_level: p.event.risk_level(),
                 expires_at_unix_ms: p.expires_at(),
+                repository: p.event.agent.as_ref().and_then(|a| a.repo_name.clone()),
+                cwd: p.event.action.as_ref().and_then(|a| a.cwd.clone()),
             })
             .collect()
     }
