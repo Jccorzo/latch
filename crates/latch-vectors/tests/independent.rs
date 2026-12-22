@@ -106,8 +106,28 @@ impl Symmetric {
 struct Keys {
     phone_to_workstation: [u8; 32],
     workstation_to_phone: [u8; 32],
-    code: String,
+    code_key: [u8; 32],
     session_id: [u8; 16],
+}
+
+/// The six-digit code, as section "The six-digit code" states it: a hash of
+/// a label, the code key and the value the workstation revealed.
+fn code(code_key: &[u8; 32], revealed: &[u8]) -> String {
+    let mut input = b"latch/v1/pair-code\0".to_vec();
+    for field in [&code_key[..], revealed] {
+        input.extend_from_slice(&(field.len() as u32).to_be_bytes());
+        input.extend_from_slice(field);
+    }
+    let hash = Sha256::digest(&input);
+    format!("{:06}", u32::from_be_bytes(hash[..4].try_into().unwrap()) % 1_000_000)
+}
+
+/// The commitment a link carries for a value.
+fn commitment(value: &[u8]) -> Vec<u8> {
+    let mut input = b"latch/v1/pair-commit\0".to_vec();
+    input.extend_from_slice(&(value.len() as u32).to_be_bytes());
+    input.extend_from_slice(value);
+    Sha256::digest(&input).to_vec()
 }
 
 /// Key derivation after the handshake, as section "Key derivation" states it.
@@ -117,15 +137,15 @@ fn derive(state: &Symmetric) -> Keys {
     let hkdf = Hkdf::<Sha256>::new(Some(&state.h), &ikm);
     let mut chains = [0u8; 64];
     hkdf.expand(b"latch/v0/session", &mut chains).unwrap();
-    let mut code = [0u8; 4];
-    hkdf.expand(b"latch/v0/sas", &mut code).unwrap();
+    let mut code_key = [0u8; 32];
+    hkdf.expand(b"latch/v1/sas", &mut code_key).unwrap();
     let mut session_id = [0u8; 16];
     hkdf.expand(b"latch/v1/session-id", &mut session_id).unwrap();
     Keys {
         session_id,
         phone_to_workstation: chains[..32].try_into().unwrap(),
         workstation_to_phone: chains[32..].try_into().unwrap(),
-        code: format!("{:06}", u32::from_be_bytes(code) % 1_000_000),
+        code_key,
     }
 }
 
@@ -168,7 +188,22 @@ fn phone_side_of_the_handshake_matches_the_vector() {
 
     assert_eq!(hex::encode(&message), v.expected.handshake_hex, "handshake message");
     let keys = derive(&state);
-    assert_eq!(keys.code, v.expected.code, "six-digit code");
+    // The phone has a code key and no code. The link it scanned commits to
+    // the value the workstation will reveal: parameter `c` of the link is
+    // the hash of that value.
+    assert_eq!(hex::encode(keys.code_key), v.expected.code_key_hex, "code key");
+    let revealed = unhex(&v.inputs.reveal_hex).unwrap();
+    let in_link = format!("&c={}", latch_proto::encoding::b64_encode(&commitment(&revealed)));
+    assert!(v.expected.app_url.contains(&in_link), "the link carries the commitment");
+    assert_eq!(hex::encode(commitment(&revealed)), v.expected.commitment_hex);
+    assert_eq!(code(&keys.code_key, &revealed), v.expected.code, "six-digit code");
+    // Every value the phone must refuse fails that one comparison.
+    assert!(file.reveal_rejections.len() >= 6);
+    for refused in &file.reveal_rejections {
+        let value = unhex(&refused.value_hex).unwrap();
+        assert_ne!(hex::encode(commitment(&value)), v.expected.commitment_hex, "{}", refused.name);
+        assert_eq!(refused.expected_error, "reveal_mismatch");
+    }
     assert_eq!(hex::encode(keys.session_id), v.expected.session_id_hex, "session identifier");
 
     // The derived chain keys must be the ones the library's sessions use:
@@ -238,7 +273,8 @@ fn workstation_side_of_the_handshake_matches_the_vector() {
     // payload
     let payload = state.decrypt_and_hash(&message[80..]).expect("payload decrypts");
     assert_eq!(String::from_utf8(payload).unwrap(), v.expected.handshake_payload);
-    assert_eq!(derive(&state).code, v.expected.code);
+    let revealed = unhex(&v.inputs.reveal_hex).unwrap();
+    assert_eq!(code(&derive(&state).code_key, &revealed), v.expected.code);
 
     // A wrong pre-shared key must fail at the payload, not before: the
     // static key is encrypted before the psk is mixed in.

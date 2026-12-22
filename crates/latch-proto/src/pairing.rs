@@ -8,7 +8,7 @@ use crate::url::UrlError;
 use crate::ProtoError;
 
 /// Version of the pairing link format.
-pub const PAIRING_LINK_VERSION: u32 = 0;
+pub const PAIRING_LINK_VERSION: u32 = 1;
 
 /// Everything the phone needs to pair, carried in a QR code.
 ///
@@ -34,6 +34,11 @@ pub struct PairingLink {
     pub pairing_secret: [u8; 32],
     /// The workstation's long-term Ed25519 public key.
     pub identity_key: [u8; 32],
+    /// A hash that commits the workstation to a random value it keeps
+    /// until the phone has answered. The six-digit code depends on that
+    /// value, and the phone checks the value against this hash before it
+    /// shows a code (`docs/protocol/01-pairing.md`, "The six-digit code").
+    pub commitment: [u8; 32],
     /// Slug of the ADE that started the pairing, for partner attribution.
     pub referrer: Option<String>,
 }
@@ -49,6 +54,7 @@ impl PairingLink {
         q.append_pair("k", &b64_encode(&self.pairing_key));
         q.append_pair("p", &b64_encode(&self.pairing_secret));
         q.append_pair("i", &b64_encode(&self.identity_key));
+        q.append_pair("c", &b64_encode(&self.commitment));
         if let Some(referrer) = &self.referrer {
             q.append_pair("ref", referrer);
         }
@@ -91,6 +97,7 @@ impl PairingLink {
         let mut pairing_key = None;
         let mut pairing_secret = None;
         let mut identity_key = None;
+        let mut commitment = None;
         let mut referrer = None;
         let mut version = None;
         for (key, value) in form_urlencoded::parse(parameters.as_bytes()) {
@@ -104,11 +111,14 @@ impl PairingLink {
                 "k" => pairing_key = Some(key32(&value)?),
                 "p" => pairing_secret = Some(key32(&value)?),
                 "i" => identity_key = Some(key32(&value)?),
+                "c" => commitment = Some(key32(&value)?),
                 "ref" => referrer = Some(value),
                 _ => {} // unknown parameters are ignored so the format can grow
             }
         }
-        if version.as_deref() != Some("0") {
+        // There is one version. A link of the version before it has no
+        // commitment and is refused, not read as if it had one.
+        if version.as_deref() != Some("1") {
             return Err(err("unsupported pairing link version"));
         }
         let link = PairingLink {
@@ -119,6 +129,7 @@ impl PairingLink {
             pairing_key: pairing_key.ok_or_else(|| err("missing pairing key"))?,
             pairing_secret: pairing_secret.ok_or_else(|| err("missing pairing secret"))?,
             identity_key: identity_key.ok_or_else(|| err("missing identity key"))?,
+            commitment: commitment.ok_or_else(|| err("missing commitment"))?,
             referrer,
         };
         link.validate()?;
@@ -285,6 +296,7 @@ mod tests {
             pairing_key: [1; 32],
             pairing_secret: [2; 32],
             identity_key: [3; 32],
+            commitment: [4; 32],
             referrer: Some("conductor".into()),
         }
     }
@@ -292,8 +304,29 @@ mod tests {
     #[test]
     fn app_url_round_trips() {
         let url = link().to_app_url();
-        assert!(url.starts_with("latch://pair?v=0&"));
+        assert!(url.starts_with("latch://pair?v=1&"));
         assert_eq!(PairingLink::parse(&url).unwrap(), link());
+    }
+
+    #[test]
+    fn a_link_without_a_commitment_or_of_the_version_before_is_refused() {
+        let url = link().to_app_url();
+        let commitment = format!("&c={}", b64_encode(&link().commitment));
+        assert!(url.contains(&commitment));
+        // The version before had no commitment. Neither it, nor a link that
+        // claims this version and leaves the commitment out, is read.
+        let without = url.replace(&commitment, "");
+        assert!(PairingLink::parse(&without).is_err());
+        let old = without.replace("pair?v=1&", "pair?v=0&");
+        assert!(PairingLink::parse(&old).is_err());
+        assert!(PairingLink::parse(&url.replace("pair?v=1&", "pair?v=0&")).is_err());
+        assert!(PairingLink::parse(&url.replace("pair?v=1&", "pair?v=2&")).is_err());
+        assert!(PairingLink::parse(&url.replace("pair?v=1&", "pair?")).is_err());
+        // A commitment of another length.
+        let short = url.replace(&commitment, "&c=AQID");
+        assert!(PairingLink::parse(&short).is_err());
+        let empty = url.replace(&commitment, "&c=");
+        assert!(PairingLink::parse(&empty).is_err());
     }
 
     #[test]
@@ -309,6 +342,7 @@ mod tests {
         assert!(PairingLink::parse("https://latch.example/other#v=0").is_err());
         assert!(PairingLink::parse("http://latch.example/pair#v=0").is_err());
         assert!(PairingLink::parse("latch://pair?v=1&r=https://x&s=a&w=b").is_err());
+        assert!(PairingLink::parse("latch://pair?v=0&r=https://x&s=a&w=b").is_err());
         let short_key = link().to_app_url().replace(&b64_encode(&[1; 32]), "AQID");
         assert!(PairingLink::parse(&short_key).is_err());
         let bad_relay = link().to_app_url().replace("https%3A%2F%2Frelay.example", "ftp%3A%2F%2Fx");

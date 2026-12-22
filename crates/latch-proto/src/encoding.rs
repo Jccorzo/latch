@@ -29,6 +29,25 @@ pub mod b64 {
     }
 }
 
+/// Serde adapter: `Option<Vec<u8>>` as base64url without padding, or null.
+pub mod b64_opt {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &Option<Vec<u8>>, s: S) -> Result<S::Ok, S::Error> {
+        match bytes {
+            Some(b) => s.serialize_some(&super::b64_encode(b)),
+            None => s.serialize_none(),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Vec<u8>>, D::Error> {
+        match Option::<String>::deserialize(d)? {
+            None => Ok(None),
+            Some(text) => super::b64_decode(&text).map(Some).map_err(serde::de::Error::custom),
+        }
+    }
+}
+
 /// Serde adapter: `[u8; 32]` as 64 lowercase hex characters.
 pub mod hex32 {
     use serde::{Deserialize, Deserializer, Serializer};

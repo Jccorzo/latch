@@ -151,6 +151,18 @@ pub enum WorkstationFrame {
     PairAccept { slot_id: String, device: RelayDevice },
     #[serde(rename = "pair.reject")]
     PairReject { slot_id: String },
+    /// Hands the relay the value the pairing link committed to, for the
+    /// phone that answered the slot. Sent once, right after the workstation
+    /// has read that phone's handshake and found it sound, and never
+    /// before (`docs/protocol/01-pairing.md`, "The six-digit code").
+    #[serde(rename = "pair.reveal")]
+    PairReveal {
+        slot_id: String,
+        /// 32 bytes, base64url.
+        #[serde(with = "crate::encoding::b64")]
+        #[schemars(with = "String")]
+        value: Vec<u8>,
+    },
     #[serde(rename = "event.send")]
     EventSend {
         event_id: String,
@@ -190,11 +202,12 @@ pub enum WorkstationFrame {
 }
 
 /// The `type` values of [`WorkstationFrame`] this version knows.
-pub const WORKSTATION_FRAME_TYPES: [&str; 10] = [
+pub const WORKSTATION_FRAME_TYPES: [&str; 11] = [
     "hello",
     "pair.init",
     "pair.accept",
     "pair.reject",
+    "pair.reveal",
     "event.send",
     "event.resolved",
     "blob.request",

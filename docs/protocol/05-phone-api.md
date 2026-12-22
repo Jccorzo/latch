@@ -210,7 +210,7 @@ POST /v1/events/evt_00000000000000000000000004/decision HTTP/1.1
 content-type: application/json
 latch-device: dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8
 latch-timestamp: 1800000032000
-latch-signature: B68SqbCoWGzWdRwe5vTS2aEnMxit8OofUPiv0hno54TWYdq8EpTMNltNH3ozLwpO0eIs_JKarCvjeUSYWrtkCg
+latch-signature: SeKSbSr0ELPhyJ-NV9pCbu8mbRW0iTsX5ukg4VayDe1piR3rIgcPdZ1V7ptyi6IXHeU4V0KV7QxCEY8ioBSbAA
 ```
 
 <!-- include: examples/phone/request-signing-input.txt -->
@@ -230,8 +230,8 @@ offset  length  field                        bytes
     98      44  device_id                    64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
                                              66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
                                              33 61 65 30 37 65 30 61 34 34 62 38
-   142      32  sha256(body)                 15 1d cb f5 d6 26 9c 49 95 e9 86 f7 0e b8 4a b1
-                                             19 e4 3c 6c cf d1 7d 5f 89 73 6a 44 7c 47 62 e8
+   142      32  sha256(body)                 95 41 99 c8 ea 1e 56 74 75 31 8d a3 18 72 ed b3
+                                             e6 c8 d3 d8 e1 59 52 39 7c d9 ca 44 7f c1 a1 a5
    174          (end)
 ```
 
@@ -270,7 +270,7 @@ the relay.
     "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
     "auth_key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc"
   },
-  "handshake": "UKYUCbHd0DJemxa3AOcZ6XcsBwALG9d4bpB8ZT0gSV3Q8bLKnS01daW9NOo7ugykUfjuPsMXjycg7WTSfhwt7QXxQVXIqCSysIa5kI5hmEFdinjqDvL4SvA5-OVqD22MMEcUUoqRZQN-X7PjZTe40bUmJ1ivQFC4NveYitpgp0y_PP_niUvhhE2HJOIpXeFJlPqwCDsDV6aDLE1Y4ZYBRbm7ijG1tulKTaNdPXLcRV__75djOiWOxD7GRua6bwJm_ev1Vpjl6DArQYp7KC7eWsQ6uaNvSZgYV27kcUcZKKJvjZozaybPClluw4864jp2ZPYncFKB_oN3Y2zkvmINw6ShTm-8dbUyp3ZwJj3fZhYHS4Yl7CkZdWANpKjAq5iqaZ6U-Rq8I-YW6nsV8n9UB7U7KJctfiLwVOAOhgqpMJMlyNdTx56lSBR8FFp4dwYZdva5GXX-NmtbH1psfbZtE2sK3tJrAll0FCh1FI6CgsqIjwTbUVy_Rs6UnQ",
+  "handshake": "UKYUCbHd0DJemxa3AOcZ6XcsBwALG9d4bpB8ZT0gSV3Q8bLKnS01daW9NOo7ugykUfjuPsMXjycg7WTSfhwt7awrLGn87d3r8h3Dg9Js2tZdinjqDvL4SvA5-OVqD22MMEcUUoqRZQN-X7PjZTe40bUmJ1ivQFC4NveYitpgp0y_PP_niUvhhE2HJOIpXeFJlPqwCDsDV6aDLE1Y4ZYBRbm7ijG1tulKTaNdPXLcRV__75djOiWOxD7GRua6bwJm_ev1Vpjl6DArQYp7KC7eWsQ6uaNvSZgYV27kcUcZKKJvjZozaybPClluw4864jp2ZPYncFKB_oN3Y2zkvmINw6ShTm-8dbUyp3ZwJj3fZhYHS4Yl7CkZdWANpKjAq5iqaZ6U-Rq8I-YW6nsV8n9UB7U7KJctfiLwVOAOhgqpMJMlyNdTx56lSBR8FFp4dwYZdva5GXX-NmtbH1psfbZtE2sK3tJrAll0FCh1k1AOQm-8P_WdO94QbgTHkw",
   "push": {
     "service": "apns",
     "token": "0000000000000000000000000000000000000000000000000000000000000000",
@@ -307,8 +307,11 @@ The relay forwards `device` and `handshake` to the workstation in
 that `device` matches it; the workstation does
 ([01-pairing.md](01-pairing.md#the-relays-part)).
 
-Answers: 204 when the relay took the answer. The phone then learns whether
-the workstation accepted by polling `events` until `paired` is `true`. A slot
+Answers: 204 when the relay took the answer. The phone then polls `events`
+twice over: first until `pairing_reveal` is there, which it checks before it
+shows the six-digit code
+([01-pairing.md](01-pairing.md#the-order-of-the-messages)), and then until
+`paired` is `true`, which says that the workstation accepted. A slot
 that is unknown or past its time is 404 `not_found`; a slot that was already
 answered is 410 `expired`; a body that is not a `PairCompleteRequest`, or
 whose `device_id` is not a valid identifier, is not the identifier its
@@ -354,7 +357,7 @@ Signed. Returns what the relay holds for the device.
       "event_id": "evt_00000000000000000000000004",
       "kind": "alert",
       "expires_at_unix_ms": 1800001800000,
-      "ciphertext": "AgEARQBrtCDXnCfD6I3mxEKQjwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGhyruFldnjAHdniH67aCiYh0TZu6ZH1lNsGBmcnv95M3qtvoVxgtLfhBxTaw6j46KtZ0XzBBg13MBwPjELqzSRi64-KMRjlLuKiUu4SPZq_NkKA4tIfVTXLBx8w6VxVyMkltCI0bxps0VdEeure6n6dwiWqymN-30Dg6Xeo8owuXF1CAemjK0lNO3jQuptVYCLWcJRN2Ip_cvdAkIO-b6uTIduUSuwWw2hfiah9TdUCEou0oiz2UTJcM4PXzEMPrz1-hBZt_7cC01Xzg81r8jI594ZJxbXTyZCfWVPdPFuoXJjaFHsfDOoUBiNKKaUxbFzX-BzYKPtql8KfZZbRVBXM9vMe7VYg2Rh4veWFBmJx5GCfZFBMYBrUJncIq5h3SB3YWLpzHtdGDeYhhFX7VSLW543BGHaI5MsUMEWgz8xmQNpam2LuCgPxqqjsv76hSgtHCI5EchhZzd406WwSBCVIXMbcEOb0knGBY9cHvKSIChGcwX2qZ1u5GXXO1z0UIf7Sl8y77O9yrWHa24j5Kwu7iEmR5O3I1hBTq7zAv71lBVRWOeXvsdwWcTSNfj2EBzi5cFHUVmA_n_RGIl8xv3MXjbBBMKE_D40azdsVdv3J4obiuw7Db_CDjm1tt5q5hilbZMT34oShM3jyOWsEYXmrG51QWTmBnoDDZiodOIzRr_brJeNK105qV-I3CGHWXhva36nwNX2E9c0--6rmzJTaj107bSEvs1QaessotfyuM64AJlrE2h_eXVqRkv9IYTn_lPXSmF_WudciqYd7g5A753n-yLMlGpHk1PkZF9yoH5P-v085EYvT6ZMu9N8rIzTsIohaquR6puzB2xufxXnSjM40ilRTFhpLYRnPS67heTeSUTdq56-5ltvnCKm3cwfiNq2hZRmpRlGqhyQw74-7jXAgSvMY7QHL_ZOPRAHrHJaO9_TIT1ULfSs5ZbikEPf4amCXmGnCEE7ZVVdP3YUh4Ex31sOp-5E4ZyVKO90ZPM5zt6QIFq_8dhcv_8hx4AOoUcNLF2ouSihctgBd0BP0OX0BFlgdK1fwRLqbsHv9RRwX1wAagqtYJ7d3E1bQUy3i9xcQxRu_k0-LcZ9Hyww4Ypsg0ITWesBLHTZL3qQ8pUfoNEF6TlaGf6O4xFaNY9exMy-vTIFVDEXESHx2DlsiZPXhZbrz0dUz6dXQHngVWvfKQWmkuSwEsAb1CaWyjFhsRfRVuco8pr9nq8BoOv0PBN5oRhI6VipSfIvUm8YaNV8D8s8VMBuJ_wIetmk80cNjALN8YMCf0EMgO3o4VQFGgIHZtUZGxsTn9fuVWyOClW07LwCNIKsEUH2ZS5FFf8w9f9uYfwTAYduNxz0vIS8QfxbDcrG8VxoMB8WrhZW30y"
+      "ciphertext": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfzgV3tdr8LGq55YOyhmQIFGBJuvp0yYhsZ67C_Gu4Cf_2WUYwFqaghH_KkbG1j7tzEnI1wTa54oBCqpXNIga1REyL2hEnP4y-2lFpWj-cXR6VcX_RkQykuzvGvlbsy3xqcigXWBqvJuOZHi0yXSkcVFuy0SksZ4yZzEwzq_ARn-96wcXr__AG6cAaqeeV0nEpQ1YGZVQ8qc32Rkk_15-1XLD589HqE8-H1jCWH87Esre4lBrsXOcFvu4AO87lkxsf5cM-ESaMyAikOiPz1GTuBVcEMfGIB1YizRhoG6OrxhWxIF21aDUYmllGAwzSu1S20PE2lnrYLvPKjD3ddLlM6AONT0jbt0cBiWtY3HZ2zBRe-RoamkIsq5Uh7toN-kwVkksPIDqi1dmyktZLmwEsLGQ1INmoQ36Ij1IyitBepinnNQ7CwKB4MxCa60K3WIa8EsKYrjEC3RNCYOQVRdyMVJiR2igV3wD7sK3hg98sLj8k25gx5xwvHimTMlDsFLnB8kR4wulVmxNy-2ylRIrwgcY_benwgPxra-E8L2hY9PQaAgcDQrtLRL4tKyDIpv71SC23A4HA1wa-iSfAadyhpfjJeLOJoUrrfQMDnfZGiHLhmZvZGJ4FewW1A_li_HnfD3CdDHR-CMcRXLoT-S2d-1RKIOKg-p-gIeiHlfI9BE5YXUe-GgBOUmZ5WXJgK6mXy0QKigC2ri-env9ceVIs74wi2ckCcOMsosFM6wgooXfrMGJqjckbWnBnYEinlu9bTuMJlwReuIpJcf24AIhuQeJ5UeivoxCzj4ySuCetcCOZVUjPFDQmjAlWxFHORhvVcbwc4D0Y2HoXqXdxs8bpr5dFuonsoP22IGFjkbO6zjFZqNwtIcY9pnGSrmgcUEFdprvJiW5yAGSknXEbLC_kMdm6NkE9PdoKTuT9cpvb3qw2RqP6r6h6TF5xsRSaAANvkC6I8zxj_LmAhwkFFxkqQTD3CsYd6dh9iskjjurI-e9bXL0qDy62UZANVwgZRTSFNtPEVJIpAyMnMIjRWZvQUaGTab6Ohlsiz-xpvwa92oBj6d30s0AaNhGCKjB0sSnO_k-3z9ZKXuEnTbrvSIUyWMg_APHaNol7dlt57C5dXaclkIc_wmu3_oJoa30AmgDsBmrAPWzmGKjHUFZnYOuNz9OLvesBaY9uAZFafJGVeRgZTeKBNys8IuRm6vz19ZlSfSHnPqMVFh7zJdWdqWXXEhC9IrhWtVuODkNHrozqbmn-OiMuHwG2F-XcyiBkXlrBel6uIzHK3rESZ3qk_AXN5fRpLuhY2eX_pIp9gYyKHxxzQQg5GGKemtSolF2_kMwZQBrvmmnvTFxOmZnZtKZidAzTWfDYQ5E0qW7knw_"
     }
   ],
   "resolved": [
@@ -369,6 +372,7 @@ Signed. Returns what the relay holds for the device.
 | `events` | Events waiting for the device, each as below |
 | `resolved` | Identifiers of events that were resolved since `after`. The phone clears them |
 | `paired` | `false` until the workstation accepts the pairing; `true` afterwards |
+| `pairing_reveal` | Absent, or the value the workstation sent in `pair.reveal` for this device's pairing ([02-relay.md](02-relay.md#pairreveal-workstation-to-relay)): 32 bytes, base64url. Present in every answer, whatever `after` is, from the moment the relay has it and at least until the pairing is accepted or rejected. Not authenticated by the relay: the phone checks it against the commitment in its pairing link and stops the pairing if it does not match ([01-pairing.md](01-pairing.md#the-order-of-the-messages)). A phone that is already paired ignores it |
 | `session_broken` | Absent, or the newest "session broken" notice the workstation sent for this device ([below](#session-broken-notices)). The relay repeats it in every answer, whatever `after` is |
 
 Each entry of `events`:
@@ -388,6 +392,22 @@ entries with a higher `seq`. A phone that has handled nothing asks with
 This request is also how a phone without push learns that pairing was
 accepted: `paired` turns `true`, and the workstation's first envelope holds a
 `paired` message.
+
+While a pairing waits for the user, the answer looks like this:
+
+<!-- include: examples/phone/device-events-response-pairing.json -->
+```json
+{
+  "events": [],
+  "resolved": [],
+  "paired": false,
+  "pairing_reveal": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws"
+}
+```
+
+No push is sent for `pairing_reveal`. A phone in the middle of pairing asks
+every few hundred milliseconds; the value is normally there within a second
+of the pairing request.
 
 ## Session broken notices
 
@@ -480,7 +500,7 @@ Signed. The body holds one envelope.
 <!-- include: examples/phone/decision-request.json -->
 ```json
 {
-  "ciphertext": "AgEBRQBrtCDXnCfD6I3mxEKQjwAAAAAAAAAAAAAAAJCRkpOUlZaXmJmam5ydnp-goaKjpKWmpySebfVcJOBjyI8pg-URIz9c0YRAJWwq0z3PggBKUIG0ByY3AiBCHKkTHoeYO4bUPkUvnBLdr7cI1MthUz1EMSMurDxW40ES8TITf0cJKcpn20GivTZXUfd6F5fxPu-zAU6eMwFnGEZjUf_WS0DlPzlASz_flS_P50zTuy2U4gy49MIGizw-yER-GP2egRYn5Mr71sV74KCz3gjbT1R79vDltkzV4w1AW3zk7c7ie6w7Ft3fdFT6F-ki_Tq9hdYzSCADUv2Kikh5DeYT_vyk34a4IXGjzNMaEM0NjX1zTnUK-Bep5W-pajRrRodBKwgkFAfje1dZ8BKtKqMPkilOOkYyqmMJc4OOkEaVYsjb57icdeFNzsPasOAEsib9kNrC-wftk7L0lssj3L4Oa40PgCNsYSqXPA2GlRD82-c43rr1TM7bSangajoOverosH_ksEwCPjwaFhjsSPpPDqkc_kuWKQEXGvIG7VoIzQ2uvPtdioUtVO3LsXW-BfI-gb-6QpZ29SfLEqhNkyla-ahq0TfjqT818C4DMHRw_k1fb3ppA1srKpNMyIJL1M_YadtyAU1G6doW-diFTSb0VmA0R0LJZjmEhGrgh4X0qDIjN0PMMuqbSiJgtj11aJzav70MDbgxscYyo_KnzE2CoWvMAETc0rQPU9AIBaTmvPKzy-5TIM-Xa5b59GQgp_IXUUd7GKlmpNJiFETVG0NHZpmhZSjDpcyg5gTrka-zjs16JPajOOjpUf8Us5WHGXaYi7v0cKuVoXMmTcPz9EJf4xVjtDtPhiFPVWNhJLfiSKsLf4phCl3jFXlaXkuJCt4ihoT5hYNvpUVCdk5HgY6W_IeGOM3yordEhQTylvBmrXIkEHvqNikyIFI1hWnFlOX-fCKIlXQ_EzqCVeWMTWq5wuMpTs8BZ5tmI5ywqJRjbshUjXgvyFJixuSV7ZJ-kMPHMSmtp5XD6-JDZuTnNylNNFcAU1VrA5gXApFmgsqkkSut44iJSM6_Nn44D09olTvCOhI0pCPkV5qaqEqn5MSxKLz_A3FWnK0RXX4hbnnhTaxLqaQQTvB4K8K_17ZznG9sMv9h3vGFR9AKIrhxEOtEjLveSfQKRqqiSsYMakQB6xIBg6eb3VBrLAdWAawUvXVNSOQRHpNXO0UA1TAhsdeHx0u08vCXtT7cPsU6l9G_odxggRCo3lbmaYFYwsnjW57p4b8ybpPl1UvtB0gOhOuKPQh06vqkon3PIx3Tr1c_6ybe39DijYcdZnNB09THOox0GqxHCa2dyY6YccquZImWObyhB2ir7RTdI0koNXZyfChiF7T4fVBfXorud-UxsyqlDVVDVSLuszmUM0KJ4CDVUM0q6hJXZWfFGD_umYHwbfBhLYyc"
+  "ciphertext": "AgEBUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAJCRkpOUlZaXmJmam5ydnp-goaKjpKWmp4nRqbZzFFYgY-Nv6ld3-NgwbDBNM2D42laMKNnZFqOoXPQyRXnbB7FGMZ56UPHmZHQfOp362ZHCuVROq-D3YEpa7UaOg3A3vKTFI-boDnvKufluRI_neOcUWIM-P-YqKd91m6NG_aC6VCH64ldYdVxnp_7OupBP2L-fBhdq47h_zNecFGE52xYFWmPbJ_qlKrEhicW2ufzViLhy96F1hbonTHTAXDWt_1HdJLTZsvrnCK-Ku6yMG_VQwRQoB1IDVLk0HggNu8LldtpRddnm41KFcKJb_v4Jxj6T6nSp-NEzD7W44xzZkoyiWGkHJyI_t3lYgnYU6z4QLJG3tfEhNADbcsoky8QL5B4mWWNKUyHmDFXuqestjpWRmf1u1m22RUsCPCUM3j2oi1PeX8qRZCn5QfTwNuhhJ2qOCOvwkrXgMYpSSAarto_sZdmrwCOJrhijHNnBxGl0TOTfuwuhCj76CzmxHI7-1hEsHlJv8mqcphywt17-x7qBP5bIUFh7hztsW_xIMuqMoBiLO3upsQxjNwTCWEQTIWO6WX33MredBmh9MJ8M1QXqbFTQSXXLX2EGGiMO80a4UmeoJNhECwHgtnYo8hAlZAxmr2c5dXUJa06xOierGXOoErYdAUcG3fFegI61BB89nmWTPsRsydBVJTzkfo9QXCc0c9FrCnINeHSptysaQUCMatp_pUV2BdJdwCdg59iRLm7NS2NaGbexFNSHuMUzo_GRwg2p4GpCm39fAA2XKpqXAVFpQETB2k8nMpufOtguIvqfPvjPwAXIOhGVEShw0CxXPUmw93V84bgjSFufDZa6uZa2xbDTayxzjJmQLsl3ZDgvUf_I5VzJPGu8yjZIGFoyz6f48eyxSYUeRk-yRDGxu35xIZpWBe2xxLh53BNaKgsYsTQiBdetlIcdZ1D-DsYxQKJVxDIxS5sc5m9PriNmHPmq6SuML4Q_fc9qVhXh2DkCmibe1xtkkYQ6bg8rgI7sgwu8zEDNIQ8sFFO9JrF17wM5dri97qeB0YfnHiaoqENny_WYyiQarfxrbMvtkoNrreR7EISfn97sP2H5693BlgMs5AkX92Vn1PWiqJ4XuSSqQsXCw90NXn-1mQ5bGnX-EivdQgqOm5UZ8plFyFDXUBTKdBISELxJ81f3lHS2tjOxbd7L9zG3fDa_L-k9mWCL776_YuTmn8b2ybIlhBZW1DRvttsit_LQgS3D-8Ms6cwGgOMpzG5h5n56ulxzZ_neCjg3mlwTrvNqEbHM5Y51xIx_hIY9OQZNf-lSwx-DvbPiKGWmiv26ClLGJ9Z_DCXmb3xPpKy4tSXFHSXnAOG30iQe2KML2j6spki4-MfPS9JP3NGQdIQT_POKMDs4TLhCAPgE53EU"
 }
 ```
 

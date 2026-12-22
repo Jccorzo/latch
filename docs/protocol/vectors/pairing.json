@@ -8,6 +8,8 @@
     "For a refused link, expected_error names the reason the reference parser gives. Another parser must refuse the link; it need not use the same words.",
     "A handshake rejection with the error `device_key: ...` is a sound handshake whose device description carries a public key that is not usable. `pairing_payload` is a sound handshake whose device description cannot be read or names the device with an invalid identifier.",
     "An offer answers one handshake. To check the rejections, build the workstation's offer again from the inputs for each one.",
+    "The reveal rejections are checked by the phone of the vector named `pairing`, after it has sent its handshake message. A phone takes one value: after a refusal the pairing is over, and it does not try another value.",
+    "The code key is listed, although a real one is secret until the code is shown, so that the hash that gives the code can be checked on its own.",
     "All keys are fake test values."
   ],
   "vectors": [
@@ -24,6 +26,7 @@
         "workstation_identity_secret_hex": "0101010101010101010101010101010101010101010101010101010101010101",
         "pairing_private_hex": "0202020202020202020202020202020202020202020202020202020202020202",
         "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
+        "reveal_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
         "device": {
           "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
           "label": "Test phone",
@@ -40,12 +43,27 @@
         "pairing_public_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
         "device_agreement_public_hex": "ac01b2209e86354fb853237b5de0f4fab13c7fcbf433a61c019369617fecf10b",
         "device_ephemeral_public_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495d",
-        "app_url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
-        "web_url": "https://latch.example/pair#v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+        "commitment_parts": [
+          {
+            "field": "tag",
+            "hex": "6c617463682f76312f706169722d636f6d6d697400"
+          },
+          {
+            "field": "value: length",
+            "hex": "00000020"
+          },
+          {
+            "field": "value",
+            "hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+          }
+        ],
+        "commitment_hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218",
+        "app_url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
+        "web_url": "https://latch.example/pair#v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
         "prologue_parts": [
           {
             "field": "tag",
-            "hex": "6c617463682f76302f7061697200"
+            "hex": "6c617463682f76312f7061697200"
           },
           {
             "field": "slot_id: length",
@@ -70,6 +88,14 @@
           {
             "field": "identity_key",
             "hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+          },
+          {
+            "field": "commitment: length",
+            "hex": "00000020"
+          },
+          {
+            "field": "commitment",
+            "hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218"
           }
         ],
         "handshake_payload": "{\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"label\":\"Test phone\",\"platform\":\"test\",\"decision_key\":\"BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM\",\"auth_key\":\"iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc\",\"app_version\":\"0.0.1\"}",
@@ -80,37 +106,60 @@
           },
           {
             "field": "s: the phone's agreement public key, encrypted, with tag",
-            "hex": "d0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e619841"
+            "hex": "d0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad6"
           },
           {
             "field": "payload: the device description, encrypted, with tag",
-            "hex": "5d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875148e8282ca888f04db515cbf46ce949d"
+            "hex": "5d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414287593500e426fbc3ff59d3bde106e04c793"
           }
         ],
-        "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875148e8282ca888f04db515cbf46ce949d",
-        "code": "840143",
-        "session_id_hex": "45006bb420d79c27c3e88de6c442908f",
+        "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414287593500e426fbc3ff59d3bde106e04c793",
+        "code_key_hex": "052e05c5a151536ac9f466cf340360010303b6e0185490b06419732770f0277d",
+        "code_parts": [
+          {
+            "field": "tag",
+            "hex": "6c617463682f76312f706169722d636f646500"
+          },
+          {
+            "field": "code_key: length",
+            "hex": "00000020"
+          },
+          {
+            "field": "code_key",
+            "hex": "052e05c5a151536ac9f466cf340360010303b6e0185490b06419732770f0277d"
+          },
+          {
+            "field": "value: length",
+            "hex": "00000020"
+          },
+          {
+            "field": "value",
+            "hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+          }
+        ],
+        "code": "824441",
+        "session_id_hex": "5154419be96c6d72ae13db76d9a9ff2f",
         "envelopes": [
           {
             "sender": "workstation",
             "seq": 0,
             "nonce_hex": "505152535455565758595a5b5c5d5e5f6061626364656667",
             "payload": "{\"type\":\"paired\",\"workstation_id\":\"wks_00000000000000000000000001\",\"workstation_label\":\"Test laptop & café\"}",
-            "envelope_hex": "02010045006bb420d79c27c3e88de6c442908f000000000000000000000000505152535455565758595a5b5c5d5e5f6061626364656667eacff5dad74f9c4d567ef3fc27a9d958c5a571c4274272cb9aec742ba1e9ec932024012f4aada3fb02e29f76694227d755773abe4f859580cbb729fde9598629326a13ccb61854c9d2d05825f647f449278404bce8c19bfb451d1715820e35850ba46c469a6083795d5e37635922bfb85d5774d74e7d5534ef63fa40d477c0cb990c1adcaee8ae9ee36e245495087ba55d7aeb536cab7c7e0ea50803a958ebf799095d5aa4af4fcdcb45deee49db7da3a4f78a351b7ee8f7a98a1370ae02c1edcdd94001df7bb8323603e2d398b230b8dfaf167df1e82386280bc42d6684d01d3a8e1c7c7faa837ac15c66714f2a1d58366d2e5ccc7add26facec89664a354ba1a6ecb8787d73ac035b4981e7c6a2b203685b73100aa5f8ffe2eeadd4ba0afb30f77c0a482599ecfa7b8a7d9ed532aabfdc0359372e3a5b2536a4828525e90e57fe71264e92cb7e30ba8ef5bed540220929780ffb2f4e8067232df94e5029f7e4cbf19cf43e94bd99968edd6dcc465487c553ff1811a674fa79d24c1aa1ee6f8fda9feb181b0aececd36ae5fce4e8ce719ef70d4eb7d2c7c198cec940dc3f605b5113c043821e507e1e2bc6592cca8e2f9f2a116969016989673e85461e783f4f1dfc57c04ba8ea4d68ec2e640a360dd7cf2ff7626468d9314fc8db933860d444575792396df2f2a310c221667af3481508084f61d33fba57a7177de73fb10c56edee31ef9b293e9e8afa688eafee806"
+            "envelope_hex": "0201005154419be96c6d72ae13db76d9a9ff2f000000000000000000000000505152535455565758595a5b5c5d5e5f60616263646566678770d7a97d5ae55c22846f8ff7b7628ea80cc7cbd40ca52c09ff2324d9b6c9ae946974e9ba40b63a40c66e819c20e511a39a83dc55f3b44786e3c4d8827fa548834609407210112a2b9f5c6b1319e667e965dbc1e673a6b5423291811a2045db6d46123744a36bc475af85645bec2e3783f6073ce60d2b3bde7cd703e14739e153d059f65b55c538a426a45891ae19c2646b2d9771a4089acb007d0271f0dfa78b226aad532d03ec69ad8c8694d7586a5ef71e521c9c12e5b777b88806bc6060096ed3d475cfd585466f6c24abefc5caa0b1723ad97ba8d0dd855d0332c816f3a657ecbf78f543ecfff0242263e9e88c8ff991bd3ed3b05a335a7851813327c4085ad21b5bdb91b09dd5ba3574227cad8750a295500f1abb10299f2cf384a938b7da7a2ba03501c8c1147761e8e51a5c7810180f0b6ebf59480e24427aca165fdf6d0d992fc6b5b87c6e57b49ff67e6d687842c5c178495587ccfdd41dfede30852fb2d1a311398a45f8a8ed6e6c9d88c1a635f4c4e9b5e2b099572a6a094d8e313fdf9dbd8b82b4f5c5554655ca067c1a0ff0ec12fd1e5c9504bf731beba486ba51782f6e64f5ae2deb38226fcde2f422ea483fadf9bbb01388f3cdd05e863f917e1d3ce6a4a98ec8e98fad9524f28ee2132b55c44f9df5fde18e2dc50faa357ac8bf438de94aa7a6263b36334b3bd0ee2dec3c1d7376841ba510a9d973f8d61a6a1c07b34e8b69a77d8078f99503a3"
           },
           {
             "sender": "workstation",
             "seq": 1,
             "nonce_hex": "707172737475767778797a7b7c7d7e7f8081828384858687",
             "payload": "{\"type\":\"event\",\"event\":{\"schema_version\":\"1.0\",\"event_id\":\"evt_00000000000000000000000004\",\"event_type\":\"APPROVAL_REQUEST\",\"workstation\":{\"id\":\"wks_00000000000000000000000001\",\"label\":\"Test laptop & café\"},\"agent\":{\"adapter\":\"A1\",\"harness\":\"example-harness\",\"version\":\"1.2.3\",\"session_id\":\"ses_example\",\"repo_name\":\"billing-service\",\"worktree\":\"feat/webhook-retry\",\"bypass_mode\":false},\"action\":{\"tool\":\"bash\",\"command\":\"pnpm prisma migrate deploy\",\"args\":\"{\\\"background\\\":false,\\\"timeout\\\":60}\",\"cwd\":\"/src/billing-service\",\"risk_level\":\"MEDIUM\",\"risk_reasons\":[]},\"capabilities\":{\"can_block\":true,\"can_steer\":true,\"can_edit_args\":true,\"can_cancel\":true},\"suggested_grants\":[{\"pattern\":\"pnpm prisma migrate deploy\",\"ttl_seconds\":900,\"scope\":\"worktree\"}],\"integrity\":{\"action_sha256\":\"a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96\",\"pre_image_tree_sha256\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"issued_at_unix_ms\":1800000000000,\"expires_at_unix_ms\":1800001800000}}}",
-            "envelope_hex": "02010045006bb420d79c27c3e88de6c442908f000000000000000000000001707172737475767778797a7b7c7d7e7f80818283848586872aee1657678c01dd9e21faeda0a2621d1366ee991f594db06066727bfde4cdeab6fa15c60b4b7e10714dac3a8f8e8ab59d17cc1060d77301c0f8c42eacd2462eb8f8a3118e52ee2a252ee123d9abf364280e2d21f5535cb071f30e95c55c8c925b422346f1a6cd157447aeadeea7e9dc225aaca637edf40e0e977a8f28c2e5c5d4201e9a32b494d3b78d0ba9b556022d670944dd88a7f72f7409083be6fab9321db944aec16c3685f89a87d4dd502128bb4a22cf651325c3383d7cc430faf3d7e84166dffb702d355f383cd6bf23239f78649c5b5d3c9909f5953dd3c5ba85c98da147b1f0cea1406234a29a5316c5cd7f81cd828fb6a97c29f6596d15415ccf6f31eed5620d91878bde585066271e4609f64504c601ad4267708ab9877481dd858ba731ed7460de6218455fb5522d6e78dc1187688e4cb143045a0cfcc6640da5a9b62ee0a03f1aaa8ecbfbea14a0b47088e44721859cdde34e96c120425485cc6dc10e6f492718163d707bca4880a119cc17daa675bb91975ced73d1421fed297ccbbecef72ad61dadb88f92b0bbb884991e4edc8d61053abbcc0bfbd6505545639e5efb1dc1671348d7e3d840738b97051d456603f9ff446225f31bf73178db04130a13f0f8d1acddb1576fdc9e286e2bb0ec36ff0838e6d6db79ab986295b64c4f7e284a13378f2396b046179ab1b9d505939819e80c3662a1d388cd1aff6eb25e34ad74e6a57e2370861d65e1bdadfa9f0357d84f5cd3efbaae6cc94da8f5d3b6d212fb3541a7acb28b5fcae33ae00265ac4da1fde5d5a9192ff486139ff94f5d2985fd6b9d722a9877b83903be779fec8b3251a91e4d4f91917dca81f93febf4f39118bd3e9932ef4df2b2334ec22885aaae47aa6ecc1db1b9fc579d28cce348a5453161a4b6119cf4baee179379251376ae7afb996dbe708a9b77307e236ada16519a94651aa872430ef8fbb8d70204af318ed01cbfd938f4401eb1c968ef7f4c84f550b7d2b3965b8a410f7f86a60979869c2104ed955574fdd8521e04c77d6c3a9fb913867254a3bdd193cce73b7a40816affc76172fffc871e003a851c34b176a2e4a285cb6005dd013f4397d0116581d2b57f044ba9bb07bfd451c17d7001a82ab5827b7771356d0532de2f71710c51bbf934f8b719f47cb0c38629b20d084d67ac04b1d364bdea43ca547e834417a4e56867fa3b8c4568d63d7b1332faf4c81550c45c4487c760e5b2264f5e165baf3d1d533e9d5d01e78155af7ca4169a4b92c04b006f509a5b28c586c45f455b9ca3ca6bf67abc0683afd0f04de6846123a562a527c8bd49bc61a355f03f2cf15301b89ff021eb6693cd1c36300b37c60c09fd043203b7a385501468081d9b54646c6c4e7f5fb955b2382956d3b2f008d20ab04507d994b91457fcc3d7fdb987f04c061db8dc73d2f212f107f16c372b1bc571a0c07c5ab8595b7d32"
+            "envelope_hex": "0201005154419be96c6d72ae13db76d9a9ff2f000000000000000000000001707172737475767778797a7b7c7d7e7f8081828384858687cd5b7f3815ded76bf0b1aae7960eca199020518126ebe9d32621b19ebb0bf1aee027ffd96518c05a9a8211ff2a46c6d63eedcc49c8d704dae78a010aaa5734881ad511322f68449cfe32fb6945a568fe71747a55c5ff46443292ecef1af95bb32df1a9c8a05d606abc9b8e6478b4c974a471516ecb44a4b19e32673130ceafc0467fbdeb0717afffc01ba7006aa79e5749c4a50d58199550f2a737d91924ff5e7ed572c3e7cf47a84f3e1f58c2587f3b12cadee2506bb1739c16fbb800ef3b964c6c7f970cf8449a33202290e88fcf5193b8155c10c7c6201d588b3461a06e8eaf1856c48176d5a0d4626965180c334aed52db43c4da59eb60bbcf2a30f775d2e533a00e353d236edd1c0625ad6371d9db30517be4686a6908b2ae5487bb6837e93056492c3c80ea8b5766ca4b592e6c04b0b190d48366a10dfa223d48ca2b417a98a79cd43b0b0281e0cc426bad0add621af04b0a62b8c40b744d0983905517723152624768a0577c03eec2b7860f7cb0b8fc936e60c79c70bc78a64cc943b052e707c911e30ba5566c4dcbedb295122bc20718fdb7a7c203f1adaf84f0bda163d3d068081c0d0aed2d12f8b4ac83229bfbd520b6dc0e07035c1afa249f01a7728697e325e2ce26852badf40c0e77d91a21cb86666f64627815ec16d40fe58bf1e77c3dc27431d1f8231c4572e84fe4b677ed5128838a83ea7e8087a21e57c8f4113961751ef86801394999e565c980aea65f2d102a2802dab8be7a7bfd71e548b3be308b672409c38cb28b0533ac20a285dfacc189aa37246d69c19d81229e5bbd6d3b8c265c117ae22925c7f6e00221b90789e547a2be8c42ce3e324ae09eb5c08e6555233c50d09a30255b114739186f55c6f07380f46361e85ea5ddc6cf1ba6be5d16ea27b283f6d881858e46ceeb38c566a370b48718f699c64ab9a0714105769aef2625b9c801929275c46cb0bf90c766e8d904f4f768293b93f5ca6f6f7ab0d91a8feabea1e93179c6c45268000dbe40ba23ccf18ff2e6021c24145c64a904c3dc2b1877a761f62b248e3bab23e7bd6d72f4a83cbad94640355c206514d214db4f115248a40c8c9cc22345666f4146864da6fa3a196c8b3fb1a6fc1af76a018fa777d2cd0068d84608a8c1d2c4a73bf93edf3f59297b849d36ebbd2214c96320fc03c768da25edd96de7b0b975769c96421cff09aedffa09a1adf4026803b019ab00f5b39862a31d41599d83ae373f4e2ef7ac05a63db8064569f24655e46065378a04dcacf08b919babf3d7d66549f4879cfa8c54587bcc975676a5975c4842f48ae15ad56e38390d1eba33a9b9a7f8e88cb87c06d85f9773288191796b05e97ab88cc72b7ac4499dea93f0173797d1a4bba1636797fe9229f60632287c71cd0420e4618a7a6b52a25176fe433065006bbe69a7bd31713a666766d29989d0334d67c3610e44d2a5bb927c3f"
           },
           {
             "sender": "phone",
             "seq": 0,
             "nonce_hex": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7",
             "payload": "{\"type\":\"decision\",\"decision\":{\"event_id\":\"evt_00000000000000000000000004\",\"workstation_id\":\"wks_00000000000000000000000001\",\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"decision\":\"APPROVE\",\"action_sha256\":\"a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96\",\"pre_image_tree_sha256\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"decided_at_unix_ms\":1800000031000,\"nonce\":\"oKGio6SlpqeoqaqrrK2urw\",\"user_presence\":\"device_unlocked\",\"signature\":{\"alg\":\"ES256\",\"sig\":\"MEYCIQCo_n8gUoL46k0njsR25DP9Luv2cGj1NhJ1WRS6788T7gIhANpZzTRYI18aqnYBklVb-9KQmuC772gUoYSOJWDIKaGh\"}}}",
-            "envelope_hex": "02010145006bb420d79c27c3e88de6c442908f000000000000000000000000909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7249e6df55c24e063c88f2983e511233f5cd18440256c2ad33dcf82004a5081b40726370220421ca9131e87983b86d43e452f9c12ddafb708d4cb61533d4431232eac3c56e34112f132137f470929ca67db41a2bd365751f77a1797f13eefb3014e9e33016718466351ffd64b40e53f39404b3fdf952fcfe74cd3bb2d94e20cb8f4c2068b3c3ec8447e18fd9e811627e4cafbd6c57be0a0b3de08db4f547bf6f0e5b64cd5e30d405b7ce4edcee27bac3b16dddf7454fa17e922fd3abd85d63348200352fd8a8a48790de613fefca4df86b82171a3ccd31a10cd0d8d7d734e750af817a9e56fa96a346b4687412b08241407e37b5759f012ad2aa30f92294e3a4632aa630973838e90469562c8dbe7b89c75e14dcec3dab0e004b226fd90dac2fb07ed93b2f496cb23dcbe0e6b8d0f80236c612a973c0d869510fcdbe738debaf54ccedb49a9e06a3a0ebdeae8b07fe4b04c023e3c1a1618ec48fa4f0ea91cfe4b962901171af206ed5a08cd0daebcfb5d8a852d54edcbb175be05f23e81bfba429676f527cb12a84d93295af9a86ad137e3a93f35f02e03307470fe4d5f6f7a69035b2b2a934cc8824bd4cfd869db72014d46e9da16f9d8854d26f45660344742c9663984846ae08785f4a832233743cc32ea9b4a2260b63d75689cdabfbd0c0db831b1c632a3f2a7cc4d82a16bcc0044dcd2b40f53d00805a4e6bcf2b3cbee5320cf976b96f9f46420a7f21751477b18a966a4d2621444d51b43476699a16528c3a5cca0e604eb91afb38ecd7a24f6a338e8e951ff14b395871976988bbbf470ab95a173264dc3f3f4425fe31563b43b4f86214f55636124b7e248ab0b7f8a610a5de315795a5e4b890ade228684f985836fa54542764e47818e96fc878638cdf2a2b7448504f296f066ad7224107bea3629322052358569c594e5fe7c228895743f133a8255e58c4d6ab9c2e3294ecf01679b66239cb0a894636ec8548d782fc85262c6e495ed927e90c3c73129ada795c3ebe24366e4e737294d34570053556b03981702916682caa4912bade3888948cebf367e380f4f68953bc23a1234a423e4579a9aa84aa7e4c4b128bcff0371569cad115d7e216e79e14dac4ba9a4104ef0782bc2bfd7b6739c6f6c32ff61def18547d00a22b87110eb448cbbde49f40a46aaa24ac60c6a4401eb120183a79bdd506b2c075601ac14bd754d48e4111e93573b4500d53021b1d787c74bb4f2f097b53edc3ec53a97d1bfa1dc608110a8de56e6698158c2c9e35b9ee9e1bf326e93e5d54bed07480e84eb8a3d0874eafaa4a27dcf231dd3af573feb26dedfd0e28d871d667341d3d4c73a8c741aac4709ad9dc98e9871caae64899639bca10768abed14dd2349283576727c286217b4f87d505f5e8aee77e531b32aa50d55435522eeb33994334289e020d550cd2aea12576567c5183fee9981f06df0612d8c9c"
+            "envelope_hex": "0201015154419be96c6d72ae13db76d9a9ff2f000000000000000000000000909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a789d1a9b67314562063e36fea5777f8d8306c304d3360f8da568c28d9d916a3a85cf4324579db07b146319e7a50f1e664741f3a9dfad991c2b9544eabe0f7604a5aed468e837037bca4c523e6e80e7bcab9f96e448fe778e71458833e3fe62a29df759ba346fda0ba5421fae25758755c67a7feceba904fd8bf9f06176ae3b87fccd79c146139db16055a63db27faa52ab12189c5b6b9fcd588b872f7a17585ba274c74c05c35adff51dd24b4d9b2fae708af8abbac8c1bf550c1142807520354b9341e080dbbc2e576da5175d9e6e3528570a25bfefe09c63e93ea74a9f8d1330fb5b8e31cd9928ca258690727223fb77958827614eb3e102c91b7b5f1213400db72ca24cbc40be41e2659634a5321e60c55eea9eb2d8e959199fd6ed66db6454b023c250cde3da88b53de5fca916429f941f4f036e861276a8e08ebf092b5e0318a524806abb68fec65d9abc02389ae18a31cd9c1c469744ce4dfbb0ba10a3efa0b39b11c8efed6112c1e526ff26a9ca61cb0b75efec7ba813f96c850587b873b6c5bfc4832ea8ca0188b3b7ba9b10c633704c25844132163ba597df732b79d06687d309f0cd505ea6c54d04975cb5f61061a230ef346b85267a824d8440b01e0b67628f21025640c66af67397575096b4eb13a27ab1973a812b61d014706ddf15e808eb5041f3d9e65933ec46cc9d055253ce47e8f505c273473d16b0a720d7874a9b72b1a41408c6ada7fa5457605d25dc02760e7d8912e6ecd4b635a19b7b114d487b8c533a3f191c20da9e06a429b7f5f000d972a9a970151694044c1da4f27329b9f3ad82e22fa9f3ef8cfc005c83a1195112870d02c573d49b0f7757ce1b823485b9f0d96bab996b6c5b0d36b2c738c99902ec97764382f51ffc8e55cc93c6bbcca3648185a32cfa7f8f1ecb149851e464fb24431b1bb7e71219a5605edb1c4b879dc135a2a0b18b1342205d7ad94871d6750fe0ec63140a255c432314b9b1ce66f4fae23661cf9aae92b8c2f843f7dcf6a5615e1d839029a26ded71b6491843a6e0f2b808eec830bbccc40cd210f2c1453bd26b175ef033976b8bdeea781d187e71e26a8a84367cbf598ca241aadfc6b6ccbed92836bade47b10849f9fdeec3f61f9ebddc196032ce40917f76567d4f5a2a89e17b924aa42c5c2c3dd0d5e7fb5990e5b1a75fe122bdd420a8e9b9519f29945c850d75014ca74121210bc49f357f79474b6b633b16ddecbf731b77c36bf2fe93d99608befbebf62e4e69fc6f6c9b225841656d4346fb6db22b7f2d0812dc3fbc32ce9cc0680e329cc6e61e67e7aba5c7367f9de0a38379a5c13aef36a11b1cce58e75c48c7f84863d39064d7fe952c31f83bdb3e22865a68afdba0a52c627d67f0c25e66f7c4fa4acb8b525c51d25e700e1b7d2241ed8a30bda3eaca648b8f8c7cf4bd24fdcd190748413fcf38a303b384cb84200f804e77114"
           }
         ]
       }
@@ -128,6 +177,7 @@
         "workstation_identity_secret_hex": "0101010101010101010101010101010101010101010101010101010101010101",
         "pairing_private_hex": "0202020202020202020202020202020202020202020202020202020202020202",
         "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
+        "reveal_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
         "device": {
           "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
           "label": "Test phone",
@@ -144,12 +194,27 @@
         "pairing_public_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
         "device_agreement_public_hex": "ac01b2209e86354fb853237b5de0f4fab13c7fcbf433a61c019369617fecf10b",
         "device_ephemeral_public_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495d",
-        "app_url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&ref=example-ade",
-        "web_url": "https://latch.example/pair#v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&ref=example-ade",
+        "commitment_parts": [
+          {
+            "field": "tag",
+            "hex": "6c617463682f76312f706169722d636f6d6d697400"
+          },
+          {
+            "field": "value: length",
+            "hex": "00000020"
+          },
+          {
+            "field": "value",
+            "hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+          }
+        ],
+        "commitment_hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218",
+        "app_url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg&ref=example-ade",
+        "web_url": "https://latch.example/pair#v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg&ref=example-ade",
         "prologue_parts": [
           {
             "field": "tag",
-            "hex": "6c617463682f76302f7061697200"
+            "hex": "6c617463682f76312f7061697200"
           },
           {
             "field": "slot_id: length",
@@ -174,6 +239,14 @@
           {
             "field": "identity_key",
             "hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+          },
+          {
+            "field": "commitment: length",
+            "hex": "00000020"
+          },
+          {
+            "field": "commitment",
+            "hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218"
           }
         ],
         "handshake_payload": "{\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"label\":\"Test phone\",\"platform\":\"test\",\"decision_key\":\"BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM\",\"auth_key\":\"iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc\",\"app_version\":\"0.0.1\"}",
@@ -184,16 +257,39 @@
           },
           {
             "field": "s: the phone's agreement public key, encrypted, with tag",
-            "hex": "d0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e619841"
+            "hex": "d0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad6"
           },
           {
             "field": "payload: the device description, encrypted, with tag",
-            "hex": "5d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875148e8282ca888f04db515cbf46ce949d"
+            "hex": "5d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414287593500e426fbc3ff59d3bde106e04c793"
           }
         ],
-        "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875148e8282ca888f04db515cbf46ce949d",
-        "code": "840143",
-        "session_id_hex": "45006bb420d79c27c3e88de6c442908f",
+        "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414287593500e426fbc3ff59d3bde106e04c793",
+        "code_key_hex": "052e05c5a151536ac9f466cf340360010303b6e0185490b06419732770f0277d",
+        "code_parts": [
+          {
+            "field": "tag",
+            "hex": "6c617463682f76312f706169722d636f646500"
+          },
+          {
+            "field": "code_key: length",
+            "hex": "00000020"
+          },
+          {
+            "field": "code_key",
+            "hex": "052e05c5a151536ac9f466cf340360010303b6e0185490b06419732770f0277d"
+          },
+          {
+            "field": "value: length",
+            "hex": "00000020"
+          },
+          {
+            "field": "value",
+            "hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+          }
+        ],
+        "code": "824441",
+        "session_id_hex": "5154419be96c6d72ae13db76d9a9ff2f",
         "envelopes": []
       }
     },
@@ -210,6 +306,7 @@
         "workstation_identity_secret_hex": "0101010101010101010101010101010101010101010101010101010101010101",
         "pairing_private_hex": "0202020202020202020202020202020202020202020202020202020202020202",
         "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
+        "reveal_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
         "device": {
           "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
           "label": "Test phone",
@@ -227,12 +324,27 @@
         "pairing_public_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
         "device_agreement_public_hex": "ac01b2209e86354fb853237b5de0f4fab13c7fcbf433a61c019369617fecf10b",
         "device_ephemeral_public_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495d",
-        "app_url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
-        "web_url": "https://latch.example/pair#v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+        "commitment_parts": [
+          {
+            "field": "tag",
+            "hex": "6c617463682f76312f706169722d636f6d6d697400"
+          },
+          {
+            "field": "value: length",
+            "hex": "00000020"
+          },
+          {
+            "field": "value",
+            "hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+          }
+        ],
+        "commitment_hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218",
+        "app_url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
+        "web_url": "https://latch.example/pair#v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
         "prologue_parts": [
           {
             "field": "tag",
-            "hex": "6c617463682f76302f7061697200"
+            "hex": "6c617463682f76312f7061697200"
           },
           {
             "field": "slot_id: length",
@@ -257,6 +369,14 @@
           {
             "field": "identity_key",
             "hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c"
+          },
+          {
+            "field": "commitment: length",
+            "hex": "00000020"
+          },
+          {
+            "field": "commitment",
+            "hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218"
           }
         ],
         "handshake_payload": "{\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"label\":\"Test phone\",\"platform\":\"test\",\"decision_key\":\"BB4YUy_UdUwC8wQdnHXOszuD_9gax85P6ILMscmLxYlupGwxHE4v9A3ZajZT5uRURdMt_khuztdcepDGoYiBwKM\",\"auth_key\":\"iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc\",\"app_version\":\"0.0.1\",\"replaces_device_id\":\"dev_22f2a1cdaf3ceb36496a0fdba841cbb5b3d58084\"}",
@@ -267,16 +387,39 @@
           },
           {
             "field": "s: the phone's agreement public key, encrypted, with tag",
-            "hex": "d0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e619841"
+            "hex": "d0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad6"
           },
           {
             "field": "payload: the device description, encrypted, with tag",
-            "hex": "5d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414282459405e7a386d8bc0b45c9bd15305340c929cde466fd1882bc0c33ca7ca9c263d3110c5578138a652cb7f02c94813a1e1d98cb6a56148aa9b6c52f0a7ce7bea2a8b017fbb638744659e10216071ca91e268af23be"
+            "hex": "5d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414282459405e7a386d8bc0b45c9bd15305340c929cde466fd1882bc0c33ca7ca9c263d3110c5578138a652cb7f02c94813a1e1d98cb6a56148aa9b6c52f0a7ce7bea2a8b017fbb5d7071f16099c5f13aeeee71ab4ee09a"
           }
         ],
-        "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414282459405e7a386d8bc0b45c9bd15305340c929cde466fd1882bc0c33ca7ca9c263d3110c5578138a652cb7f02c94813a1e1d98cb6a56148aa9b6c52f0a7ce7bea2a8b017fbb638744659e10216071ca91e268af23be",
-        "code": "937968",
-        "session_id_hex": "804eeeb6bef13e3680b2fff181e7f93e",
+        "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414282459405e7a386d8bc0b45c9bd15305340c929cde466fd1882bc0c33ca7ca9c263d3110c5578138a652cb7f02c94813a1e1d98cb6a56148aa9b6c52f0a7ce7bea2a8b017fbb5d7071f16099c5f13aeeee71ab4ee09a",
+        "code_key_hex": "f6d0685aa0bc3eb3cbeeeac66f462a4c7cc74fddb8e6618a1cf82846ae2e6dca",
+        "code_parts": [
+          {
+            "field": "tag",
+            "hex": "6c617463682f76312f706169722d636f646500"
+          },
+          {
+            "field": "code_key: length",
+            "hex": "00000020"
+          },
+          {
+            "field": "code_key",
+            "hex": "f6d0685aa0bc3eb3cbeeeac66f462a4c7cc74fddb8e6618a1cf82846ae2e6dca"
+          },
+          {
+            "field": "value: length",
+            "hex": "00000020"
+          },
+          {
+            "field": "value",
+            "hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b"
+          }
+        ],
+        "code": "807833",
+        "session_id_hex": "ba35f2a334dd32df54615ef07bd8bb63",
         "envelopes": []
       }
     }
@@ -285,55 +428,61 @@
     {
       "name": "wrong_pairing_secret",
       "description": "The phone used a pairing secret that differs in one bit.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e619841804674b250fa5b68cdbab42e37dd6a9abc2fd03fabcd295ec4c364dc6a75a2842a9bc9fce1ea0e4aacbd37167845c3bf3ea4af94e02f7c8c11e9b6f3fedbd5b6313d5608f93d3b63bef8c540b818e409cfb136f710497641ebcd8b74b31705677149639f39ba1eddd286f4e35d6c0321e04363cb153d12ec2115e5fae71093b4c8ccd0d693e9f053805f3b7bef3d16f53d0126fa37e14351243063bab3aa4db11c5596211848221b47f2aa4c91b9ae1a3779a6b574499fff67a64a57ade109f1d95757d071065eab4aab937605d03acaba44f3c677261b3bae0d66f6a4af1a19bd853574ac58134c53ed97c39dc56b38df0c8427f053014c639b02cd867aac0d191bd61ac0a18ba9a9ee9b0479d1a55510eff54f614d1db2eab9e5bccba8f233a92f1f8fb6cdf80a11a422",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad6804674b250fa5b68cdbab42e37dd6a9abc2fd03fabcd295ec4c364dc6a75a2842a9bc9fce1ea0e4aacbd37167845c3bf3ea4af94e02f7c8c11e9b6f3fedbd5b6313d5608f93d3b63bef8c540b818e409cfb136f710497641ebcd8b74b31705677149639f39ba1eddd286f4e35d6c0321e04363cb153d12ec2115e5fae71093b4c8ccd0d693e9f053805f3b7bef3d16f53d0126fa37e14351243063bab3aa4db11c5596211848221b47f2aa4c91b9ae1a3779a6b574499fff67a64a57ade109f1d95757d071065eab4aab937605d03acaba44f3c677261b3bae0d66f6a4af1a19bd853574ac58134c53ed97c39dc56b38df0c8427f053014c639b02cd867aac0d191bd61ac0a18ba9a9ee9b0479d1a55510eff54f614d1db2eab9e5a89fa9343f5690e0ab7d911ae66bb60a",
       "expected_error": "handshake"
     },
     {
       "name": "wrong_pairing_key",
       "description": "The phone used another pairing public key.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495d19c02c391d86cf07772bbadfe606c2f178010ada2faa5c58f7f3e1a4a6e6edccfb0bbb8e19aabe9e5c7519a9e70fdce0ce47c6ca1b17475dd355ad43b2cd6f850d862488999d905ce1c5be86621fc8f0ffee18a18d5577c6ffecf34398a554fd8e000aef812c0580c964c580a6961789b87f10dd883295f547c58a437e0b273181dcfec09c2df406cf76373717481173a0926126676405ec794deec3a5ac55dfc4f9b4b18a426f4fe96a676393cd31292b718c2bf29fe9988e1542e73fd984fbccbdfe17470edb84d9a9acc19b75c51e73b6c7e87afd157ad0b09e6dd29c6d87424674d2598d56e83c3800c0a6b2cd8cedeb3c44369ceb56501a0a5b5823a70b7d79cd90914489ca8fd63d262d745082a7512e8ed034f2e92034a215e8fcc6fb6a354da738fa98ccf0f16b31bc4fcf2e6b3a0e3af610e76a0b55aa43b167ea1bdc1f0fb3ab6d5f348b3207a8d3fc602615b2d122782d8141649c0d",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495d19c02c391d86cf07772bbadfe606c2f178010ada2faa5c58f7f3e1a4a6e6edcc0fa3485d18cc06134f4a4bb47a7fcd08ce47c6ca1b17475dd355ad43b2cd6f850d862488999d905ce1c5be86621fc8f0ffee18a18d5577c6ffecf34398a554fd8e000aef812c0580c964c580a6961789b87f10dd883295f547c58a437e0b273181dcfec09c2df406cf76373717481173a0926126676405ec794deec3a5ac55dfc4f9b4b18a426f4fe96a676393cd31292b718c2bf29fe9988e1542e73fd984fbccbdfe17470edb84d9a9acc19b75c51e73b6c7e87afd157ad0b09e6dd29c6d87424674d2598d56e83c3800c0a6b2cd8cedeb3c44369ceb56501a0a5b5823a70b7d79cd90914489ca8fd63d262d745082a7512e8ed034f2e92034a215e8fcc6fb6a354da738fa98ccf0f16b31bc4fcf2e6b3a0e3af610e76a0b55aa43b167ea1bdc1f0fb3ab6d5f348b3207aac7df16c67e57e1feddb03d073ff53f",
       "expected_error": "handshake"
     },
     {
       "name": "other_slot",
       "description": "The phone's link named another slot. The slot is in the prologue.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded19b4cdf512c0e89f9aee5f85f093118d5d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b0259741428756c2d813f69d65da4bd9b52da14459d4a",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded6034c4e4762bdcc911fd576dc9712f1d5d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875d5e0c1703556ccd3712da5e754c3d97c",
       "expected_error": "handshake"
     },
     {
       "name": "other_workstation_id",
       "description": "The phone's link named another workstation. The identifier is in the prologue.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded102d44affdd5375a95c14d848d11926c5d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414287570bea71cb6e2bff31036b781cb2d2790",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded2d4b4e277a09f290ac04c46a46ebd5e95d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b0259741428753dc200d12b64f9fb1e4ffb06a463a993",
       "expected_error": "handshake"
     },
     {
       "name": "other_identity_key",
       "description": "The phone's link carried another workstation identity key. The key is in the prologue.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dede9decbdccae3d889609adc0922eb7ac15d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b0259741428758e83dee9b9389f6fe643f46c2f1caf59",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded36be9d9ddd3c424c99fdf8f25fc6628b5d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875d356d572c04b01236d783c90f2a1caaa",
+      "expected_error": "handshake"
+    },
+    {
+      "name": "other_commitment",
+      "description": "The phone's link carried another commitment: that of a value somebody else chose. The commitment is in the prologue, so a link that was changed on its way to the phone gives a handshake the workstation refuses.",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded13ba82b6d4c7612902d5be0e9c552be15d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875c9e688ccb09c1642635d4d0fb8fe4cc3",
       "expected_error": "handshake"
     },
     {
       "name": "ephemeral_altered",
       "description": "One bit of the clear ephemeral key is flipped.",
-      "handshake_hex": "51a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875148e8282ca888f04db515cbf46ce949d",
+      "handshake_hex": "51a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414287593500e426fbc3ff59d3bde106e04c793",
       "expected_error": "handshake"
     },
     {
       "name": "static_altered",
       "description": "One bit of the encrypted static key is flipped.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a4bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875148e8282ca888f04db515cbf46ce949d",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a4bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414287593500e426fbc3ff59d3bde106e04c793",
       "expected_error": "handshake"
     },
     {
       "name": "payload_altered",
       "description": "One bit of the encrypted payload is flipped.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875148e8282ca888f04db515cbf46ce949c",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414287593500e426fbc3ff59d3bde106e04c792",
       "expected_error": "handshake"
     },
     {
       "name": "truncated",
       "description": "The last byte is missing.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875148e8282ca888f04db515cbf46ce94",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414287593500e426fbc3ff59d3bde106e04c7",
       "expected_error": "handshake"
     },
     {
@@ -345,147 +494,185 @@
     {
       "name": "decision_key_wrong_length",
       "description": "The handshake is sound, but the device description's decision key is 33 bytes, not 65.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a240fa33e4d63ddd7d1532914bff6513692b7ac630ba250872b947b766d28e47022315d961cda73037b6174ccc7a5858a8859b7b7ee53f061a75da93d12dd773d0bb80f1da6276331ab29a571f076cf448194c3f5da4dc1094e7f2320e9040ad9c6",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a240fa33e4d63ddd7d1532914bff6513692b7ac630ba250872b947b766d28e47022315d961cda73037b6174ccc7a5858a8859b7b7ee53f061a75da93d12dd773d0bb80f1da6276331ab29a571f076cf44815b5efd7ada7b9ef4446d6bdd51a8c199",
       "expected_error": "device_key: decision_key"
     },
     {
       "name": "decision_key_compressed",
       "description": "The decision key is the right point in its compressed form: 33 bytes that start with 02 or 03. Only the uncompressed form is accepted.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf555a2e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a240fa33e4d63ddd7d1532914bff6513692b7ac630ba250872b947b766d28e47022315d961cda73037b6174ccc7a5858a8859b7b7ee53f061a75da93d12dd773d0bb80f1da6276331ab29a571f076cf4481991baa700d89672f1e388577ec1e9608",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf555a2e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a240fa33e4d63ddd7d1532914bff6513692b7ac630ba250872b947b766d28e47022315d961cda73037b6174ccc7a5858a8859b7b7ee53f061a75da93d12dd773d0bb80f1da6276331ab29a571f076cf44815bb6b1109a43fcd5e381d06b39bd7edb",
       "expected_error": "device_key: decision_key"
     },
     {
       "name": "decision_key_not_on_curve",
       "description": "The decision key is 65 bytes that start with 04, but one bit of the y coordinate is flipped, so the point is not on the P-256 curve.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec2919756009a4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875043c4cb02e19fea71df5a4376889fb27",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec2919756009a4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414287583fed76fd34cae98e0de26898fbf2d1e",
       "expected_error": "device_key: decision_key"
     },
     {
       "name": "decision_key_hybrid_form",
       "description": "The decision key is the right point in the SEC1 hybrid form: 65 bytes that start with 06 or 07. The first byte must be 04.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf556a2e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b0259741428751c9e47a1adf6f038d0610251ae65a5e8",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf556a2e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b0259741428759b60d360522aa129934b84a2d59bd7de",
       "expected_error": "device_key: decision_key"
     },
     {
       "name": "decision_key_all_zero",
       "description": "The decision key is 65 zero bytes.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf5559b90f024135f9e5e3c18dc23f22a9c8c6650962a6c5ae16f3f3f089b16f98b44632bc3387b42ceb622cf0e4762c01e7956f4c9fb771177c4957918b790b25a7c9979802c8d5f441d08fa4432364e800bf4011a436a01a4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414287585b82a5166428e1e3ecf2eacfeeed73d",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf5559b90f024135f9e5e3c18dc23f22a9c8c6650962a6c5ae16f3f3f089b16f98b44632bc3387b42ceb622cf0e4762c01e7956f4c9fb771177c4957918b790b25a7c9979802c8d5f441d08fa4432364e800bf4011a436a01a4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875047bb6100b763e0f01b9b0fd25250a34",
       "expected_error": "device_key: decision_key"
     },
     {
       "name": "decision_key_missing",
       "description": "The device description has no decision_key field. The payload is then not a device description.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a7dff08c4ed4add23f5a83e0f33cb76361c4dda8b7940271df3bd083fbb9df6793302f8420fd57aa2d6daf813cc48a93da9ddcc7b93e278e969fd5348ca1fbbd5d57d7e016aa3bf7e0d5ef69b464bb7fd9f2bbda1ea7a56aa5d3d72cc455ad4f58a2066708c957a9b1fba8662527ebae7e42cbce88351312ae77b486afc07835cb8fd4625e30915398c0c121f2bbf3b9af027760ff10d1a73e7980deb6d2a01f1335963d3e7c85b720ca7a05d2a82f38e582366ae48a0368dd720feb7659a8ffb",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a7dff08c4ed4add23f5a83e0f33cb76361c4dda8b7940271df3bd083fbb9df6793302f8420fd57aa2d6daf813cc48a93da9ddcc7b93e278e969fd5348ca1fbbd5d57d7e016aa3bf7e0d5ef69b464bb7fd9f2bbda1ea7a56aa5d3d72cc455ad4f58a2066708c957a9b1fba8662527ebae7e42cbce88351312ae77b486afc07835cb8fd4625e30915398c0c121f2bbf3b9af027760ff10d1a73e7980deb6d2a01f1335963d3e7c85b720ca7a05d2a82f38ed3d4b9f09d8ec4b392c27c10307ebf73",
       "expected_error": "pairing_payload"
     },
     {
       "name": "decision_key_and_auth_key_both_bad",
       "description": "Two faults. The decision key is checked first.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf5559b90f024135f9e5e3c18dc23f22a9c8c6650962a6c5ae16f3f3f089b16f98b44632bc3387b42ceb622cf0e4762c01e7956f4c9fb771177c4957918b790b25a7c9979802c8d5f441d08fa4432364e800bf4011a436a01a4a8c0ab98aa699e94f91abc23e63ec45e32ec46233c9c3c2f8e094c52d04ad41e8119bf27bd57d1ef58b295a74e1a5a03434f7e356859cf9b1975fe366b5b1f5a6c7db66d136b0aded26b025974142875cdfbcc31ec5b2119bb8d875bf0e2747d",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf5559b90f024135f9e5e3c18dc23f22a9c8c6650962a6c5ae16f3f3f089b16f98b44632bc3387b42ceb622cf0e4762c01e7956f4c9fb771177c4957918b790b25a7c9979802c8d5f441d08fa4432364e800bf4011a436a01a4a8c0ab98aa699e94f91abc23e63ec45e32ec46233c9c3c2f8e094c52d04ad41e8119bf27bd57d1ef58b295a74e1a5a03434f7e356859cf9b1975fe366b5b1f5a6c7db66d136b0aded26b0259741428754cbe58f1908fd1097e7709ad1719a773",
       "expected_error": "device_key: decision_key"
     },
     {
       "name": "auth_key_wrong_length",
       "description": "The handshake is sound, but the device description's auth key is 31 bytes, not 32.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f9f8177bbd276b7436497b7cac6b122712c6c0751c476b0777f2c791cbac7d924850d03c7942006eb2",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f9f8177bbd276b7436497b7cac6b122712c6c0751c476b0777718a1d8b51b1423913babeca6936a0a8",
       "expected_error": "device_key: auth_key"
     },
     {
       "name": "auth_key_identity_point",
       "description": "The auth key is the encoding of the identity point of the Ed25519 curve (01 followed by 31 zero bytes). It has order 1.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e63ed45e32ec46233c9c3c2f8e094c52d04ad41e8119bf27bd57d1ef58b295a74e1a5a03434f7e356859cf9b1975fe366b5b1f5a6c7db66d136b0aded26b025974142875b02060c92ece1a0da80d6c99620d56b1",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e63ed45e32ec46233c9c3c2f8e094c52d04ad41e8119bf27bd57d1ef58b295a74e1a5a03434f7e356859cf9b1975fe366b5b1f5a6c7db66d136b0aded26b0259741428752fe3eb88d301cbfd6af7edea894388a7",
       "expected_error": "device_key: auth_key"
     },
     {
       "name": "auth_key_order_two",
       "description": "The auth key is the point of order 2.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e648d5402cf2583d228222319017524cce54ca009f07a139a349cff146ac8bb95004441d5d51602b7647bde21975fe366b5b1f5a6c7db66d136b0aded26b025974142875a5f221b54e0a534b9665060fdc3cb4d3",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e648d5402cf2583d228222319017524cce54ca009f07a139a349cff146ac8bb95004441d5d51602b7647bde21975fe366b5b1f5a6c7db66d136b0aded26b02597414287524b5ad74f33d033c594f88600373e6c9",
       "expected_error": "device_key: auth_key"
     },
     {
       "name": "auth_key_order_four",
       "description": "The auth key is 32 zero bytes, a point of order 4.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e63ec45e32ec46233c9c3c2f8e094c52d04ad41e8119bf27bd57d1ef58b295a74e1a5a03434f7e356859cf9b1975fe366b5b1f5a6c7db66d136b0aded26b0259741428755cd1246350a222ff5710b56e38c231dd",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e63ec45e32ec46233c9c3c2f8e094c52d04ad41e8119bf27bd57d1ef58b295a74e1a5a03434f7e356859cf9b1975fe366b5b1f5a6c7db66d136b0aded26b025974142875db93b022f5d5d2ef1afa36c05ff863d3",
       "expected_error": "device_key: auth_key"
     },
     {
       "name": "auth_key_order_eight",
       "description": "The auth key is a point of order 8.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e635f07625c73f2904974a2c893f5240db33e0729960b03e9a64d1f64d8bbeab3a284f25416778457d47cf8f1975fe366b5b1f5a6c7db66d136b0aded26b02597414287512099cf4bc95fcb8fe68f4ffd2e53434",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e635f07625c73f2904974a2c893f5240db33e0729960b03e9a64d1f64d8bbeab3a284f25416778457d47cf8f1975fe366b5b1f5a6c7db66d136b0aded26b02597414287591cb27b461c9aca9c1527651fa1b672a",
       "expected_error": "device_key: auth_key"
     },
     {
       "name": "auth_key_not_a_point",
       "description": "The auth key is 32 bytes that are not the encoding of any point: 02 followed by 31 zero bytes.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e63ee25e32ec46233c9c3c2f8e094c52d04ad41e8119bf27bd57d1ef58b295a74e1a5a03434f7e356859cf9b1975fe366b5b1f5a6c7db66d136b0aded26b0259741428751c06d46291f453194e2bcc7e27cff56a",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e63ee25e32ec46233c9c3c2f8e094c52d04ad41e8119bf27bd57d1ef58b295a74e1a5a03434f7e356859cf9b1975fe366b5b1f5a6c7db66d136b0aded26b0259741428759bc85f223628040a11154ed04e052861",
       "expected_error": "device_key: auth_key"
     },
     {
       "name": "device_id_empty",
       "description": "The handshake is sound, but the device identifier is empty.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f2bc564744d018ec57758643ce2a62374ae8cbb2d7449bb0419e663e0caddcc38b617f878adf1cd08f9924bda65a77858ef45aefdf74b3b6d1097b5386465f7a73103c0eeb965a393eb4b779630742add6473b2aada396675bd9b04e364fb86692b6786bda2649da6c92d172aa9263c6ac703d93189f8524382394956d47115163ca023dca960522ec516636acd8028c36d2a01e02a4c7feae3df4f720ca7bd573d908e8b2d47b07e8735a96d343d16ce543525589725861822481f0ac5c3adadbb8677898dac0de67ae653a77e03dd581418af0e07a0262f29b33bbb6fee69dc1b9225da052d80532241208a56b3f250db",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f2bc564744d018ec57758643ce2a62374ae8cbb2d7449bb0419e663e0caddcc38b617f878adf1cd08f9924bda65a77858ef45aefdf74b3b6d1097b5386465f7a73103c0eeb965a393eb4b779630742add6473b2aada396675bd9b04e364fb86692b6786bda2649da6c92d172aa9263c6ac703d93189f8524382394956d47115163ca023dca960522ec516636acd8028c36d2a01e02a4c7feae3df4f720ca7bd573d908e8b2d47b07e8735a96d343d16ce543525589725861822481f0ac5c3adadbb8677898dac0de67ae653a77e03dd581418af0e07a0262f29b33bbb6fee69dc1b54c0e1a5b93ae8c8066ad54a009139ae",
       "expected_error": "pairing_payload"
     },
     {
       "name": "device_id_with_slash",
       "description": "The device identifier holds a character outside `A-Z a-z 0-9 _ - .`.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471d4cc5877a06231ed8e77578fc88b5217407b51c4bde67e7d892ce3dfb43bf2ee4a0c946b4c449d074a3290ba25f94e5e610357556b094654e59e1963b0cf0e0d867f680cd11669b065805cc755bc8f5cc103a2ea5f502dc53fda15b5e78bea9ef218ae7f8291f6dbc723121c40ec61b9aba5f59925f5b22e11d241f2380038dbf577738e6344e5ce49f16f43b6240e42f7c50dad1d374277dc8f6147b97a4877362b35db84ff63c6c332ddd5a0b4175a90cf3183e711a21d9f1b38cbf8957aeccc41ad42d8e3cc25014fb5f1435af4d00b72b2f3fb36ae52f9f2e9b148f7fffc03bc9f6d6216b35732073cc66159f988db2cffca4611d0932c098",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c30471d4cc5877a06231ed8e77578fc88b5217407b51c4bde67e7d892ce3dfb43bf2ee4a0c946b4c449d074a3290ba25f94e5e610357556b094654e59e1963b0cf0e0d867f680cd11669b065805cc755bc8f5cc103a2ea5f502dc53fda15b5e78bea9ef218ae7f8291f6dbc723121c40ec61b9aba5f59925f5b22e11d241f2380038dbf577738e6344e5ce49f16f43b6240e42f7c50dad1d374277dc8f6147b97a4877362b35db84ff63c6c332ddd5a0b4175a90cf3183e711a21d9f1b38cbf8957aeccc41ad42d8e3cc25014fb5f1435af4d00b72b2f3fb36ae52f9f2e9b148f7fffc03bc9f6d6216b357320736053fcd74fb0c3c2d3522c365cf907d1",
       "expected_error": "pairing_payload"
     },
     {
       "name": "platform_text_not_plain",
       "description": "The platform is one this version does not know, which is allowed, but its text holds a space and a control character. An unknown platform is shown to the user, so it must be an identifier.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72de495fe2a2d5613133b1d87d9f18eabe362d3df3f3b371b9b8c20c3d7080741820bf5891299ff97e44ae34787ff5593d463e8b33d6825d6d19f80c7e5cb69002f6773373b716745ac6ebd77a286fe9a1481e81a9bb5e09ae01805e967f6f061d8e7021225da507c11f306a5e3af2e081af9d9a46aea6f521e952895da93d12d8730a22b61817ed722f7afe6ff300b86e840eba50c8cb6ac2b5b97a0a5d10555850477161c4ee711a9b187c7d185a417df56a04660ac8d23a5c1905536f7a085b54647636ca95e933d1850711905af4da299f383642296e2a614b0a49",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72de495fe2a2d5613133b1d87d9f18eabe362d3df3f3b371b9b8c20c3d7080741820bf5891299ff97e44ae34787ff5593d463e8b33d6825d6d19f80c7e5cb69002f6773373b716745ac6ebd77a286fe9a1481e81a9bb5e09ae01805e967f6f061d8e7021225da507c11f306a5e3af2e081af9d9a46aea6f521e952895da93d12d8730a22b61817ed722f7afe6ff300b86e840eba50c8cb6ac2b5b97a0a5d10555850477161c4ee711a9b187c7d185a417df56a04660ac8d23a5c1905536f7a085b54647636ca95e933d1850711ead435cabaeffd4fe70c0436a87cf3ad",
       "expected_error": "pairing_payload"
     },
     {
       "name": "device_id_too_long",
       "description": "The device identifier is 65 characters. The limit is 64.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8d227c48078fcd3106220ce3b13330ba80b027750ff3420dee66f0c8d6da31f049be68ace6dd4eb1d44bdb62aa6f55e44f95f2f6567d3356b193685954ea9c0045b9bb963cb6a7e30705ec2b6223dc005ce3a2d5247c6ccfdd21ce5dee8a760a3de5f3a371a9a59349707aba7c142af40ddd34b6a85e33ed496f5994772b07168f33edbd461a1dd31d544bd7b810f43a427cb838596f8dbdea00197ac8a75b34baa9aa7748a87fb615845b312a70fa362916659b1e803509577924cbf0bda185ab7bb59bff06ee5d8310dc7631da4c2f5ff15f0fba3c654cfa6eec7dfa7a97099870cfd62f89bca049037e31336f6001785edc8d6d36ef0f626174664a488a632a5d5eac826b42113907262a1a424b5522699ad6ae6c91961f4e6747fddb8b46287fe89c004ba96195c3fa055e5ae44bdf",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8d227c48078fcd3106220ce3b13330ba80b027750ff3420dee66f0c8d6da31f049be68ace6dd4eb1d44bdb62aa6f55e44f95f2f6567d3356b193685954ea9c0045b9bb963cb6a7e30705ec2b6223dc005ce3a2d5247c6ccfdd21ce5dee8a760a3de5f3a371a9a59349707aba7c142af40ddd34b6a85e33ed496f5994772b07168f33edbd461a1dd31d544bd7b810f43a427cb838596f8dbdea00197ac8a75b34baa9aa7748a87fb615845b312a70fa362916659b1e803509577924cbf0bda185ab7bb59bff06ee5d8310dc7631da4c2f5ff15f0fba3c654cfa6eec7dfa7a97099870cfd62f89bca049037e31336f6001785edc8d6d36ef0f626174664a488a632a5d5eac826b42113907262a1a424b5522699ad6ae6c91961f4e6747fddb8b4628d962deefdbf926af68de9b69a1153544",
       "expected_error": "pairing_payload"
     },
     {
       "name": "device_id_chosen",
       "description": "The handshake is sound and both keys are good, but the device identifier is one the phone chose: a prefix and 26 characters, as other identifiers are generated. It is not the identifier the auth key gives.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471c53db9965527658b7e56764eed4e473215ba71659ba32a49c809c79b641bb6eadee9b10f7e44acc72ee7b59ef4594b4be10693b53a191634f5dacc24613f0ea8e7ff8e0eb405ca70c6e3fc67f47eeb4997b7c02af9914fa50d7b06032689ce9a045bebff93d1d6da56a3906a405d213e5f877279e276068c343320610b622c88d725a22c74d4c3acec439ef255c77b42a6a42e7ecf7420f5deda1422d92b2966b799f5798048e694e116b972712027ba915de2522201162efeb86acb2a637bb97da25c67cb74ee44006fc41302a8b125d97314727db48d210a70ea610b464a0c06190f6ca2d3a6b325d785a065a71e1b41963fe67351b6e1d2b72c0e569d91b6d21f10a66c077d2505315",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c30471c53db9965527658b7e56764eed4e473215ba71659ba32a49c809c79b641bb6eadee9b10f7e44acc72ee7b59ef4594b4be10693b53a191634f5dacc24613f0ea8e7ff8e0eb405ca70c6e3fc67f47eeb4997b7c02af9914fa50d7b06032689ce9a045bebff93d1d6da56a3906a405d213e5f877279e276068c343320610b622c88d725a22c74d4c3acec439ef255c77b42a6a42e7ecf7420f5deda1422d92b2966b799f5798048e694e116b972712027ba915de2522201162efeb86acb2a637bb97da25c67cb74ee44006fc41302a8b125d97314727db48d210a70ea610b464a0c06190f6ca2d3a6b325d785a065a71e1b41963fe67351b6e1d2b72926b2eb1277800ecf7d59be006c16ac0",
       "expected_error": "device_id"
     },
     {
       "name": "device_id_of_another_key",
       "description": "The device identifier is the one that another auth key gives.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471e518d9b3453250ce6b36437bb86e7752552a14759ec66f6cd8a8a64f74fb839aab1dd1fed80178b24e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875fe2bc451ebf9d03d168e9c4c1edcb1bc",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c30471e518d9b3453250ce6b36437bb86e7752552a14759ec66f6cd8a8a64f74fb839aab1dd1fed80178b24e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b0259741428757dee4f11902d812ed9771e9e4512e4b2",
       "expected_error": "device_id"
     },
     {
       "name": "device_id_upper_case",
       "description": "The device identifier is the right one written in capital letters. The comparison is byte for byte.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471452aa9165237e5fb3e3651798d195062758af6050b836d7988afa60a76c9f3cffc7896be1846d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b025974142875f10cd369f1184d3a5cb168d255d5921a",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c30471452aa9165237e5fb3e3651798d195062758af6050b836d7988afa60a76c9f3cffc7896be1846d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414287570cf5e29964cfd2a1f9bea237d0bc510",
       "expected_error": "device_id"
     },
     {
       "name": "device_id_shortened",
       "description": "The device identifier is the right one without its last two characters.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1840d9324a26a53e547d3acb0667c2446f58764525eebda4845e5f59b29b2adfd481df45d7335db540ea7efdf243d299ec422c176e3807d4525fd9395208384c83a077a8a683e61ea33d70595956862ad1e694499491f0671ef078e83496f19e114767bd69b16fe08715bc91a0c618cc9896c315cdf800d2ca484a17f70ac67aa05b96471382ade753730609823f737104f096ca4e597be85816aa486be59bc70ab1be3400b9b7d0a3b9b250bbc796c4ce45ad30d970e9155a46fda9a53b093a9680d43344a7c0f1a517bacf61938ac27445d255e7a66aa6a5e3f0ad4de6b0258785887bc38ac7a6fb10668404b7a4decc257",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1840d9324a26a53e547d3acb0667c2446f58764525eebda4845e5f59b29b2adfd481df45d7335db540ea7efdf243d299ec422c176e3807d4525fd9395208384c83a077a8a683e61ea33d70595956862ad1e694499491f0671ef078e83496f19e114767bd69b16fe08715bc91a0c618cc9896c315cdf800d2ca484a17f70ac67aa05b96471382ade753730609823f737104f096ca4e597be85816aa486be59bc70ab1be3400b9b7d0a3b9b250bbc796c4ce45ad30d970e9155a46fda9a53b093a9680d43344a7c0f1a517bacf61938ac27445d255e7a66aa6a5e3f0ad4de6b02587858067fc46b1fa361f72a2acdcb7422f54d",
       "expected_error": "device_id"
     },
     {
       "name": "replaces_device_id_not_plain",
       "description": "The description names an earlier device to replace, with a character outside `A-Z a-z 0-9 _ - .`.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414282459405e7a386d8bc0b45c9bd15305340c929cde466fd1882bc0c33fba828068683702fb039026e632a54ff10d295ecf3a4d67bc54083c",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414282459405e7a386d8bc0b45c9bd15305340c929cde466fd1882bc0c33fba828068683702fb0390268a958291f93764116c7d0ad08ff0e81e",
       "expected_error": "pairing_payload"
     },
     {
       "name": "replaces_device_id_is_its_own",
       "description": "The description says the device replaces itself.",
-      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414282459405e7a386d8bc0b45c9bd15305340c929cde466fd1882bc0c336a4cd96776d6a4390078038a505992c00c34614a8b5898de3a5314cfa986b57a5f19a2fe62ed10d7fbbc3ffaed9ea61bf7ccfc8b69a0b2e6c24",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2dedac2b2c69fcedddebf21dc383d26cdad65d8a78ea0ef2f84af039f8e56a0f6d8c304714528a9165037e5fb3e36537b8d1b5262758af4050b836f7988ada60a74cbf3cffe7894be1844d8724e2295de14994fab0083b0357a6832c4d58e1960145b9bb8a31b5b6e94a4da35d3d72dc455fffef97633a258ec43ec646e6ba6f0266fdebf55698e5e8302b418a7b282ede5ac43ab9a36f499818576ee471471928a26f8d9a336b26cf0a596ec38f3ae23a7664f627705281fe8377636ce4be620dc3a4a14e6fbc75b532a77670263ddf6616074b8625ec291975600da4a8c0ab98aa699e94f91abc23e616ea7b15f27f5407b53b28972d7e22f054e00e860aa9309325c8d753c79ea548147c145a7877061976f6b91975fe366b5b1f5a6c7db66d136b0aded26b02597414282459405e7a386d8bc0b45c9bd15305340c929cde466fd1882bc0c336a4cd96776d6a4390078038a505992c00c34614a8b5898de3a5314cfa986b57a5f19a2fe62ed10d7fbbbde8db65adea630e99ec132a4ecd2801",
       "expected_error": "pairing_payload"
+    }
+  ],
+  "reveal_rejections": [
+    {
+      "name": "another_value",
+      "description": "32 bytes that are not the value the link committed to. A relay that makes up a value, or passes on the value of another pairing, is caught here.",
+      "value_hex": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+      "expected_error": "reveal_mismatch"
+    },
+    {
+      "name": "one_bit_changed",
+      "description": "The right value with its last bit flipped.",
+      "value_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0a",
+      "expected_error": "reveal_mismatch"
+    },
+    {
+      "name": "the_commitment_itself",
+      "description": "The commitment from the link, sent back as if it were the value.",
+      "value_hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218",
+      "expected_error": "reveal_mismatch"
+    },
+    {
+      "name": "too_short",
+      "description": "The first 31 bytes of the right value.",
+      "value_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+      "expected_error": "reveal_mismatch"
+    },
+    {
+      "name": "too_long",
+      "description": "The right value followed by one zero byte.",
+      "value_hex": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b00",
+      "expected_error": "reveal_mismatch"
+    },
+    {
+      "name": "empty",
+      "description": "No bytes at all.",
+      "value_hex": "",
+      "expected_error": "reveal_mismatch"
     }
   ],
   "link_acceptances": [
     {
       "name": "unknown_parameter",
       "description": "A parameter the parser does not know is ignored.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&zz=1",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg&zz=1",
       "parsed": {
         "relay": "https://relay.example",
         "slot_id": "slot_00000000000000000000000003",
@@ -494,13 +681,14 @@
         "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
         "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
         "identity_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "commitment_hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218",
         "referrer": null
       }
     },
     {
       "name": "repeated_parameter",
       "description": "When a parameter appears twice, the last value is used.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&n=Second",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg&n=Second",
       "parsed": {
         "relay": "https://relay.example",
         "slot_id": "slot_00000000000000000000000003",
@@ -509,13 +697,14 @@
         "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
         "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
         "identity_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "commitment_hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218",
         "referrer": null
       }
     },
     {
       "name": "no_label",
       "description": "The label is the only optional text parameter. Without it the label is empty.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "parsed": {
         "relay": "https://relay.example",
         "slot_id": "slot_00000000000000000000000003",
@@ -524,13 +713,14 @@
         "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
         "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
         "identity_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "commitment_hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218",
         "referrer": null
       }
     },
     {
       "name": "percent_encoded_space_and_lowercase_hex",
       "description": "A space may be written as %20 instead of +, and percent escapes may use lowercase hex.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test%20laptop%20%26%20caf%c3%a9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test%20laptop%20%26%20caf%c3%a9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "parsed": {
         "relay": "https://relay.example",
         "slot_id": "slot_00000000000000000000000003",
@@ -539,13 +729,14 @@
         "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
         "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
         "identity_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "commitment_hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218",
         "referrer": null
       }
     },
     {
       "name": "web_form_with_query_and_trailing_slash",
       "description": "The web form may have a trailing slash after /pair and a query before the fragment. Only the fragment is read.",
-      "url": "https://latch.example/pair/?utm=x#v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "https://latch.example/pair/?utm=x#v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "parsed": {
         "relay": "https://relay.example",
         "slot_id": "slot_00000000000000000000000003",
@@ -554,13 +745,14 @@
         "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
         "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
         "identity_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "commitment_hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218",
         "referrer": null
       }
     },
     {
       "name": "http_relay",
       "description": "The relay URL may use http when its host is this machine: 127.0.0.0/8, localhost or [::1]. That is for a relay on a development machine.",
-      "url": "latch://pair?v=0&r=http%3A%2F%2F127.0.0.1%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=http%3A%2F%2F127.0.0.1%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "parsed": {
         "relay": "http://127.0.0.1:8787",
         "slot_id": "slot_00000000000000000000000003",
@@ -569,13 +761,14 @@
         "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
         "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
         "identity_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "commitment_hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218",
         "referrer": null
       }
     },
     {
       "name": "http_relay_localhost",
       "description": "The name localhost counts as this machine, in any letter case.",
-      "url": "latch://pair?v=0&r=http%3A%2F%2FLocalHost%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=http%3A%2F%2FLocalHost%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "parsed": {
         "relay": "http://LocalHost:8787",
         "slot_id": "slot_00000000000000000000000003",
@@ -584,13 +777,14 @@
         "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
         "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
         "identity_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "commitment_hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218",
         "referrer": null
       }
     },
     {
       "name": "http_relay_ipv6_loopback",
       "description": "The IPv6 loopback address, in square brackets.",
-      "url": "latch://pair?v=0&r=http%3A%2F%2F%5B%3A%3A1%5D%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=http%3A%2F%2F%5B%3A%3A1%5D%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "parsed": {
         "relay": "http://[::1]:8787",
         "slot_id": "slot_00000000000000000000000003",
@@ -599,13 +793,14 @@
         "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
         "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
         "identity_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "commitment_hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218",
         "referrer": null
       }
     },
     {
       "name": "relay_with_port_and_path",
       "description": "The relay URL may have a port and a path. It is kept as written.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example%3A8443%2Flatch&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example%3A8443%2Flatch&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "parsed": {
         "relay": "https://relay.example:8443/latch",
         "slot_id": "slot_00000000000000000000000003",
@@ -614,13 +809,14 @@
         "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
         "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
         "identity_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "commitment_hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218",
         "referrer": null
       }
     },
     {
       "name": "identifiers_at_the_limits",
       "description": "A slot of one character and a workstation identifier of 64 characters that uses every kind of character an identifier may hold.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=s&w=wks.A-z_09999999999999999999999999999999999999999999999999999999&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=s&w=wks.A-z_09999999999999999999999999999999999999999999999999999999&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "parsed": {
         "relay": "https://relay.example",
         "slot_id": "s",
@@ -629,267 +825,292 @@
         "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
         "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
         "identity_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "commitment_hex": "4b3bb836be482469fbf0026871e4e2d640b550a407a35ade48a9d9516f8bc218",
         "referrer": null
       }
     }
   ],
   "link_rejections": [
     {
-      "name": "version_1",
-      "description": "The link version is 1. Only 0 is defined.",
-      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "name": "version_0",
+      "description": "The link version is 0, the format before the commitment. Only 1 is defined, and an older link is not read as if it were a new one.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
+      "expected_error": "pairing_link: unsupported pairing link version"
+    },
+    {
+      "name": "version_0_without_commitment",
+      "description": "A link exactly as version 0 wrote it: no commitment.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: unsupported pairing link version"
+    },
+    {
+      "name": "version_2",
+      "description": "The link version is 2. Only 1 is defined.",
+      "url": "latch://pair?v=2&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: unsupported pairing link version"
     },
     {
       "name": "no_version",
       "description": "The version parameter is missing.",
-      "url": "latch://pair?r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: unsupported pairing link version"
+    },
+    {
+      "name": "no_commitment",
+      "description": "The commitment is missing. Without it a phone could not check the value the workstation reveals, so there is no pairing without it.",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: missing commitment"
+    },
+    {
+      "name": "short_commitment",
+      "description": "The commitment is 31 bytes.",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwg",
+      "expected_error": "pairing_link: key is not 32 bytes"
     },
     {
       "name": "no_relay",
       "description": "The relay parameter is missing.",
-      "url": "latch://pair?v=0&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: missing relay"
     },
     {
       "name": "no_slot",
       "description": "The slot parameter is missing.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: missing slot"
     },
     {
       "name": "no_workstation",
       "description": "The workstation parameter is missing.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: missing workstation"
     },
     {
       "name": "no_pairing_key",
       "description": "The pairing key is missing.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: missing pairing key"
     },
     {
       "name": "no_pairing_secret",
       "description": "The pairing secret is missing.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: missing pairing secret"
     },
     {
       "name": "no_identity_key",
       "description": "The identity key is missing.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: missing identity key"
     },
     {
       "name": "relay_not_http",
       "description": "The relay URL does not start with https:// or http://.",
-      "url": "latch://pair?v=0&r=ftp%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=ftp%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay must be an http or https URL"
     },
     {
       "name": "relay_http_not_loopback",
       "description": "The relay URL uses http and its host is not this machine.",
-      "url": "latch://pair?v=0&r=http%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=http%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay must be https unless its host is this machine"
     },
     {
       "name": "relay_http_private_address",
       "description": "An address on a local network is not this machine. Plain http is refused.",
-      "url": "latch://pair?v=0&r=http%3A%2F%2F192.168.1.20%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=http%3A%2F%2F192.168.1.20%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay must be https unless its host is this machine"
     },
     {
       "name": "relay_http_name_that_starts_with_localhost",
       "description": "Only the exact name localhost counts as this machine.",
-      "url": "latch://pair?v=0&r=http%3A%2F%2Flocalhost.example%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=http%3A%2F%2Flocalhost.example%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay must be https unless its host is this machine"
     },
     {
       "name": "relay_http_short_ipv4",
       "description": "127.1 is a spelling of 127.0.0.1 to some URL libraries and a DNS name to others. An IPv4 address must be four decimal numbers.",
-      "url": "latch://pair?v=0&r=http%3A%2F%2F127.1%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=http%3A%2F%2F127.1%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay has no usable host"
     },
     {
       "name": "relay_with_user_info",
       "description": "The relay URL has a user name before the host. A reader could take the text before @ for the host.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example%40other.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example%40other.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay must not have a user name or password"
     },
     {
       "name": "relay_with_password",
       "description": "The relay URL has a user name and a password.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Fuser%3Asecret%40relay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Fuser%3Asecret%40relay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay must not have a user name or password"
     },
     {
       "name": "relay_with_query",
       "description": "The relay URL has a query.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example%2F%3Fnext%3Dx&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example%2F%3Fnext%3Dx&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay must not have a query or fragment"
     },
     {
       "name": "relay_with_fragment",
       "description": "The relay URL has a fragment.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example%23x&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example%23x&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay must not have a query or fragment"
     },
     {
       "name": "relay_without_host",
       "description": "The relay URL has no host.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2F&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2F&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay has no usable host"
     },
     {
       "name": "relay_without_host_with_path",
       "description": "The relay URL has a path and no host.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2F%2Fv1&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2F%2Fv1&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay has no usable host"
     },
     {
       "name": "relay_bad_port",
       "description": "The relay URL has a port over 65535.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example%3A99999&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example%3A99999&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay has a bad port"
     },
     {
       "name": "relay_host_with_bad_character",
       "description": "The host of the relay URL holds a character a DNS name may not hold.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay_1.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay_1.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay has no usable host"
     },
     {
       "name": "relay_host_not_ascii",
       "description": "The host of the relay URL is not ASCII. An international name must be written in its xn-- form.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Fb%C3%BCcher.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Fb%C3%BCcher.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay has a character a URL may not hold"
     },
     {
       "name": "relay_with_space",
       "description": "The relay URL holds a space.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example%2Fa+b&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example%2Fa+b&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay has a character a URL may not hold"
     },
     {
       "name": "relay_with_backslash",
       "description": "The relay URL holds a backslash, which some URL libraries read as a slash.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example%5C%40other.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example%5C%40other.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay has a character a URL may not hold"
     },
     {
       "name": "relay_scheme_in_upper_case",
       "description": "The scheme of the relay URL must be written in lower case.",
-      "url": "latch://pair?v=0&r=HTTPS%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=HTTPS%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay must be an http or https URL"
     },
     {
       "name": "empty_relay",
       "description": "The relay parameter is present and empty.",
-      "url": "latch://pair?v=0&r=&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: relay must be an http or https URL"
     },
     {
       "name": "empty_slot",
       "description": "The slot parameter is present and empty.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: slot is not a valid identifier"
     },
     {
       "name": "empty_workstation",
       "description": "The workstation parameter is present and empty.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: workstation is not a valid identifier"
     },
     {
       "name": "slot_with_slash",
       "description": "The slot holds a slash. A slot is one segment of a URL path on the relay.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot%2F..%2Fx&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot%2F..%2Fx&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: slot is not a valid identifier"
     },
     {
       "name": "slot_is_dot_dot",
       "description": "The slot is `..`, which a URL library reads as the parent directory.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=..&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=..&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: slot is not a valid identifier"
     },
     {
       "name": "slot_too_long",
       "description": "The slot is 65 characters. The limit is 64.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: slot is not a valid identifier"
     },
     {
       "name": "workstation_with_space",
       "description": "The workstation identifier holds a space.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks+1&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks+1&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: workstation is not a valid identifier"
     },
     {
       "name": "workstation_not_ascii",
       "description": "The workstation identifier holds a letter outside ASCII.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_caf%C3%A9&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_caf%C3%A9&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: workstation is not a valid identifier"
     },
     {
       "name": "short_key",
       "description": "The pairing key decodes to 31 bytes.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfQ&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfQ&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: key is not 32 bytes"
     },
     {
       "name": "key_with_padding",
       "description": "The pairing key is base64url with a padding character. Padding is not accepted.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk%3D&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk%3D&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "encoding"
     },
     {
       "name": "key_in_standard_base64",
       "description": "A key written in the standard base64 alphabet (+ and /) instead of base64url (- and _).",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F8&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F%2F8&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "encoding"
     },
     {
       "name": "web_form_over_http",
       "description": "The web form must be https.",
-      "url": "http://latch.example/pair#v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "http://latch.example/pair#v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: not a pairing URL"
     },
     {
       "name": "web_form_other_path",
       "description": "The path of the web form must end in /pair.",
-      "url": "https://latch.example/other#v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "https://latch.example/other#v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: not a pairing URL"
     },
     {
       "name": "web_form_parameters_in_query",
       "description": "The web form with its parameters in the query, not the fragment.",
-      "url": "https://latch.example/pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "https://latch.example/pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: not a pairing URL"
     },
     {
       "name": "web_form_without_host",
       "description": "The web form has no host: the address is https:///pair.",
-      "url": "https:///pair#v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "https:///pair#v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: not a pairing URL"
     },
     {
       "name": "web_form_pair_is_the_host",
       "description": "The web form has a host named pair and no /pair path.",
-      "url": "https://pair#v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "https://pair#v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: not a pairing URL"
     },
     {
       "name": "web_form_with_user_info",
       "description": "The web form has a user name before the host.",
-      "url": "https://latch.example@other.example/pair#v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "url": "https://latch.example@other.example/pair#v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg",
       "expected_error": "pairing_link: not a pairing URL"
     },
     {
       "name": "app_form_with_fragment",
       "description": "The app form followed by a fragment. Nothing may follow the parameters.",
-      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w#x",
+      "url": "latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg#x",
       "expected_error": "pairing_link: the app form has no fragment"
     },
     {

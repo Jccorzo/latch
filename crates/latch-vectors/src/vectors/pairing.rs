@@ -8,6 +8,7 @@ use latch_proto::event::RiskLevel;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{PhoneMessage, WorkstationMessage};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::fixtures;
 use crate::parts::{crypto_error_name, join, proto_error_name, unhex, unhex_n, Part, Parts};
@@ -23,6 +24,10 @@ pub struct PairingFile {
     pub vectors: Vec<PairingVector>,
     /// Handshake messages the workstation of the first vector MUST refuse.
     pub handshake_rejections: Vec<HandshakeRejection>,
+    /// Values the phone of the first vector MUST refuse when they arrive
+    /// as the workstation's revealed value: it shows no code and abandons
+    /// the pairing.
+    pub reveal_rejections: Vec<RevealRejection>,
     /// Unusual links that MUST parse.
     pub link_acceptances: Vec<LinkAcceptance>,
     /// Links that MUST NOT parse.
@@ -63,6 +68,9 @@ pub struct PairingInputs {
     pub pairing_private_hex: String,
     /// Single-use pairing secret, the Noise pre-shared key (fake).
     pub pairing_secret_hex: String,
+    /// The random value the workstation commits to in the link and reveals
+    /// once it has read the handshake, 32 bytes (fake).
+    pub reveal_hex: String,
     /// What the phone says about itself.
     pub device: DeviceDescription,
     /// The phone's long-term X25519 private key (fake).
@@ -83,6 +91,11 @@ pub struct PairingExpected {
     pub device_agreement_public_hex: String,
     /// The phone's ephemeral X25519 public key.
     pub device_ephemeral_public_hex: String,
+    /// The input of the hash that commits to the reveal value, split into
+    /// fields.
+    pub commitment_parts: Vec<Part>,
+    /// The commitment: SHA-256 of those bytes (link parameter `c`).
+    pub commitment_hex: String,
     /// The link in its `latch://` form.
     pub app_url: String,
     /// The link in its `https://` form.
@@ -95,7 +108,14 @@ pub struct PairingExpected {
     pub handshake_parts: Vec<Part>,
     /// The handshake message.
     pub handshake_hex: String,
-    /// The six-digit code both sides show.
+    /// The code key: 32 bytes from the handshake's secret output. Each
+    /// side holds it until it has the reveal value.
+    pub code_key_hex: String,
+    /// The input of the hash that gives the code, split into fields: the
+    /// code key and the reveal value.
+    pub code_parts: Vec<Part>,
+    /// The six-digit code both sides show: the first four bytes of the
+    /// SHA-256 of those bytes, as a big-endian number, modulo 1000000.
     pub code: String,
     /// The session identifier both sides derive: 16 bytes, not secret, in
     /// the header of every envelope of the session.
@@ -132,6 +152,19 @@ pub struct HandshakeRejection {
     pub expected_error: String,
 }
 
+/// A value that is not the one the link committed to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevealRejection {
+    /// Short name.
+    pub name: String,
+    /// What is wrong.
+    pub description: String,
+    /// The value handed to the phone as the workstation's reveal.
+    pub value_hex: String,
+    /// The error the phone reports.
+    pub expected_error: String,
+}
+
 /// The fields of a parsed link.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ParsedLink {
@@ -149,6 +182,8 @@ pub struct ParsedLink {
     pub pairing_secret_hex: String,
     /// Parameter `i`, decoded.
     pub identity_key_hex: String,
+    /// Parameter `c`, decoded.
+    pub commitment_hex: String,
     /// Parameter `ref`.
     pub referrer: Option<String>,
 }
@@ -163,6 +198,7 @@ impl From<&PairingLink> for ParsedLink {
             pairing_key_hex: hex::encode(link.pairing_key),
             pairing_secret_hex: hex::encode(link.pairing_secret),
             identity_key_hex: hex::encode(link.identity_key),
+            commitment_hex: hex::encode(link.commitment),
             referrer: link.referrer.clone(),
         }
     }
@@ -195,12 +231,30 @@ pub struct LinkRejection {
 }
 
 /// The Noise prologue, built from the rules in `docs/protocol/01-pairing.md`.
-pub fn prologue_parts(slot_id: &str, workstation_id: &str, identity_key: &[u8; 32]) -> Parts {
+pub fn prologue_parts(link: &PairingLink) -> Parts {
     Parts::new()
-        .raw("tag", b"latch/v0/pair\0")
-        .field("slot_id", slot_id.as_bytes())
-        .field("workstation_id", workstation_id.as_bytes())
-        .field("identity_key", identity_key)
+        .raw("tag", b"latch/v1/pair\0")
+        .field("slot_id", link.slot_id.as_bytes())
+        .field("workstation_id", link.workstation_id.as_bytes())
+        .field("identity_key", &link.identity_key)
+        .field("commitment", &link.commitment)
+}
+
+/// The input of the hash that commits to a reveal value.
+pub fn commitment_parts(value: &[u8]) -> Parts {
+    Parts::new().raw("tag", b"latch/v1/pair-commit\0").field("value", value)
+}
+
+/// The input of the hash that gives the six-digit code.
+pub fn code_parts(code_key: &[u8], value: &[u8]) -> Parts {
+    Parts::new().raw("tag", b"latch/v1/pair-code\0").field("code_key", code_key).field("value", value)
+}
+
+/// The six digits from the hash of [`code_parts`], by the rule in the
+/// document and without the pairing code of `latch-crypto`.
+pub fn code_from_parts(parts: &Parts) -> String {
+    let hash = Sha256::digest(parts.bytes());
+    format!("{:06}", u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]) % 1_000_000)
 }
 
 fn offer(inputs: &PairingInputs) -> Result<PairingOffer, String> {
@@ -214,6 +268,7 @@ fn offer(inputs: &PairingInputs) -> Result<PairingOffer, String> {
         inputs.referrer.clone(),
         unhex_n(&inputs.pairing_private_hex)?,
         unhex_n(&inputs.pairing_secret_hex)?,
+        unhex_n(&inputs.reveal_hex)?,
     ))
 }
 
@@ -254,6 +309,7 @@ fn base_inputs(referrer: Option<&str>) -> PairingInputs {
         workstation_identity_secret_hex: hex::encode(fixtures::IDENTITY_SECRET),
         pairing_private_hex: hex::encode(fixtures::PAIRING_PRIVATE),
         pairing_secret_hex: hex::encode(fixtures::PAIRING_SECRET),
+        reveal_hex: hex::encode(fixtures::PAIRING_REVEAL),
         device: fixtures::device_description(),
         device_agreement_private_hex: hex::encode(fixtures::PHONE_AGREEMENT_PRIVATE),
         device_ephemeral_private_hex: hex::encode(fixtures::PHONE_EPHEMERAL_PRIVATE),
@@ -290,7 +346,14 @@ fn pairing_vector(name: &str, description: &str, inputs: PairingInputs, with_env
     let response = respond_with_ephemeral(&link, &inputs.device, &agreement.private, &ephemeral.private)
         .expect("fixture handshake succeeds");
     let accepted = offer.accept(&response.handshake).expect("fixture handshake is accepted");
-    assert_eq!(accepted.code, response.code);
+    // The phone holds the code key until the value arrives.
+    let code_key = response.pending_code.to_bytes()[..32].to_vec();
+    let code = response.pending_code.reveal(&accepted.reveal).expect("the workstation reveals what it committed to");
+    assert_eq!(accepted.code, code);
+    let code_parts = code_parts(&code_key, &accepted.reveal);
+    assert_eq!(code_from_parts(&code_parts), code);
+    let commitment_parts = commitment_parts(&accepted.reveal);
+    assert_eq!(Sha256::digest(commitment_parts.bytes()).as_slice(), link.commitment);
 
     let handshake = &response.handshake;
     let handshake_parts = Parts::new()
@@ -327,14 +390,18 @@ fn pairing_vector(name: &str, description: &str, inputs: PairingInputs, with_env
             pairing_public_hex: hex::encode(link.pairing_key),
             device_agreement_public_hex: hex::encode(agreement.public),
             device_ephemeral_public_hex: hex::encode(ephemeral.public),
+            commitment_parts: commitment_parts.into_vec(),
+            commitment_hex: hex::encode(link.commitment),
             app_url: link.to_app_url(),
             web_url: link.to_web_url(&inputs.web_site),
-            prologue_parts: prologue_parts(&link.slot_id, &link.workstation_id, &link.identity_key).into_vec(),
+            prologue_parts: prologue_parts(&link).into_vec(),
             handshake_payload: String::from_utf8(serde_json::to_vec(&inputs.device).expect("device serialises"))
                 .expect("JSON is UTF-8"),
             handshake_parts: handshake_parts.into_vec(),
             handshake_hex: hex::encode(handshake),
-            code: response.code,
+            code_key_hex: hex::encode(&code_key),
+            code_parts: code_parts.into_vec(),
+            code,
             session_id_hex,
             envelopes,
         },
@@ -454,6 +521,14 @@ pub fn generate() -> PairingFile {
             "other_identity_key",
             "The phone's link carried another workstation identity key. The key is in the prologue.",
             changed_link(&|l| l.identity_key[0] ^= 1),
+            "handshake",
+        ),
+        reject(
+            "other_commitment",
+            "The phone's link carried another commitment: that of a value somebody else chose. The commitment is \
+             in the prologue, so a link that was changed on its way to the phone gives a handshake the workstation \
+             refuses.",
+            changed_link(&|l| l.commitment = latch_crypto::pairing::commitment(&[0x0c; 32])),
             "handshake",
         ),
         reject("ephemeral_altered", "One bit of the clear ephemeral key is flipped.", flipped(0), "handshake"),
@@ -726,8 +801,33 @@ pub fn generate() -> PairingFile {
         format!("latch://pair?{}", kept.join("&"))
     };
     let link_rejections = vec![
-        reject_link("version_1", "The link version is 1. Only 0 is defined.", app_url.replace("?v=0&", "?v=1&")),
+        reject_link(
+            "version_0",
+            "The link version is 0, the format before the commitment. Only 1 is defined, and an older link is \
+             not read as if it were a new one.",
+            app_url.replace("?v=1&", "?v=0&"),
+        ),
+        reject_link(
+            "version_0_without_commitment",
+            "A link exactly as version 0 wrote it: no commitment.",
+            without("c=").replace("?v=1&", "?v=0&"),
+        ),
+        reject_link("version_2", "The link version is 2. Only 1 is defined.", app_url.replace("?v=1&", "?v=2&")),
         reject_link("no_version", "The version parameter is missing.", without("v=")),
+        reject_link(
+            "no_commitment",
+            "The commitment is missing. Without it a phone could not check the value the workstation reveals, so \
+             there is no pairing without it.",
+            without("c="),
+        ),
+        reject_link(
+            "short_commitment",
+            "The commitment is 31 bytes.",
+            app_url.replace(
+                &format!("c={}", latch_proto::encoding::b64_encode(&link.commitment)),
+                &format!("c={}", latch_proto::encoding::b64_encode(&link.commitment[..31])),
+            ),
+        ),
         reject_link("no_relay", "The relay parameter is missing.", without("r=")),
         reject_link("no_slot", "The slot parameter is missing.", without("s=")),
         reject_link("no_workstation", "The workstation parameter is missing.", without("w=")),
@@ -889,6 +989,34 @@ pub fn generate() -> PairingFile {
         reject_link("other_scheme", "Not a pairing link at all.", "https://latch.example/".into()),
     ];
 
+    // Values a phone must not take for the workstation's reveal.
+    let reveal = fixtures::PAIRING_REVEAL;
+    let reject_reveal = |name: &str, description: &str, value: Vec<u8>| RevealRejection {
+        name: name.into(),
+        description: description.into(),
+        value_hex: hex::encode(value),
+        expected_error: "reveal_mismatch".into(),
+    };
+    let mut one_bit = reveal;
+    one_bit[31] ^= 0x01;
+    let reveal_rejections = vec![
+        reject_reveal(
+            "another_value",
+            "32 bytes that are not the value the link committed to. A relay that makes up a value, or passes on \
+             the value of another pairing, is caught here.",
+            vec![0x0c; 32],
+        ),
+        reject_reveal("one_bit_changed", "The right value with its last bit flipped.", one_bit.to_vec()),
+        reject_reveal(
+            "the_commitment_itself",
+            "The commitment from the link, sent back as if it were the value.",
+            link.commitment.to_vec(),
+        ),
+        reject_reveal("too_short", "The first 31 bytes of the right value.", reveal[..31].to_vec()),
+        reject_reveal("too_long", "The right value followed by one zero byte.", [&reveal[..], &[0]].concat()),
+        reject_reveal("empty", "No bytes at all.", Vec::new()),
+    ];
+
     PairingFile {
         description: "The pairing link and the pairing handshake (docs/protocol/01-pairing.md).".into(),
         notes: vec![
@@ -910,10 +1038,18 @@ pub fn generate() -> PairingFile {
             "An offer answers one handshake. To check the rejections, build the workstation's offer again from \
              the inputs for each one."
                 .into(),
+            "The reveal rejections are checked by the phone of the vector named `pairing`, after it has sent its \
+             handshake message. A phone takes one value: after a refusal the pairing is over, and it does not \
+             try another value."
+                .into(),
+            "The code key is listed, although a real one is secret until the code is shown, so that the hash that \
+             gives the code can be checked on its own."
+                .into(),
             "All keys are fake test values.".into(),
         ],
         vectors: vec![main, with_referrer, replacing],
         handshake_rejections,
+        reveal_rejections,
         link_acceptances,
         link_rejections,
     }
@@ -942,8 +1078,15 @@ pub fn verify(file: &PairingFile) -> Result<(), String> {
             }
         }
         let prologue = join(&e.prologue_parts)?;
-        if prologue != prologue_parts(&link.slot_id, &link.workstation_id, &link.identity_key).bytes() {
+        if prologue != prologue_parts(link).bytes() {
             return Err(format!("{at}: prologue differs"));
+        }
+        let reveal = unhex(&v.inputs.reveal_hex)?;
+        if join(&e.commitment_parts)? != commitment_parts(&reveal).bytes()
+            || hex::encode(link.commitment) != e.commitment_hex
+            || hex::encode(Sha256::digest(join(&e.commitment_parts)?)) != e.commitment_hex
+        {
+            return Err(format!("{at}: commitment differs"));
         }
         if serde_json::to_string(&v.inputs.device).map_err(|err| err.to_string())? != e.handshake_payload {
             return Err(format!("{at}: handshake payload differs"));
@@ -964,7 +1107,19 @@ pub fn verify(file: &PairingFile) -> Result<(), String> {
             return Err(format!("{at}: handshake message differs"));
         }
         let accepted = offer.accept(&handshake).map_err(|err| format!("{at}: workstation refused: {err}"))?;
-        if accepted.code != e.code || response.code != e.code {
+        if accepted.reveal.as_slice() != reveal {
+            return Err(format!("{at}: the workstation reveals another value"));
+        }
+        let code_key = response.pending_code.to_bytes()[..32].to_vec();
+        if hex::encode(&code_key) != e.code_key_hex || join(&e.code_parts)? != code_parts(&code_key, &reveal).bytes() {
+            return Err(format!("{at}: code key or code input differs"));
+        }
+        let phone_code = response
+            .pending_code
+            .reveal(&accepted.reveal)
+            .map_err(|err| format!("{at}: the phone refused the revealed value: {err}"))?;
+        if accepted.code != e.code || phone_code != e.code || code_from_parts(&code_parts(&code_key, &reveal)) != e.code
+        {
             return Err(format!("{at}: code differs"));
         }
         if hex::encode(accepted.session.session_id()) != e.session_id_hex
@@ -1010,6 +1165,29 @@ pub fn verify(file: &PairingFile) -> Result<(), String> {
         // An offer answers one handshake, so each case gets its own.
         match offer(&base.inputs)?.accept(&unhex(&r.handshake_hex)?) {
             Ok(_) => return Err(format!("{}: accepted, but must be refused", r.name)),
+            Err(e) if crypto_error_name(&e) == r.expected_error => {}
+            Err(e) => {
+                return Err(format!(
+                    "{}: refused with {}, expected {}",
+                    r.name,
+                    crypto_error_name(&e),
+                    r.expected_error
+                ))
+            }
+        }
+    }
+    for r in &file.reveal_rejections {
+        // A pending code is used up by one value, so each case gets its own.
+        let link = PairingLink::parse(&base.expected.app_url).map_err(|e| e.to_string())?;
+        let response = respond_with_ephemeral(
+            &link,
+            &base.inputs.device,
+            &unhex_n(&base.inputs.device_agreement_private_hex)?,
+            &unhex_n(&base.inputs.device_ephemeral_private_hex)?,
+        )
+        .map_err(|e| e.to_string())?;
+        match response.pending_code.reveal(&unhex(&r.value_hex)?) {
+            Ok(code) => return Err(format!("{}: gave the code {code}, but must be refused", r.name)),
             Err(e) if crypto_error_name(&e) == r.expected_error => {}
             Err(e) => {
                 return Err(format!(

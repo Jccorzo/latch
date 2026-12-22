@@ -160,6 +160,7 @@
               "pair.init",
               "pair.accept",
               "pair.reject",
+              "pair.reveal",
               "event.send",
               "event.resolved",
               "blob.request",
@@ -276,6 +277,28 @@
       "required": [
         "type",
         "slot_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Hands the relay the value the pairing link committed to, for the\nphone that answered the slot. Sent once, right after the workstation\nhas read that phone's handshake and found it sound, and never\nbefore (`docs/protocol/01-pairing.md`, \"The six-digit code\").",
+      "properties": {
+        "slot_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "pair.reveal",
+          "type": "string"
+        },
+        "value": {
+          "description": "32 bytes, base64url.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "slot_id",
+        "value"
       ],
       "type": "object"
     },

@@ -308,6 +308,12 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     );
     out.json("relay/pair.reject.json", &WorkstationFrame::PairReject { slot_id: fixtures::slot_id() });
     out.json(
+        "relay/pair.reveal.json",
+        &WorkstationFrame::PairReveal { slot_id: fixtures::slot_id(), value: fixtures::PAIRING_REVEAL.to_vec() },
+    );
+    out.table("pairing/commitment-input.txt", &pairing.expected.commitment_parts);
+    out.table("pairing/code-input.txt", &pairing.expected.code_parts);
+    out.json(
         "relay/event.send.json",
         &WorkstationFrame::EventSend {
             event_id: fixtures::event_id(),
@@ -526,6 +532,17 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             }],
             resolved: vec![fixtures::id(latch_proto::ids::EVENT_PREFIX, 12)],
             paired: true,
+            pairing_reveal: None,
+            session_broken: None,
+        },
+    );
+    out.json(
+        "phone/device-events-response-pairing.json",
+        &DeviceEventsResponse {
+            events: Vec::new(),
+            resolved: Vec::new(),
+            paired: false,
+            pairing_reveal: Some(fixtures::PAIRING_REVEAL.to_vec()),
             session_broken: None,
         },
     );
@@ -535,6 +552,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             events: Vec::new(),
             resolved: Vec::new(),
             paired: true,
+            pairing_reveal: None,
             session_broken: Some(from_workstation.notice.clone()),
         },
     );

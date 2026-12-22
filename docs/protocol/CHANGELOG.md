@@ -28,6 +28,10 @@ the full table are in
 | `latch/v1/device-id` | New: the hash that gives a device identifier |
 | `latch/v1/session-id` | New: the HKDF info that gives a session identifier |
 | `latch/v1/session-broken` | New: the signing input of a "session broken" notice |
+| `latch/v1/pair` | Was `latch/v0/pair`: the Noise prologue has a fourth field, the commitment from the pairing link |
+| `latch/v1/sas` | Was `latch/v0/sas`: it gives a 32-byte code key, not the four bytes of the code |
+| `latch/v1/pair-commit` | New: the hash that commits the pairing link to the workstation's reveal value |
+| `latch/v1/pair-code` | New: the hash, over the code key and the reveal value, that gives the six-digit code |
 | `latch/v1/action` | Was `latch/v0/action`: `args` goes into the digest as the bytes of its text, not as canonical JSON |
 | `latch/v1/decision` | Was `latch/v0/decision`: `edited_args` goes into the signing input as the bytes of its text, a new field, `comments`, follows it, and a grant's scope byte has a third value, `02` for `worktree` |
 
@@ -53,6 +57,9 @@ Not compatible:
 | A new device platform, `web` | `ios`, `android`, `test` | Also `web` |
 | Device identifiers | Chosen by the phone: any identifier | Derived from the device's `auth_key`: `dev_` and the first 20 bytes, in lowercase hex, of `SHA-256("latch/v1/device-id" \|\| 0x00 \|\| field(auth_key))`. A phone makes a new `auth_key` for every pairing. The workstation refuses a pairing whose `device_id` is not its key's (`device_id`), the relay refuses such a `pair/complete` and `pair.accept` (`bad_request`), and a relay refuses a `device_id` it already has: a device belongs to one workstation |
 | The relay's copy of the device in `pair.completed` | A workstation SHOULD compare it with the handshake payload | MUST: a pairing in which `device_id` or `auth_key` differ is refused |
+| The pairing link | `v=0`; parameters `r`, `s`, `w`, `n`, `k`, `p`, `i`, `ref` | `v=1`, with a new required parameter `c`: the commitment to a random value the workstation keeps to itself (32 bytes, base64url). A link of version 0, or without `c`, is refused |
+| The six-digit code | The first four bytes of HKDF output under `latch/v0/sas`, mod 1,000,000. Both sides could compute it as soon as the handshake was written | Made from the handshake **and** the workstation's reveal value: `SHA-256("latch/v1/pair-code" \|\| 0x00 \|\| field(code_key) \|\| field(value))`, first four bytes, mod 1,000,000. The phone has no code until the workstation has revealed the value, and it checks the value against the link's commitment first; on a mismatch it stops the pairing (`reveal_mismatch`) ([01-pairing.md](01-pairing.md#the-six-digit-code)) |
+| A new frame, `pair.reveal`, and a new field of the events answer, `pairing_reveal` | — | The workstation sends `pair.reveal {slot_id, value}` after it has read a sound handshake; the relay returns the value to the pending device as `pairing_reveal` in `GET /v1/devices/{device_id}/events` ([02-relay.md](02-relay.md#pairreveal-workstation-to-relay)). Both are required: a pairing without them shows no code on the phone |
 
 Compatible (a field that may be left out):
 

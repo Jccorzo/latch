@@ -39,6 +39,8 @@ pub const IDENTITY_SECRET: [u8; 32] = [0x01; 32];
 pub const PAIRING_PRIVATE: [u8; 32] = [0x02; 32];
 /// The pairing secret, used as the Noise pre-shared key.
 pub const PAIRING_SECRET: [u8; 32] = [0x03; 32];
+/// The value the example pairing link commits to.
+pub const PAIRING_REVEAL: [u8; 32] = [0x0b; 32];
 /// X25519 private key of the phone's long-term agreement key.
 pub const PHONE_AGREEMENT_PRIVATE: [u8; 32] = [0x04; 32];
 /// X25519 private key of the phone's handshake ephemeral.

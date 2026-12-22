@@ -122,6 +122,13 @@
       "description": "False until the workstation accepts the pairing.",
       "type": "boolean"
     },
+    "pairing_reveal": {
+      "description": "The value the workstation revealed for this device's pairing\n(`pair.reveal`), 32 bytes as base64url. Absent until the workstation\nhas sent it. The phone checks it against the commitment in the\npairing link before it shows the six-digit code.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "resolved": {
       "description": "Event identifiers resolved since `after`; the phone clears them.",
       "items": {

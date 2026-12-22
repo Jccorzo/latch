@@ -140,6 +140,7 @@ vector must fail, using the names in the table below.
 |:--|:--|
 | `handshake` | The pairing handshake message was not accepted |
 | `pairing_payload` | The handshake was sound but the device description inside it could not be read, or its device identifier is not a valid identifier |
+| `reveal_mismatch` | The value handed to the phone as the workstation's reveal is not the one the pairing link committed to. The phone shows no code and stops the pairing ([01-pairing.md](01-pairing.md#the-order-of-the-messages)) |
 | `device_id` | The handshake was sound but the device identifier is not the one the device's `auth_key` gives ([00-conventions.md](00-conventions.md#device-identifiers)) |
 | `device_key: decision_key`, `device_key: auth_key` | The handshake was sound but that public key in the device description cannot be used ([01-pairing.md](01-pairing.md#what-the-workstation-checks-in-the-payload)) |
 | `envelope: <detail>` | The envelope or its plaintext framing is malformed |

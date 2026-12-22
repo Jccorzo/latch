@@ -35,6 +35,10 @@ pub enum CryptoError {
     /// one its `auth_key` gives.
     #[error("the device identifier is not the one its key gives")]
     DeviceId,
+    /// The value a workstation revealed during pairing is not the one its
+    /// pairing link committed to. The pairing is abandoned.
+    #[error("the revealed pairing value does not match the link")]
+    RevealMismatch,
     #[error("envelope is malformed: {0}")]
     Envelope(&'static str),
     #[error("envelope does not belong to this session")]

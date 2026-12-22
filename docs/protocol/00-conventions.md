@@ -126,9 +126,11 @@ rule of this document.
 | `latch/v1/decision` | yes | Decision signing input ([04-decisions.md](04-decisions.md)) |
 | `latch/v0/relay-hello` | yes | Workstation login signature ([02-relay.md](02-relay.md)) |
 | `latch/v0/device-request` | yes | Phone request signature ([05-phone-api.md](05-phone-api.md)) |
-| `latch/v0/pair` | yes | Noise prologue ([01-pairing.md](01-pairing.md)) |
+| `latch/v1/pair` | yes | Noise prologue ([01-pairing.md](01-pairing.md)) |
+| `latch/v1/pair-commit` | yes | The commitment, in the pairing link, to the workstation's reveal value ([01-pairing.md](01-pairing.md#the-commitment)) |
+| `latch/v1/pair-code` | yes | The hash that gives the six-digit code, over the code key and the reveal value ([01-pairing.md](01-pairing.md#the-code)) |
 | `latch/v0/session` | no | HKDF info for the two chain keys |
-| `latch/v0/sas` | no | HKDF info for the six-digit code |
+| `latch/v1/sas` | no | HKDF info for the code key, one of the two inputs of the six-digit code |
 | `latch/v1/session-id` | no | HKDF info for the session identifier ([01-pairing.md](01-pairing.md), [03-envelope.md](03-envelope.md#session-identifier)) |
 | `latch/v1/session-broken` | yes | Signing input of a "session broken" notice ([03-envelope.md](03-envelope.md#a-session-that-is-broken)) |
 | `latch/v0/blob` | no | Associated data of a blob ([03-envelope.md](03-envelope.md)) |

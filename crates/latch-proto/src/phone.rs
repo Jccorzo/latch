@@ -168,6 +168,13 @@ pub struct DeviceEventsResponse {
     pub resolved: Vec<String>,
     /// False until the workstation accepts the pairing.
     pub paired: bool,
+    /// The value the workstation revealed for this device's pairing
+    /// (`pair.reveal`), 32 bytes as base64url. Absent until the workstation
+    /// has sent it. The phone checks it against the commitment in the
+    /// pairing link before it shows the six-digit code.
+    #[serde(default, with = "crate::encoding::b64_opt", skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>")]
+    pub pairing_reveal: Option<Vec<u8>>,
     /// The newest "session broken" notice the workstation sent for this
     /// device, if any. The relay repeats it in every response until the
     /// device is removed.

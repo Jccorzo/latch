@@ -17,11 +17,17 @@
 //! Both chain keys and the short confirmation code are derived from the
 //! handshake's secret output, so neither can be computed from what the relay
 //! sees.
+//!
+//! The code also depends on a random value that the workstation commits to
+//! in the link and reveals only after it has read the phone's message
+//! ([`AcceptedPairing::reveal`], [`PendingCode::reveal`]). Whoever sends
+//! the workstation a handshake has to choose it before the value is known,
+//! so nobody can try handshakes until one gives a wanted code.
 
 use hkdf::Hkdf;
 use latch_proto::encoding::put_field;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
 use crate::keys::{random_bytes, AgreementKeypair};
@@ -33,23 +39,125 @@ pub const NOISE_PATTERN: &str = "Noise_Xpsk1_25519_ChaChaPoly_SHA256";
 /// Largest handshake message accepted.
 const MAX_HANDSHAKE: usize = 4096;
 
+/// Label of the Noise prologue, with its zero byte.
+pub const PROLOGUE_LABEL: &[u8] = b"latch/v1/pair\0";
+
+/// Label of the hash that commits to the workstation's reveal value, with
+/// its zero byte.
+pub const COMMITMENT_LABEL: &[u8] = b"latch/v1/pair-commit\0";
+
+/// HKDF `info` of the code key.
+pub const CODE_KEY_LABEL: &[u8] = b"latch/v1/sas";
+
+/// Label of the hash that gives the six-digit code, with its zero byte.
+pub const CODE_LABEL: &[u8] = b"latch/v1/pair-code\0";
+
+/// Length of the value the workstation commits to and later reveals.
+pub const REVEAL_LEN: usize = 32;
+
 fn prologue(link: &PairingLink) -> Vec<u8> {
     let mut out = Vec::new();
-    out.extend_from_slice(b"latch/v0/pair\0");
+    out.extend_from_slice(PROLOGUE_LABEL);
     put_field(&mut out, link.slot_id.as_bytes());
     put_field(&mut out, link.workstation_id.as_bytes());
     put_field(&mut out, &link.identity_key);
+    put_field(&mut out, &link.commitment);
     out
 }
 
 /// HKDF `info` of a session identifier.
 pub const SESSION_ID_LABEL: &[u8] = b"latch/v1/session-id";
 
+/// The commitment a pairing link carries for a reveal value:
+/// `SHA-256("latch/v1/pair-commit\0" || field(value))`.
+pub fn commitment(value: &[u8; REVEAL_LEN]) -> [u8; 32] {
+    let mut input = Vec::with_capacity(COMMITMENT_LABEL.len() + 4 + REVEAL_LEN);
+    input.extend_from_slice(COMMITMENT_LABEL);
+    put_field(&mut input, value);
+    Sha256::digest(&input).into()
+}
+
+/// The six digits for a code key and a reveal value: the first four bytes
+/// of `SHA-256("latch/v1/pair-code\0" || field(code_key) || field(value))`
+/// as a big-endian number, modulo one million.
+fn code_for(code_key: &[u8; 32], value: &[u8; REVEAL_LEN]) -> String {
+    let mut input = Vec::with_capacity(CODE_LABEL.len() + 8 + 32 + REVEAL_LEN);
+    input.extend_from_slice(CODE_LABEL);
+    put_field(&mut input, code_key);
+    put_field(&mut input, value);
+    let hash = Sha256::digest(&input);
+    input.zeroize();
+    let number = u32::from_be_bytes(hash[..4].try_into().expect("4 bytes"));
+    format!("{:06}", number % 1_000_000)
+}
+
 struct Derived {
     session_id: [u8; SESSION_ID_LEN],
     workstation_to_phone: [u8; 32],
     phone_to_workstation: [u8; 32],
-    code: String,
+    code_key: [u8; 32],
+}
+
+/// The phone's half of the six-digit code, held from the moment it sends
+/// its pairing message until the workstation reveals its value.
+///
+/// There is no way to get a code out of this except [`PendingCode::reveal`],
+/// which checks the revealed value against the commitment from the link
+/// first. A phone therefore cannot show a code before that check.
+pub struct PendingCode {
+    code_key: [u8; 32],
+    commitment: [u8; 32],
+}
+
+impl PendingCode {
+    /// Length of [`PendingCode::to_bytes`].
+    pub const LEN: usize = 64;
+
+    /// Checks the value the workstation revealed and gives the code.
+    ///
+    /// The value must be exactly [`REVEAL_LEN`] bytes and must hash to the
+    /// commitment that was in the pairing link. If it does not, the error
+    /// is [`CryptoError::RevealMismatch`] and the pairing MUST be abandoned:
+    /// no code is shown, and the session from this handshake is thrown
+    /// away. This uses the pending code up either way.
+    pub fn reveal(self, value: &[u8]) -> Result<String, CryptoError> {
+        let value: &[u8; REVEAL_LEN] = value.try_into().map_err(|_| CryptoError::RevealMismatch)?;
+        if commitment(value) != self.commitment {
+            return Err(CryptoError::RevealMismatch);
+        }
+        Ok(code_for(&self.code_key, value))
+    }
+
+    /// The pending code as bytes, for a caller that must keep it outside
+    /// this type until the value arrives. The first half is secret until
+    /// the code has been shown.
+    pub fn to_bytes(&self) -> [u8; Self::LEN] {
+        let mut out = [0u8; Self::LEN];
+        out[..32].copy_from_slice(&self.code_key);
+        out[32..].copy_from_slice(&self.commitment);
+        out
+    }
+
+    /// Reads what [`PendingCode::to_bytes`] wrote.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
+        let bytes: &[u8; Self::LEN] = bytes.try_into().map_err(|_| CryptoError::State)?;
+        Ok(PendingCode {
+            code_key: bytes[..32].try_into().expect("32 bytes"),
+            commitment: bytes[32..].try_into().expect("32 bytes"),
+        })
+    }
+}
+
+impl Drop for PendingCode {
+    fn drop(&mut self) {
+        self.code_key.zeroize();
+    }
+}
+
+impl std::fmt::Debug for PendingCode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PendingCode(..)")
+    }
 }
 
 fn derive(handshake: &mut snow::HandshakeState) -> Derived {
@@ -65,8 +173,8 @@ fn derive(handshake: &mut snow::HandshakeState) -> Derived {
 
     let mut chains = [0u8; 64];
     hkdf.expand(b"latch/v0/session", &mut chains).expect("64 bytes is a valid HKDF length");
-    let mut code_bytes = [0u8; 4];
-    hkdf.expand(b"latch/v0/sas", &mut code_bytes).expect("4 bytes is a valid HKDF length");
+    let mut code_key = [0u8; 32];
+    hkdf.expand(CODE_KEY_LABEL, &mut code_key).expect("32 bytes is a valid HKDF length");
     let mut session_id = [0u8; SESSION_ID_LEN];
     hkdf.expand(SESSION_ID_LABEL, &mut session_id).expect("16 bytes is a valid HKDF length");
 
@@ -74,7 +182,7 @@ fn derive(handshake: &mut snow::HandshakeState) -> Derived {
         session_id,
         phone_to_workstation: chains[..32].try_into().expect("32 bytes"),
         workstation_to_phone: chains[32..].try_into().expect("32 bytes"),
-        code: format!("{:06}", u32::from_be_bytes(code_bytes) % 1_000_000),
+        code_key,
     };
     chains.zeroize();
     derived
@@ -84,9 +192,26 @@ fn derive(handshake: &mut snow::HandshakeState) -> Derived {
 ///
 /// An offer is single use: [`PairingOffer::accept`] takes it by value, so the
 /// same single-use key and secret can never process a second handshake.
+///
+/// The offer holds the value its link commits to. Nothing gives that value
+/// out before a handshake has been read: it comes back in
+/// [`AcceptedPairing::reveal`], and only when the handshake was sound.
 pub struct PairingOffer {
     link: PairingLink,
     pairing_key: AgreementKeypair,
+    reveal: [u8; REVEAL_LEN],
+}
+
+impl Drop for PairingOffer {
+    fn drop(&mut self) {
+        self.reveal.zeroize();
+    }
+}
+
+impl std::fmt::Debug for PairingOffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingOffer").field("slot_id", &self.link.slot_id).finish_non_exhaustive()
+    }
 }
 
 /// What the workstation learns when a phone answers.
@@ -99,6 +224,10 @@ pub struct AcceptedPairing {
     /// Six digits. The user confirms that the phone shows the same code
     /// before the workstation trusts the device.
     pub code: String,
+    /// The value the link committed to. The workstation sends it to the
+    /// phone now (`pair.reveal`), and not before: the phone needs it to
+    /// work out the same code. It is no longer secret once sent.
+    pub reveal: [u8; REVEAL_LEN],
 }
 
 impl PairingOffer {
@@ -120,6 +249,7 @@ impl PairingOffer {
             referrer,
             random_bytes::<32>(),
             random_bytes::<32>(),
+            random_bytes::<REVEAL_LEN>(),
         )
     }
 
@@ -136,6 +266,7 @@ impl PairingOffer {
         referrer: Option<String>,
         pairing_private: [u8; 32],
         pairing_secret: [u8; 32],
+        reveal: [u8; REVEAL_LEN],
     ) -> Self {
         let pairing_key = AgreementKeypair::from_private(pairing_private);
         let link = PairingLink {
@@ -146,9 +277,10 @@ impl PairingOffer {
             pairing_key: pairing_key.public,
             pairing_secret,
             identity_key,
+            commitment: commitment(&reveal),
             referrer,
         };
-        PairingOffer { link, pairing_key }
+        PairingOffer { link, pairing_key, reveal }
     }
 
     /// The link to show as a QR code.
@@ -220,7 +352,10 @@ impl PairingOffer {
             derived.workstation_to_phone,
             derived.phone_to_workstation,
         );
-        Ok(AcceptedPairing { device, device_agreement_key, session, code: derived.code })
+        let mut code_key = derived.code_key;
+        let code = code_for(&code_key, &self.reveal);
+        code_key.zeroize();
+        Ok(AcceptedPairing { device, device_agreement_key, session, code, reveal: self.reveal })
     }
 }
 
@@ -259,8 +394,9 @@ pub struct PairingResponse {
     /// The handshake message to send through the relay.
     pub handshake: Vec<u8>,
     pub session: Session,
-    /// Six digits to show the user.
-    pub code: String,
+    /// What becomes the six digits once the workstation has revealed its
+    /// value. There is no code before that.
+    pub pending_code: PendingCode,
 }
 
 /// The phone's side: answers a scanned link.
@@ -347,7 +483,8 @@ fn respond_raw(
         derived.workstation_to_phone,
         derived.phone_to_workstation,
     );
-    Ok(PairingResponse { handshake: message, session, code: derived.code })
+    let pending_code = PendingCode { code_key: derived.code_key, commitment: link.commitment };
+    Ok(PairingResponse { handshake: message, session, pending_code })
 }
 
 #[cfg(test)]
@@ -438,8 +575,11 @@ pub(crate) mod tests {
 
         assert_eq!(accepted.device, device());
         assert_eq!(accepted.device_agreement_key, phone_key.public);
-        assert_eq!(accepted.code, response.code);
+        // The phone has no code until the workstation's value arrives.
+        assert_eq!(commitment(&accepted.reveal), link.commitment);
+        assert_eq!(response.pending_code.reveal(&accepted.reveal).unwrap(), accepted.code);
         assert_eq!(accepted.code.len(), 6);
+        assert!(accepted.code.bytes().all(|b| b.is_ascii_digit()));
 
         let (mut wks, mut phone) = (accepted.session, response.session);
         // Both sides give the session the same identifier.
@@ -488,7 +628,100 @@ pub(crate) mod tests {
             None,
             [7; 32],
             [8; 32],
+            [6; 32],
         )
+    }
+
+    #[test]
+    fn a_revealed_value_that_the_link_did_not_commit_to_gives_no_code() {
+        let pending = || {
+            let offer = fixed_offer();
+            let response = respond(offer.link(), &device(), &AgreementKeypair::generate().private).unwrap();
+            (response.pending_code, offer.accept(&response.handshake).unwrap())
+        };
+        // Another value, a value of another length, no value.
+        let mut other = [6u8; 32];
+        other[31] ^= 1;
+        let refused: [&[u8]; 6] = [&other, &[0; 32], &[6; 31], &[6; 33], &[], &commitment(&[6; 32])];
+        for value in refused {
+            let (pending_code, _) = pending();
+            assert_eq!(pending_code.reveal(value), Err(CryptoError::RevealMismatch), "{}", hex::encode(value));
+        }
+        // The right one.
+        let (pending_code, accepted) = pending();
+        assert_eq!(accepted.reveal, [6; 32]);
+        assert_eq!(pending_code.reveal(&accepted.reveal).unwrap(), accepted.code);
+    }
+
+    #[test]
+    fn a_link_with_another_commitment_makes_a_handshake_the_workstation_refuses() {
+        // Somebody who shows the phone the same link with a commitment of
+        // their own value gets nowhere: the commitment is in the prologue.
+        let offer = fixed_offer();
+        let mut link = offer.link().clone();
+        link.commitment = commitment(&[1; 32]);
+        let response = respond(&link, &device(), &AgreementKeypair::generate().private).unwrap();
+        assert_eq!(offer.accept(&response.handshake).unwrap_err(), CryptoError::Handshake);
+    }
+
+    #[test]
+    fn the_code_depends_on_the_handshake_and_on_the_revealed_value() {
+        // Same handshake secrets, another value: another code (but for one
+        // chance in a million, which these fixed inputs do not hit).
+        let phone = AgreementKeypair::generate();
+        let ephemeral = [3u8; 32];
+        let with_value = |value: [u8; 32]| {
+            let offer = PairingOffer::with_secrets(
+                "https://relay.example",
+                "slot_1",
+                "wks_1",
+                "laptop",
+                [9; 32],
+                None,
+                [7; 32],
+                [8; 32],
+                value,
+            );
+            let response = respond_with_ephemeral(offer.link(), &device(), &phone.private, &ephemeral).unwrap();
+            offer.accept(&response.handshake).unwrap().code
+        };
+        assert_eq!(with_value([6; 32]), with_value([6; 32]));
+        assert_ne!(with_value([6; 32]), with_value([5; 32]));
+        // The code function itself: every input counts.
+        let base = code_for(&[1; 32], &[2; 32]);
+        assert_ne!(base, code_for(&[3; 32], &[2; 32]));
+        assert_ne!(base, code_for(&[1; 32], &[4; 32]));
+        // And the commitment is not the value, and differs with it.
+        assert_ne!(commitment(&[2; 32]), [2; 32]);
+        assert_ne!(commitment(&[2; 32]), commitment(&[3; 32]));
+    }
+
+    #[test]
+    fn a_failed_handshake_reveals_nothing() {
+        // `accept` gives the value back only inside a sound pairing. A
+        // refused handshake uses the offer up and the value goes with it:
+        // there is nothing to send, and no second handshake to read.
+        let offer = fixed_offer();
+        let response = respond(offer.link(), &device(), &AgreementKeypair::generate().private).unwrap();
+        let mut bad = response.handshake.clone();
+        bad[40] ^= 1;
+        assert_eq!(offer.accept(&bad).unwrap_err(), CryptoError::Handshake);
+        // The link shows the commitment and never the value.
+        let offer = fixed_offer();
+        assert!(!offer.link().to_app_url().contains(&latch_proto::encoding::b64_encode(&[6; 32])));
+        assert!(!format!("{offer:?}").contains("6, 6"));
+    }
+
+    #[test]
+    fn a_pending_code_survives_being_stored_and_shows_nothing() {
+        let offer = fixed_offer();
+        let response = respond(offer.link(), &device(), &AgreementKeypair::generate().private).unwrap();
+        let accepted = offer.accept(&response.handshake).unwrap();
+        let bytes = response.pending_code.to_bytes();
+        assert_eq!(format!("{:?}", response.pending_code), "PendingCode(..)");
+        let restored = PendingCode::from_bytes(&bytes).unwrap();
+        assert_eq!(restored.reveal(&accepted.reveal).unwrap(), accepted.code);
+        assert_eq!(PendingCode::from_bytes(&bytes[..63]).unwrap_err(), CryptoError::State);
     }
 
     #[test]

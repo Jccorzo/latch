@@ -1,8 +1,9 @@
 # 1. Pairing
 
 Pairing turns a QR code on the workstation's screen into a session between
-that workstation and one phone. It takes one message from the phone to the
-workstation, carried by the relay, and one confirmation by the user.
+that workstation and one phone. It takes one handshake message from the phone
+to the workstation, one value that the workstation reveals in return, both
+carried by the relay, and one confirmation by the user.
 
 Reference code: `latch_proto::pairing`, `latch_crypto::pairing`.
 Vectors: `vectors/pairing.json`.
@@ -16,15 +17,27 @@ Workstation                         Relay                              Phone
     |  pair.slot {slot_id, expires}   |                                  |
     |<--------------------------------|                                  |
     |                                                                    |
-    |  makes a pairing key and a pairing secret, shows the link as a QR code
+    |  makes a pairing key, a pairing secret and a reveal value; shows the
+    |  link, which holds a commitment to the reveal value, as a QR code
     |  ................................................................> |  scans
     |                                 |                                  |
     |                                 |  POST /v1/pair/{slot_id}/complete|
     |                                 |  {device, handshake, push}       |
     |                                 |<---------------------------------|
-    |  pair.completed                 |                                  |
-    |  {slot_id, device, handshake}   |                                  |
-    |<--------------------------------|                                  |
+    |  pair.completed                 |                                  |  shows
+    |  {slot_id, device, handshake}   |                                  |  no code
+    |<--------------------------------|                                  |  yet
+    |                                                                    |
+    |  reads the one handshake; only if it is sound:
+    |                                 |                                  |
+    |  pair.reveal {slot_id, value}   |                                  |
+    |-------------------------------->|  GET /v1/devices/{id}/events     |
+    |                                 |<---------------------------------|
+    |                                 |  {..., pairing_reveal}           |
+    |                                 |--------------------------------->|
+    |                                                                    |
+    |                 checks the value against the commitment in the link;
+    |                 stops if it does not match
     |                                                                    |
     |  both sides show the same six digits; the user compares them and
     |  answers on the workstation
@@ -37,8 +50,9 @@ Workstation                         Relay                              Phone
     |-------------------------------->| - - - - - - - - - - - - - - - -> |
 ```
 
-The relay frames are in [02-relay.md](02-relay.md) and the phone's request is
-in [05-phone-api.md](05-phone-api.md).
+The relay frames are in [02-relay.md](02-relay.md) and the phone's requests
+are in [05-phone-api.md](05-phone-api.md). The order of the messages is part
+of the protocol: see [The order of the messages](#the-order-of-the-messages).
 
 ## Keys used in pairing
 
@@ -47,15 +61,17 @@ in [05-phone-api.md](05-phone-api.md).
 | Workstation identity key | Ed25519 | Workstation | Long-term | Its public half is in the link and is bound into the handshake. It also signs the relay login |
 | Pairing key | X25519 | Workstation | One pairing attempt | The workstation's static key in the handshake. Its public half is in the link |
 | Pairing secret | 32 random bytes | Workstation | One pairing attempt | The Noise pre-shared key. In the link |
+| Reveal value | 32 random bytes | Workstation | One pairing attempt | Kept secret until the workstation has read the phone's handshake, then sent to the phone. The link holds a commitment to it. Half of what the six-digit code is made from |
 | Phone agreement key | X25519 | Phone | Long-term | The phone's static key in the handshake. Sent encrypted |
 | Phone ephemeral key | X25519 | Phone | One handshake | The Noise ephemeral key |
 | Phone decision key | ECDSA P-256 | Phone | Long-term | Signs every decision of this device. Public half sent in the handshake payload |
 | Phone request key (`auth_key`) | Ed25519 | Phone | One pairing: made new for every pairing, kept for as long as the pairing lasts | Signs HTTPS requests to the relay. Public half sent in the handshake payload and, in clear, to the relay. The device identifier is derived from it |
 
-The workstation generates a new pairing key and a new pairing secret for every
-attempt with the operating system's random source. Both are **single-use**:
-they process at most one handshake message, and the workstation MUST discard
-them once an attempt is accepted, refused or expired.
+The workstation generates a new pairing key, a new pairing secret and a new
+reveal value for every attempt with the operating system's random source. All
+three are **single-use**: they process at most one handshake message, and the
+workstation MUST discard them once an attempt is accepted, refused or
+expired.
 
 The reference type enforces this: `PairingOffer::accept` takes the offer by
 value, so the same key and secret cannot read a second handshake, whether the
@@ -80,15 +96,15 @@ parameters:
 
 <!-- include: examples/pairing/link.txt -->
 ```text
-latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w
-https://latch.example/pair#v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w
+latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg
+https://latch.example/pair#v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg
 ```
 
 ### Parameters
 
 | Name | Required | Value |
 |:--|:--|:--|
-| `v` | yes | Link version. MUST be `0` |
+| `v` | yes | Link version. MUST be `1` |
 | `r` | yes | Base URL of the relay, for example `https://relay.example`. See [The relay URL](#the-relay-url) |
 | `s` | yes | The slot identifier from `pair.slot`. An identifier as in [00-conventions.md](00-conventions.md#identifiers) |
 | `w` | yes | The workstation identifier. An identifier as in [00-conventions.md](00-conventions.md#identifiers) |
@@ -96,6 +112,7 @@ https://latch.example/pair#v=0&r=https%3A%2F%2Frelay.example&s=slot_000000000000
 | `k` | yes | Public half of the pairing key: 32 bytes, base64url without padding |
 | `p` | yes | The pairing secret: 32 bytes, base64url without padding |
 | `i` | yes | The workstation's Ed25519 identity public key: 32 bytes, base64url without padding |
+| `c` | yes | The commitment to the workstation's reveal value: 32 bytes, base64url without padding. See [The six-digit code](#the-six-digit-code) |
 | `ref` | no | A short name for the application that started the pairing. Not part of the handshake |
 
 ### Writing a link
@@ -134,9 +151,12 @@ For the web form, the site's base URL has any trailing `/` removed, then
    space, `%xx` read as a byte with either case of hex digit.
 5. A name that is not in the table is ignored. When a name appears more than
    once, the last value is used.
-6. `v` MUST be present and equal to `0`.
-7. `r`, `s`, `w`, `k`, `p` and `i` MUST be present. `k`, `p` and `i` MUST
-   decode, as strict base64url without padding, to exactly 32 bytes.
+6. `v` MUST be present and equal to `1`. Version `0` was the link without a
+   commitment. It is refused like any other version: there is no pairing
+   without the commitment, and a phone MUST NOT fall back to one.
+7. `r`, `s`, `w`, `k`, `p`, `i` and `c` MUST be present. `k`, `p`, `i` and
+   `c` MUST decode, as strict base64url without padding, to exactly 32
+   bytes.
 8. `r` MUST be a relay URL as defined below.
 9. `s` and `w` MUST each be an identifier: 1 to 64 characters from
    `A-Z a-z 0-9 _ - .`, and not `.` or `..`
@@ -222,9 +242,10 @@ It is a one-way pattern with a single message.
 
 - **Pre-shared key:** the 32-byte pairing secret (link parameter `p`), at
   position 1, which means it is mixed in at the end of the first message.
-- **Prologue:** the label `latch/v0/pair`, a zero byte, then three
-  length-prefixed fields: the slot identifier, the workstation identifier and
-  the workstation's identity public key, all exactly as in the link.
+- **Prologue:** the label `latch/v1/pair`, a zero byte, then four
+  length-prefixed fields: the slot identifier, the workstation identifier,
+  the workstation's identity public key and the commitment, all exactly as in
+  the link.
 - **Payload:** the device description, as JSON.
 
 The prologue for the example link:
@@ -232,7 +253,7 @@ The prologue for the example link:
 <!-- include: examples/pairing/prologue.txt -->
 ```text
 offset  length  field                   bytes
-     0      14  tag                     6c 61 74 63 68 2f 76 30 2f 70 61 69 72 00
+     0      14  tag                     6c 61 74 63 68 2f 76 31 2f 70 61 69 72 00
     14       4  slot_id: length         00 00 00 1f
     18      31  slot_id                 73 6c 6f 74 5f 30 30 30 30 30 30 30 30 30 30 30
                                         30 30 30 30 30 30 30 30 30 30 30 30 30 30 33
@@ -242,11 +263,19 @@ offset  length  field                   bytes
     83       4  identity_key: length    00 00 00 20
     87      32  identity_key            8a 88 e3 dd 74 09 f1 95 fd 52 db 2d 3c ba 5d 72
                                         ca 67 09 bf 1d 94 12 1b f3 74 88 01 b4 0f 6f 5c
-   119          (end)
+   119       4  commitment: length      00 00 00 20
+   123      32  commitment              4b 3b b8 36 be 48 24 69 fb f0 02 68 71 e4 e2 d6
+                                        40 b5 50 a4 07 a3 5a de 48 a9 d9 51 6f 8b c2 18
+   155          (end)
 ```
 
 The relay URL, the label, the referrer and the link version are **not** in the
 prologue. The pairing key is bound through the `es` and `ss` operations.
+
+The commitment is in the prologue so that the phone and the workstation agree
+on it or have no handshake at all: a phone whose link carried another
+commitment produces a message the workstation cannot read. The link version
+needs no place of its own, because the label of the prologue changed with it.
 
 ### The handshake message
 
@@ -257,7 +286,7 @@ offset  length  field                                                     bytes
                                                                           77 2c 07 00 0b 1b d7 78 6e 90 7c 65 3d 20 49 5d
     32      48  s: the phone's agreement public key, encrypted, with tag  d0 f1 b2 ca 9d 2d 35 75 a5 bd 34 ea 3b ba 0c a4
                                                                           51 f8 ee 3e c3 17 8f 27 20 ed 64 d2 7e 1c 2d ed
-                                                                          05 f1 41 55 c8 a8 24 b2 b0 86 b9 90 8e 61 98 41
+                                                                          ac 2b 2c 69 fc ed dd eb f2 1d c3 83 d2 6c da d6
     80     299  payload: the device description, encrypted, with tag      5d 8a 78 ea 0e f2 f8 4a f0 39 f8 e5 6a 0f 6d 8c
                                                                           30 47 14 52 8a 91 65 03 7e 5f b3 e3 65 37 b8 d1
                                                                           ... 267 more bytes
@@ -460,7 +489,9 @@ the same `h` and `ck`.
 3. `chains = HKDF-Expand(PRK, info = "latch/v0/session", 64 bytes)`.
    - bytes 0 to 31: the chain key for **phone to workstation**;
    - bytes 32 to 63: the chain key for **workstation to phone**.
-4. `sas = HKDF-Expand(PRK, info = "latch/v0/sas", 4 bytes)`.
+4. `code_key = HKDF-Expand(PRK, info = "latch/v1/sas", 32 bytes)`. It is one
+   of the two inputs of [the six-digit code](#the-six-digit-code), and it is
+   secret until the pairing is over.
 5. `session_id = HKDF-Expand(PRK, info = "latch/v1/session-id", 16 bytes)`.
    The session identifier is not secret
    ([03-envelope.md](03-envelope.md#session-identifier)).
@@ -479,30 +510,173 @@ directly as transport keys; Latch does not.
 
 ## The six-digit code
 
+The code is made from two things: the code key, which comes out of the
+handshake, and the reveal value, which the workstation chose before it showed
+the link and tells nobody until it has read the phone's handshake.
+
+### The commitment
+
+The workstation makes the reveal value, 32 random bytes, when it makes the
+offer. The link carries a commitment to it:
+
 ```text
-code = (sas as a 32-bit big-endian unsigned integer) mod 1000000
+commitment = SHA-256("latch/v1/pair-commit" || 00 || len(value) || value)
+```
+
+`len` is the length as four big-endian bytes
+([00-conventions.md](00-conventions.md#length-prefixed-fields)). For the
+example link:
+
+<!-- include: examples/pairing/commitment-input.txt -->
+```text
+offset  length  field          bytes
+     0      21  tag            6c 61 74 63 68 2f 76 31 2f 70 61 69 72 2d 63 6f
+                               6d 6d 69 74 00
+    21       4  value: length  00 00 00 20
+    25      32  value          0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b
+                               0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b
+    57          (end)
+```
+
+### The code
+
+```text
+digest = SHA-256("latch/v1/pair-code" || 00 || len(code_key) || code_key
+                                            || len(value)    || value)
+code   = (the first four bytes of digest, as a big-endian unsigned integer) mod 1000000
 ```
 
 written as exactly six decimal digits, with leading zeros. For the example
-above the code is the `code` field of `vectors/pairing.json`.
+above:
 
-Both sides show the code. The user compares them and confirms **on the
-workstation**. Only then does the workstation trust the device and send
-`pair.accept`. The phone treats the pairing as complete when it opens the
-workstation's first envelope, a `paired` message
-([05-phone-api.md](05-phone-api.md#messages-inside-envelopes)).
+<!-- include: examples/pairing/code-input.txt -->
+```text
+offset  length  field             bytes
+     0      19  tag               6c 61 74 63 68 2f 76 31 2f 70 61 69 72 2d 63 6f
+                                  64 65 00
+    19       4  code_key: length  00 00 00 20
+    23      32  code_key          05 2e 05 c5 a1 51 53 6a c9 f4 66 cf 34 03 60 01
+                                  03 03 b6 e0 18 54 90 b0 64 19 73 27 70 f0 27 7d
+    55       4  value: length     00 00 00 20
+    59      32  value             0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b
+                                  0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b 0b
+    91          (end)
+```
 
-The code is derived from the handshake's secret output. The relay sees the
-handshake message but holds neither the pairing secret nor a private key, so
-it cannot compute the code or the chain keys. Two different phones that
-answer the same link get different codes, because each uses its own keys.
+and the code is the `code` field of `vectors/pairing.json`.
 
-What the comparison is for: the pairing secret already ensures that only
-someone who saw the QR code can complete the handshake. The code lets the user
-check that the phone which completed it is the phone in their hand, and not
-another one that also saw the screen. See
-[open-items.md](open-items.md#r-1-the-six-digit-code-is-compared-not-entered)
-for the limits of this check.
+### The order of the messages
+
+The order is what makes the code worth comparing, so it is fixed.
+
+1. The workstation makes the reveal value, computes the commitment, and
+   shows the link. It tells nobody the value.
+2. The phone reads the link, builds its handshake message and sends it
+   (`POST /v1/pair/{slot_id}/complete`). It now holds the code key. It has
+   **no code**, and MUST NOT show one or anything derived from the code key.
+3. The relay passes the handshake on (`pair.completed`). The workstation
+   reads it. This is the one use of the offer
+   ([Keys used in pairing](#keys-used-in-pairing)).
+4. Only if the handshake is sound and the device description passed every
+   check does the workstation send the reveal value, in `pair.reveal`
+   ([02-relay.md](02-relay.md#pairreveal-workstation-to-relay)). It MUST NOT send it before it has
+   read a handshake, MUST NOT send it for a handshake it refused, and MUST
+   NOT read a second handshake with the same offer afterwards. It computes
+   its own code and shows it.
+5. The relay hands the value to the phone in the answer to
+   `GET /v1/devices/{device_id}/events`, as `pairing_reveal`
+   ([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq)). The
+   phone asks until the value is there.
+6. The phone checks the value: it MUST be exactly 32 bytes, and its
+   commitment, computed as above, MUST equal parameter `c` of the link it
+   scanned. The comparison is of all 32 bytes.
+7. If the check fails, the phone MUST stop: it shows no code, deletes the
+   session and the keys of this attempt, and tells the user that the pairing
+   was stopped because someone may be interfering with it. It MUST NOT try
+   another value, and MUST NOT complete this pairing if a `paired` message
+   arrives later. The error is `reveal_mismatch`.
+8. If the check passes, the phone computes the code and shows it.
+9. The user compares the two codes and confirms **on the workstation**. Only
+   then does the workstation trust the device and send `pair.accept`. The
+   phone treats the pairing as complete when it opens the workstation's
+   first envelope, a `paired` message
+   ([05-phone-api.md](05-phone-api.md#messages-inside-envelopes)).
+
+A phone that has waited for the value for some time without getting it gives
+up and deletes the session and the keys of the attempt. The time is the
+phone's choice; the reference test phone waits 30 seconds. A slot lasts five
+minutes.
+
+A phone that restarts between steps 2 and 6 has lost the code key, which is
+kept in memory only. It cannot show a code. If the user confirms on the
+workstation all the same, the pairing completes by the `paired` message as
+before; if not, the user starts again.
+
+Reference code: `latch_crypto::pairing`. `respond` returns a `PendingCode`,
+which holds the code key and the commitment and has no way to give a code
+except `PendingCode::reveal(value)`, which makes the check of step 6 first.
+`PairingOffer::accept` returns the value to send only together with a sound
+handshake. `vectors/pairing.json` has the inputs and outputs of each step,
+and `reveal_rejections` lists values a phone MUST refuse.
+
+### What this defends against
+
+The relay sees the handshake message but holds neither the pairing secret nor
+a private key, so on its own it cannot compute the code key or the chain
+keys. Two different phones that answer the same link get different codes,
+because each uses its own keys.
+
+The harder case is an attacker who **saw the QR code** and **controls the
+relay or the network path to it**. Such an attacker can make handshakes of
+its own, and can put one in place of the phone's. If the code depended on
+the handshake alone, the attacker could make handshakes on its own machine,
+as many as it likes, until one gives the same six digits as the user's phone
+will show, and send that one: a million tries take minutes. The user would
+compare two equal codes and confirm the attacker's device.
+
+With the commitment, whoever sends a handshake to the workstation has to
+choose it before the reveal value is known, and the workstation reads one
+handshake per offer. The code that handshake will give cannot be computed
+without the value, so there is nothing to search. The attacker gets one
+guess, and it is right one time in a million.
+
+For this to hold:
+
+- The commitment MUST be binding: the workstation, or an attacker who made a
+  link of its own for the user to scan, cannot find a second value with the
+  same commitment and so cannot choose the code after seeing the phone's
+  handshake. This is the collision resistance of SHA-256.
+- The commitment MUST hide the value until it is revealed. The value is 32
+  random bytes, so the hash tells nothing useful about it.
+- The value is revealed once, after one handshake was read, and the offer
+  reads no other. A workstation that revealed the value and then read a
+  second handshake would give the search back to the attacker.
+- The phone checks the value before it shows a code. A relay that hands over
+  another value gets no code shown at all.
+- The commitment is in the handshake prologue. A link changed on its way to
+  the phone, with another commitment, gives a handshake the workstation
+  refuses.
+
+What this does **not** do:
+
+- It does not replace the user's comparison. The commitment says nothing
+  about *which* phone answered. An onlooker who photographed the QR code and
+  whose phone answers first is shown a perfectly good code; so is the
+  workstation. The codes on the user's own phone and on the workstation then
+  differ, or the user's phone shows an error because the slot is used, and
+  the pairing is safe only if the user sees that and answers no. See
+  [open-items.md](open-items.md#r-1-the-six-digit-code-is-compared-not-entered).
+- It does not keep the value secret after step 4. It does not need to: by
+  then the handshake is fixed, and the code key is still secret.
+- It does not authenticate the relay. The relay can hold the value back, and
+  then no code is shown and nothing is paired.
+
+Why the value travels in a frame of its own and not inside the handshake:
+the handshake is one message from the phone, and has no reply to put it in.
+Adding a reply would mean another Noise pattern and a second round trip
+through the relay in any case. The value needs no protection on the way, so
+the smallest change is a frame from the workstation and a field in an answer
+the phone already asks for.
 
 ## What each side keeps
 
@@ -514,6 +688,7 @@ The workstation learns, from `PairingOffer::accept`:
 | The session | Sealing events and opening decisions |
 | The phone's agreement public key | Nothing in version 0 uses it after pairing |
 | The code | Shown once, not kept |
+| The reveal value | Sent once in `pair.reveal`, not kept |
 
 The phone learns, from `respond`:
 
@@ -523,11 +698,11 @@ The phone learns, from `respond`:
 | From the link: relay URL, workstation identifier, label | Reaching the relay; filling `workstation_id` in decisions |
 | From the link: the workstation's identity key | Nothing in version 0 uses it after pairing |
 | The handshake message | Sent once, not kept |
-| The code | Shown once, not kept |
+| The code key and the commitment from the link (`PendingCode`) | In memory only, until the reveal value has been checked. Then the code is shown once, and none of it is kept |
 
 Both sides store the session only where the platform protects secrets. The
-workstation discards the pairing key and secret. The phone discards its
-ephemeral private key.
+workstation discards the pairing key, the pairing secret and the reveal
+value. The phone discards its ephemeral private key and the code key.
 
 ## The relay's part
 
@@ -539,12 +714,18 @@ The relay:
    not signed: knowing the slot identifier is what allows it;
 3. forwards the body's `device` and `handshake` to the workstation in
    `pair.completed`;
-4. on `pair.accept`, registers the device for the workstation's account; on
+4. on `pair.reveal`, keeps the value for the device that answered the slot
+   and returns it to that device, unchanged, in every answer to its events
+   request, at least until the pairing is accepted or rejected
+   ([02-relay.md](02-relay.md#pairreveal-workstation-to-relay));
+5. on `pair.accept`, registers the device for the workstation's account; on
    `pair.reject`, forgets it.
 
 The relay learns the device identifier, the device's request key and its push
 tokens from the request body. It does not learn the decision key, the label or
-the platform, which are inside the encrypted payload.
+the platform, which are inside the encrypted payload. It learns the reveal
+value, which is not secret once the workstation has sent it, and it cannot
+check it: it never sees the link, and so never sees the commitment.
 
 The relay checks that the `device_id` in the request is the identifier that
 the `auth_key` next to it gives, and refuses the request otherwise
@@ -571,7 +752,7 @@ MUST refuse:
 | Case | Error |
 |:--|:--|
 | The phone used another pairing secret or pairing key | `handshake` |
-| The phone's link had another slot, workstation identifier or identity key | `handshake` |
+| The phone's link had another slot, workstation identifier, identity key or commitment | `handshake` |
 | Any byte of the message was changed, or the message is cut short or empty | `handshake` |
 | The message is longer than 4096 bytes | `handshake` |
 | The payload is not a device description, or the device identifier is not a valid identifier | `pairing_payload` |
@@ -582,9 +763,16 @@ MUST refuse:
 | `replaces_device_id` is not an identifier, or is the device's own identifier | `pairing_payload` |
 
 A failed handshake creates no session and no device on the workstation, and
-it uses up the offer: the workstation discards the pairing key and the pairing
-secret and tells the relay to drop the slot (`pair.reject`,
-[02-relay.md](02-relay.md)). The user starts again. The phone cannot tell
+it uses up the offer: the workstation discards the pairing key, the pairing
+secret and the reveal value, **without revealing the value**, and tells the
+relay to drop the slot (`pair.reject`, [02-relay.md](02-relay.md)). The user
+starts again. The phone cannot tell
 from its own side that the workstation will refuse: it always produces a
 message. It learns the outcome from the relay
 ([05-phone-api.md](05-phone-api.md)).
+
+`vectors/pairing.json`, `reveal_rejections`, lists values the phone MUST
+refuse in step 6 of [The order of the messages](#the-order-of-the-messages),
+each with the error `reveal_mismatch`: another value, the right value with
+one bit changed, the commitment itself, and values that are not 32 bytes
+long. A phone that refuses a value shows no code.

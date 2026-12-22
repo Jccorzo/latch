@@ -3,7 +3,7 @@ offset  length  field                                                     bytes
                                                                           77 2c 07 00 0b 1b d7 78 6e 90 7c 65 3d 20 49 5d
     32      48  s: the phone's agreement public key, encrypted, with tag  d0 f1 b2 ca 9d 2d 35 75 a5 bd 34 ea 3b ba 0c a4
                                                                           51 f8 ee 3e c3 17 8f 27 20 ed 64 d2 7e 1c 2d ed
-                                                                          05 f1 41 55 c8 a8 24 b2 b0 86 b9 90 8e 61 98 41
+                                                                          ac 2b 2c 69 fc ed dd eb f2 1d c3 83 d2 6c da d6
     80     299  payload: the device description, encrypted, with tag      5d 8a 78 ea 0e f2 f8 4a f0 39 f8 e5 6a 0f 6d 8c
                                                                           30 47 14 52 8a 91 65 03 7e 5f b3 e3 65 37 b8 d1
                                                                           ... 267 more bytes

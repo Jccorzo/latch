@@ -126,6 +126,7 @@ pub fn crypto_error_name(error: &CryptoError) -> String {
         CryptoError::UnknownSession => "unknown_session".into(),
         CryptoError::Notice(_) => "notice".into(),
         CryptoError::DeviceId => "device_id".into(),
+        CryptoError::RevealMismatch => "reveal_mismatch".into(),
         CryptoError::Key => "key".into(),
         CryptoError::Signature => "signature".into(),
         CryptoError::State => "state".into(),

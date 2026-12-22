@@ -354,6 +354,13 @@ The user sees a code on both screens and answers yes or no on the
 workstation (`pair.confirm` carries a boolean). Someone who is not paying
 attention answers yes.
 
+One part of this item is settled: an attacker who saw the QR code and
+controls the relay can no longer search for a handshake that gives the same
+code as the user's phone, because the code now depends on a value the
+workstation reveals only after the handshake is fixed
+([01-pairing.md](01-pairing.md#what-this-defends-against)). What follows is
+what remains.
+
 What the code protects against: the pairing secret already limits the
 handshake to people who saw the QR code. The code tells the user *which* of
 those people's phones completed it. If an onlooker photographs the QR code and
@@ -641,6 +648,29 @@ cryptography. It needs: a key agreement key on the workstation that outlives
 pairing (today its only X25519 key is used once, D-2), a rule for what
 happens to skipped keys of an earlier epoch, and a new protocol version.
 
+### C-7. To confirm: how the reveal value travels, and for how long
+
+The decision was that the workstation commits to a random value in the
+pairing link and reveals it after the phone's pairing message, "inside the
+handshake's protected reply or immediately after it". These details were
+chosen with it:
+
+- **A frame, not a reply.** The handshake is one message from the phone and
+  has no reply. The value therefore travels immediately after it, in a new
+  frame, `pair.reveal`, and reaches the phone as `pairing_reveal` in the
+  answer to its events request. It is sent in clear through the relay. That
+  is enough: the value is public once the handshake is fixed, and the phone
+  checks it against the link. This is the one new frame this change needed.
+- **How long the relay returns it.** At least until the pairing is accepted
+  or rejected; after that a relay may drop it or keep returning it. The
+  reference relay keeps it for as long as the device exists.
+- **No push.** The phone polls for the value. How often, and for how long
+  before it gives up, is the phone's choice; the reference test phone asks
+  every 50 milliseconds for up to 30 seconds.
+- **A phone that restarts in the middle** has lost the code key and shows no
+  code. The user can still confirm on the workstation, and the pairing then
+  completes; the alternative, storing the code key, was not chosen.
+
 ---
 
 ## Settled
@@ -682,3 +712,4 @@ it is written.
 | Line comments in a decision | A `STEER` or a `REQUEST_CHANGES` may carry `comments`, each a path, a side (`old` or `new`), a line and a text, inside the signing input. A path must be one of the event's `diff_summary.paths`, a new list of at most 100 paths. Limits: 32 comments, 2048 bytes of text each, 8192 in all. `check` and `check_unsigned` enforce it (`invalid_comments`; `unexpected_field` on another kind). The workstation hands the agent one text in a fixed form. C-5 under [To confirm](#to-confirm) is what is left | [04-decisions.md](04-decisions.md#line-comments), [07-events.md](07-events.md#paths) |
 | R-3, G-2. JSON is signed as text | There is no canonical JSON any more. `args` and `edited_args` are JSON strings that hold JSON text, and the action digest and the decision signature cover the bytes of that text (labels `latch/v1/action`, `latch/v1/decision`). A receiver keeps the text and parses it only after verifying. Text that is not one JSON value, that has the same key twice in an object, that nests deeper than 64 or that holds a number too large for a double is refused when the message is read. `canonical_json` is gone from the crates. What is left is the new G-2 above and C-4 under [To confirm](#to-confirm) | [00-conventions.md](00-conventions.md#json-text) |
 | Local protocol version 1 | `away` takes `duration_ms` and the daemon ends the mode; `withdraw` takes back an event; `gate` has `mode` (`decide` or `observe_only`) and its answer has `stop_run` and the causes `cannot_block`, `no_device` and `withdrawn`; `notify` takes `capabilities`, so that a loop notice can be answered with `KILL`, `PAUSE` or `STEER`; `status` reports why and since when the relay is down, why the user counts as away and until when, the quota and a configuration problem; `pair.code` carries the platform; `pair.confirm` with `accept: false` answers `ok`; a refused pairing has the error `pairing_refused` | [06-local.md](06-local.md) |
+| R-1 (part). The six-digit code cannot be searched for | The pairing link (now version 1) carries a commitment, `c`, to a random value of the workstation. The workstation reveals the value (`pair.reveal`) only after it has read the phone's one handshake; the code is a hash of the handshake's code key and that value; the phone checks the value against the commitment before it shows a code and stops the pairing on a mismatch (`reveal_mismatch`). Labels `latch/v1/pair`, `latch/v1/sas`, `latch/v1/pair-commit`, `latch/v1/pair-code`. The user's comparison of the codes is still required | [01-pairing.md](01-pairing.md#the-six-digit-code), [02-relay.md](02-relay.md#pairreveal-workstation-to-relay), `vectors/pairing.json` |

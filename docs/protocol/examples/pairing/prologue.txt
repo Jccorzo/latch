@@ -1,5 +1,5 @@
 offset  length  field                   bytes
-     0      14  tag                     6c 61 74 63 68 2f 76 30 2f 70 61 69 72 00
+     0      14  tag                     6c 61 74 63 68 2f 76 31 2f 70 61 69 72 00
     14       4  slot_id: length         00 00 00 1f
     18      31  slot_id                 73 6c 6f 74 5f 30 30 30 30 30 30 30 30 30 30 30
                                         30 30 30 30 30 30 30 30 30 30 30 30 30 30 33
@@ -9,4 +9,7 @@ offset  length  field                   bytes
     83       4  identity_key: length    00 00 00 20
     87      32  identity_key            8a 88 e3 dd 74 09 f1 95 fd 52 db 2d 3c ba 5d 72
                                         ca 67 09 bf 1d 94 12 1b f3 74 88 01 b4 0f 6f 5c
-   119          (end)
+   119       4  commitment: length      00 00 00 20
+   123      32  commitment              4b 3b b8 36 be 48 24 69 fb f0 02 68 71 e4 e2 d6
+                                        40 b5 50 a4 07 a3 5a de 48 a9 d9 51 6f 8b c2 18
+   155          (end)

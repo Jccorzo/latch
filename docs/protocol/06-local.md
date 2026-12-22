@@ -406,7 +406,7 @@ command line.
 
 <!-- include: examples/local/response-pair-started.json -->
 ```json
-{"id":"9","result":"pair.started","slot_id":"slot_00000000000000000000000003","app_url":"latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w","expires_at_unix_ms":1800000300000}
+{"id":"9","result":"pair.started","slot_id":"slot_00000000000000000000000003","app_url":"latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg","expires_at_unix_ms":1800000300000}
 ```
 
 `referrer`, when given, becomes the link's `ref` parameter. `app_url` is the
@@ -421,7 +421,7 @@ link in its `latch://` form. The caller shows it as a QR code.
 
 <!-- include: examples/local/response-pair-code.json -->
 ```json
-{"id":"10","result":"pair.code","slot_id":"slot_00000000000000000000000003","code":"840143","device_label":"Test phone","platform":"ios"}
+{"id":"10","result":"pair.code","slot_id":"slot_00000000000000000000000003","code":"824441","device_label":"Test phone","platform":"ios"}
 ```
 
 The caller shows `code`, `device_label` and `platform` and asks the user
