@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "paths": { "@latch-source": ["./src/index.ts"] }
+  },
+  "include": ["src", "test"]
+}

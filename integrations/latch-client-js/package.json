@@ -1,0 +1,21 @@
+{
+  "name": "@latch/client",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Client for the local socket of the Latch daemon.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "sideEffects": false,
+  "exports": {
+    ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+    "./install": { "types": "./dist/install.d.ts", "default": "./dist/install.js" }
+  },
+  "files": ["dist", "README.md"],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc -p tsconfig.json",
+    "test": "node --test --test-timeout=30000 \"test/*.test.ts\"",
+    "prepack": "npm run build"
+  }
+}
