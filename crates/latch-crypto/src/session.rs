@@ -47,12 +47,18 @@ pub const TAG_LEN: usize = 16;
 pub const PAD_BLOCK: usize = 512;
 /// Largest payload one envelope may carry. Larger content goes in a blob.
 pub const MAX_PAYLOAD: usize = 64 * 1024;
-/// How many messages may be skipped in one step, and how many skipped keys
-/// are kept for late arrivals.
-pub const MAX_SKIP: u64 = 256;
+/// How far past the next expected sequence number an envelope may be. An
+/// envelope further ahead is refused, because the receiver would have to
+/// walk the chain that far before it can tell a real envelope from a forged
+/// one.
+pub const MAX_GAP: u64 = 65_536;
+/// How many keys of skipped sequence numbers are kept for late arrivals.
+/// When more are skipped, the keys with the lowest numbers are discarded and
+/// those envelopes can never be opened.
+pub const MAX_SKIP_STORED: u64 = 256;
 
 const COMPRESSION_NONE: u8 = 0;
-const STATE_VERSION: u8 = 1;
+const STATE_VERSION: u8 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -153,8 +159,26 @@ pub struct Session {
     send: Chain,
     recv: Chain,
     /// Message keys for sequence numbers that were skipped and may still
-    /// arrive.
+    /// arrive. Never more than [`MAX_SKIP_STORED`].
     skipped: BTreeMap<u64, StoredKey>,
+    /// Every skipped sequence number below this one has had its key
+    /// discarded unused. 0 while no key was ever discarded.
+    recv_floor: u64,
+}
+
+/// An envelope that is sealed and not yet counted as sent.
+///
+/// [`Session::prepare_seal`] makes one without changing the session. The
+/// sender hands `envelope` to the relay, sends the same bytes again until
+/// the relay has taken them, and only then calls [`Session::commit_seal`].
+/// A message the relay never took therefore leaves no gap in the sequence
+/// numbers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreparedEnvelope {
+    /// The bytes to send.
+    pub envelope: Vec<u8>,
+    /// The sequence number in the envelope's header.
+    pub seq: u64,
 }
 
 impl Drop for Session {
@@ -256,6 +280,7 @@ impl Session {
             send: Chain { key: StoredKey(send), next_seq: 0 },
             recv: Chain { key: StoredKey(recv), next_seq: 0 },
             skipped: BTreeMap::new(),
+            recv_floor: 0,
         }
     }
 
@@ -299,7 +324,10 @@ impl Session {
         Ok(session)
     }
 
-    /// Encrypts one message and advances the sending chain.
+    /// Encrypts one message and advances the sending chain. The same as
+    /// [`Session::prepare_seal`] followed at once by
+    /// [`Session::commit_seal`]: use those two when the envelope may not
+    /// reach the relay.
     pub fn seal(&mut self, payload: &[u8]) -> Result<Vec<u8>, CryptoError> {
         self.seal_with_nonce(payload, random_bytes::<NONCE_LEN>())
     }
@@ -308,15 +336,40 @@ impl Session {
     /// production code must use a random nonce.
     #[doc(hidden)]
     pub fn seal_with_nonce(&mut self, payload: &[u8], nonce: [u8; NONCE_LEN]) -> Result<Vec<u8>, CryptoError> {
+        let prepared = self.prepare_seal_with_nonce(payload, nonce)?;
+        self.commit_seal(&prepared)?;
+        Ok(prepared.envelope)
+    }
+
+    /// Encrypts one message with the next sending key and changes nothing in
+    /// the session.
+    ///
+    /// Until [`Session::commit_seal`] is called, every call uses the same
+    /// sequence number and key. Send only one of the envelopes prepared for
+    /// a number: the receiver opens the first that arrives and refuses the
+    /// others as replays.
+    pub fn prepare_seal(&self, payload: &[u8]) -> Result<PreparedEnvelope, CryptoError> {
+        self.prepare_seal_with_nonce(payload, random_bytes::<NONCE_LEN>())
+    }
+
+    /// As [`Session::prepare_seal`], with a caller-chosen nonce. For test
+    /// vectors only: production code must use a random nonce.
+    #[doc(hidden)]
+    pub fn prepare_seal_with_nonce(
+        &self,
+        payload: &[u8],
+        nonce: [u8; NONCE_LEN],
+    ) -> Result<PreparedEnvelope, CryptoError> {
         if payload.len() > MAX_PAYLOAD {
             return Err(CryptoError::TooLarge);
         }
+        let seq = self.send.next_seq;
         let header = EnvelopeHeader {
             version: ENVELOPE_VERSION,
             suite: SUITE,
             direction: self.role.send_direction(),
             epoch: self.epoch,
-            seq: self.send.next_seq,
+            seq,
         }
         .to_bytes();
         let mut key = message_key(&self.send.key.0);
@@ -326,14 +379,33 @@ impl Session {
             .expect("encryption of an in-memory buffer cannot fail");
         key.zeroize();
 
-        self.send.key.0 = next_chain_key(&self.send.key.0);
-        self.send.next_seq += 1;
-
         let mut envelope = Vec::with_capacity(HEADER_LEN + NONCE_LEN + body.len());
         envelope.extend_from_slice(&header);
         envelope.extend_from_slice(&nonce);
         envelope.extend_from_slice(&body);
-        Ok(envelope)
+        Ok(PreparedEnvelope { envelope, seq })
+    }
+
+    /// Counts a prepared envelope as sent: the sending chain moves on, and
+    /// the key that sealed the envelope is gone.
+    ///
+    /// Fails with [`CryptoError::NotNext`], changing nothing, unless the
+    /// envelope is the next one this session sends: its header must carry
+    /// this session's sending direction, epoch and next sequence number.
+    /// So an envelope cannot be committed twice, and one prepared before an
+    /// earlier commit cannot be committed after it.
+    pub fn commit_seal(&mut self, prepared: &PreparedEnvelope) -> Result<(), CryptoError> {
+        let header = EnvelopeHeader::parse(&prepared.envelope).map_err(|_| CryptoError::NotNext)?;
+        if prepared.seq != self.send.next_seq
+            || header.seq != prepared.seq
+            || header.direction != self.role.send_direction()
+            || header.epoch != self.epoch
+        {
+            return Err(CryptoError::NotNext);
+        }
+        self.send.key.0 = next_chain_key(&self.send.key.0);
+        self.send.next_seq += 1;
+        Ok(())
     }
 
     /// Decrypts one message. The state changes only if the message is
@@ -363,7 +435,13 @@ impl Session {
 
         if header.seq < self.recv.next_seq {
             // A late message: usable only if its key was kept.
-            let key = self.skipped.get(&header.seq).ok_or(CryptoError::Replay(header.seq))?;
+            let Some(key) = self.skipped.get(&header.seq) else {
+                return Err(if header.seq < self.recv_floor {
+                    CryptoError::TooOld(header.seq)
+                } else {
+                    CryptoError::Replay(header.seq)
+                });
+            };
             let framed = decrypt(&key.0)?;
             let payload = unframe(framed)?;
             if let Some(mut used) = self.skipped.remove(&header.seq) {
@@ -373,15 +451,20 @@ impl Session {
         }
 
         let ahead = header.seq - self.recv.next_seq;
-        if ahead > MAX_SKIP {
+        if ahead > MAX_GAP {
             return Err(CryptoError::TooFarAhead);
         }
         // Walk the chain forward on a copy, and commit only after the message
-        // authenticates.
+        // authenticates. Message keys are derived only for the skipped
+        // numbers that will be kept: the last `MAX_SKIP_STORED` before this
+        // envelope.
+        let keep_from = header.seq.saturating_sub(MAX_SKIP_STORED).max(self.recv.next_seq);
         let mut chain_key = self.recv.key.0;
-        let mut newly_skipped: Vec<(u64, [u8; 32])> = Vec::with_capacity(ahead as usize);
+        let mut newly_skipped: Vec<(u64, [u8; 32])> = Vec::with_capacity((header.seq - keep_from) as usize);
         for seq in self.recv.next_seq..header.seq {
-            newly_skipped.push((seq, message_key(&chain_key)));
+            if seq >= keep_from {
+                newly_skipped.push((seq, message_key(&chain_key)));
+            }
             chain_key = next_chain_key(&chain_key);
         }
         let mut key = message_key(&chain_key);
@@ -398,15 +481,20 @@ impl Session {
             }
         };
 
+        if keep_from > self.recv.next_seq {
+            // Some skipped numbers got no key at all.
+            self.recv_floor = self.recv_floor.max(keep_from);
+        }
         self.recv.key.0 = next_chain_key(&chain_key);
         chain_key.zeroize();
         self.recv.next_seq = header.seq + 1;
         for (seq, k) in newly_skipped {
             self.skipped.insert(seq, StoredKey(k));
         }
-        while self.skipped.len() as u64 > MAX_SKIP {
-            if let Some((_, mut oldest)) = self.skipped.pop_first() {
+        while self.skipped.len() as u64 > MAX_SKIP_STORED {
+            if let Some((seq, mut oldest)) = self.skipped.pop_first() {
                 oldest.0.zeroize();
+                self.recv_floor = self.recv_floor.max(seq + 1);
             }
         }
         Ok(payload)
@@ -469,17 +557,159 @@ pub(crate) mod tests {
         assert_eq!(phone.open(&e[1]), Err(CryptoError::Replay(1)));
     }
 
+    /// The phone-side envelope for workstation message `seq`, built without
+    /// sealing every message before it.
+    fn sealed_at(seq: u64, payload: &[u8]) -> Vec<u8> {
+        let mut key = [0x11; 32];
+        for _ in 0..seq {
+            key = next_chain_key(&key);
+        }
+        let mut wks = Session::new(Role::Workstation, "wks_1".into(), "dev_1".into(), key, [0x22; 32]);
+        wks.send.next_seq = seq;
+        wks.seal(payload).unwrap()
+    }
+
     #[test]
     fn too_far_ahead_is_rejected_without_changing_state() {
         let (mut wks, mut phone) = pair();
         let first = wks.seal(b"first").unwrap();
-        let mut last = Vec::new();
-        for _ in 0..=MAX_SKIP {
-            last = wks.seal(b"later").unwrap();
-        }
-        assert_eq!(phone.open(&last), Err(CryptoError::TooFarAhead));
+        let limit = sealed_at(MAX_GAP + 1, b"at the limit");
+        let past = sealed_at(MAX_GAP + 2, b"past the limit");
+        let before = phone.to_bytes();
+        assert_eq!(phone.open(&past), Err(CryptoError::TooFarAhead));
+        assert_eq!(phone.to_bytes(), before);
         assert_eq!(phone.open(&first).unwrap(), b"first");
-        assert_eq!(phone.open(&last).unwrap(), b"later");
+        // Now 1 is expected, and MAX_GAP + 1 is exactly MAX_GAP ahead.
+        assert_eq!(phone.open(&limit).unwrap(), b"at the limit");
+        assert_eq!(phone.open(&past).unwrap(), b"past the limit");
+    }
+
+    #[test]
+    fn a_long_gap_does_not_end_the_session() {
+        let (mut wks, mut phone) = pair();
+        let early: Vec<Vec<u8>> = (0..3u8).map(|i| wks.seal(&[i]).unwrap()).collect();
+        let far = sealed_at(1000, b"far");
+        assert_eq!(phone.open(&far).unwrap(), b"far");
+        // Keys are kept for the 256 numbers just before the jump only.
+        assert_eq!(phone.skipped.len() as u64, MAX_SKIP_STORED);
+        assert_eq!(phone.skipped.keys().next(), Some(&(1000 - MAX_SKIP_STORED)));
+        assert_eq!(phone.recv_floor, 1000 - MAX_SKIP_STORED);
+        for (seq, envelope) in early.iter().enumerate() {
+            assert_eq!(phone.open(envelope), Err(CryptoError::TooOld(seq as u64)));
+        }
+        assert_eq!(phone.open(&sealed_at(743, b"lost")), Err(CryptoError::TooOld(743)));
+        assert_eq!(phone.open(&sealed_at(744, b"kept")).unwrap(), b"kept");
+        assert_eq!(phone.open(&sealed_at(744, b"kept")), Err(CryptoError::Replay(744)));
+        assert_eq!(phone.open(&far), Err(CryptoError::Replay(1000)));
+        // The session carries on in both directions.
+        assert_eq!(phone.open(&sealed_at(1001, b"next")).unwrap(), b"next");
+        let reply = phone.seal(b"reply").unwrap();
+        assert_eq!(wks.open(&reply).unwrap(), b"reply");
+    }
+
+    #[test]
+    fn many_small_gaps_keep_only_the_newest_keys() {
+        let (_, mut phone) = pair();
+        // Every second message is lost: 0, 2, 4, ... are skipped.
+        for n in 0..300u64 {
+            phone.open(&sealed_at(2 * n + 1, b"x")).unwrap();
+        }
+        assert_eq!(phone.skipped.len() as u64, MAX_SKIP_STORED);
+        // 300 were skipped, 256 are kept: the 44 lowest are gone.
+        assert_eq!(phone.recv_floor, 2 * 43 + 1);
+        assert_eq!(phone.open(&sealed_at(86, b"x")), Err(CryptoError::TooOld(86)));
+        assert_eq!(phone.open(&sealed_at(88, b"late")).unwrap(), b"late");
+        // 89 was opened in order and no discarded key is above it.
+        assert_eq!(phone.open(&sealed_at(89, b"x")), Err(CryptoError::Replay(89)));
+    }
+
+    #[test]
+    fn a_forged_envelope_far_ahead_changes_nothing() {
+        let (mut wks, mut phone) = pair();
+        let good = wks.seal(b"payload").unwrap();
+        let before = phone.to_bytes();
+        let mut forged = good.clone();
+        forged[7..15].copy_from_slice(&MAX_GAP.to_be_bytes());
+        assert_eq!(phone.open(&forged), Err(CryptoError::Authentication));
+        assert_eq!(phone.to_bytes(), before);
+        assert_eq!(phone.open(&good).unwrap(), b"payload");
+    }
+
+    #[test]
+    fn a_prepared_envelope_changes_nothing_until_it_is_committed() {
+        let (mut wks, mut phone) = pair();
+        let before = wks.to_bytes();
+        let first = wks.prepare_seal(b"one").unwrap();
+        let again = wks.prepare_seal(b"one").unwrap();
+        assert_eq!(wks.to_bytes(), before);
+        assert_eq!((first.seq, again.seq), (0, 0));
+        assert_ne!(first.envelope, again.envelope, "each prepared envelope has its own nonce");
+
+        wks.commit_seal(&first).unwrap();
+        // Neither the same envelope nor another for the same number commits
+        // a second time.
+        let committed = wks.to_bytes();
+        assert_eq!(wks.commit_seal(&first), Err(CryptoError::NotNext));
+        assert_eq!(wks.commit_seal(&again), Err(CryptoError::NotNext));
+        assert_eq!(wks.to_bytes(), committed);
+
+        let second = wks.prepare_seal(b"two").unwrap();
+        assert_eq!(second.seq, 1);
+        assert_eq!(phone.open(&first.envelope).unwrap(), b"one");
+        assert_eq!(phone.open(&again.envelope), Err(CryptoError::Replay(0)));
+        assert_eq!(phone.open(&second.envelope).unwrap(), b"two");
+    }
+
+    #[test]
+    fn commit_refuses_an_envelope_that_is_not_this_sessions_next() {
+        let (mut wks, mut phone) = pair();
+        let from_phone = phone.prepare_seal(b"x").unwrap();
+        assert_eq!(wks.commit_seal(&from_phone), Err(CryptoError::NotNext));
+        let mut wrong_seq = wks.prepare_seal(b"x").unwrap();
+        wrong_seq.seq = 1;
+        assert_eq!(wks.commit_seal(&wrong_seq), Err(CryptoError::NotNext));
+        let mut wrong_header = wks.prepare_seal(b"x").unwrap();
+        wrong_header.envelope[14] = 1;
+        assert_eq!(wks.commit_seal(&wrong_header), Err(CryptoError::NotNext));
+        let short = PreparedEnvelope { envelope: vec![1, 1, 0], seq: 0 };
+        assert_eq!(wks.commit_seal(&short), Err(CryptoError::NotNext));
+        // An uncommitted message leaves no gap: the next one sealed is 0.
+        let sealed = wks.seal(b"sent").unwrap();
+        assert_eq!(EnvelopeHeader::parse(&sealed).unwrap().seq, 0);
+        assert_eq!(phone.open(&sealed).unwrap(), b"sent");
+    }
+
+    /// Prints how long the longest allowed jump takes. Run it with
+    /// `cargo test --release -p latch-crypto -- --ignored --nocapture longest_jump`.
+    #[test]
+    #[ignore = "a measurement, not a check"]
+    fn cost_of_the_longest_jump() {
+        let far = sealed_at(MAX_GAP, b"far");
+        let mut forged = far.clone();
+        *forged.last_mut().unwrap() ^= 1;
+        let mut best = (std::time::Duration::MAX, std::time::Duration::MAX);
+        for _ in 0..20 {
+            let (_, mut phone) = pair();
+            let start = std::time::Instant::now();
+            assert_eq!(phone.open(&forged), Err(CryptoError::Authentication));
+            best.0 = best.0.min(start.elapsed());
+            let start = std::time::Instant::now();
+            phone.open(&far).unwrap();
+            best.1 = best.1.min(start.elapsed());
+        }
+        println!("jump of {MAX_GAP}: forged {:?}, genuine {:?}", best.0, best.1);
+    }
+
+    #[test]
+    fn seal_is_prepare_then_commit() {
+        let (mut a, _) = pair();
+        let (mut b, _) = pair();
+        let nonce = [7u8; NONCE_LEN];
+        let sealed = a.seal_with_nonce(b"same", nonce).unwrap();
+        let prepared = b.prepare_seal_with_nonce(b"same", nonce).unwrap();
+        b.commit_seal(&prepared).unwrap();
+        assert_eq!(sealed, prepared.envelope);
+        assert_eq!(a.to_bytes(), b.to_bytes());
     }
 
     #[test]

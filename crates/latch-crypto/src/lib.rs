@@ -35,10 +35,23 @@ pub enum CryptoError {
     WrongSession,
     #[error("envelope could not be authenticated")]
     Authentication,
-    #[error("message {0} was already received or is too old")]
+    /// The sequence number was opened before.
+    #[error("message {0} was already received")]
     Replay(u64),
+    /// The sequence number is below the oldest skipped number whose key is
+    /// still kept: the envelope was opened before, or it was skipped and its
+    /// key has been discarded. It can never be opened; the session is not
+    /// affected.
+    #[error("message {0} is older than the keys this session still keeps")]
+    TooOld(u64),
+    /// The sequence number is more than [`session::MAX_GAP`] past the next
+    /// expected one.
     #[error("message is too far ahead of the last one received")]
     TooFarAhead,
+    /// [`session::Session::commit_seal`] was given an envelope that is not
+    /// the next one the session sends.
+    #[error("the prepared envelope is not the next one to send")]
+    NotNext,
     #[error("message is too large")]
     TooLarge,
     #[error("key is malformed")]

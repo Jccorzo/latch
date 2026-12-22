@@ -12,38 +12,22 @@ files when the code defines it, and is then listed under
 - [Part 2: where the code differs from the design notes](#part-2-where-the-code-differs-from-the-design-notes) (D)
 - [Part 3: gaps found in the reference crates](#part-3-gaps-found-in-the-reference-crates) (G)
 - [Part 4: review](#part-4-review) (R)
+- [Planned](#planned): decided, and not built in this version
 - [Settled](#settled): items from the parts above that have been decided
 
-The three findings that most need a decision before anyone builds further:
+The findings that most need a decision before anyone builds further:
 
-1. [R-8](#r-8-a-gap-of-more-than-256-messages-ends-a-session): more than 256
-   lost or undelivered envelopes in a row in one direction end a session for
-   good. A relay that drops expired events, or a workstation that keeps
-   sealing while over quota, will reach this.
-2. [R-5](#r-5-user_presence-is-self-reported): the biometric requirement for
+1. [R-5](#r-5-user_presence-is-self-reported): the biometric requirement for
    high-risk approvals rests on a value the phone app reports about itself.
-3. [N-4](#n-4-events-are-not-signed-by-the-workstation) with
+2. [N-4](#n-4-events-are-not-signed-by-the-workstation) with
    [R-9](#r-9-no-recovery-after-a-key-is-copied): events are authenticated
    only by a symmetric key that the phone must be able to read while locked,
-   and there is no re-keying.
+   and a session cannot heal after its keys were copied (re-keying is
+   [planned](#planned), not built).
 
 ---
 
 ## Part 1: not settled in version 0
-
-### N-1. Periodic re-keying
-
-The envelope header has a 32-bit `epoch`. A session stores an epoch. Nothing
-changes it: it is 0 from pairing onward, and an envelope with another value is
-refused. There is no message, handshake or function that agrees a new root
-key.
-
-Not defined: what triggers a re-key, which keys take part (the workstation has
-no long-term agreement key; see D-2), how the two sides switch without losing
-messages in flight, and what happens to skipped keys from the old epoch.
-
-Effect today: the hash ratchet gives forward secrecy for delivered messages.
-It gives no recovery. See R-9.
 
 ### N-2. A kill command that is not tied to an event
 
@@ -166,7 +150,7 @@ The types carry these values; nothing says what they are or bounds them:
   count;
 - the largest frame, envelope and number of deliveries in one `event.send`;
 - how long the relay keeps an undelivered event, and whether it may drop one
-  before or after `expires_at_unix_ms` (see R-8 before deciding);
+  before or after `expires_at_unix_ms`;
 - whether the relay keeps a `decision` for a workstation that is offline, and
   for how long;
 - whether frames are answered in order, what happens to frames sent before
@@ -260,8 +244,8 @@ holding the notes is not misled.
 | D-4 | Contents of the QR code | Slot, the workstation's public keys, secret, relay host | Version, relay base URL, slot, workstation identifier, label, pairing public key, secret, identity public key, optional referrer |
 | D-5 | Compression | Every message is compressed before padding | No compression. A marker byte is reserved (N-3) |
 | D-6 | Inline diff | One field holding zstd-compressed, base64 hunks | `inline_hunks` with `encoding: plain` and base64url `data` |
-| D-7 | Re-keying | The root is re-established at least every 30 days and when the app comes to the foreground | No re-keying (N-1) |
-| D-8 | Skipped keys | Kept for a bounded time | Kept until used or pushed out by count (256). No time limit |
+| D-7 | Re-keying | The root is re-established at least every 30 days and when the app comes to the foreground | No re-keying, by decision ([Planned](#planned)) |
+| D-8 | Skipped keys | Kept for a bounded time | Kept until used or pushed out by count (256). No time limit. A receiver may jump up to 65536 numbers ahead |
 | D-9 | Kill | A message from phone to workstation in its own right | A decision kind for `LOOP_DETECTED` only (N-2) |
 | D-10 | Capabilities | `can_steer`, `can_edit_args`, `can_cancel` | Those three and `can_block` |
 | D-11 | Absent fields in JSON | Examples write `null` | Absent optional fields are left out, except the two hashes; `null` is accepted on input |
@@ -543,86 +527,6 @@ generated schemas change from `enum` to "any string, these are known", and
 the phone bindings must expose the unknown case. It should be done in one
 step, with the version bump, not piecemeal.
 
-### R-8. A gap of more than 256 messages ends a session
-
-A receiver refuses an envelope more than 256 positions ahead, and nothing
-resynchronises. Each `event.send` delivery uses one sequence number when it is
-sealed, whether or not it ever reaches the phone. So a session breaks for good
-(until the user pairs again) when more than 256 consecutive envelopes in one
-direction are never delivered. Ways to get there without any attacker:
-
-- the phone is off for a weekend while agents raise events, and the relay
-  discards the ones that expired;
-- the account is over quota, the relay refuses each `event.send`, and the
-  workstation has already advanced its chain for each;
-- events for a device are sealed while the relay connection is down and then
-  thrown away.
-
-And with one: the relay withholds 257 envelopes.
-
-What could be done, in rough order of cost:
-
-- the relay never drops an envelope without delivering it, expired or not
-  (expiry then only affects pushes), so the phone's chain can always catch up;
-- the workstation does not seal until it knows the relay will take the event,
-  or keeps a copy of the session from before sealing and goes back to it when
-  the relay refuses (the `Session` type can be cloned);
-- informational events are not sent to a device that is far behind;
-- a resynchronisation step, which needs a design.
-
-**Interim rule, in the specification now.**
-[03-envelope.md](03-envelope.md#a-message-that-was-sealed-and-not-sent) says:
-a sender must not consume a sequence number for a message it does not hand to
-the relay successfully. It tells senders to check before sealing, to resend
-the same bytes when there is no answer, and to go back to the earlier session
-state after a definite refusal. It is marked interim. The limit of 256 is
-unchanged and this item stays open.
-
-**What the `Session` type lacks for that rule.** `Session::seal` advances the
-sending chain in place, and the chain is one-way, so a seal cannot be undone
-from the session alone. Going back means keeping a copy of the *whole*
-session from before the seal (`Clone`, or `to_bytes`) and putting it back.
-That copy includes the receiving chain and the skipped keys. If the session
-opened an envelope between the seal and the restore, putting the copy back
-makes that envelope acceptable a second time, which breaks the replay
-guarantee. So today the rule can be followed only by a caller that keeps a
-session's `seal`, the wait for the relay's answer, and every `open` from
-overlapping. The type does not help with that and does not detect a mistake.
-
-Needed, in `latch_crypto::session`:
-
-```text
-/// Seals `payload` with the next sending key and does not advance.
-/// Calling it again before `commit_seal` uses the same sequence number.
-fn prepare_seal(&self, payload: &[u8]) -> Result<PreparedEnvelope, CryptoError>
-
-/// The envelope and the sequence number it used.
-struct PreparedEnvelope { envelope: Vec<u8>, seq: u64 }
-
-/// Advances the sending chain past `prepared`. Fails with `State`, and
-/// changes nothing, unless `prepared.seq` is the next sending number.
-fn commit_seal(&mut self, prepared: &PreparedEnvelope) -> Result<(), CryptoError>
-```
-
-`seal` stays as "prepare, then commit". With this, a sender commits when the
-relay answers that it took the envelope, the receiving half is never touched
-by a failed send, and two prepared envelopes for one number cannot both be
-committed. Open points before it is added: whether to commit when the relay's
-answer never came (the envelope may have arrived; committing and resending the
-same bytes is the safe choice), how a prepared envelope survives a restart
-(it has to be stored with the session, or the number is reused for another
-message and the receiver refuses one of the two as a replay), and how the
-phone bindings expose the two steps. This needs the owner's decision together
-with the limit itself.
-
-Until one of these is chosen, relay and daemon authors should treat "do not
-lose envelopes" as a requirement.
-
-Related: skipped keys have no time limit. A relay that withholds one envelope
-leaves its key on the device until 256 later skips push it out, which may be
-never. That key can still open the withheld envelope if the device is
-compromised later.
-
 ### R-9. No recovery after a key is copied
 
 The ratchet moves forward only by hashing. Someone who copies a chain key once
@@ -636,8 +540,14 @@ decision key). It lets them read every later event, and with relay access
 show false events (N-4) and send envelopes the workstation accepts as coming
 from the phone (which then fail the decision signature).
 
-Re-keying (N-1) with fresh key agreement would bound this. The only recovery
-today is to revoke the device and pair again.
+Re-keying with fresh key agreement would bound this. It is decided that this
+version has none ([Planned](#planned)); the only recovery is to revoke the
+device and pair again.
+
+Related: skipped keys have no time limit. A relay that withholds one envelope
+leaves its key on the device until 256 later skips push it out, which may be
+never. That key can still open the withheld envelope if the device is
+compromised later.
 
 ### R-10. Metadata the relay sees
 
@@ -708,6 +618,25 @@ in [02-relay.md](02-relay.md); the daemon has to be written that way.
 
 ---
 
+## Planned
+
+Decided, and deliberately not built in this version. Nothing here is open.
+
+### Re-keying with an asymmetric ratchet
+
+This version has no re-keying. Forward secrecy comes from the hash ratchet.
+Recovery after a key was copied needs a new pairing, which creates new keys.
+The `epoch` field of the envelope header stays reserved and is always 0
+([03-envelope.md](03-envelope.md#epoch)).
+
+An asymmetric ratchet, in which the two sides agree fresh keys as they
+exchange messages, is planned for after the external review of the
+cryptography. It needs: a key agreement key on the workstation that outlives
+pairing (today its only X25519 key is used once, D-2), a rule for what
+happens to skipped keys of an earlier epoch, and a new protocol version.
+
+---
+
 ## Settled
 
 Items from the parts above that have been decided and are now in the code,
@@ -727,4 +656,7 @@ it is written.
 | N-14 (part). Pattern grant limits | A grant lasts 1 to 28800 seconds (eight hours) and its pattern is not blank; otherwise the decision is refused with `invalid_grant`. The workstation does not shorten a grant | [04-decisions.md](04-decisions.md#pattern_grant) |
 | R-4 (part). Extra fields in a decision | Each of `steer_text`, `pattern_grant` and `edited_args` is required or refused for each kind; none is optional. A decision with a field its kind does not use is refused with `unexpected_field` | [04-decisions.md](04-decisions.md#fields-by-kind) |
 | R-7 (part). The rule for new enumeration values | Written down as it stands: any new enumeration value, frame type or error code is an incompatible change and needs a new `PROTOCOL_VERSION`. Relaxing it is a proposal under R-7 | [README.md](README.md#versioning) |
+| N-1. Re-keying | Decided, not built: no re-keying in this version. Forward secrecy comes from the hash ratchet; recovery after a key compromise needs a new pairing; `epoch` is reserved and must be 0. An asymmetric ratchet is listed under [Planned](#planned) | [03-envelope.md](03-envelope.md#epoch) |
+| R-8. A long gap no longer ends a session | A receiver accepts an envelope up to 65536 numbers ahead (`MAX_GAP`) and keeps keys for the 256 highest skipped numbers (`MAX_SKIP_STORED`). An older skipped envelope fails with `too_old` and the session carries on. A jump costs at most about 66,000 HMAC computations | [03-envelope.md](03-envelope.md#sequence-numbers-late-messages-and-limits) |
+| R-8. Sealing without committing | `Session::prepare_seal` builds an envelope without changing the session; `Session::commit_seal` advances the chain and refuses an envelope that is not the next one (`not_next`). A sender commits only after the relay took the message and sends the same bytes again until then. `seal` is prepare and commit together | [03-envelope.md](03-envelope.md#when-to-commit) |
 | Identifiers (was "nothing checks their shape") | One rule for every identifier: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, not `.` or `..`. Exported as `latch_proto::ids::is_valid_id` and applied by the link parser, the workstation, the reference relay and the test phone | [00-conventions.md](00-conventions.md#identifiers) |

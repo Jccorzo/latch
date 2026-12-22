@@ -52,11 +52,34 @@ fn envelope_vectors_hold() {
     // kinds of failure.
     assert!(file.seal.iter().any(|v| v.sender == "workstation") && file.seal.iter().any(|v| v.sender == "phone"));
     let names: Vec<&str> = file.rejections.iter().map(|r| r.name.as_str()).collect();
-    for required in
-        ["header_sequence_number", "ciphertext_altered", "receiver_has_another_device_id", "replay", "too_far_ahead"]
-    {
+    for required in [
+        "header_sequence_number",
+        "ciphertext_altered",
+        "receiver_has_another_device_id",
+        "replay",
+        "too_far_ahead",
+        "forged_far_ahead",
+        "too_old",
+    ] {
         assert!(names.contains(&required), "no rejection named {required}");
     }
+    // Jumps of exactly 256, 257, 65536 and 65537, each from a fresh receiver.
+    for (name, first_seq, opens) in [
+        ("jump_of_256", 256, true),
+        ("jump_of_257", 257, true),
+        ("jump_of_65536", 65_536, true),
+        ("jump_of_65537", 65_537, false),
+    ] {
+        let sequence = file.sequences.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("no sequence {name}"));
+        let first = &sequence.steps[0];
+        assert_eq!(first.seq, first_seq);
+        assert_eq!(first.payload_hex.is_some(), opens, "{name}");
+        assert!(first.skipped_after.iter().map(|r| r[1] - r[0] + 1).sum::<u64>() <= 256);
+    }
+    // A late envelope inside the stored window opens; one outside does not.
+    let long = file.sequences.iter().find(|s| s.name == "jump_of_65536").unwrap();
+    assert!(long.steps.iter().any(|s| s.seq == 65_280 && s.payload_hex.is_some()));
+    assert!(long.steps.iter().any(|s| s.seq == 65_279 && s.expected_error.as_deref() == Some("too_old: 65279")));
 }
 
 #[test]

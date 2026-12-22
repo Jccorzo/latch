@@ -5,6 +5,7 @@
     "key": "NKPuqdBEu4uX8DQF0T-oh8EKBAzYsYeBNb0rZaE8C5w",
     "next_seq": 3
   },
+  "recv_floor": 0,
   "role": "phone",
   "send": {
     "key": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
@@ -13,6 +14,6 @@
   "skipped": {
     "1": "OuCzKzOWs7Xxw5GlVO5MBIB3Y3KP91npT-XQd05luvs"
   },
-  "state_version": 1,
+  "state_version": 2,
   "workstation_id": "wks_00000000000000000000000001"
 }

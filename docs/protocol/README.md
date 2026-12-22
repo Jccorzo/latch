@@ -141,8 +141,10 @@ vector must fail, using the names in the table below.
 | `envelope: <detail>` | The envelope or its plaintext framing is malformed |
 | `wrong_session` | The envelope's direction or epoch does not fit the receiving session |
 | `authentication` | The AEAD tag did not verify |
-| `replay: <n>` | Sequence number `n` was already received, or is too old |
-| `too_far_ahead` | The sequence number is more than 256 past the next expected one |
+| `replay: <n>` | Sequence number `n` was opened before |
+| `too_far_ahead` | The sequence number is more than 65536 past the next expected one |
+| `too_old: <n>` | Sequence number `n` is below the receiver's floor: its key was discarded, or it was opened long ago |
+| `not_next` | `commit_seal` was given a prepared envelope that is not the next one the session sends |
 | `too_large` | The envelope body is over the size limit |
 | `key` | A key has the wrong length or is not a valid key |
 | `signature` | An Ed25519 signature did not verify |

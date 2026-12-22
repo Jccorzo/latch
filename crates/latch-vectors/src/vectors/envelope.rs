@@ -98,6 +98,10 @@ pub struct Step {
     /// Sequence numbers whose keys the receiver holds after this step, as
     /// inclusive ranges.
     pub skipped_after: Vec<[u64; 2]>,
+    /// The receiver's floor after this step: every skipped number below it
+    /// has had its key discarded, and a late envelope below it is refused
+    /// with `too_old`.
+    pub recv_floor_after: u64,
 }
 
 /// One envelope that must be refused.
@@ -166,10 +170,11 @@ pub fn session(
 }
 
 /// The receiving half of a session's stored state: the next expected
-/// sequence number and the sequence numbers with a kept key.
-pub fn receive_state(session: &Session) -> (u64, Vec<[u64; 2]>) {
+/// sequence number, the sequence numbers with a kept key, and the floor.
+pub fn receive_state(session: &Session) -> (u64, Vec<[u64; 2]>, u64) {
     let state: serde_json::Value = serde_json::from_slice(&session.to_bytes()).expect("state is JSON");
     let next = state["recv"]["next_seq"].as_u64().expect("recv.next_seq");
+    let floor = state["recv_floor"].as_u64().expect("recv_floor");
     let mut kept: Vec<u64> = state["skipped"]
         .as_object()
         .expect("skipped is an object")
@@ -184,7 +189,7 @@ pub fn receive_state(session: &Session) -> (u64, Vec<[u64; 2]>) {
             _ => ranges.push([seq, seq]),
         }
     }
-    (next, ranges)
+    (next, ranges, floor)
 }
 
 /// Nonce used for message `seq` from `sender` in this file: sixteen bytes of
@@ -221,6 +226,22 @@ fn stream(sender: Role, count: u64) -> Vec<Vec<u8>> {
     (0..count)
         .map(|seq| session.seal_with_nonce(&payload_for(sender, seq), nonce_for(sender, seq)).expect("payload fits"))
         .collect()
+}
+
+/// The envelope for message `seq` from the workstation, built by hand from
+/// the chain key at an earlier position. The library can only reach a
+/// sequence number by sealing every message before it.
+fn far_envelope(from: &([u8; 32], u64), seq: u64) -> Vec<u8> {
+    let chain_key = manual::chain_key_at(&from.0, seq - from.1);
+    let header = manual::header(direction(Role::Workstation), 0, seq);
+    let aad = manual::associated_data(&header, &fixtures::workstation_id(), &fixtures::device_id());
+    manual::seal_framed(
+        &manual::message_key(&chain_key),
+        &header,
+        &nonce_for(Role::Workstation, seq),
+        &aad,
+        &manual::frame(&payload_for(Role::Workstation, seq)),
+    )
 }
 
 fn initial_chain(sender: Role) -> [u8; 32] {
@@ -290,7 +311,7 @@ impl Scenario {
 
     fn deliver(mut self, note: &str, seq: u64, envelope: &[u8]) -> Self {
         let result = self.receiver.open(envelope);
-        let (next, skipped) = receive_state(&self.receiver);
+        let (next, skipped, floor) = receive_state(&self.receiver);
         self.steps.push(Step {
             note: note.into(),
             seq,
@@ -299,6 +320,7 @@ impl Scenario {
             expected_error: result.as_ref().err().map(crypto_error_name),
             recv_next_seq_after: next,
             skipped_after: skipped,
+            recv_floor_after: floor,
         });
         self
     }
@@ -314,11 +336,26 @@ impl Scenario {
 }
 
 /// Builds the file.
+///
+/// The file is built once per process and then copied: its long jumps walk
+/// the chain some 400,000 steps in all, which is slow in a debug build.
+/// Nothing in it is random, so a second build would give the same bytes;
+/// the test that compares the committed file with a fresh build checks that
+/// across processes.
 pub fn generate() -> EnvelopeFile {
+    static FILE: std::sync::OnceLock<EnvelopeFile> = std::sync::OnceLock::new();
+    FILE.get_or_init(build).clone()
+}
+
+fn build() -> EnvelopeFile {
     let workstation_id = fixtures::workstation_id();
     let device_id = fixtures::device_id();
     let from_workstation = stream(Role::Workstation, 259);
     let from_phone = stream(Role::Phone, 2);
+    // Workstation messages 65279, 65280, 65535, 65536 and 65537.
+    let base = (manual::chain_key_at(&fixtures::CHAIN_WORKSTATION_TO_PHONE, 65_279), 65_279);
+    let far: Vec<Vec<u8>> =
+        [65_279, 65_280, 65_535, 65_536, 65_537].iter().map(|seq| far_envelope(&base, *seq)).collect();
     let w = |seq: u64| from_workstation[seq as usize].as_slice();
     let p = |seq: u64| from_phone[seq as usize].as_slice();
 
@@ -346,17 +383,46 @@ pub fn generate() -> EnvelopeFile {
             .deliver("Message 0 arrives late.", 0, p(0))
             .finish("out_of_order_to_workstation", "The same rules apply in the phone-to-workstation direction."),
         Scenario::new(Role::Phone)
-            .deliver("257 messages ahead of the next expected one: refused, nothing changes.", 257, w(257))
-            .deliver("256 ahead is the limit and is accepted. 256 keys are kept.", 256, w(256))
+            .deliver("256 ahead. Keys for 0 to 255 are kept: exactly as many as may be stored.", 256, w(256))
             .deliver(
-                "Skipping 257 would make 257 kept keys. The key with the lowest sequence number, 0, is dropped.",
+                "Skipping 257 as well would make 257 kept keys. The key with the lowest number, 0, is discarded, and \
+                 the floor becomes 1.",
                 258,
                 w(258),
             )
-            .deliver("Message 0 can no longer be opened.", 0, w(0))
+            .deliver("Message 0 can never be opened now. The session is not affected.", 0, w(0))
             .deliver("Message 1 still can.", 1, w(1))
             .deliver("So can 257.", 257, w(257))
-            .finish("skip_limit", "The limit on how far ahead a message may be, and on how many keys are kept."),
+            .deliver("Message 256 again: it was opened, and it is not below the floor.", 256, w(256))
+            .finish("jump_of_256", "A jump that fills the store of skipped keys exactly, and then one more skip."),
+        Scenario::new(Role::Phone)
+            .deliver(
+                "257 ahead: accepted. Only the 256 numbers just before it get a key, 1 to 256. Number 0 gets none.",
+                257,
+                w(257),
+            )
+            .deliver("Message 0 has no key.", 0, w(0))
+            .deliver("Message 1 opens.", 1, w(1))
+            .finish("jump_of_257", "One more than the store holds: the session carries on and the oldest is lost."),
+        Scenario::new(Role::Phone)
+            .deliver(
+                "65536 ahead, the largest jump allowed. The receiver walks the chain 65536 steps and keeps keys for \
+                 65280 to 65535.",
+                65_536,
+                &far[3],
+            )
+            .deliver("Inside the stored window: 65280 opens.", 65_280, &far[1])
+            .deliver("Outside it: 65279 has no key.", 65_279, &far[0])
+            .deliver("So has every earlier message.", 0, w(0))
+            .deliver("The next message in order opens as usual.", 65_537, &far[4])
+            .deliver("Message 65535, also inside the window.", 65_535, &far[2])
+            .finish("jump_of_65536", "The longest jump, and late envelopes inside and outside the stored window."),
+        Scenario::new(Role::Phone)
+            .deliver("65537 ahead: refused before any key is derived. Nothing changes.", 65_537, &far[4])
+            .deliver("Message 0 opens.", 0, w(0))
+            .deliver("Now 65537 is exactly 65536 ahead of the next expected number, 1, and opens.", 65_537, &far[4])
+            .deliver("Message 1 is below the floor.", 1, w(1))
+            .finish("jump_of_65537", "One past the longest jump is refused, and the session is unchanged by it."),
     ];
 
     let good = w(0).to_vec();
@@ -504,14 +570,35 @@ pub fn generate() -> EnvelopeFile {
         "authentication",
     ));
 
-    let mut far = reject(
+    rejections.push(reject(
         "too_far_ahead",
-        "A genuine envelope with sequence number 257, when the receiver expects 0.",
-        w(257).to_vec(),
+        "A genuine envelope with sequence number 65537, when the receiver expects 0.",
+        far[4].clone(),
         "too_far_ahead",
+    ));
+
+    let mut forged = good.clone();
+    forged[7..15].copy_from_slice(&65_536u64.to_be_bytes());
+    rejections.push(reject(
+        "forged_far_ahead",
+        "Message 0 with its sequence number changed to 65536, the furthest a receiver will go. The receiver walks \
+         the chain 65536 steps, authentication fails, and it must keep none of what it derived on the way.",
+        forged,
+        "authentication",
+    ));
+
+    let mut too_old = reject(
+        "too_old",
+        "Message 0, after message 257 was opened: its key was never kept.",
+        good.clone(),
+        "too_old: 0",
     );
-    far.then_opens = then_good.clone();
-    rejections.push(far);
+    too_old.opened_first_hex = vec![hex::encode(w(257))];
+    too_old.then_opens = Some(ThenOpens {
+        envelope_hex: hex::encode(w(1)),
+        payload_hex: hex::encode(payload_for(Role::Workstation, 1)),
+    });
+    rejections.push(too_old);
 
     EnvelopeFile {
         description: "Envelope sealing and opening, and the ratchet (docs/protocol/03-envelope.md).".into(),
@@ -524,6 +611,13 @@ pub fn generate() -> EnvelopeFile {
             "The body of an envelope is XChaCha20-Poly1305(message_key, nonce, framed plaintext, associated data)."
                 .into(),
             "The envelopes in `seal` are reused in `sequences` and `rejections`.".into(),
+            "A receiver accepts an envelope up to 65536 past the next expected number, and keeps the keys of at most \
+             256 skipped numbers, the highest ones. `recv_floor_after` is one more than the highest skipped number \
+             whose key was discarded, or 0."
+                .into(),
+            "`Session::prepare_seal` produces the same bytes as `seal` for the same nonce. Nothing in this file \
+             depends on which was used."
+                .into(),
             "Every refusal MUST leave the receiver's state exactly as it was.".into(),
             "Not in this file, because of size: a body longer than 66064 bytes is refused with too_large before \
              any key is derived."
@@ -614,9 +708,9 @@ pub fn verify(file: &EnvelopeFile) -> Result<(), String> {
                 }
                 _ => return Err(format!("{at}: got {:?}", result.map(hex::encode).map_err(|e| crypto_error_name(&e)))),
             }
-            let (next, skipped) = receive_state(&receiver);
-            if next != step.recv_next_seq_after || skipped != step.skipped_after {
-                return Err(format!("{at}: receiver state is next={next} skipped={skipped:?}"));
+            let (next, skipped, floor) = receive_state(&receiver);
+            if next != step.recv_next_seq_after || skipped != step.skipped_after || floor != step.recv_floor_after {
+                return Err(format!("{at}: receiver state is next={next} skipped={skipped:?} floor={floor}"));
             }
         }
     }
