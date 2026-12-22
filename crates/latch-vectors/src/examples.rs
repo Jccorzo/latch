@@ -7,8 +7,9 @@ use latch_crypto::session::Role;
 use latch_proto::decision::{DecisionKind, SignedDecision, MAX_GRANT_TTL_SECONDS};
 use latch_proto::event::{Capabilities, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary, INLINE_PATCH_MAX_BYTES};
 use latch_proto::local::{
-    ActionInput, AwayMode, DaemonStatus, DecidedBy, DeviceSummary, GateOutcome, LocalErrorCode, Notice, Operation,
-    Outcome, PendingSummary, Request, Response, Verdict, LOCAL_PROTOCOL_VERSION,
+    ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, DeviceSummary, GateMode, GateOutcome, LocalErrorCode,
+    Notice, Operation, Outcome, PendingSummary, QuotaStatus, RelayDisconnectReason, Request, Response, Verdict,
+    LOCAL_PROTOCOL_VERSION,
 };
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
@@ -541,6 +542,20 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         ),
     );
     out.line(
+        "local/request-gate-observe-only.json",
+        &request(
+            "2",
+            Operation::Gate {
+                agent: agent.clone(),
+                action: action_input.clone(),
+                capabilities: Capabilities::default(),
+                diff: None,
+                max_wait_ms: None,
+                mode: GateMode::ObserveOnly,
+            },
+        ),
+    );
+    out.line(
         "local/request-gate.json",
         &request(
             "2",
@@ -555,6 +570,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 },
                 diff: None,
                 max_wait_ms: Some(55_000),
+                mode: Default::default(),
             },
         ),
     );
@@ -567,6 +583,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 notice: Notice::RunComplete {
                     summary: RunSummary { outcome: "completed".into(), message: None, duration_ms: Some(184_000) },
                 },
+                capabilities: Default::default(),
             },
         ),
     );
@@ -583,15 +600,29 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                         repeat_count: None,
                     },
                 },
+                // This adapter can stop the run and pass text to the agent.
+                capabilities: Capabilities { can_steer: true, can_cancel: true, ..Capabilities::default() },
             },
         ),
     );
     out.line(
         "local/request-notify-attention.json",
-        &request("5", Operation::Notify { agent, notice: Notice::Attention { message: "Waiting for input.".into() } }),
+        &request(
+            "5",
+            Operation::Notify {
+                agent,
+                notice: Notice::Attention { message: "Waiting for input.".into() },
+                capabilities: Default::default(),
+            },
+        ),
     );
     out.line("local/request-status.json", &request("6", Operation::Status));
-    out.line("local/request-away.json", &request("7", Operation::Away { mode: AwayMode::Auto }));
+    out.line("local/request-away.json", &request("7", Operation::Away { mode: AwayMode::Auto, duration_ms: None }));
+    out.line(
+        "local/request-away-for.json",
+        &request("7", Operation::Away { mode: AwayMode::On, duration_ms: Some(7_200_000) }),
+    );
+    out.line("local/request-withdraw.json", &request("15", Operation::Withdraw { event_id: fixtures::event_id() }));
     out.line(
         "local/request-resolve.json",
         &request(
@@ -625,11 +656,8 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             "2",
             Outcome::Gate {
                 outcome: GateOutcome {
-                    verdict: Verdict::Allow,
-                    decided_by: DecidedBy::Phone,
-                    reason: None,
-                    edited_args: None,
                     event_id: Some(fixtures::event_id()),
+                    ..GateOutcome::new(Verdict::Allow, DecidedBy::Phone)
                 },
             },
         ),
@@ -640,11 +668,9 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             "2",
             Outcome::Gate {
                 outcome: GateOutcome {
-                    verdict: Verdict::Deny,
-                    decided_by: DecidedBy::Phone,
                     reason: Some("Make the column nullable and add a backfill script.".into()),
-                    edited_args: None,
                     event_id: Some(fixtures::event_id()),
+                    ..GateOutcome::new(Verdict::Deny, DecidedBy::Phone)
                 },
             },
         ),
@@ -655,14 +681,40 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             "2",
             Outcome::Gate {
                 outcome: GateOutcome {
-                    verdict: Verdict::Ask,
-                    decided_by: DecidedBy::Timeout,
-                    reason: None,
-                    edited_args: None,
                     event_id: Some(fixtures::event_id()),
+                    ..GateOutcome::new(Verdict::Ask, DecidedBy::Timeout)
                 },
             },
         ),
+    );
+    out.line(
+        "local/response-gate-stop-run.json",
+        &response(
+            "2",
+            Outcome::Gate {
+                outcome: GateOutcome {
+                    reason: Some("The user stopped this run from their phone.".into()),
+                    stop_run: true,
+                    ..GateOutcome::new(Verdict::Deny, DecidedBy::Phone)
+                },
+            },
+        ),
+    );
+    out.line(
+        "local/response-gate-cannot-block.json",
+        &response(
+            "2",
+            Outcome::Gate {
+                outcome: GateOutcome {
+                    event_id: Some(fixtures::event_id()),
+                    ..GateOutcome::new(Verdict::Ask, DecidedBy::CannotBlock)
+                },
+            },
+        ),
+    );
+    out.line(
+        "local/response-gate-observed.json",
+        &response("2", Outcome::Gate { outcome: GateOutcome::new(Verdict::Ask, DecidedBy::Policy) }),
     );
     out.line("local/response-ok.json", &response("7", Outcome::Ok));
     out.line(
@@ -675,8 +727,18 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                     workstation_id: fixtures::workstation_id(),
                     relay: fixtures::RELAY_URL.into(),
                     relay_connected: true,
-                    away_mode: AwayMode::Auto,
+                    relay_disconnect_reason: None,
+                    relay_disconnected_since_unix_ms: None,
+                    away_mode: AwayMode::On,
                     away: true,
+                    away_reason: AwayReason::ManualOn,
+                    away_until_unix_ms: Some(fixtures::ISSUED_AT + 7_200_000),
+                    quota: Some(QuotaStatus {
+                        used: 42,
+                        limit: Some(1000),
+                        resets_at_unix_ms: fixtures::ISSUED_AT + 86_400_000,
+                    }),
+                    config_problem: None,
                     devices: vec![device_summary()],
                     pending: vec![PendingSummary {
                         event_id: fixtures::event_id(),
@@ -685,7 +747,37 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                         command: action.command.clone(),
                         risk_level: RiskLevel::High,
                         expires_at_unix_ms: fixtures::EXPIRES_AT,
+                        repository: Some("billing-service".into()),
+                        cwd: action.cwd.clone(),
                     }],
+                }),
+            },
+        ),
+    );
+    out.line(
+        "local/response-status-trouble.json",
+        &response(
+            "6",
+            Outcome::Status {
+                status: Box::new(DaemonStatus {
+                    daemon_version: "0.0.1".into(),
+                    workstation_id: fixtures::workstation_id(),
+                    relay: fixtures::RELAY_URL.into(),
+                    relay_connected: false,
+                    relay_disconnect_reason: Some(RelayDisconnectReason::Unreachable),
+                    relay_disconnected_since_unix_ms: Some(fixtures::ISSUED_AT - 60_000),
+                    away_mode: AwayMode::Auto,
+                    away: false,
+                    away_reason: AwayReason::Active,
+                    away_until_unix_ms: None,
+                    quota: None,
+                    config_problem: Some(
+                        "config.toml, line 3, column 1: unknown key `ask_treshold`. Until this is fixed, every \
+                         action is asked about"
+                            .into(),
+                    ),
+                    devices: Vec::new(),
+                    pending: Vec::new(),
                 }),
             },
         ),
@@ -709,6 +801,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 slot_id: fixtures::slot_id(),
                 code: pairing.expected.code.clone(),
                 device_label: fixtures::DEVICE_LABEL.into(),
+                platform: DevicePlatform::Ios,
             },
         ),
     );
@@ -717,6 +810,16 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     out.line(
         "local/response-error.json",
         &response("13", Outcome::Error { code: LocalErrorCode::NotFound, message: "no such device".into() }),
+    );
+    out.line(
+        "local/response-error-pairing-refused.json",
+        &response(
+            "11",
+            Outcome::Error {
+                code: LocalErrorCode::PairingRefused,
+                message: "a device with this identifier is already paired".into(),
+            },
+        ),
     );
 
     out.0

@@ -228,6 +228,21 @@
       ],
       "type": "object"
     },
+    "GateMode": {
+      "description": "What the adapter wants from a `gate`.",
+      "oneOf": [
+        {
+          "const": "decide",
+          "description": "A decision: policy, then a person if policy says so. The daemon may\nsend the request to a phone and wait for the answer.",
+          "type": "string"
+        },
+        {
+          "const": "observe_only",
+          "description": "Only what policy says. The action is scored, checked against policy\nand logged, but never sent to a phone, and the daemon never waits.",
+          "type": "string"
+        }
+      ]
+    },
     "HunkEncoding": {
       "oneOf": [
         {
@@ -430,6 +445,10 @@
             "null"
           ]
         },
+        "mode": {
+          "$ref": "#/$defs/GateMode",
+          "description": "Whether a person may be asked. Left out, it is `decide`."
+        },
         "op": {
           "const": "gate",
           "type": "string"
@@ -444,10 +463,14 @@
       "type": "object"
     },
     {
-      "description": "Reports something that needs no decision.",
+      "description": "Reports something that needs no decision from the caller. The daemon\nanswers at once.",
       "properties": {
         "agent": {
           "$ref": "#/$defs/AgentInfo"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/Capabilities",
+          "description": "What the adapter can do later for this session if the phone\nanswers the notice: `can_steer` and `can_cancel` are read, and\nonly for a `loop_detected` notice. The answer comes back with\nthe session's next `gate`."
         },
         "notice": {
           "$ref": "#/$defs/Notice"
@@ -478,6 +501,15 @@
     },
     {
       "properties": {
+        "duration_ms": {
+          "description": "For `on` and `off`: how long the mode lasts, in milliseconds.\nAfter that the mode is `auto` again. Left out, the daemon's\nconfigured time is used. Not allowed with `auto`, and not zero.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "mode": {
           "$ref": "#/$defs/AwayMode"
         },
@@ -489,6 +521,23 @@
       "required": [
         "op",
         "mode"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Takes back an event the daemon sent to the phones for the caller:\nthe harness got its answer some other way. The event ends on every\nphone, and a `gate` that still waits for it is answered `ask`.",
+      "properties": {
+        "event_id": {
+          "type": "string"
+        },
+        "op": {
+          "const": "withdraw",
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "event_id"
       ],
       "type": "object"
     },

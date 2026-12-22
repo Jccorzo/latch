@@ -171,8 +171,8 @@ refused.
 | `PAIRING_LINK_VERSION` | `0` | Link parameter `v` | The pairing link. Any other value is refused |
 | Envelope version | `1` | Envelope byte 0 | Envelope layout. Any other value is refused |
 | Suite | `1` | Envelope byte 1 | The set of algorithms: Noise `Xpsk1` over X25519 for pairing, HMAC-SHA-256 ratchet, XChaCha20-Poly1305 envelopes. Any other value is refused |
-| `LOCAL_PROTOCOL_VERSION` | `0` | Local `hello` | The local socket protocol |
-| Session state version | `1` | `state_version` in a stored session | The stored form of a session |
+| `LOCAL_PROTOCOL_VERSION` | `1` | Local `hello` | The local socket protocol |
+| Session state version | `2` | `state_version` in a stored session | The stored form of a session |
 | `v0` in labels | — | The labels above | Changes together with any signing input or derivation |
 
 ## Algorithms

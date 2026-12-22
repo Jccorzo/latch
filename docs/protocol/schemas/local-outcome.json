@@ -19,6 +19,36 @@
         }
       ]
     },
+    "AwayReason": {
+      "description": "Why the daemon does, or does not, consider the user away.",
+      "oneOf": [
+        {
+          "const": "manual_on",
+          "description": "`away on` was set: away, whatever the keyboard says.",
+          "type": "string"
+        },
+        {
+          "const": "manual_off",
+          "description": "`away off` was set: never away.",
+          "type": "string"
+        },
+        {
+          "const": "idle",
+          "description": "Mode `auto`: the keyboard and mouse are idle, or the screen is\nlocked, or their state is not known.",
+          "type": "string"
+        },
+        {
+          "const": "active",
+          "description": "Mode `auto`: somebody is using the workstation.",
+          "type": "string"
+        },
+        {
+          "const": "headless",
+          "description": "Mode `auto` on a machine set up as having no keyboard: always away.",
+          "type": "string"
+        }
+      ]
+    },
     "DaemonStatus": {
       "properties": {
         "away": {
@@ -27,6 +57,26 @@
         },
         "away_mode": {
           "$ref": "#/$defs/AwayMode"
+        },
+        "away_reason": {
+          "$ref": "#/$defs/AwayReason",
+          "description": "Why `away` has the value it has."
+        },
+        "away_until_unix_ms": {
+          "description": "When a mode of `on` or `off` ends and the mode is `auto` again.\nAbsent in mode `auto`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "config_problem": {
+          "description": "A problem with a configuration file, in words for the user. While\nit lasts the daemon uses its strictest policy. Absent when the\nfiles are fine.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "daemon_version": {
           "type": "string"
@@ -43,11 +93,42 @@
           },
           "type": "array"
         },
+        "quota": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuotaStatus"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The push quota. Absent until the relay has reported one."
+        },
         "relay": {
           "type": "string"
         },
         "relay_connected": {
           "type": "boolean"
+        },
+        "relay_disconnect_reason": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RelayDisconnectReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why there is no connection. Absent when connected."
+        },
+        "relay_disconnected_since_unix_ms": {
+          "description": "Since when there has been no connection. Absent when connected.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "workstation_id": {
           "type": "string"
@@ -60,6 +141,7 @@
         "relay_connected",
         "away_mode",
         "away",
+        "away_reason",
         "devices",
         "pending"
       ],
@@ -92,12 +174,27 @@
         },
         {
           "const": "offline",
-          "description": "The relay could not be reached, or no device is paired.",
+          "description": "The request could not be sent or was not taken: the relay cannot be\nreached, the daemon is stopping, or the request could not be made\nsafe to send.",
           "type": "string"
         },
         {
           "const": "quota",
           "description": "The account's push quota is used up.",
+          "type": "string"
+        },
+        {
+          "const": "cannot_block",
+          "description": "The adapter said it cannot hold the action back (`can_block` is\nfalse), so nobody was asked. The phone was told about the action.",
+          "type": "string"
+        },
+        {
+          "const": "no_device",
+          "description": "No device is paired with this workstation.",
+          "type": "string"
+        },
+        {
+          "const": "withdrawn",
+          "description": "The adapter took the request back with `withdraw`.",
           "type": "string"
         }
       ]
@@ -164,6 +261,10 @@
             "null"
           ]
         },
+        "stop_run": {
+          "description": "The user asked for the whole run to stop, not only this action. Set\nonly with `deny`. An adapter that can cancel stops the run; one that\ncannot treats the answer as a plain `deny`.",
+          "type": "boolean"
+        },
         "verdict": {
           "$ref": "#/$defs/Verdict"
         }
@@ -175,19 +276,35 @@
       "type": "object"
     },
     "LocalErrorCode": {
-      "enum": [
-        "bad_request",
-        "unsupported_version",
-        "not_found",
-        "relay_unavailable",
-        "expired",
-        "internal"
-      ],
-      "type": "string"
+      "oneOf": [
+        {
+          "enum": [
+            "bad_request",
+            "unsupported_version",
+            "not_found",
+            "relay_unavailable",
+            "expired",
+            "internal"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "pairing_refused",
+          "description": "The daemon refused a pairing: the phone's answer failed a check, the\ndevice is already paired, too many devices are paired, or the relay\nrefused it. Nothing was paired; start again with `pair.start`.",
+          "type": "string"
+        }
+      ]
     },
     "PendingSummary": {
       "properties": {
         "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "description": "The action's working directory, in the form shown to the phone.",
           "type": [
             "string",
             "null"
@@ -204,6 +321,13 @@
         "harness": {
           "type": "string"
         },
+        "repository": {
+          "description": "The repository the agent works in, as the adapter named it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "risk_level": {
           "$ref": "#/$defs/RiskLevel"
         },
@@ -219,6 +343,67 @@
         "expires_at_unix_ms"
       ],
       "type": "object"
+    },
+    "QuotaStatus": {
+      "description": "The push quota as the relay last reported it.",
+      "properties": {
+        "limit": {
+          "description": "Pushes allowed in the period. Absent means no limit.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "resets_at_unix_ms": {
+          "description": "When the period ends and `used` starts again from zero.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "used": {
+          "description": "Pushes used in the current period.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "used",
+        "resets_at_unix_ms"
+      ],
+      "type": "object"
+    },
+    "RelayDisconnectReason": {
+      "description": "Why there is no connection to the relay.",
+      "oneOf": [
+        {
+          "const": "not_configured",
+          "description": "No relay is configured.",
+          "type": "string"
+        },
+        {
+          "const": "connecting",
+          "description": "The daemon has started and its first attempt is not over yet.",
+          "type": "string"
+        },
+        {
+          "const": "unreachable",
+          "description": "The relay could not be reached: name lookup, connection, TLS or the\nWebSocket handshake failed or took too long.",
+          "type": "string"
+        },
+        {
+          "const": "login_refused",
+          "description": "The relay answered and refused the login.",
+          "type": "string"
+        },
+        {
+          "const": "lost",
+          "description": "A connection that worked has ended. The daemon is trying again.",
+          "type": "string"
+        }
+      ]
     },
     "RiskLevel": {
       "enum": [
@@ -352,6 +537,10 @@
         "device_label": {
           "type": "string"
         },
+        "platform": {
+          "$ref": "#/$defs/DevicePlatform",
+          "description": "What kind of device answered, as the device says."
+        },
         "result": {
           "const": "pair.code",
           "type": "string"
@@ -364,7 +553,8 @@
         "result",
         "slot_id",
         "code",
-        "device_label"
+        "device_label",
+        "platform"
       ],
       "type": "object"
     },

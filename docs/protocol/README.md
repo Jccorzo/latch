@@ -75,7 +75,8 @@ The rest is a limit of the design, listed in [open-items.md](open-items.md).
 | [05-phone-api.md](05-phone-api.md) | The phone's HTTPS requests, request signing, the messages inside envelopes, push constraints |
 | [06-local.md](06-local.md) | The local socket protocol between `latchd` and hooks, adapters and the command line |
 | [07-events.md](07-events.md) | The event model: every field, the action digest, which decisions each event accepts |
-| [open-items.md](open-items.md) | What version 0 does not settle, where the code differs from earlier design notes, and a first review of weak points |
+| [open-items.md](open-items.md) | What this version does not settle, where the code differs from earlier design notes, and a first review of weak points |
+| [CHANGELOG.md](CHANGELOG.md) | What changed between versions, and which changes are not compatible |
 | `schemas/` | JSON Schema for every wire type, generated from `latch-proto` |
 | `vectors/` | Test vectors with fixed inputs and expected outputs, including cases that must fail |
 | `examples/` | The example messages shown in these files, generated from the real types |

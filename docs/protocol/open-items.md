@@ -37,6 +37,13 @@ A stand-alone command needs a new `PhoneMessage` variant with its own signing
 input (a new label), a target (which agent session), replay protection that
 does not rely on an event being single-use, and a rule for user presence.
 
+What exists since local protocol version 1 is the path from such an event to
+the agent: an adapter that can cancel says so in `notify`, the phone's `KILL`
+or `PAUSE` on the `LOOP_DETECTED` event is kept by the daemon, and the
+session's next `gate` request is answered `deny` with `stop_run`
+([06-local.md](06-local.md#stopping-a-run)). It still needs a loop notice to
+start from, and it acts only when the agent next asks for a decision.
+
 ### N-3. Compression
 
 The first byte of the framed plaintext is a compression marker. Only `0`
@@ -222,9 +229,16 @@ the relay.
 ### N-20. Answers in the local protocol
 
 `latch_proto::local` defines requests and results as two independent lists.
-Which result answers which request is by name and by comment only. The answer
-to `pair.confirm` with `accept: false` is not stated, nor whether `hello`
-must come first, nor whether the pairing requests must share a connection.
+Which result answers which request is by name and by comment only. Not
+stated: whether `hello` must come first, and whether the pairing requests
+must share a connection. (The answer to `pair.confirm` with `accept: false`
+is now stated: `ok`.)
+
+`withdraw` names an event, and a `gate` that waits does not learn its event's
+identifier until it is answered. An adapter that wants to take back a waiting
+`gate` closes that request's connection, or finds the event in `status`. A
+reference chosen by the client in `gate`, which `withdraw` could name, would
+be simpler; it is not defined.
 
 ---
 
@@ -652,3 +666,4 @@ it is written.
 | What the phone is shown | `Event.redacted` and `Action.redacted` say that the phone sees a scrubbed form. `integrity.action_sha256` covers the real action, and a phone never compares it with what it displays | [07-events.md](07-events.md#what-the-phone-is-shown) |
 | Diff summary additions | `secrets_hidden`, `hidden_by_repository_rules`, `nested_repositories` and `patch_omitted`, all optional | [07-events.md](07-events.md#diff_summary) |
 | A notice for "the agent needs you" | `EventType::ATTENTION` with an `attention { message }` object; it accepts no decision. `agent` gains optional `agent_id` and `agent_type` for sub-agents | [07-events.md](07-events.md#attention) |
+| Local protocol version 1 | `away` takes `duration_ms` and the daemon ends the mode; `withdraw` takes back an event; `gate` has `mode` (`decide` or `observe_only`) and its answer has `stop_run` and the causes `cannot_block`, `no_device` and `withdrawn`; `notify` takes `capabilities`, so that a loop notice can be answered with `KILL`, `PAUSE` or `STEER`; `status` reports why and since when the relay is down, why the user counts as away and until when, the quota and a configuration problem; `pair.code` carries the platform; `pair.confirm` with `accept: false` answers `ok`; a refused pairing has the error `pairing_refused` | [06-local.md](06-local.md) |
