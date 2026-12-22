@@ -15,6 +15,7 @@ use latch_dev_relay::{Relay, RelayHandle};
 use latch_proto::decision::{DecisionKind, SignedDecision};
 use latch_proto::event::{AgentInfo, Capabilities, Event};
 use latch_proto::local::{ActionInput, DaemonStatus, GateOutcome, Operation, Outcome};
+use latch_proto::phone::RefusalReason;
 use latch_testphone::{DecideOptions, Item, TestPhone};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -330,6 +331,18 @@ impl Phone {
     pub async fn wait_resolved(&self, event_id: &str) {
         let event_id = event_id.to_owned();
         self.wait_for(move |item| matches!(item, Item::Resolved(id) if *id == event_id)).await;
+    }
+
+    /// Waits until the workstation tells the phone that it refused the
+    /// phone's decision for an event, and returns the reason.
+    pub async fn wait_refused(&self, event_id: &str) -> RefusalReason {
+        let event_id = event_id.to_owned();
+        let found =
+            self.wait_for(move |item| matches!(item, Item::DecisionRefused { event_id: id, .. } if *id == event_id));
+        match found.await {
+            Item::DecisionRefused { reason, .. } => reason,
+            other => panic!("{other:?}"),
+        }
     }
 
     pub async fn decide(

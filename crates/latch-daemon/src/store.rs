@@ -29,6 +29,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use latch_crypto::decision::DecisionKeys;
 use latch_crypto::keys::SigningIdentity;
 use latch_crypto::session::Session;
 use latch_proto::decision::PatternGrant;
@@ -117,9 +118,14 @@ pub struct DeviceRecord {
     pub label: String,
     /// What kind of device it is.
     pub platform: DevicePlatform,
-    /// P-256 public key that verifies its decisions.
+    /// P-256 public key that verifies its decisions, except those made
+    /// after a biometric check.
     #[serde(with = "b64")]
     pub decision_key: Vec<u8>,
+    /// P-256 public key that verifies its decisions made after a biometric
+    /// check.
+    #[serde(with = "b64")]
+    pub presence_key: Vec<u8>,
     /// Ed25519 public key that signs its requests to the relay.
     #[serde(with = "b64")]
     pub auth_key: Vec<u8>,
@@ -143,6 +149,7 @@ impl DeviceRecord {
         label: String,
         platform: DevicePlatform,
         decision_key: Vec<u8>,
+        presence_key: Vec<u8>,
         auth_key: Vec<u8>,
         agreement_key: Vec<u8>,
         app_version: Option<String>,
@@ -155,6 +162,7 @@ impl DeviceRecord {
             label,
             platform,
             decision_key,
+            presence_key,
             auth_key,
             agreement_key,
             app_version,
@@ -173,6 +181,11 @@ impl DeviceRecord {
             return Err("the session belongs to another device".to_owned());
         }
         Ok(session)
+    }
+
+    /// The two keys that verify this device's decisions.
+    pub fn decision_keys(&self) -> DecisionKeys<'_> {
+        DecisionKeys { decision_key: &self.decision_key, presence_key: &self.presence_key }
     }
 
     /// Replaces the stored session.
@@ -506,8 +519,9 @@ impl Store {
         if record.device_id != expected_id || !valid_device_id(&record.device_id) {
             return Err("the device identifier does not match the file name".to_owned());
         }
-        if record.decision_key.len() != 65 || record.auth_key.len() != 32 {
-            return Err("a key has the wrong length".to_owned());
+        if record.auth_key.len() != 32 || latch_crypto::decision::validate_device_keys(record.decision_keys()).is_err()
+        {
+            return Err("a key cannot be used".to_owned());
         }
         let session = record.session().map_err(|e| format!("the session cannot be used ({e})"))?;
         Ok((record, session))
@@ -594,11 +608,13 @@ mod tests {
     /// A real pair of sessions, made by the pairing handshake.
     fn paired(device_id: &str) -> (DeviceRecord, Session, Session) {
         let offer = PairingOffer::new("https://relay.example", "slot_1", "wks_1", "laptop", [9; 32], None);
+        let keys = latch_crypto::decision::SoftwareDecisionKeys::generate().public();
         let device = DeviceDescription {
             device_id: device_id.to_owned(),
             label: "Test phone".into(),
             platform: DevicePlatform::Test,
-            decision_key: latch_crypto::decision::SoftwareDecisionKey::generate().public_sec1(),
+            decision_key: keys.decision_key,
+            presence_key: keys.presence_key,
             auth_key: latch_crypto::keys::SigningIdentity::generate().public().to_vec(),
             app_version: None,
         };
@@ -609,6 +625,7 @@ mod tests {
             device.label,
             device.platform,
             device.decision_key,
+            device.presence_key,
             device.auth_key,
             accepted.device_agreement_key.to_vec(),
             None,

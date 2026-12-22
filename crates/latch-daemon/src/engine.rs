@@ -60,7 +60,7 @@ use latch_proto::local::{
     ActionInput, AwayMode, DaemonStatus, DecidedBy, GateOutcome, LocalErrorCode, Notice, Operation, Outcome, Verdict,
     LOCAL_PROTOCOL_VERSION,
 };
-use latch_proto::phone::{PhoneMessage, WorkstationMessage};
+use latch_proto::phone::{PhoneMessage, RefusalReason, WorkstationMessage};
 use latch_proto::relay::{Delivery, DeliveryKind, ErrorCode, Quota, RelayFrame, Urgency, WorkstationFrame};
 use latch_scrub::Options as ScrubOptions;
 use serde_json::json;
@@ -1565,7 +1565,7 @@ impl Engine {
             let mut state = self.state();
             let State { core, waiters, .. } = &mut *state;
             let waiter = waiters.get(&event_id);
-            core.decide(&device_id, &device.record.decision_key, &signed, unix_ms(), |edited| {
+            core.decide(&device_id, device.record.decision_keys(), &signed, unix_ms(), |edited| {
                 let waiter = waiter?;
                 match waiter.policy.evaluate(edited, &waiter.context) {
                     PolicyDecision::Deny { reason } => Some(reason),
@@ -1576,16 +1576,47 @@ impl Engine {
         match result {
             Ok(resolution) => self.finish(resolution).await,
             // The event keeps waiting. A later valid decision can answer it.
-            Err(refusal) => self.log.warn(
-                "decision.refused",
-                &[
-                    ("event_id", json!(event_id)),
-                    ("frame_event_id", json!(frame_event_id)),
-                    ("device_id", json!(device_id)),
-                    ("kind", json!(signed.decision.decision.as_wire())),
-                    ("why", json!(refusal.to_string())),
-                ],
-            ),
+            Err(refusal) => {
+                self.log.warn(
+                    "decision.refused",
+                    &[
+                        ("event_id", json!(event_id)),
+                        ("frame_event_id", json!(frame_event_id)),
+                        ("device_id", json!(device_id)),
+                        ("kind", json!(signed.decision.decision.as_wire())),
+                        ("why", json!(refusal.to_string())),
+                    ],
+                );
+                if let Some(reason) = refusal.reason() {
+                    self.send_refusal(&device, &event_id, reason).await;
+                }
+            }
+        }
+    }
+
+    /// Tells the device whose decision was refused why, so that its user is
+    /// not left thinking the decision counted. Best effort: when it cannot
+    /// be sent, the phone still sees the event waiting.
+    async fn send_refusal(&self, device: &Arc<Device>, event_id: &str, reason: RefusalReason) {
+        let message = WorkstationMessage::DecisionRefused { event_id: event_id.to_owned(), reason };
+        let plaintext = serde_json::to_vec(&message).expect("the message serialises");
+        // Like `Paired`, this goes as an event with an identifier that names
+        // nothing else.
+        let sending = Sending {
+            event_id: new_id(EVENT_PREFIX),
+            kind: DeliveryKind::Background,
+            urgency: Urgency::Low,
+            expires_at_unix_ms: unix_ms() + NOTICE_LIFETIME_MS,
+            plaintext,
+            devices: vec![device.clone()],
+            first: None,
+            only_while_pending: false,
+        };
+        if let Err(why) = self.send_now(sending).await {
+            self.log.warn(
+                "decision.refusal_not_sent",
+                &[("event_id", json!(event_id)), ("device_id", json!(device.record.device_id)), ("why", json!(why))],
+            );
         }
     }
 

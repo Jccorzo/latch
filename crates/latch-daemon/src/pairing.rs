@@ -269,6 +269,7 @@ impl Engine {
             untrusted_label(&described.label),
             described.platform,
             described.decision_key,
+            described.presence_key,
             described.auth_key.clone(),
             device_agreement_key.to_vec(),
             described.app_version.as_deref().map(untrusted_label),
@@ -375,7 +376,7 @@ impl Engine {
 
 #[cfg(test)]
 mod tests {
-    use latch_crypto::decision::SoftwareDecisionKey;
+    use latch_crypto::decision::SoftwareDecisionKeys;
     use latch_crypto::keys::{AgreementKeypair, SigningIdentity};
     use latch_crypto::pairing::respond;
     use latch_proto::pairing::{DeviceDescription, DevicePlatform};
@@ -383,11 +384,13 @@ mod tests {
     use super::*;
 
     fn description(device_id: &str) -> DeviceDescription {
+        let keys = SoftwareDecisionKeys::generate().public();
         DeviceDescription {
             device_id: device_id.to_owned(),
             label: "Test phone".into(),
             platform: DevicePlatform::Test,
-            decision_key: SoftwareDecisionKey::generate().public_sec1(),
+            decision_key: keys.decision_key,
+            presence_key: keys.presence_key,
             auth_key: SigningIdentity::generate().public().to_vec(),
             app_version: None,
         }
@@ -453,6 +456,10 @@ mod tests {
         // 65 bytes that are not a point on the curve.
         let mut device = description("dev_1");
         device.decision_key = vec![4; 65];
+        assert!(handshake(&device).is_err());
+        // One key given for both purposes.
+        let mut device = description("dev_1");
+        device.presence_key = device.decision_key.clone();
         assert!(handshake(&device).is_err());
         let mut device = description("dev_1");
         device.auth_key = vec![0; 32];

@@ -16,6 +16,7 @@ use latch_daemon::{Daemon, StartError};
 use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence};
 use latch_proto::event::{AgentInfo, EventType, RiskLevel, RunSummary};
 use latch_proto::local::{AwayMode, DecidedBy, GateOutcome, LocalErrorCode, Notice, Operation, Outcome, Verdict};
+use latch_proto::phone::RefusalReason;
 use latch_testphone::{DecideOptions, Item};
 use serde_json::json;
 
@@ -259,7 +260,16 @@ async fn a_high_risk_approval_without_biometric_is_refused() {
     phone.approve(&event).await;
     let refused = world.wait_for_log(&["decision.refused", &event.event_id]).await;
     assert!(refused.contains("biometric"), "{refused}");
+    // The phone is told, so its user does not think the approval counted.
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::PresenceRequired);
     // The event still waits, and the hook has no answer.
+    assert_eq!(world.status().await.pending.len(), 1);
+    assert!(!gate.is_finished());
+    // An approval that only says "biometric" is refused too: it must be
+    // signed by the key the phone keeps behind the biometric check.
+    let claimed = DecideOptions { sign_with_wrong_key: true, ..biometric() };
+    phone.decide(&event, DecisionKind::Approve, claimed).await.unwrap();
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::BadSignature);
     assert_eq!(world.status().await.pending.len(), 1);
     assert!(!gate.is_finished());
     // The same approval with biometric presence is accepted.
@@ -282,6 +292,7 @@ async fn a_decision_for_an_action_that_changed_is_refused() {
     phone.approve(&other).await;
     let refused = world.wait_for_log(&["decision.refused", &event.event_id]).await;
     assert!(refused.contains("the action changed"), "{refused}");
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::ActionChanged);
     assert_eq!(world.status().await.pending.len(), 1);
     assert!(!gate.is_finished());
     // Signed over the right action, the answer goes through.
@@ -737,6 +748,20 @@ async fn a_request_from_an_adapter_that_cannot_block_is_a_notice() {
     phone.approve(&event).await;
     let ended = world.wait_for_log(&["event.ended", &event.event_id]).await;
     assert!(ended.contains("\"verdict\":\"ask\""), "{ended}");
+    phone.wait_resolved(&event.event_id).await;
+
+    // A notice about a high-risk action is acknowledged the same way, with
+    // no biometric check: acknowledging releases nothing.
+    let mut request = Gate::bash(HIGH).operation();
+    if let Operation::Gate { capabilities, .. } = &mut request {
+        capabilities.can_block = false;
+    }
+    assert!(matches!(world.call(request).await, Outcome::Gate { .. }));
+    let event = phone.next_event().await;
+    assert_eq!(event.risk_level(), RiskLevel::High);
+    assert!(event.is_acknowledge_only());
+    phone.approve(&event).await;
+    world.wait_for_log(&["event.ended", &event.event_id]).await;
     phone.wait_resolved(&event.event_id).await;
 
     world.stop().await;
