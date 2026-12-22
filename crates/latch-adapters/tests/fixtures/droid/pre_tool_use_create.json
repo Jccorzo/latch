@@ -1,0 +1,12 @@
+{
+  "session_id": "abc123",
+  "transcript_path": "/work/home/.factory/projects/project/00893aaf-19fa-41d2-8238-13269b9b3ca0.jsonl",
+  "cwd": "/work/project",
+  "permission_mode": "off",
+  "hook_event_name": "PreToolUse",
+  "tool_name": "Create",
+  "tool_input": {
+    "file_path": "/path/to/file.txt",
+    "content": "file content"
+  }
+}

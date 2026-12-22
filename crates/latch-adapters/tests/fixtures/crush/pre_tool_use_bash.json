@@ -1,0 +1,12 @@
+{
+  "event": "PreToolUse",
+  "hook_event_name": "PreToolUse",
+  "session_id": "313909e",
+  "cwd": "/work/project",
+  "tool_name": "bash",
+  "tool_input": {
+    "command": "npm test",
+    "description": "Run the tests"
+  },
+  "tool_use_id": "call_01"
+}

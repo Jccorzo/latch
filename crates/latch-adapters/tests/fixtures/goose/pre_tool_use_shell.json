@@ -1,0 +1,12 @@
+{
+  "event": "PreToolUse",
+  "session_id": "20261222_3",
+  "matcher_context": "shell",
+  "tool_call_id": "call_a1",
+  "tool_name": "shell",
+  "tool_input": {
+    "command": "cargo test",
+    "timeout_secs": 120
+  },
+  "working_dir": "/work/project"
+}

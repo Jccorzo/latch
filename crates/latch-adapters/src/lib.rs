@@ -26,9 +26,17 @@
 
 pub mod claude;
 pub mod codex;
+pub mod copilot;
+pub mod crush;
+pub mod cursor;
+pub mod droid;
 pub mod failopen;
+pub mod gemini;
+pub mod goose;
+pub mod hookkit;
 pub mod hooklog;
 pub mod ordered_json;
+pub mod qwen;
 pub mod repo;
 pub mod settings_file;
 pub mod shellwords;
