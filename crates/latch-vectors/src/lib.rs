@@ -55,6 +55,8 @@ pub struct Vectors {
     pub identifiers: vectors::identifiers::IdentifiersFile,
     /// `vectors/unknown-values.json`.
     pub unknown: vectors::unknown::UnknownFile,
+    /// `vectors/notice.json`.
+    pub notice: vectors::notice::NoticeFile,
 }
 
 impl Vectors {
@@ -70,6 +72,7 @@ impl Vectors {
             blob: vectors::blob::generate(),
             identifiers: vectors::identifiers::generate(),
             unknown: vectors::unknown::generate(),
+            notice: vectors::notice::generate(),
             phone_request,
             pairing,
         }
@@ -86,6 +89,7 @@ impl Vectors {
         vectors::blob::verify(&self.blob).map_err(|e| format!("blob.json: {e}"))?;
         vectors::identifiers::verify(&self.identifiers).map_err(|e| format!("identifiers.json: {e}"))?;
         vectors::unknown::verify(&self.unknown).map_err(|e| format!("unknown-values.json: {e}"))?;
+        vectors::notice::verify(&self.notice).map_err(|e| format!("notice.json: {e}"))?;
         Ok(())
     }
 
@@ -106,6 +110,7 @@ impl Vectors {
             blob: read(dir, "blob.json")?,
             identifiers: read(dir, "identifiers.json")?,
             unknown: read(dir, "unknown-values.json")?,
+            notice: read(dir, "notice.json")?,
         })
     }
 
@@ -120,6 +125,7 @@ impl Vectors {
             ("vectors/blob.json".into(), json::pretty(&self.blob)),
             ("vectors/identifiers.json".into(), json::pretty(&self.identifiers)),
             ("vectors/unknown-values.json".into(), json::pretty(&self.unknown)),
+            ("vectors/notice.json".into(), json::pretty(&self.notice)),
         ]
     }
 }
@@ -135,6 +141,7 @@ pub fn generate() -> BTreeMap<String, String> {
         digest: &vectors.digest,
         relay_hello: &vectors.relay_hello,
         phone_request: &vectors.phone_request,
+        notice: &vectors.notice,
     };
     let mut files = BTreeMap::new();
     for (path, content) in schemas::generate().into_iter().chain(vectors.files()).chain(examples::generate(&sources)) {

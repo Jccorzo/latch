@@ -5,8 +5,9 @@ cleartext header, a nonce, and an authenticated ciphertext. Envelopes are
 sealed and opened with a **session**, which exists between one workstation and
 one phone and is created by pairing ([01-pairing.md](01-pairing.md)).
 
-Reference code: `latch_crypto::session`, `latch_crypto::blob`.
-Vectors: `vectors/envelope.json`, `vectors/blob.json`.
+Reference code: `latch_crypto::session`, `latch_crypto::notice`,
+`latch_crypto::blob`.
+Vectors: `vectors/envelope.json`, `vectors/notice.json`, `vectors/blob.json`.
 
 ## A session
 
@@ -17,6 +18,7 @@ Each end of a session holds:
 | Role | — | `workstation` or `phone` |
 | Workstation identifier | text | From the pairing link |
 | Device identifier | text | From the device description |
+| Session identifier | 16 bytes | From pairing ([Session identifier](#session-identifier)). Not secret |
 | Epoch | 32-bit unsigned | Always 0 ([Epoch](#epoch)) |
 | Sending chain key | 32 bytes | Secret |
 | Next sending sequence number | 64-bit unsigned | Starts at 0 |
@@ -55,33 +57,39 @@ All integers are big-endian.
 
 | Offset | Size | Field | Value |
 |--:|--:|:--|:--|
-| 0 | 1 | Version | `1` |
+| 0 | 1 | Version | `2` |
 | 1 | 1 | Suite | `1` |
 | 2 | 1 | Direction | `0` workstation to phone, `1` phone to workstation |
-| 3 | 4 | Epoch | The session's epoch |
-| 7 | 8 | Sequence number | Position of the message in its direction's chain |
-| 15 | 24 | Nonce | Random bytes |
-| 39 | n | Ciphertext | XChaCha20-Poly1305 of the framed plaintext; n is a multiple of 512 |
-| 39 + n | 16 | Tag | Poly1305 tag |
+| 3 | 16 | Session identifier | The session the envelope was sealed with |
+| 19 | 4 | Epoch | The session's epoch |
+| 23 | 8 | Sequence number | Position of the message in its direction's chain |
+| 31 | 24 | Nonce | Random bytes |
+| 55 | n | Ciphertext | XChaCha20-Poly1305 of the framed plaintext; n is a multiple of 512 |
+| 55 + n | 16 | Tag | Poly1305 tag |
 
-The first 15 bytes are the **header**. The shortest well-formed envelope is
-567 bytes (15 + 24 + 512 + 16).
+The first 31 bytes are the **header**. The shortest well-formed envelope is
+583 bytes (31 + 24 + 512 + 16).
+
+The version byte is the version of this layout. It is `2` because the header
+of version `1` had no session identifier; a receiver refuses version `1`, and
+there is no way to read an envelope of one layout as the other.
 
 <!-- include: examples/envelope/layout.txt -->
 ```text
-offset  length  field            bytes
-     0       1  version          01
-     1       1  suite            01
-     2       1  direction        00
-     3       4  epoch            00 00 00 00
-     7       8  sequence number  00 00 00 00 00 00 00 00
-    15      24  nonce            30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30
-                                 00 00 00 00 00 00 00 00
-    39     512  ciphertext       fa 99 1f 84 55 90 c2 38 6b b5 79 c9 19 b6 a2 39
-                                 90 24 59 c0 e4 bc ab 82 2d 4c 12 bc 9c b7 6d da
-                                 ... 480 more bytes
-   551      16  tag              77 e2 32 7f d4 ab c5 a3 b5 eb 9b f0 34 82 df 45
-   567          (end)
+offset  length  field               bytes
+     0       1  version             02
+     1       1  suite               01
+     2       1  direction           00
+     3      16  session identifier  5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e
+    19       4  epoch               00 00 00 00
+    23       8  sequence number     00 00 00 00 00 00 00 00
+    31      24  nonce               30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30
+                                    00 00 00 00 00 00 00 00
+    55     512  ciphertext          fa 99 1f 84 55 90 c2 38 6b b5 79 c9 19 b6 a2 39
+                                    90 24 59 c0 e4 bc ab 82 2d 4c 12 bc 9c b7 6d da
+                                    ... 480 more bytes
+   567      16  tag                 68 c6 1c 8b 49 03 65 7e 15 12 a8 e4 a6 d3 87 e3
+   583          (end)
 ```
 
 The envelope does not name the workstation or the device. The receiver has to
@@ -100,7 +108,7 @@ field named `ciphertext`.
 ### Associated data
 
 ```text
-header (15 bytes)
+header (31 bytes)
 || field(workstation_id)    UTF-8
 || field(device_id)         UTF-8
 ```
@@ -111,15 +119,16 @@ part of the associated data; it is authenticated by the AEAD itself.
 <!-- include: examples/envelope/associated-data.txt -->
 ```text
 offset  length  field                   bytes
-     0      15  header                  01 01 00 00 00 00 00 00 00 00 00 00 00 00 00
-    15       4  workstation_id: length  00 00 00 1e
-    19      30  workstation_id          77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
+     0      31  header                  02 01 00 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e
+                                        5e 5e 5e 00 00 00 00 00 00 00 00 00 00 00 00
+    31       4  workstation_id: length  00 00 00 1e
+    35      30  workstation_id          77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
                                         30 30 30 30 30 30 30 30 30 30 30 30 30 31
-    49       4  device_id: length       00 00 00 2c
-    53      44  device_id               64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
+    65       4  device_id: length       00 00 00 2c
+    69      44  device_id               64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
                                         66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
                                         33 61 65 30 37 65 30 61 34 34 62 38
-    97          (end)
+   113          (end)
 ```
 
 Because the header is authenticated, no header byte can be changed without
@@ -157,15 +166,15 @@ number of 512-byte blocks.
 
 | Payload length | Framed length | Envelope length |
 |--:|--:|--:|
-| 0 to 507 | 512 | 567 |
-| 508 to 1019 | 1024 | 1079 |
-| 1020 to 1531 | 1536 | 1591 |
-| 65536 (the largest) | 66048 | 66103 |
+| 0 to 507 | 512 | 583 |
+| 508 to 1019 | 1024 | 1095 |
+| 1020 to 1531 | 1536 | 1607 |
+| 65536 (the largest) | 66048 | 66119 |
 
 The largest payload a sender may seal is 65536 bytes. Larger content goes into
 a blob (below).
 
-The receiver's limit is on the encrypted body, not on the payload (step 7 of
+The receiver's limit is on the encrypted body, not on the payload (step 8 of
 [Opening](#opening)). The reference receiver therefore opens an authentic
 envelope whose payload is up to 66043 bytes, the most that frames to the same
 66048 bytes. A sender MUST NOT rely on that.
@@ -188,8 +197,8 @@ a sequence number:
 To prepare `payload`:
 
 1. If the payload is longer than 65536 bytes, fail with `too_large`.
-2. Build the header from the session's role, epoch and next sending sequence
-   number `n`.
+2. Build the header from the session's role, session identifier, epoch and
+   next sending sequence number `n`.
 3. `MK = HMAC-SHA-256(sending chain key, 01)`.
 4. Choose 24 random bytes as the nonce, from the operating system's random
    source.
@@ -200,8 +209,9 @@ To prepare `payload`:
 
 To commit a prepared envelope:
 
-1. If its header does not carry this session's sending direction, its epoch
-   and its next sending sequence number, fail with `not_next` and change
+1. If its header does not carry this session's sending direction, its
+   session identifier, its epoch and its next sending sequence number, fail
+   with `not_next` and change
    nothing. An envelope therefore cannot be committed twice, and an envelope
    prepared before another commit cannot be committed after it.
 2. Replace the sending chain key with `HMAC-SHA-256(sending chain key, 02)`
@@ -266,43 +276,49 @@ copy of its session it would reuse a sequence number for another message.
 To open an envelope (the reference function is `Session::open`), a receiver
 does these steps in this order. The first failing step decides the error.
 
-1. If the envelope is shorter than 55 bytes: `envelope: too short`.
-2. If byte 0 is not `1`: `envelope: unsupported version`.
+1. If the envelope is shorter than 71 bytes: `envelope: too short`.
+2. If byte 0 is not `2`: `envelope: unsupported version`.
 3. If byte 1 is not `1`: `envelope: unsupported suite`.
 4. If byte 2 is greater than `1`: `envelope: bad direction`.
 5. If the direction is the one this side sends in: `wrong_session`.
-6. If the epoch is not the session's epoch: `wrong_session`.
-7. If the body (everything after byte 38) is longer than 66064 bytes
+6. If the session identifier is not the session's: `unknown_session`. No key
+   is used for an envelope of another session.
+7. If the epoch is not the session's epoch: `wrong_session`.
+8. If the body (everything after byte 54) is longer than 66064 bytes
    (65536 + 512 + 16): `too_large`.
-8. Let `n` be the sequence number, `next` the next expected one and `floor`
+9. Let `n` be the sequence number, `next` the next expected one and `floor`
    the receiving floor.
    - **If `n < next`** (a late message): if there is a skipped key for `n`,
-     decrypt with that key; on failure, `authentication`. Unframe (step 11).
+     decrypt with that key; on failure, `authentication`. Unframe (step 12).
      On success delete the skipped key for `n` and return the payload. If
      there is no skipped key for `n`: fail with `too_old: n` when
      `n < floor`, and with `replay: n` otherwise. The chain is not touched.
    - **Otherwise** continue.
-9. If `n - next > 65536`: `too_far_ahead`.
-10. Working on a **copy** of the receiving chain key, advance the copy once
+10. If `n - next > 65536`: `too_far_ahead`.
+11. Working on a **copy** of the receiving chain key, advance the copy once
     for each sequence number from `next` to `n - 1`. For the last 256 of
     those numbers (from `max(next, n - 256)` on) also derive and remember the
     message key before advancing. Derive the message key for `n` and decrypt.
     On failure: `authentication`.
-11. Unframe the plaintext:
+12. Unframe the plaintext:
     - shorter than 5 bytes, or its length is not a multiple of 512:
       `envelope: bad plaintext framing`;
     - compression byte not `0`: `envelope: unsupported compression`;
     - payload length greater than the plaintext length minus 5:
       `envelope: bad payload length`;
     - any padding byte not zero: `envelope: non-zero padding`.
-12. Only now change the session: the receiving chain key becomes the chain key
+13. Only now change the session: the receiving chain key becomes the chain key
     for `n + 1`, the next expected sequence number becomes `n + 1`, and the
-    message keys remembered in step 10 are added to the skipped keys. If
-    `n - 256 > next` (some numbers got no key in step 10), the floor becomes
+    message keys remembered in step 11 are added to the skipped keys. If
+    `n - 256 > next` (some numbers got no key in step 11), the floor becomes
     `n - 256` unless it is already higher.
-13. While there are more than 256 skipped keys, delete the one with the lowest
+14. While there are more than 256 skipped keys, delete the one with the lowest
     sequence number `m`, and raise the floor to `m + 1`.
-14. Return the payload.
+15. Return the payload.
+
+Two of these failures mean that the receiver cannot use the session at all,
+and are answered with a notice: `unknown_session` and `too_far_ahead`
+([A session that is broken](#a-session-that-is-broken)).
 
 ### What a failed `open` must not do
 
@@ -350,7 +366,8 @@ receiver's stored state byte for byte the same.
 |:--|:--|:--|
 | `replay: n` | `n` was opened before | Drop the envelope |
 | `too_old: n` | `n` is below the floor and has no key | Drop the envelope. Its content is lost; for an event, the phone learns of it again only if the workstation sends it again |
-| `too_far_ahead` | More than 65536 past the next expected number | Drop the envelope. If every new envelope fails this way the two sides have lost each other and must pair again |
+| `too_far_ahead` | More than 65536 past the next expected number | Drop the envelope, and tell the sender with a notice ([below](#a-session-that-is-broken)): the two sides have lost each other and must pair again |
+| `unknown_session` | The envelope names a session the receiver does not hold | The same |
 
 **What a jump costs.** A receiver that opens an envelope `k` positions ahead
 computes `k + 1` chain steps and at most 257 message keys, each one
@@ -365,14 +382,220 @@ The test `cost_of_the_longest_jump` in `latch_crypto::session` prints the
 figure for the machine it runs on.
 
 The limit of 65536 exists only to bound that cost. A session whose peer got
-more than 65536 envelopes ahead without one of them arriving cannot continue,
-and the two sides pair again. At one event a minute that is 45 days of
+more than 65536 envelopes ahead without one of them arriving cannot continue.
+The receiver says so with a notice, and the two sides pair again. At one event a minute that is 45 days of
 events with not one delivered.
 
 `vectors/envelope.json`, `sequences`, shows the session state after each step
 of several delivery orders: jumps of exactly 256, 257, 10000, 65536 and 65537
 positions from a fresh receiver, and late envelopes inside and outside the
 range of kept keys.
+
+## Session identifier
+
+Every session has an identifier of 16 bytes. Both sides derive it from the
+pairing handshake, next to the chain keys
+([01-pairing.md](01-pairing.md#key-derivation)):
+
+```text
+session_id = HKDF-Expand(PRK, info = "latch/v1/session-id", 16 bytes)
+```
+
+- It is **not secret**. It travels in clear in the header of every envelope.
+  HKDF output under one `info` says nothing about the output under another,
+  so it tells an observer nothing about the chain keys or the six-digit code.
+- It is **fixed for the life of the session**. It does not change when the
+  chains move, and the stored state keeps it.
+- A new pairing gives a new identifier, also between the same phone and the
+  same workstation.
+- It is **authenticated**: it is part of the header, and the header is in the
+  associated data. An envelope whose identifier was rewritten does not open
+  (`session_identifier_rewritten` in the vectors).
+
+A receiver compares the identifier before it touches a key (step 6 of
+[Opening](#opening)). So it knows at once that an envelope belongs to a
+session it does not hold, instead of learning only that "authentication
+failed", which a damaged or forged envelope also gives.
+
+Note on the choice. The identifier could have been left out and derived by
+trial decryption, or made a hash of the two public identifiers. Trial
+decryption cannot tell "another session" from "forged", and the public
+identifiers do not change when a session is replaced. 16 bytes from the
+handshake cost 16 bytes per envelope and need no state beyond the session.
+
+`vectors/pairing.json` gives the identifier of its session
+(`expected.session_id_hex`); `vectors/envelope.json` uses a chosen one.
+
+## A session that is broken
+
+A party that receives an envelope it can never use tells the other side, so
+that the user is asked to pair again instead of waiting for answers that
+cannot come. The notice cannot be sealed with the session, which is the thing
+that is broken. It is sent in clear and **signed with the sender's long-lived
+key**:
+
+| Sender | Key that signs | The receiver knows it from |
+|:--|:--|:--|
+| Workstation | Its Ed25519 identity key | The pairing link (`i`) |
+| Phone | Its Ed25519 request key for this pairing (`auth_key`) | The device description |
+
+### When a notice is sent
+
+A party sends a notice when all of this holds:
+
+1. It received an envelope in the other side's sending direction, through the
+   relay, for one pairing: a workstation in a `decision` frame, which names
+   the device; a phone in the queue or the push of one of its device
+   identifiers.
+2. It cannot use the session the envelope names:
+   - opening failed with `unknown_session` or with `too_far_ahead`; or
+   - (workstation only) it holds no pairing with the device the frame names.
+     It then reads the session identifier from the envelope's header, bytes 3
+     to 18, after the checks of steps 1 to 4 of [Opening](#opening).
+3. It did not send a notice about the same device in the last 10 minutes.
+
+**No other failure is answered with a notice.** `authentication` is what a
+damaged or forged envelope gives, `replay` and `too_old` are what a repeated
+one gives, and none of them says anything about the session. A party MUST NOT
+send a notice for them.
+
+**At most one notice per device in 10 minutes**
+(`SESSION_BROKEN_MIN_INTERVAL_MS`), whatever arrives in between. A party
+keeps the time of its last notice for each device; for devices it holds no
+pairing with, a workstation keeps at most 256 such times and sends no notice
+while that table is full of entries younger than 10 minutes. Someone who can
+put envelopes in front of a party therefore gets at most one signature per
+device per 10 minutes out of it, over a text they could have written
+themselves.
+
+### The notice
+
+<!-- include: examples/phone/session-broken-request.json -->
+```json
+{
+  "notice": {
+    "workstation_id": "wks_00000000000000000000000001",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+    "sender": "phone",
+    "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+    "sent_at_unix_ms": 1800000000000,
+    "signature": "5BZgXtY8p8BRS7OwdnbJlTEzU0ePDQhxxUPyq5DTiu-dKUeSAgoaE8wgf8dZM8YlzXs0DGrPF4Xdojan8t9tAA"
+  }
+}
+```
+
+| Field | Value |
+|:--|:--|
+| `workstation_id`, `device_id` | The pairing |
+| `sender` | `workstation` or `phone`. A closed enumeration: any other value is refused |
+| `session_id` | The session identifier from the header of the envelope the sender could not use, 32 lowercase hex characters |
+| `sent_at_unix_ms` | The sender's clock when it signed |
+| `signature` | Ed25519 over the signing input, 64 bytes, base64url |
+
+The signing input:
+
+```text
+"latch/v1/session-broken" || 0x00
+|| field(workstation_id)       UTF-8
+|| field(device_id)            UTF-8
+|| sender                      1 byte: 01 workstation, 02 phone
+|| session_id                  16 bytes
+|| sent_at_unix_ms             8 bytes, big-endian
+```
+
+<!-- include: examples/envelope/session-broken-signing-input.txt -->
+```text
+offset  length  field                   bytes
+     0      24  label                   6c 61 74 63 68 2f 76 31 2f 73 65 73 73 69 6f 6e
+                                        2d 62 72 6f 6b 65 6e 00
+    24       4  workstation_id: length  00 00 00 1e
+    28      30  workstation_id          77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                        30 30 30 30 30 30 30 30 30 30 30 30 30 31
+    58       4  device_id: length       00 00 00 2c
+    62      44  device_id               64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
+                                        66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
+                                        33 61 65 30 37 65 30 61 34 34 62 38
+   106       1  sender                  01
+   107      16  session_id              5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e
+   123       8  sent_at_unix_ms         00 00 01 a3 18 5c 50 00
+   131          (end)
+```
+
+### How it travels
+
+| From | Carried by | The relay |
+|:--|:--|:--|
+| Workstation | `session.broken.send` frame ([02-relay.md](02-relay.md#sessionbrokensend-workstation-to-relay)) | keeps the newest notice for the device and returns it in `session_broken` of every answer to `GET /v1/devices/{device_id}/events` ([05-phone-api.md](05-phone-api.md#session-broken-notices)) |
+| Phone | `POST /v1/devices/{device_id}/session-broken`, a signed request ([05-phone-api.md](05-phone-api.md#session-broken-notices)) | passes it to the workstation as a `session.broken` frame ([02-relay.md](02-relay.md#sessionbroken-relay-to-workstation)), at once or when the workstation next logs in |
+
+The relay checks what it can (the names in the notice, and the signature,
+because it holds both public keys), so that it does not store or forward
+rubbish. The receiver does not rely on that: it makes every check below
+itself.
+
+### When a notice counts
+
+The receiver checks, in this order (`latch_crypto::notice::check_session_broken`):
+
+1. `workstation_id` and `device_id` are those of a pairing it holds.
+2. `sender` is the other side of that pairing. A party's own notice, sent
+   back to it, does not count.
+3. `session_id` is the identifier of the session it holds **now** for that
+   pairing. A notice about any other session says nothing about this one.
+4. The signature verifies under the other side's long-lived key, as the
+   receiver learned it at pairing.
+
+The first three fail with `notice`, the last with `signature`. **A notice
+that fails any check is ignored**: nothing is marked, nothing is shown to the
+user, nothing is sent back.
+
+The time is not checked. A session identifier is never used for a second
+session, so an old notice shown again can only repeat what it said the first
+time. `sent_at_unix_ms` is signed so that the receiver can show it.
+
+### What a notice does
+
+A notice that counts has **exactly one effect**: the receiver marks that
+pairing as broken and tells the user to pair the phone again.
+
+- It deletes no key and no session, on either side.
+- It does not revoke the device, cancel an event, answer a pending request or
+  change what the workstation does while the user is away.
+- It causes no notice in return.
+- The mark stays until the user removes the pairing or pairs again. A second
+  notice changes nothing.
+
+The workstation shows the mark in `latch devices` and `latch status`
+([06-local.md](06-local.md)); the phone app shows it next to the workstation.
+A phone that pairs again names its old device identifier in
+`replaces_device_id` ([01-pairing.md](01-pairing.md#pairing-again)), and the
+workstation removes the old entry when the user confirms.
+
+### Notes
+
+- **Who can cause a false notice.** The header of an envelope is not secret,
+  so the relay can build an envelope that names a real session and a sequence
+  number far ahead. The receiver answers `too_far_ahead` with a genuine
+  notice, and the other side marks a working pairing as broken. The relay can
+  already stop every message between the two, so this gives it nothing new:
+  the cost to the user is one more pairing, and pairing is protected by the
+  six-digit code. Nobody but the relay can do it: a decision reaches the
+  workstation only in a request signed by the phone, and events reach the
+  phone only from the relay. To confirm: whether `too_far_ahead` should stay a
+  reason for a notice ([open-items.md](open-items.md)). Without it, a session
+  whose receiver fell more than 65536 envelopes behind would fail in silence.
+- **What is not detected.** A sender that was restored from an old copy of
+  its state seals with sequence numbers the receiver has already seen. The
+  receiver answers `replay` or `too_old`, exactly as it does for a real
+  replay, and sends no notice. The user sees decisions that do not arrive and
+  pairs again without being told to.
+- **Why a signature and not a message in the session.** The party that sends
+  the notice is the one that cannot use the session. The long-lived keys are
+  the only thing both sides still share.
+
+`vectors/notice.json` has notices that count, notices that do not, and the
+sending limit. `vectors/envelope.json` marks, for each refused envelope,
+whether it is answered with a notice (`calls_for_notice`).
 
 ## Epoch
 
@@ -417,19 +640,21 @@ stored session, such as an app and its notification extension.
     "key": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
     "next_seq": 0
   },
+  "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
   "skipped": {
     "1": "OuCzKzOWs7Xxw5GlVO5MBIB3Y3KP91npT-XQd05luvs"
   },
-  "state_version": 2,
+  "state_version": 3,
   "workstation_id": "wks_00000000000000000000000001"
 }
 ```
 
 | Field | Value |
 |:--|:--|
-| `state_version` | `2`. Any other value is refused when loading |
+| `state_version` | `3`. Any other value is refused when loading |
 | `role` | `workstation` or `phone` |
 | `workstation_id`, `device_id` | The identifiers in the associated data |
+| `session_id` | The session identifier, 32 lowercase hex characters |
 | `epoch` | `0` |
 | `send.key`, `recv.key` | The current chain keys, 32 bytes, base64url without padding |
 | `send.next_seq`, `recv.next_seq` | The next sequence numbers |

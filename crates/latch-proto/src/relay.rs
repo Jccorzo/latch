@@ -7,6 +7,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::notice::SessionBrokenNotice;
+
 /// How the relay should deliver an event to a device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -173,6 +175,11 @@ pub enum WorkstationFrame {
     },
     #[serde(rename = "device.revoke")]
     DeviceRevoke { device_id: String },
+    /// Tells a device that the workstation cannot use the session the
+    /// device's envelopes name. The relay keeps the newest notice for the
+    /// device and hands it out with the device's events.
+    #[serde(rename = "session.broken.send")]
+    SessionBrokenSend { device_id: String, notice: SessionBrokenNotice },
     #[serde(rename = "ping")]
     Ping { t: u64 },
     /// A frame of a type this version does not know. A relay does not act
@@ -183,7 +190,7 @@ pub enum WorkstationFrame {
 }
 
 /// The `type` values of [`WorkstationFrame`] this version knows.
-pub const WORKSTATION_FRAME_TYPES: [&str; 9] = [
+pub const WORKSTATION_FRAME_TYPES: [&str; 10] = [
     "hello",
     "pair.init",
     "pair.accept",
@@ -192,6 +199,7 @@ pub const WORKSTATION_FRAME_TYPES: [&str; 9] = [
     "event.resolved",
     "blob.request",
     "device.revoke",
+    "session.broken.send",
     "ping",
 ];
 
@@ -254,6 +262,10 @@ pub enum RelayFrame {
     QuotaUpdate { tier: String, quota: Quota, features: Vec<String> },
     #[serde(rename = "device.revoked")]
     DeviceRevoked { device_id: String },
+    /// A device says that it cannot use the session the workstation's
+    /// envelopes name.
+    #[serde(rename = "session.broken")]
+    SessionBroken { device_id: String, notice: SessionBrokenNotice },
     #[serde(rename = "error")]
     Error {
         code: ErrorCode,
@@ -271,7 +283,7 @@ pub enum RelayFrame {
 }
 
 /// The `type` values of [`RelayFrame`] this version knows.
-pub const RELAY_FRAME_TYPES: [&str; 11] = [
+pub const RELAY_FRAME_TYPES: [&str; 12] = [
     "challenge",
     "hello_ack",
     "pair.slot",
@@ -281,6 +293,7 @@ pub const RELAY_FRAME_TYPES: [&str; 11] = [
     "blob.ticket",
     "quota.update",
     "device.revoked",
+    "session.broken",
     "error",
     "pong",
 ];

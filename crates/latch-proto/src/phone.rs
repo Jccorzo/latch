@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::decision::SignedDecision;
 use crate::encoding::put_field;
 use crate::event::Event;
+use crate::notice::SessionBrokenNotice;
 use crate::relay::{DeliveryKind, ErrorCode, RelayDevice};
 
 pub const HEADER_DEVICE: &str = "latch-device";
@@ -167,6 +168,19 @@ pub struct DeviceEventsResponse {
     pub resolved: Vec<String>,
     /// False until the workstation accepts the pairing.
     pub paired: bool,
+    /// The newest "session broken" notice the workstation sent for this
+    /// device, if any. The relay repeats it in every response until the
+    /// device is removed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_broken: Option<SessionBrokenNotice>,
+}
+
+/// Body of `POST /v1/devices/{device_id}/session-broken`: the phone tells
+/// the workstation that it cannot use the session the workstation's
+/// envelopes name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SessionBrokenRequest {
+    pub notice: SessionBrokenNotice,
 }
 
 /// Why a workstation did not accept a decision. One value for each check of

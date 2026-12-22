@@ -461,13 +461,16 @@ the same `h` and `ck`.
    - bytes 0 to 31: the chain key for **phone to workstation**;
    - bytes 32 to 63: the chain key for **workstation to phone**.
 4. `sas = HKDF-Expand(PRK, info = "latch/v0/sas", 4 bytes)`.
+5. `session_id = HKDF-Expand(PRK, info = "latch/v1/session-id", 16 bytes)`.
+   The session identifier is not secret
+   ([03-envelope.md](03-envelope.md#session-identifier)).
 
 The info strings are the ASCII bytes shown, with no terminator.
 
 Each side then starts a session ([03-envelope.md](03-envelope.md)) with the
-two chain keys, both sequence counters at 0, epoch 0, the workstation
-identifier from the link, and the device identifier from the device
-description. The workstation sends with the workstation-to-phone chain and
+two chain keys, the session identifier, both sequence counters at 0, epoch 0,
+the workstation identifier from the link, and the device identifier from the
+device description. The workstation sends with the workstation-to-phone chain and
 receives with the other; the phone does the opposite.
 
 The reference implementation erases `k1`, `k2` and the 64 bytes of chain key

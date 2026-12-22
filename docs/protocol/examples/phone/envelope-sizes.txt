@@ -1,15 +1,15 @@
 blocks  largest payload  envelope bytes  base64url characters
-     1              507             567                   756
-     2             1019            1079                  1439
-     3             1531            1591                  2122
-     4             2043            2103                  2804
-     5             2555            2615                  3487
-     6             3067            3127                  4170
-     7             3579            3639                  4852
-     8             4091            4151                  5535
+     1              507             583                   778
+     2             1019            1095                  1460
+     3             1531            1607                  2143
+     4             2043            2119                  2826
+     5             2555            2631                  3508
+     6             3067            3143                  4191
+     7             3579            3655                  4874
+     8             4091            4167                  5556
 
 example message                                            payload bytes  blocks  base64url characters
-paired                                                               109       1                   756
-event (the approval request example)                                 910       2                  1439
-decision (the approve example)                                       613       2                  1439
-event (that request with a 1024-byte inline diff)                   2405       5                  3487
+paired                                                               109       1                   778
+event (the approval request example)                                 910       2                  1460
+decision (the approve example)                                       613       2                  1460
+event (that request with a 1024-byte inline diff)                   2405       5                  3508

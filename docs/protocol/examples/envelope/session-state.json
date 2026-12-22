@@ -11,9 +11,10 @@
     "key": "IiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiI",
     "next_seq": 0
   },
+  "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
   "skipped": {
     "1": "OuCzKzOWs7Xxw5GlVO5MBIB3Y3KP91npT-XQd05luvs"
   },
-  "state_version": 2,
+  "state_version": 3,
   "workstation_id": "wks_00000000000000000000000001"
 }

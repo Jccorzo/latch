@@ -121,7 +121,8 @@ with no pattern or length, and no schema forbids extra properties.
 | File | Covers |
 |:--|:--|
 | `vectors/pairing.json` | Link text in both forms, the handshake message, the code, the first envelopes of the session; refused handshakes, among them device descriptions with unusable public keys; accepted and refused links |
-| `vectors/envelope.json` | Sealing in both directions with every intermediate value; out-of-order delivery; the skip limit; refused envelopes |
+| `vectors/envelope.json` | Sealing in both directions with every intermediate value; out-of-order delivery; the skip limit; refused envelopes, each with whether it is answered with a "session broken" notice |
+| `vectors/notice.json` | "Session broken" notices from both sides with their signing inputs; notices that do not count, each with the reason; when the sending limit allows a notice |
 | `vectors/decision.json` | Signing inputs, signatures that verify, and a decision refused by each check |
 | `vectors/action-digest.json` | Canonical JSON and action digests |
 | `vectors/relay-hello.json` | The workstation login signature; relay URLs and the host that is signed for each |
@@ -143,6 +144,8 @@ vector must fail, using the names in the table below.
 | `device_key: decision_key`, `device_key: auth_key` | The handshake was sound but that public key in the device description cannot be used ([01-pairing.md](01-pairing.md#what-the-workstation-checks-in-the-payload)) |
 | `envelope: <detail>` | The envelope or its plaintext framing is malformed |
 | `wrong_session` | The envelope's direction or epoch does not fit the receiving session |
+| `unknown_session` | The envelope names a session identifier the receiver does not hold for this pairing |
+| `notice` | A "session broken" notice is about another pairing or another session, or names the wrong sender ([03-envelope.md](03-envelope.md#when-a-notice-counts)) |
 | `authentication` | The AEAD tag did not verify |
 | `replay: <n>` | Sequence number `n` was opened before |
 | `too_far_ahead` | The sequence number is more than 65536 past the next expected one |

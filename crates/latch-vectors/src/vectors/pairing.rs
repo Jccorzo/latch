@@ -97,6 +97,9 @@ pub struct PairingExpected {
     pub handshake_hex: String,
     /// The six-digit code both sides show.
     pub code: String,
+    /// The session identifier both sides derive: 16 bytes, not secret, in
+    /// the header of every envelope of the session.
+    pub session_id_hex: String,
     /// The first envelopes of the new session, in the order they are sealed.
     pub envelopes: Vec<PairingEnvelope>,
 }
@@ -295,6 +298,7 @@ fn pairing_vector(name: &str, description: &str, inputs: PairingInputs, with_env
         .raw("s: the phone's agreement public key, encrypted, with tag", &handshake[32..80])
         .raw("payload: the device description, encrypted, with tag", &handshake[80..]);
 
+    let session_id_hex = hex::encode(accepted.session.session_id());
     let mut envelopes = Vec::new();
     if with_envelopes {
         let (mut workstation, mut phone) = (accepted.session, response.session);
@@ -331,6 +335,7 @@ fn pairing_vector(name: &str, description: &str, inputs: PairingInputs, with_env
             handshake_parts: handshake_parts.into_vec(),
             handshake_hex: hex::encode(handshake),
             code: response.code,
+            session_id_hex,
             envelopes,
         },
         inputs,
@@ -891,8 +896,8 @@ pub fn generate() -> PairingFile {
             "With the inputs given, every output is fixed, because the vector also fixes the phone's ephemeral key. \
              A real phone uses a new random ephemeral key each time."
                 .into(),
-            "The chain keys are not listed. An implementation is correct when it produces the same code and can \
-             open and reproduce the envelopes."
+            "The chain keys are not listed. An implementation is correct when it produces the same code and the \
+             same session identifier, and can open and reproduce the envelopes."
                 .into(),
             "The handshake rejections are checked by the workstation of the vector named `pairing`.".into(),
             "For a refused link, expected_error names the reason the reference parser gives. Another parser must \
@@ -961,6 +966,11 @@ pub fn verify(file: &PairingFile) -> Result<(), String> {
         let accepted = offer.accept(&handshake).map_err(|err| format!("{at}: workstation refused: {err}"))?;
         if accepted.code != e.code || response.code != e.code {
             return Err(format!("{at}: code differs"));
+        }
+        if hex::encode(accepted.session.session_id()) != e.session_id_hex
+            || hex::encode(response.session.session_id()) != e.session_id_hex
+        {
+            return Err(format!("{at}: session identifier differs"));
         }
         if accepted.device != v.inputs.device || accepted.device_agreement_key != agreement.public {
             return Err(format!("{at}: the workstation learned something else about the device"));

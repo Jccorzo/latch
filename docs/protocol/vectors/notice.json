@@ -1,0 +1,320 @@
+{
+  "description": "The \"session broken\" notice: its signing input, its checks, and the limit on sending (docs/protocol/03-envelope.md).",
+  "notes": [
+    "The receiver holds a session with the identifiers given at the top. envelope.json uses the same session.",
+    "A notice from the workstation is checked with the identity public key; a notice from the phone with the auth public key.",
+    "The checks run in this order: the pairing named, the sender, the session identifier, the signature. The first three fail with `notice`, the last with `signature`.",
+    "A notice that fails any check is ignored: nothing is marked, shown or sent.",
+    "Ed25519 signatures are deterministic, so an implementation reproduces `signature_hex` exactly.",
+    "All keys are fake test values."
+  ],
+  "workstation_id": "wks_00000000000000000000000001",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "session_id_hex": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+  "identity_secret_hex": "0101010101010101010101010101010101010101010101010101010101010101",
+  "identity_public_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+  "auth_secret_hex": "0606060606060606060606060606060606060606060606060606060606060606",
+  "auth_public_hex": "8a875fff1eb38451577acd5afee405456568dd7c89e090863a0557bc7af49f17",
+  "vectors": [
+    {
+      "name": "from_workstation",
+      "description": "The workstation could not use an envelope of the session. Signed with its identity key; the phone checks it.",
+      "receiver": "phone",
+      "signing_input_parts": [
+        {
+          "field": "label",
+          "hex": "6c617463682f76312f73657373696f6e2d62726f6b656e00"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "sender",
+          "hex": "01"
+        },
+        {
+          "field": "session_id",
+          "hex": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+        },
+        {
+          "field": "sent_at_unix_ms",
+          "hex": "000001a3185c5000"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f73657373696f6e2d62726f6b656e000000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238015e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e000001a3185c5000",
+      "signature_hex": "d9621fb7a54c1087f8732fe7dddd0f7ad54c91982eb22100ffd5bdffc6b3da56173f04e6269907b1e28fc440055c4dca5ff7ae26b630ae007e1b779fd8749302",
+      "notice": {
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "sender": "workstation",
+        "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "sent_at_unix_ms": 1800000000000,
+        "signature": "2WIft6VMEIf4cy_n3d0PetVMkZgusiEA_9W9_8az2lYXPwTmJpkHseKPxEAFXE3KX_euJrYwrgB-G3ef2HSTAg"
+      }
+    },
+    {
+      "name": "from_phone",
+      "description": "The phone could not use an envelope of the session. Signed with its request key (auth_key); the workstation checks it.",
+      "receiver": "workstation",
+      "signing_input_parts": [
+        {
+          "field": "label",
+          "hex": "6c617463682f76312f73657373696f6e2d62726f6b656e00"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "sender",
+          "hex": "02"
+        },
+        {
+          "field": "session_id",
+          "hex": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e"
+        },
+        {
+          "field": "sent_at_unix_ms",
+          "hex": "000001a3185c5000"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f73657373696f6e2d62726f6b656e000000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238025e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e000001a3185c5000",
+      "signature_hex": "e416605ed63ca7c0514bb3b07676c995313353478f0d0871c543f2ab90d38aef9d294792020a1a13cc207fc75933c625cd7b340c6acf1785dda236a7f2df6d00",
+      "notice": {
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "sender": "phone",
+        "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "sent_at_unix_ms": 1800000000000,
+        "signature": "5BZgXtY8p8BRS7OwdnbJlTEzU0ePDQhxxUPyq5DTiu-dKUeSAgoaE8wgf8dZM8YlzXs0DGrPF4Xdojan8t9tAA"
+      }
+    }
+  ],
+  "rejections": [
+    {
+      "name": "signed_by_another_key",
+      "description": "Signed by a key that is not the workstation's identity key.",
+      "receiver": "phone",
+      "notice": {
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "sender": "workstation",
+        "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "sent_at_unix_ms": 1800000000000,
+        "signature": "4VpnAJv9uECEs8u1w9nQVSarY_JBPU04yewsS8uhF_EdOGMryg8wsRrkNZpD3dAJiZ1ydyE1eXbD_SK0zj-lAQ"
+      },
+      "expected_error": "signature"
+    },
+    {
+      "name": "signed_by_the_phones_key_as_workstation",
+      "description": "Signed by the phone's own request key, and said to come from the workstation.",
+      "receiver": "phone",
+      "notice": {
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "sender": "workstation",
+        "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "sent_at_unix_ms": 1800000000000,
+        "signature": "kVuBSCTYA9Dm8XeTQn0WiG3IsrBjkmPpopbselw0WewmpfLGPyw0mgT_YCbV5zw-IWiwTMUcGkldJS-Y31xWAw"
+      },
+      "expected_error": "signature"
+    },
+    {
+      "name": "time_changed",
+      "description": "The time was changed after signing.",
+      "receiver": "phone",
+      "notice": {
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "sender": "workstation",
+        "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "sent_at_unix_ms": 1800000000001,
+        "signature": "2WIft6VMEIf4cy_n3d0PetVMkZgusiEA_9W9_8az2lYXPwTmJpkHseKPxEAFXE3KX_euJrYwrgB-G3ef2HSTAg"
+      },
+      "expected_error": "signature"
+    },
+    {
+      "name": "signature_bit",
+      "description": "One bit of the signature is flipped.",
+      "receiver": "phone",
+      "notice": {
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "sender": "workstation",
+        "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "sent_at_unix_ms": 1800000000000,
+        "signature": "2WIft6VMEIf4cy7n3d0PetVMkZgusiEA_9W9_8az2lYXPwTmJpkHseKPxEAFXE3KX_euJrYwrgB-G3ef2HSTAg"
+      },
+      "expected_error": "signature"
+    },
+    {
+      "name": "signature_short",
+      "description": "The signature is 63 bytes.",
+      "receiver": "phone",
+      "notice": {
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "sender": "workstation",
+        "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "sent_at_unix_ms": 1800000000000,
+        "signature": "2WIft6VMEIf4cy_n3d0PetVMkZgusiEA_9W9_8az2lYXPwTmJpkHseKPxEAFXE3KX_euJrYwrgB-G3ef2HST"
+      },
+      "expected_error": "signature"
+    },
+    {
+      "name": "sender_relabelled",
+      "description": "A genuine notice from the phone, with its sender changed to the workstation and shown to the phone. The sender is signed.",
+      "receiver": "phone",
+      "notice": {
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "sender": "workstation",
+        "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "sent_at_unix_ms": 1800000000000,
+        "signature": "5BZgXtY8p8BRS7OwdnbJlTEzU0ePDQhxxUPyq5DTiu-dKUeSAgoaE8wgf8dZM8YlzXs0DGrPF4Xdojan8t9tAA"
+      },
+      "expected_error": "signature"
+    },
+    {
+      "name": "own_notice_reflected",
+      "description": "The phone's own genuine notice, sent back to the phone. A notice counts only when it comes from the other side.",
+      "receiver": "phone",
+      "notice": {
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "sender": "phone",
+        "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "sent_at_unix_ms": 1800000000000,
+        "signature": "5BZgXtY8p8BRS7OwdnbJlTEzU0ePDQhxxUPyq5DTiu-dKUeSAgoaE8wgf8dZM8YlzXs0DGrPF4Xdojan8t9tAA"
+      },
+      "expected_error": "notice"
+    },
+    {
+      "name": "own_notice_reflected_to_workstation",
+      "description": "The workstation's own genuine notice, sent back to the workstation.",
+      "receiver": "workstation",
+      "notice": {
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "sender": "workstation",
+        "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "sent_at_unix_ms": 1800000000000,
+        "signature": "2WIft6VMEIf4cy_n3d0PetVMkZgusiEA_9W9_8az2lYXPwTmJpkHseKPxEAFXE3KX_euJrYwrgB-G3ef2HSTAg"
+      },
+      "expected_error": "notice"
+    },
+    {
+      "name": "another_session",
+      "description": "Correctly signed by the workstation, about a session identifier the phone does not hold now: an earlier session, or one that never existed. It says nothing about the current session.",
+      "receiver": "phone",
+      "notice": {
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "sender": "workstation",
+        "session_id": "5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d",
+        "sent_at_unix_ms": 1800000000000,
+        "signature": "0YIALDhJcWoWjLI03l3AVI7fDLCQ1uyCnaXtZ3IHXWJTBAnqMFwznC_MW9zmbJFQwON4yrQ19JeUkG-THvu6AA"
+      },
+      "expected_error": "notice"
+    },
+    {
+      "name": "another_device",
+      "description": "Correctly signed by the workstation, about another of its devices.",
+      "receiver": "phone",
+      "notice": {
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_22f2a1cdaf3ceb36496a0fdba841cbb5b3d58084",
+        "sender": "workstation",
+        "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "sent_at_unix_ms": 1800000000000,
+        "signature": "ydCMxlPO6tqp2Q-Xbc3UnzyuJSh3A1DIWzMR_PFjZVgqZ4_X6dW77aS7NluNRZvvYBnijGgE1UzY1fsbKBoZBw"
+      },
+      "expected_error": "notice"
+    },
+    {
+      "name": "another_workstation",
+      "description": "Correctly signed, and names another workstation.",
+      "receiver": "phone",
+      "notice": {
+        "workstation_id": "wks_00000000000000000000000009",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "sender": "workstation",
+        "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "sent_at_unix_ms": 1800000000000,
+        "signature": "LElIoy1Wgwm7-MhEu19lS0vGhjijb3ytyGDD0FdgrOSZyE4HuwM2exVDFxVbR7LYuLWmqNbKmA4St4P0Y_qVBg"
+      },
+      "expected_error": "notice"
+    },
+    {
+      "name": "from_phone_signed_by_another_key",
+      "description": "Shown to the workstation, and not signed by the device's request key.",
+      "receiver": "workstation",
+      "notice": {
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "sender": "phone",
+        "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+        "sent_at_unix_ms": 1800000000000,
+        "signature": "3uqqOPeX5O-eJyYzreg0XE9HJGhp3qJdJDf5SIuZ69D6wZJd74QPkBlAvMgGAyTFxPsDuOzmwUtufoD__r17Aw"
+      },
+      "expected_error": "signature"
+    }
+  ],
+  "rate_limit": [
+    {
+      "description": "No notice was sent about this device yet.",
+      "last_sent_unix_ms": null,
+      "now_unix_ms": 1800000000000,
+      "allowed": true
+    },
+    {
+      "description": "One was sent this very millisecond.",
+      "last_sent_unix_ms": 1800000000000,
+      "now_unix_ms": 1800000000000,
+      "allowed": false
+    },
+    {
+      "description": "One was sent a millisecond less than ten minutes ago.",
+      "last_sent_unix_ms": 1800000000000,
+      "now_unix_ms": 1800000599999,
+      "allowed": false
+    },
+    {
+      "description": "One was sent exactly ten minutes ago.",
+      "last_sent_unix_ms": 1800000000000,
+      "now_unix_ms": 1800000600000,
+      "allowed": true
+    },
+    {
+      "description": "The clock was set back since the last one: that does not hold a notice back.",
+      "last_sent_unix_ms": 1800000000000,
+      "now_unix_ms": 1799999999999,
+      "allowed": true
+    }
+  ]
+}

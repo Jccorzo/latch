@@ -10,6 +10,7 @@ pub mod encoding;
 pub mod event;
 pub mod ids;
 pub mod local;
+pub mod notice;
 pub mod pairing;
 pub mod phone;
 pub mod relay;

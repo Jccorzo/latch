@@ -5,7 +5,7 @@
 use latch_crypto::session::Role;
 use latch_crypto::CryptoError;
 use latch_vectors::parts::unhex;
-use latch_vectors::vectors::{blob, decision, digest, envelope, identifiers, pairing, signing, unknown};
+use latch_vectors::vectors::{blob, decision, digest, envelope, identifiers, notice, pairing, signing, unknown};
 use latch_vectors::{docs_dir, fixtures, manual, Vectors};
 
 fn committed() -> Vectors {
@@ -148,9 +148,12 @@ fn the_largest_inline_diff_fits_in_a_push() {
     let payload = latch_vectors::examples::largest_inline_diff_payload_len();
     let blocks = latch_vectors::examples::blocks_for(payload);
     assert!(blocks <= 5, "{payload} bytes take {blocks} blocks");
-    let envelope = 15 + 24 + blocks * 512 + 16;
+    let envelope = 31 + 24 + blocks * 512 + 16;
     let base64url = (envelope * 4).div_ceil(3);
-    assert!(base64url + 500 <= 4000, "{base64url} characters leave too little for the rest of the push");
+    // 05-phone-api.md gives the room that is left: 492 characters under
+    // the smaller limit.
+    assert_eq!(base64url, 3508);
+    assert!(base64url + 490 <= 4000, "{base64url} characters leave too little for the rest of the push");
 }
 
 /// What a phone is shown is not what the digest covers when the action was
@@ -335,6 +338,44 @@ fn verification_notices_a_wrong_vector() {
     let mut v = committed();
     v.identifiers.device_id_mismatches[0].device_id = v.identifiers.device_ids[0].device_id.clone();
     assert!(identifiers::verify(&v.identifiers).unwrap_err().contains("does not belong"));
+
+    // A notice that is said to be refused and is genuine.
+    let mut v = committed();
+    v.notice.rejections[0].notice = v.notice.vectors[0].notice.clone();
+    assert!(notice::verify(&v.notice).unwrap_err().contains("must be ignored"));
+
+    // A notice with another time than the one that was signed.
+    let mut v = committed();
+    v.notice.vectors[0].notice.sent_at_unix_ms += 1;
+    assert!(notice::verify(&v.notice).is_err());
+
+    // A refusal that is said to call for a notice and does not.
+    let mut v = committed();
+    let replay = v.envelope.rejections.iter_mut().find(|r| r.name == "replay").unwrap();
+    replay.calls_for_notice = true;
+    assert!(envelope::verify(&v.envelope).unwrap_err().contains("calls_for_notice"));
+
+    // Another session identifier than the handshake gives.
+    let mut v = committed();
+    v.pairing.vectors[0].expected.session_id_hex = "00".repeat(16);
+    assert!(pairing::verify(&v.pairing).unwrap_err().contains("session identifier"));
+}
+
+#[test]
+fn notice_vectors_hold() {
+    let file = committed().notice;
+    notice::verify(&file).unwrap();
+    assert_eq!(file.vectors.len(), 2);
+    assert!(file.rejections.len() >= 10);
+    assert!(file.rate_limit.iter().any(|c| c.allowed) && file.rate_limit.iter().any(|c| !c.allowed));
+    // The notices are about the session of envelope.json, and the refusals
+    // there say which ones lead to a notice.
+    let envelopes = committed().envelope;
+    assert_eq!(file.session_id_hex, envelopes.session_id_hex);
+    let calling: Vec<&str> =
+        envelopes.rejections.iter().filter(|r| r.calls_for_notice).map(|r| r.expected_error.as_str()).collect();
+    assert!(calling.contains(&"unknown_session") && calling.contains(&"too_far_ahead"));
+    assert!(calling.iter().all(|e| ["unknown_session", "too_far_ahead"].contains(e)));
 }
 
 #[test]
@@ -351,6 +392,7 @@ fn committed_vectors_equal_generated_vectors() {
     assert_eq!(committed.phone_request, generated.phone_request, "phone-request.json");
     assert_eq!(committed.blob, generated.blob, "blob.json");
     assert_eq!(committed.identifiers, generated.identifiers, "identifiers.json");
+    assert_eq!(committed.notice, generated.notice, "notice.json");
 }
 
 /// A phone-side session at position 0 with the envelope file's chain keys.
@@ -359,6 +401,7 @@ fn phone() -> latch_crypto::session::Session {
         Role::Phone,
         &fixtures::workstation_id(),
         &fixtures::device_id(),
+        &fixtures::SESSION_ID,
         &fixtures::CHAIN_WORKSTATION_TO_PHONE,
         &fixtures::CHAIN_PHONE_TO_WORKSTATION,
     )
@@ -373,13 +416,13 @@ fn size_limits_are_as_documented() {
     let workstation_id = fixtures::workstation_id();
     let device_id = fixtures::device_id();
     let key = manual::message_key(&fixtures::CHAIN_WORKSTATION_TO_PHONE);
-    let header = manual::header(0, 0, 0);
+    let header = manual::header(0, &fixtures::SESSION_ID, 0, 0);
     let aad = manual::associated_data(&header, &workstation_id, &device_id);
     let nonce = [0u8; 24];
 
     let largest = vec![7u8; 65_536];
     let envelope = manual::seal_framed(&key, &header, &nonce, &aad, &manual::frame(&largest));
-    assert_eq!(envelope.len(), 15 + 24 + 65_536 + 512 + 16);
+    assert_eq!(envelope.len(), 31 + 24 + 65_536 + 512 + 16);
     assert_eq!(phone().open(&envelope).unwrap(), largest);
 
     // The receiver's limit is on the body, not the payload. A payload that
@@ -403,6 +446,7 @@ fn size_limits_are_as_documented() {
         Role::Workstation,
         &workstation_id,
         &device_id,
+        &fixtures::SESSION_ID,
         &fixtures::CHAIN_WORKSTATION_TO_PHONE,
         &fixtures::CHAIN_PHONE_TO_WORKSTATION,
     );
@@ -418,6 +462,7 @@ fn a_random_nonce_gives_the_same_plaintext() {
         Role::Workstation,
         &file.workstation_id,
         &file.device_id,
+        &fixtures::SESSION_ID,
         &fixtures::CHAIN_WORKSTATION_TO_PHONE,
         &fixtures::CHAIN_PHONE_TO_WORKSTATION,
     );

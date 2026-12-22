@@ -2,4 +2,4 @@ POST /v1/events/evt_00000000000000000000000004/decision HTTP/1.1
 content-type: application/json
 latch-device: dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8
 latch-timestamp: 1800000032000
-latch-signature: A5kE44gX5iT4dshwt5t8LumQ6yDiiYnW2PruU0ZEQW5FgqnLB6r4VFV6AGJjV0U_Zd2bbyMfY0Re0iBq57aeBQ
+latch-signature: 7SCdCGCEkfl-nTZ2Q15b3yamPBmWKxR2zrj5x2OMe7V0mPgrPbBjcT5PCrZk62n_4PdnKi0jDwfwrROJApB4DQ

@@ -74,5 +74,5 @@ fn schemas_describe_the_examples() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 20, "one example for each of the 9 workstation frames and 11 relay frames");
+    assert_eq!(checked, 22, "one example for each of the 10 workstation frames and 12 relay frames");
 }

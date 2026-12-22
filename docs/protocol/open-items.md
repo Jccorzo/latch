@@ -12,6 +12,8 @@ files when the code defines it, and is then listed under
 - [Part 2: where the code differs from the design notes](#part-2-where-the-code-differs-from-the-design-notes) (D)
 - [Part 3: gaps found in the reference crates](#part-3-gaps-found-in-the-reference-crates) (G)
 - [Part 4: review](#part-4-review) (R)
+- [To confirm](#to-confirm): choices made while building a decided change,
+  which the owner of the protocol has not yet confirmed
 - [Planned](#planned): decided, and not built in this version
 - [Settled](#settled): items from the parts above that have been decided
 
@@ -545,6 +547,44 @@ in [02-relay.md](02-relay.md); the daemon has to be written that way.
 
 ---
 
+## To confirm
+
+Each item here is a choice that had to be made to build a change that was
+decided. The conservative option was taken and is what the code, the text and
+the vectors say. The owner of the protocol confirms it or changes it.
+
+### C-1. To confirm: `too_far_ahead` as a reason for a "session broken" notice
+
+A party sends a notice for two failures: `unknown_session` and
+`too_far_ahead` ([03-envelope.md](03-envelope.md#when-a-notice-is-sent)).
+The second can be provoked by the relay, which can write an envelope header
+with a real session identifier and a sequence number far ahead; the receiver
+then signs a genuine notice and the other side marks a working pairing as
+broken. The cost is one more pairing, and only the relay can do it, which can
+already stop every message. Without `too_far_ahead`, a session whose
+receiver fell more than 65,536 envelopes behind would fail with nobody told.
+Chosen: keep it. The other choice is to send notices for `unknown_session`
+only.
+
+### C-2. To confirm: the rate limit for notices
+
+At most one notice for a device in 10 minutes
+(`SESSION_BROKEN_MIN_INTERVAL_MS` = 600,000), and a workstation remembers at
+most 256 devices it holds no pairing with. Both numbers were chosen here.
+
+### C-3. To confirm: the envelope version and the room left in a push
+
+The session identifier is 16 bytes in every envelope header. The envelope
+version byte went from 1 to 2 (the header layout changed; `PROTOCOL_VERSION`
+stays 1). The largest envelope that fits in a push, five blocks, grew from
+3,487 to 3,508 base64url characters, which leaves 492 characters under FCM's
+4,000 for the routing fields and the wrapper, where it left 513
+([05-phone-api.md](05-phone-api.md#push-payloads)). A shorter identifier
+would give some of that back; 16 bytes was chosen so that two sessions never
+share one by chance.
+
+---
+
 ## Planned
 
 Decided, and deliberately not built in this version. Nothing here is open.
@@ -593,9 +633,10 @@ it is written.
 | A check without the signature | `decision::check_unsigned(event, decision, device_id, now)` runs every rule but the signature; `check` is built on it, and the phone binding uses it before asking for a signature | [04-decisions.md](04-decisions.md#the-check-without-the-signature) |
 | The phone learns that its decision was refused | `WorkstationMessage::DecisionRefused { event_id, reason }`, with `reason` one of the ten check names. No `resolved` message was added: the relay's `resolved` list and `EVENT_RESOLVED` already say that an event is over (N-13) | [04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused) |
 | Identifiers (was "nothing checks their shape") | One rule for every identifier: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, not `.` or `..`. Exported as `latch_proto::ids::is_valid_id` and applied by the link parser, the workstation, the reference relay and the test phone | [00-conventions.md](00-conventions.md#identifiers) |
-| R-11. Inline diffs barely fit in a push | The inline limit is set from the arithmetic: `INLINE_PATCH_MAX_BYTES` = 1,024, so the example approval request with a full inline diff takes five blocks (3,487 characters in a push). The platform limits themselves are still marked "To verify" | [05-phone-api.md](05-phone-api.md#push-payloads) |
+| R-11. Inline diffs barely fit in a push | The inline limit is set from the arithmetic: `INLINE_PATCH_MAX_BYTES` = 1,024, so the example approval request with a full inline diff takes five blocks (3,508 characters in a push, since the header carries a session identifier). The platform limits themselves are still marked "To verify" | [05-phone-api.md](05-phone-api.md#push-payloads) |
 | N-6 (part). Blob size | `BLOB_MAX_BYTES` = 5,000,000, and `BlobRef.size` is the stored size (nonce, ciphertext, tag). Upload, lifetime and associated data are still open in N-6 | [07-events.md](07-events.md#diff_summary) |
 | What the phone is shown | `Event.redacted` and `Action.redacted` say that the phone sees a scrubbed form. `integrity.action_sha256` covers the real action, and a phone never compares it with what it displays | [07-events.md](07-events.md#what-the-phone-is-shown) |
 | Diff summary additions | `secrets_hidden`, `hidden_by_repository_rules`, `nested_repositories` and `patch_omitted`, all optional | [07-events.md](07-events.md#diff_summary) |
 | A notice for "the agent needs you" | `EventType::ATTENTION` with an `attention { message }` object; it accepts no decision. `agent` gains optional `agent_id` and `agent_type` for sub-agents | [07-events.md](07-events.md#attention) |
+| A session identifier, and a signed notice when a session is broken | Every session has a 16-byte identifier derived at pairing (`latch/v1/session-id`). It is in the header of every envelope and authenticated with it, so a receiver that holds no such session knows at once (`unknown_session`), without trying a key. A party that cannot use the session an envelope names (`unknown_session`, `too_far_ahead`, or a workstation that holds no pairing with the device) says so in a notice signed with its long-lived key (`latch/v1/session-broken`), at most once per device in 10 minutes. A notice that verifies has one effect: the pairing is marked as broken and the user is told to pair again. What is left is under [To confirm](#to-confirm), C-1 to C-3 | [03-envelope.md](03-envelope.md#session-identifier), [03-envelope.md](03-envelope.md#a-session-that-is-broken) |
 | Local protocol version 1 | `away` takes `duration_ms` and the daemon ends the mode; `withdraw` takes back an event; `gate` has `mode` (`decide` or `observe_only`) and its answer has `stop_run` and the causes `cannot_block`, `no_device` and `withdrawn`; `notify` takes `capabilities`, so that a loop notice can be answered with `KILL`, `PAUSE` or `STEER`; `status` reports why and since when the relay is down, why the user counts as away and until when, the quota and a configuration problem; `pair.code` carries the platform; `pair.confirm` with `accept: false` answers `ok`; a refused pairing has the error `pairing_refused` | [06-local.md](06-local.md) |

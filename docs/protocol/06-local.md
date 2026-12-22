@@ -318,7 +318,7 @@ An adapter therefore claims a capability here only if it acts on
 | `away_until_unix_ms` | When a mode of `on` or `off` ends and the mode is `auto` again. Absent in mode `auto` |
 | `quota` | The push quota as the relay last reported it: `used`, `limit` (absent when there is none) and `resets_at_unix_ms`. Absent until the relay has reported one |
 | `config_problem` | What is wrong with a policy file, in words for the user. While it lasts the daemon asks about every action. Absent when the files are fine |
-| `devices` | Paired devices: `device_id`, `label`, `platform`, `paired_at_unix_ms` |
+| `devices` | Paired devices: `device_id`, `label`, `platform`, `paired_at_unix_ms`, and `broken_since_unix_ms` for a pairing that is marked as broken (see [Devices](#devices)) |
 | `pending` | Events that a `gate` request is waiting on: `event_id`, `harness`, `tool`, `command` (optional), `risk_level`, `expires_at_unix_ms`, `repository` (optional: the agent's `repo_name`) and `cwd` (optional: the action's working directory). `command` and `cwd` are in the form shown to the phone, with secrets replaced |
 
 | `relay_disconnect_reason` | Meaning |
@@ -341,7 +341,7 @@ A status with trouble in it:
 
 <!-- include: examples/local/response-status-trouble.json -->
 ```json
-{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":false,"relay_disconnect_reason":"unreachable","relay_disconnected_since_unix_ms":1799999940000,"away_mode":"auto","away":false,"away_reason":"active","config_problem":"config.toml, line 3, column 1: unknown key `ask_treshold`. Until this is fixed, every action is asked about","devices":[],"pending":[]}}
+{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":false,"relay_disconnect_reason":"unreachable","relay_disconnected_since_unix_ms":1799999940000,"away_mode":"auto","away":false,"away_reason":"active","config_problem":"config.toml, line 3, column 1: unknown key `ask_treshold`. Until this is fixed, every action is asked about","devices":[{"device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000,"broken_since_unix_ms":1799996400000}],"pending":[]}}
 ```
 
 ## `away`
@@ -496,6 +496,22 @@ enforced by the types.
 ```json
 {"id":"13","op":"devices.revoke","device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8"}
 ```
+
+Each entry of `devices`, here and in `status`:
+
+| Field | Value |
+|:--|:--|
+| `device_id`, `label`, `platform` | From the device's description at pairing |
+| `paired_at_unix_ms` | When the user confirmed the pairing |
+| `broken_since_unix_ms` | Absent for a pairing that works. Present when the phone said, in a notice the daemon verified, that it cannot use this pairing's session ([03-envelope.md](03-envelope.md#a-session-that-is-broken)): the time the daemon received that notice |
+
+**A pairing that is marked as broken has to be made again.** The mark changes
+nothing else: the daemon keeps the device's keys and session, still sends it
+events, and still takes a decision from it that verifies. A client shows the
+mark and tells the user to pair the phone again (`latch pair`); `latch
+devices` and `latch status` do. The mark goes away with the entry: when the
+phone pairs again and the user confirms that it replaces this device, or when
+the user revokes it.
 
 `devices.revoke` removes the device's keys and session from the workstation
 and tells the relay (`device.revoke`). The answer is `ok` or the error

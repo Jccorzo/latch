@@ -20,7 +20,8 @@ pairing link (parameter `r`).
 |:--|:--|:--|:--|:--|
 | `POST /v1/pair/{slot_id}/complete` | no | `PairCompleteRequest` | 204, no body | Finish pairing: hand the handshake message to the workstation |
 | `PUT /v1/devices/{device_id}/push-token` | yes | `PushRegistration` | 204, no body | Replace the device's push registration |
-| `GET /v1/devices/{device_id}/events?after={seq}` | yes | none | 200, `DeviceEventsResponse` | Fetch events that a push did not deliver; learn whether pairing was accepted |
+| `GET /v1/devices/{device_id}/events?after={seq}` | yes | none | 200, `DeviceEventsResponse` | Fetch events that a push did not deliver; learn whether pairing was accepted; receive the workstation's "session broken" notice |
+| `POST /v1/devices/{device_id}/session-broken` | yes | `SessionBrokenRequest` | 204, no body | Tell the workstation that the phone cannot use the session |
 | `POST /v1/events/{event_id}/decision` | yes | `DecisionRequest` | 204, no body | Return a sealed decision |
 | `GET /v1/blobs/{blob_id}` | yes | none | 200, the stored blob | Download an encrypted diff |
 
@@ -209,7 +210,7 @@ POST /v1/events/evt_00000000000000000000000004/decision HTTP/1.1
 content-type: application/json
 latch-device: dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8
 latch-timestamp: 1800000032000
-latch-signature: A5kE44gX5iT4dshwt5t8LumQ6yDiiYnW2PruU0ZEQW5FgqnLB6r4VFV6AGJjV0U_Zd2bbyMfY0Re0iBq57aeBQ
+latch-signature: 7SCdCGCEkfl-nTZ2Q15b3yamPBmWKxR2zrj5x2OMe7V0mPgrPbBjcT5PCrZk62n_4PdnKi0jDwfwrROJApB4DQ
 ```
 
 <!-- include: examples/phone/request-signing-input.txt -->
@@ -229,8 +230,8 @@ offset  length  field                        bytes
     98      44  device_id                    64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
                                              66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
                                              33 61 65 30 37 65 30 61 34 34 62 38
-   142      32  sha256(body)                 c3 b2 95 77 f1 b4 9b 42 b3 1b a5 bb 33 86 3b 69
-                                             9b 42 b2 48 33 c6 5f 1d 14 82 51 06 a2 21 9e a4
+   142      32  sha256(body)                 17 4c 82 f7 5b 89 79 91 e9 8a 4c 4b 78 d3 75 81
+                                             26 6f 59 ad 86 d9 29 98 72 ed df e1 37 2f 85 77
    174          (end)
 ```
 
@@ -353,7 +354,7 @@ Signed. Returns what the relay holds for the device.
       "event_id": "evt_00000000000000000000000004",
       "kind": "alert",
       "expires_at_unix_ms": 1800001800000,
-      "ciphertext": "AQEAAAAAAAAAAAAAAAABcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHKu4WVx6MAd2eIfrtoKJiHRNm7pkfWU2wYGZye_3kzeq2-hXGC0t-EHFNrDqPjoq1nRfMEGDXcwHA-MQurNJGLrj4oxGOUu4qJS7hI9mr82QoDi0h9VNcsHHzDpXFXIySW0IjRvGmzRV0R66t7qfp3CJarKY37fQODpd6jyjC5cXUIB6aMrSU07eNC6m1VgItZwlE3Yin9y90CQg75vq5Mh25RK7BbDaF-JqH1N1QISi7SiLPZRMlwzg9fMQw-vPX6EFm3_twLTVfODzWvyMjn3hknFtdPJkJ9ZU908W6hcmNoUex8M6hQGI0oppTFsXNf4HNgo-2qXwp9lltFUFcz28x7tViDZGHi95YUGYnHkYJ9kUExgGtQmdwirmHdIHdhYunMe10YN5iGEVftVItbnjcEYdojkyxQwRaDPzGZA2lqbYu4KA_GqqOy_vqFKC0cIjkRyGFnN3jTpbBIEJUhcxtwQ5vSScYFj1we8pIgKEZzBfapnW7kZdc7XPRQh_tKXzLvs73KtYdrbiPkrC7uISZHk7cjWEFOrvMC_vWUFVFY55e-x3BZxNI1-PYQHOLlwUdRWYD-f9EYiXzG_cxeNsEEwoT8PjRrN2xV2_cnnE3FfPtPPsRMOHXyjX1oiHDo0gPLzkPInCUP4_3E1TekLfNUNSBGf4Mema3kp2NXOBwuB8x6WvvvmYtPpBaO7Wmp-zWcBnPUErUkuzpV-llw5q82bt0wAl_7t_inFfK5wvhRT6Ef7Ki5YyTNDO6zRyX_UdaM8uuZNZ0ONQSoXcPvHLitJMvR6cQVViCikeV1_8794m6kQ-tKZcq-F7piHoIyD20lLlEsDipCLGr6lmFP9_4cuoGPGOvhVDH7qv-Hsxvcwhtv2KwyXe_bs_Ef2Z6JEHUC16rk35ZoBwODrK49JECF_hwjcVUssw24VNVvds16DkY1PMb5560gF6JVAFxz-YTacXQfGmuk1Mvo90UC1vHLzkvi69CizsH4uHG1IG5cn5AgVC01105uMqdGAA4qAYoqWatqaLeiiYPgAxSU83SETOFk70-VxH47A3v3wbLJ3tQ_Cux0H0gIG5tUmbbLyAgWlTtrmT-50n1fevA0CzkC1hKN_sB4Yh-9P0bixRuhxBx8_IOJLZ-1mp3wEAoT2utoadREpEJK8SfMfuldRUUXRupfCEAKfBLXe3LafBstE-ZEJCTSVNsC5gIKpaE2hBbaf-RqVmVSN804J2zwi7U51NAlwGXRPree99TwGeTDU_TfyPR7INUjgLMrGhpRWVevlNkjiYIMo-TtWAkWDgtq2RUXEBsGifJPMBdWgmyxq99vGPIGmqqtoMlb8zz582Iv8B8Ni2IoQ6v8hLxBxpVdaOz-CrgU948spD4sbk"
+      "ciphertext": "AgEARQBrtCDXnCfD6I3mxEKQjwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGhyruFlcejAHdniH67aCiYh0TZu6ZH1lNsGBmcnv95M3qtvoVxgtLfhBxTaw6j46KtZ0XzBBg13MBwPjELqzSRi64-KMRjlLuKiUu4SPZq_NkKA4tIfVTXLBx8w6VxVyMkltCI0bxps0VdEeure6n6dwiWqymN-30Dg6Xeo8owuXF1CAemjK0lNO3jQuptVYCLWcJRN2Ip_cvdAkIO-b6uTIduUSuwWw2hfiah9TdUCEou0oiz2UTJcM4PXzEMPrz1-hBZt_7cC01Xzg81r8jI594ZJxbXTyZCfWVPdPFuoXJjaFHsfDOoUBiNKKaUxbFzX-BzYKPtql8KfZZbRVBXM9vMe7VYg2Rh4veWFBmJx5GCfZFBMYBrUJncIq5h3SB3YWLpzHtdGDeYhhFX7VSLW543BGHaI5MsUMEWgz8xmQNpam2LuCgPxqqjsv76hSgtHCI5EchhZzd406WwSBCVIXMbcEOb0knGBY9cHvKSIChGcwX2qZ1u5GXXO1z0UIf7Sl8y77O9yrWHa24j5Kwu7iEmR5O3I1hBTq7zAv71lBVRWOeXvsdwWcTSNfj2EBzi5cFHUVmA_n_RGIl8xv3MXjbBBMKE_D40azdsVdv3J5xNxXz7Tz7ETDh18o19aIhw6NIDy85DyJwlD-P9xNU3pC3zVDUgRn-DHpmt5KdjVzgcLgfMelr775mLT6QWju1pqfs1nAZz1BK1JLs6VfpZcOavNm7dMAJf-7f4pxXyucL4UU-hH-youWMkzQzus0cl_1HWjPLrmTWdDjUEqF3D7xy4rSTL0enEFVYgopHldf_O_eJupEPrSmXKvhe6Yh6CMg9tJS5RLA4qQixq-pZhT_f-HLqBjxjr4VQx-6r_h7Mb3MIbb9isMl3v27PxH9meiRB1Ateq5N-WaAcDg6yuPSRAhf4cI3FVLLMNuFTVb3bNeg5GNTzG-eetIBeiVQBcc_mE2nF0HxprpNTL6PdFAtbxy85L4uvQos7B-LhxtSBuXJ-QIFQtNddObjKnRgAOKgGKKlmrami3oomD4AMUlPN0hEzhZO9PlcR-OwN798Gyyd7UPwrsdB9ICBubVJm2y8gIFpU7a5k_udJ9X3rwNAs5AtYSjf7AeGIfvT9G4sUbocQcfPyDiS2ftZqd8BAKE9rraGnURKRCSvEnzH7pXUVFF0bqXwhACnwS13ty2nwbLRPmRCQk0lTbAuYCCqWhNoQW2n_kalZlUjfNOCds8Iu1OdTQJcBl0T63nvfU8Bnkw1P038j0eyDVI4CzKxoaUVlXr5TZI4mCDKPk7VgJFg4LatkVFxAbBonyTzAXVoJssavfbxjyBpqqraDJW_M8-fNiL_AfDYtiKEOr_IS8Qe72FVLb8y3wGh04CoeDAp6"
     }
   ],
   "resolved": [
@@ -368,6 +369,7 @@ Signed. Returns what the relay holds for the device.
 | `events` | Events waiting for the device, each as below |
 | `resolved` | Identifiers of events that were resolved since `after`. The phone clears them |
 | `paired` | `false` until the workstation accepts the pairing; `true` afterwards |
+| `session_broken` | Absent, or the newest "session broken" notice the workstation sent for this device ([below](#session-broken-notices)). The relay repeats it in every answer, whatever `after` is |
 
 Each entry of `events`:
 
@@ -387,6 +389,90 @@ This request is also how a phone without push learns that pairing was
 accepted: `paired` turns `true`, and the workstation's first envelope holds a
 `paired` message.
 
+## Session broken notices
+
+A workstation and a phone tell each other when one of them cannot use the
+session the other writes to. The notice, when it is sent, how it is checked
+and the one thing it does are in
+[03-envelope.md](03-envelope.md#a-session-that-is-broken). The relay only
+carries it.
+
+### From the workstation: `session_broken` in the events answer
+
+<!-- include: examples/phone/device-events-response-session-broken.json -->
+```json
+{
+  "events": [],
+  "resolved": [],
+  "paired": true,
+  "session_broken": {
+    "workstation_id": "wks_00000000000000000000000001",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+    "sender": "workstation",
+    "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+    "sent_at_unix_ms": 1800000000000,
+    "signature": "2WIft6VMEIf4cy_n3d0PetVMkZgusiEA_9W9_8az2lYXPwTmJpkHseKPxEAFXE3KX_euJrYwrgB-G3ef2HSTAg"
+  }
+}
+```
+
+The relay returns the newest notice the workstation sent for the device
+([02-relay.md](02-relay.md#sessionbrokensend-workstation-to-relay)) in every
+answer, until the device is revoked. It does not depend on `after`, and
+fetching it does not remove it: a phone that lost its state, or an app and
+its notification extension that both fetch, all see it.
+
+The phone checks the notice itself
+([03-envelope.md](03-envelope.md#when-a-notice-counts)): the relay's word is
+not enough, and a relay that returns a notice the workstation never signed
+achieves nothing. A notice that does not verify, or that names a session the
+phone does not hold now, is ignored. The second case is ordinary: after the
+phone paired again, the relay may still hold the notice about the earlier
+device, under the earlier device identifier.
+
+### From the phone: `POST /v1/devices/{device_id}/session-broken`
+
+Signed. The body is one notice.
+
+<!-- include: examples/phone/session-broken-request.json -->
+```json
+{
+  "notice": {
+    "workstation_id": "wks_00000000000000000000000001",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+    "sender": "phone",
+    "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+    "sent_at_unix_ms": 1800000000000,
+    "signature": "5BZgXtY8p8BRS7OwdnbJlTEzU0ePDQhxxUPyq5DTiu-dKUeSAgoaE8wgf8dZM8YlzXs0DGrPF4Xdojan8t9tAA"
+  }
+}
+```
+
+The relay checks, after the request's signature
+([What the relay checks](#what-the-relay-checks)):
+
+| Check | Code and status |
+|:--|:--|
+| The device is paired (its pairing was accepted and it was not revoked) | `not_found`, 404 |
+| `notice.device_id` is the device that signed the request, and `notice.workstation_id` is the workstation it is paired with | `bad_request`, 400 |
+| `notice.sender` is `phone` | `bad_request`, 400 |
+| `notice.signature` verifies under the device's request key over the notice's signing input | `bad_request`, 400 |
+
+It answers 204 and passes the notice to the workstation in a `session.broken`
+frame ([02-relay.md](02-relay.md#sessionbroken-relay-to-workstation)): at
+once, or right after the workstation's next login. It keeps only the newest
+notice of each device for a workstation that is not connected.
+
+The notice is signed twice with the same key: once as a notice, which the
+workstation verifies, and once as part of the request, which only the relay
+verifies. The two signing inputs start with different labels, so neither
+signature can be taken for the other.
+
+A phone sends at most one notice for a pairing in 10 minutes
+([03-envelope.md](03-envelope.md#when-a-notice-is-sent)). A relay MAY limit
+the endpoint further and answer `rate_limited`; the phone then does not try
+again for that envelope.
+
 ## `POST /v1/events/{event_id}/decision`
 
 Signed. The body holds one envelope.
@@ -394,7 +480,7 @@ Signed. The body holds one envelope.
 <!-- include: examples/phone/decision-request.json -->
 ```json
 {
-  "ciphertext": "AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanJJ5t9V4k4GPIjymD5REjP1zRhEAlbCrTPc-CAEpQgbQHJjcCIEIcqRMeh5g7htQ-RS-cEt2vtwjUy2FTPUQxIy6sPFbjQRLxMhN_RwkpymfbQaK9NldR93oXl_E-77MBTp4zAWcYRmNR_9ZLQOU_OUBLP9-VL8_nTNO7LZTiDLj0wgaLPD7IRH4Y_Z6BFifkyvvWxXvgoLPeCNtPVHv28OW2TNXjDUBbfOTtzuJ7rDsW3d90VPoX6SL9Or2F1jNIIANS_YqKSHkN5hP-_KTfhrghcaPM0xoQzQ2NfXNOdQr4F6m8ZK8_NTtGhEFxVHVHBuwvAl31TKYnpFCRI085EGGqMlxwg9qRSZxmzd6w7p125R6bntu3sAy2cKqT082uAuGVsvSWyyPcvg5rjQ-AI2xhKpc8DYaVEPzb5zjeuvVMzttJqeBqOg696uiwf-SwTAI-PBoWGOxI-k8OqRz-S5YpARca8gbtWgjNDa68-12KhS1U7cuxdb4F8j6Bv7pClnb1J8sSqE2TKVr5qGrRN-OpPzXwLgMwdHD-TV9vemkDWysqk0zIgkvUz9hp23IBTUbp2hb52IVNJvRWYDRHQslmOYSEauCHhfSoMiM3Q8wy6ptKImC2PXVonNq_vQwNuDGxxjKj8qfMTYKha8wARNzStA9T0AgFpOa88rPL7lMgz5drlvn0ZCCn-hdRXnImlyXSwUczOatXRQVFpppWfcCL78zCQdrN9YCmvgB8jNsDjNMrhE-8jvEXfrSNwcZSm7irXzYjiNf9YH_RTEWrLCWMOGRAYEdY0IYdiCNU7WkkPZEZamo7XtYKo1-GhPmFg2-lRUJ2TkeBjpb8h4Y4zfKit0SFBPKW8GatciQQe-o2KTIgUjWFacWU5f58IoiVdD8TOoJV5YxNarnC4ylOzwFnm2YjnLColGNuyFSNeC_IUmLG5JXtkn6Qw8cxKa2nlcPr4kNm5Oc3KU00VwBTVWsDmBcCkWaCyqSRK63jiIlIzr82fjgPT2iVO8I6EjSkI-RXmpqoSqfkxLEovP8DcVacrRFdfiFueeFNrEuppBBO8Hgrwr_XtnOcb2wy_2He8YVH0AoiuHEQ60SMu95J9ApGqqJKxgxqRAHrEgGDp5vdUGssB1YBrBS9dU1I5BEek1c7RQDVMCGx14fHS7Ty8Je1Ptw-xTqX0b-h3GCBEKjeVuZpgVjCyeNbnunhvzJuk-XVS-0HSA6E64o9CHTq-qSifc8jHdOvVz_rJt7f0OKNhx1mc0HT1Mc6jHQarEcJrZ3Jjphxyq5kiZY5vKEHaKvtFN0jSSg1dnJ8KGIXtPh9UF9eiu535TGzKqUNVUNVIu6zOZQzQongINVQzSrqEr3iiuU95Rw_dFFdZqvRxEY"
+  "ciphertext": "AgEBRQBrtCDXnCfD6I3mxEKQjwAAAAAAAAAAAAAAAJCRkpOUlZaXmJmam5ydnp-goaKjpKWmpySebfVeJOBjyI8pg-URIz9c0YRAJWwq0z3PggBKUIG0ByY3AiBCHKkTHoeYO4bUPkUvnBLdr7cI1MthUz1EMSMurDxW40ES8TITf0cJKcpn20GivTZXUfd6F5fxPu-zAU6eMwFnGEZjUf_WS0DlPzlASz_flS_P50zTuy2U4gy49MIGizw-yER-GP2egRYn5Mr71sV74KCz3gjbT1R79vDltkzV4w1AW3zk7c7ie6w7Ft3fdFT6F-ki_Tq9hdYzSCADUv2Kikh5DeYT_vyk34a4IXGjzNMaEM0NjX1zTnUK-BepvGSvPzU7RoRBcVR1RwbsLwJd9UymJ6RQkSNPORBhqjJccIPakUmcZs3esO6dduUem57bt7AMtnCqk9PNrgLhlbL0lssj3L4Oa40PgCNsYSqXPA2GlRD82-c43rr1TM7bSangajoOverosH_ksEwCPjwaFhjsSPpPDqkc_kuWKQEXGvIG7VoIzQ2uvPtdioUtVO3LsXW-BfI-gb-6QpZ29SfLEqhNkyla-ahq0TfjqT818C4DMHRw_k1fb3ppA1srKpNMyIJL1M_YadtyAU1G6doW-diFTSb0VmA0R0LJZjmEhGrgh4X0qDIjN0PMMuqbSiJgtj11aJzav70MDbgxscYyo_KnzE2CoWvMAETc0rQPU9AIBaTmvPKzy-5TIM-Xa5b59GQgp_oXUV5yJpcl0sFHMzmrV0UFRaaaVn3Ai-_MwkHazfWApr4AfIzbA4zTK4RPvI7xF360jcHGUpu4q182I4jX_WB_0UxFqywljDhkQGBHWNCGHYgjVO1pJD2RGWpqO17WCqNfhoT5hYNvpUVCdk5HgY6W_IeGOM3yordEhQTylvBmrXIkEHvqNikyIFI1hWnFlOX-fCKIlXQ_EzqCVeWMTWq5wuMpTs8BZ5tmI5ywqJRjbshUjXgvyFJixuSV7ZJ-kMPHMSmtp5XD6-JDZuTnNylNNFcAU1VrA5gXApFmgsqkkSut44iJSM6_Nn44D09olTvCOhI0pCPkV5qaqEqn5MSxKLz_A3FWnK0RXX4hbnnhTaxLqaQQTvB4K8K_17ZznG9sMv9h3vGFR9AKIrhxEOtEjLveSfQKRqqiSsYMakQB6xIBg6eb3VBrLAdWAawUvXVNSOQRHpNXO0UA1TAhsdeHx0u08vCXtT7cPsU6l9G_odxggRCo3lbmaYFYwsnjW57p4b8ybpPl1UvtB0gOhOuKPQh06vqkon3PIx3Tr1c_6ybe39DijYcdZnNB09THOox0GqxHCa2dyY6YccquZImWObyhB2ir7RTdI0koNXZyfChiF7T4fVBfXorud-UxsyqlDVVDVSLuszmUM0KJ4CDVUM0q6hLRSlOMHxrhvXWx0W23YEGE"
 }
 ```
 
@@ -587,20 +673,20 @@ base64url adds a third:
 <!-- include: examples/phone/envelope-sizes.txt -->
 ```text
 blocks  largest payload  envelope bytes  base64url characters
-     1              507             567                   756
-     2             1019            1079                  1439
-     3             1531            1591                  2122
-     4             2043            2103                  2804
-     5             2555            2615                  3487
-     6             3067            3127                  4170
-     7             3579            3639                  4852
-     8             4091            4151                  5535
+     1              507             583                   778
+     2             1019            1095                  1460
+     3             1531            1607                  2143
+     4             2043            2119                  2826
+     5             2555            2631                  3508
+     6             3067            3143                  4191
+     7             3579            3655                  4874
+     8             4091            4167                  5556
 
 example message                                            payload bytes  blocks  base64url characters
-paired                                                               109       1                   756
-event (the approval request example)                                 910       2                  1439
-decision (the approve example)                                       613       2                  1439
-event (that request with a 1024-byte inline diff)                   2405       5                  3487
+paired                                                               109       1                   778
+event (the approval request example)                                 910       2                  1460
+decision (the approve example)                                       613       2                  1460
+event (that request with a 1024-byte inline diff)                   2405       5                  3508
 ```
 
 To verify: APNs and FCM limit a payload to about 4 kilobytes (4096 bytes for
@@ -628,11 +714,14 @@ five blocks hold a payload of                              2555 bytes
   left for the rest of the message                         about 1060
     (the approval request example takes                     910)
 
-five blocks as base64url in the push                       3487 characters
-  left under APNs' 4096                                     609
-  left under FCM's 4000                                     513
+five blocks as base64url in the push                       3508 characters
+  left under APNs' 4096                                     588
+  left under FCM's 4000                                     492
     for the routing fields and the wrapper
 ```
+
+(The header of an envelope carries the 16-byte session identifier. That is 21
+characters of every push, whatever the envelope holds.)
 
 The last row of the table above is that case, built from the real types: the
 approval request example with a 1,024-byte patch is 2,405 bytes and takes

@@ -45,6 +45,22 @@ pub mod hex32 {
     }
 }
 
+/// Serde adapter: `[u8; 16]` as 32 lowercase hex characters.
+pub mod hex16 {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8; 16], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&hex::encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; 16], D::Error> {
+        let text = String::deserialize(d)?;
+        let mut out = [0u8; 16];
+        hex::decode_to_slice(&text, &mut out).map_err(serde::de::Error::custom)?;
+        Ok(out)
+    }
+}
+
 /// Serde adapter: `Option<[u8; 32]>` as hex or null.
 pub mod hex32_opt {
     use serde::{Deserialize, Deserializer, Serializer};

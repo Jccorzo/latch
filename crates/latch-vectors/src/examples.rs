@@ -14,7 +14,7 @@ use latch_proto::local::{
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
     http_status, DecisionRequest, DeviceEventsResponse, ErrorBody, PairCompleteRequest, PhoneMessage, PushEnvironment,
-    PushRegistration, PushService, QueuedEvent, WorkstationMessage,
+    PushRegistration, PushService, QueuedEvent, SessionBrokenRequest, WorkstationMessage,
 };
 use latch_proto::relay::{
     Delivery, DeliveryKind, ErrorCode, LiveActivityState, LiveActivityStatus, Quota, RelayDevice, RelayFrame, Urgency,
@@ -30,6 +30,7 @@ use crate::vectors::blob;
 use crate::vectors::decision::DecisionFile;
 use crate::vectors::digest::DigestFile;
 use crate::vectors::envelope::{self, EnvelopeFile};
+use crate::vectors::notice::NoticeFile;
 use crate::vectors::pairing::PairingFile;
 use crate::vectors::signing::{PhoneRequestFile, RelayHelloFile};
 
@@ -48,6 +49,8 @@ pub struct Sources<'a> {
     pub relay_hello: &'a RelayHelloFile,
     /// `vectors/phone-request.json`.
     pub phone_request: &'a PhoneRequestFile,
+    /// `vectors/notice.json`.
+    pub notice: &'a NoticeFile,
 }
 
 /// The body of the example `POST /v1/events/{event_id}/decision`: the phone's
@@ -76,7 +79,7 @@ pub fn largest_inline_diff_payload_len() -> usize {
 
 fn envelope_sizes(pairing: &PairingFile) -> String {
     let base64_len = |bytes: usize| (bytes * 4).div_ceil(3);
-    let envelope_len = |blocks: usize| 15 + 24 + blocks * crate::manual::PAD_BLOCK + 16;
+    let envelope_len = |blocks: usize| 31 + 24 + blocks * crate::manual::PAD_BLOCK + 16;
     let mut out = String::from("blocks  largest payload  envelope bytes  base64url characters\n");
     for blocks in 1..=8 {
         let envelope = envelope_len(blocks);
@@ -237,6 +240,7 @@ fn device_summary() -> DeviceSummary {
         label: fixtures::DEVICE_LABEL.into(),
         platform: DevicePlatform::Ios,
         paired_at_unix_ms: fixtures::ISSUED_AT - 86_400_000,
+        broken_since_unix_ms: None,
     }
 }
 
@@ -318,6 +322,16 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         },
     );
     out.json("relay/device.revoke.json", &WorkstationFrame::DeviceRevoke { device_id: fixtures::device_id() });
+    let from_workstation =
+        src.notice.vectors.iter().find(|v| v.name == "from_workstation").expect("notice vector exists");
+    let from_phone = src.notice.vectors.iter().find(|v| v.name == "from_phone").expect("notice vector exists");
+    out.json(
+        "relay/session.broken.send.json",
+        &WorkstationFrame::SessionBrokenSend {
+            device_id: fixtures::device_id(),
+            notice: from_workstation.notice.clone(),
+        },
+    );
     out.json("relay/ping.json", &WorkstationFrame::Ping { t: fixtures::ISSUED_AT });
 
     // Relay frames sent by the relay.
@@ -379,6 +393,10 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     );
     out.json("relay/device.revoked.json", &RelayFrame::DeviceRevoked { device_id: fixtures::device_id() });
     out.json(
+        "relay/session.broken.json",
+        &RelayFrame::SessionBroken { device_id: fixtures::device_id(), notice: from_phone.notice.clone() },
+    );
+    out.json(
         "relay/error.json",
         &RelayFrame::Error {
             code: ErrorCode::QuotaExceeded,
@@ -396,8 +414,8 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         layout = layout.raw(&part.field, &unhex(&part.hex).expect("vector hex"));
     }
     let layout = layout
-        .raw("nonce", &sealed[15..39])
-        .raw("ciphertext", &sealed[39..sealed.len() - 16])
+        .raw("nonce", &sealed[31..55])
+        .raw("ciphertext", &sealed[55..sealed.len() - 16])
         .raw("tag", &sealed[sealed.len() - 16..]);
     out.table("envelope/layout.txt", &layout.into_vec());
     out.table("envelope/associated-data.txt", &seal.associated_data_parts);
@@ -417,6 +435,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         Role::Phone,
         &fixtures::workstation_id(),
         &fixtures::device_id(),
+        &fixtures::SESSION_ID,
         &fixtures::CHAIN_WORKSTATION_TO_PHONE,
         &fixtures::CHAIN_PHONE_TO_WORKSTATION,
     );
@@ -487,8 +506,20 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             }],
             resolved: vec![fixtures::id(latch_proto::ids::EVENT_PREFIX, 12)],
             paired: true,
+            session_broken: None,
         },
     );
+    out.json(
+        "phone/device-events-response-session-broken.json",
+        &DeviceEventsResponse {
+            events: Vec::new(),
+            resolved: Vec::new(),
+            paired: true,
+            session_broken: Some(from_workstation.notice.clone()),
+        },
+    );
+    out.json("phone/session-broken-request.json", &SessionBrokenRequest { notice: from_phone.notice.clone() });
+    out.table("envelope/session-broken-signing-input.txt", &from_workstation.signing_input_parts);
     out.json(
         "phone/decision-request.json",
         &serde_json::from_str::<DecisionRequest>(&decision_request_body(src.pairing)).expect("body parses"),
@@ -778,7 +809,10 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                          action is asked about"
                             .into(),
                     ),
-                    devices: Vec::new(),
+                    devices: vec![DeviceSummary {
+                        broken_since_unix_ms: Some(fixtures::ISSUED_AT - 3_600_000),
+                        ..device_summary()
+                    }],
                     pending: Vec::new(),
                 }),
             },

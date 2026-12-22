@@ -129,6 +129,8 @@ rule of this document.
 | `latch/v0/pair` | yes | Noise prologue ([01-pairing.md](01-pairing.md)) |
 | `latch/v0/session` | no | HKDF info for the two chain keys |
 | `latch/v0/sas` | no | HKDF info for the six-digit code |
+| `latch/v1/session-id` | no | HKDF info for the session identifier ([01-pairing.md](01-pairing.md), [03-envelope.md](03-envelope.md#session-identifier)) |
+| `latch/v1/session-broken` | yes | Signing input of a "session broken" notice ([03-envelope.md](03-envelope.md#a-session-that-is-broken)) |
 | `latch/v0/blob` | no | Associated data of a blob ([03-envelope.md](03-envelope.md)) |
 
 "Zero byte after it: yes" means the label is followed by one byte `0x00`

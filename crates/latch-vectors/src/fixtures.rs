@@ -54,6 +54,10 @@ pub const OTHER_SIGNING_SECRET: [u8; 32] = [0x09; 32];
 pub const CHAIN_WORKSTATION_TO_PHONE: [u8; 32] = [0x11; 32];
 /// Chain key for the phone-to-workstation direction in the envelope vectors.
 pub const CHAIN_PHONE_TO_WORKSTATION: [u8; 32] = [0x22; 32];
+/// Session identifier in the envelope vectors.
+pub const SESSION_ID: [u8; 16] = [0x5e; 16];
+/// A second session identifier, for "another session" cases.
+pub const OTHER_SESSION_ID: [u8; 16] = [0x5d; 16];
 
 /// An identifier in the shape `latch_proto::ids` produces: a prefix and 26
 /// Crockford base32 characters. The characters here are all zero except the

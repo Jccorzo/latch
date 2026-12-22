@@ -1,0 +1,13 @@
+{
+  "events": [],
+  "resolved": [],
+  "paired": true,
+  "session_broken": {
+    "workstation_id": "wks_00000000000000000000000001",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+    "sender": "workstation",
+    "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+    "sent_at_unix_ms": 1800000000000,
+    "signature": "2WIft6VMEIf4cy_n3d0PetVMkZgusiEA_9W9_8az2lYXPwTmJpkHseKPxEAFXE3KX_euJrYwrgB-G3ef2HSTAg"
+  }
+}

@@ -25,7 +25,7 @@ use sha2::Sha256;
 use zeroize::Zeroize;
 
 use crate::keys::{random_bytes, AgreementKeypair};
-use crate::session::{Role, Session};
+use crate::session::{Role, Session, SESSION_ID_LEN};
 use crate::CryptoError;
 
 pub const NOISE_PATTERN: &str = "Noise_Xpsk1_25519_ChaChaPoly_SHA256";
@@ -42,7 +42,11 @@ fn prologue(link: &PairingLink) -> Vec<u8> {
     out
 }
 
+/// HKDF `info` of a session identifier.
+pub const SESSION_ID_LABEL: &[u8] = b"latch/v1/session-id";
+
 struct Derived {
+    session_id: [u8; SESSION_ID_LEN],
     workstation_to_phone: [u8; 32],
     phone_to_workstation: [u8; 32],
     code: String,
@@ -63,8 +67,11 @@ fn derive(handshake: &mut snow::HandshakeState) -> Derived {
     hkdf.expand(b"latch/v0/session", &mut chains).expect("64 bytes is a valid HKDF length");
     let mut code_bytes = [0u8; 4];
     hkdf.expand(b"latch/v0/sas", &mut code_bytes).expect("4 bytes is a valid HKDF length");
+    let mut session_id = [0u8; SESSION_ID_LEN];
+    hkdf.expand(SESSION_ID_LABEL, &mut session_id).expect("16 bytes is a valid HKDF length");
 
     let derived = Derived {
+        session_id,
         phone_to_workstation: chains[..32].try_into().expect("32 bytes"),
         workstation_to_phone: chains[32..].try_into().expect("32 bytes"),
         code: format!("{:06}", u32::from_be_bytes(code_bytes) % 1_000_000),
@@ -209,6 +216,7 @@ impl PairingOffer {
             Role::Workstation,
             self.link.workstation_id.clone(),
             device.device_id.clone(),
+            derived.session_id,
             derived.workstation_to_phone,
             derived.phone_to_workstation,
         );
@@ -335,6 +343,7 @@ fn respond_raw(
         Role::Phone,
         link.workstation_id.clone(),
         device_id.to_owned(),
+        derived.session_id,
         derived.workstation_to_phone,
         derived.phone_to_workstation,
     );
@@ -433,7 +442,11 @@ pub(crate) mod tests {
         assert_eq!(accepted.code.len(), 6);
 
         let (mut wks, mut phone) = (accepted.session, response.session);
+        // Both sides give the session the same identifier.
+        assert_eq!(wks.session_id(), phone.session_id());
+        assert_ne!(wks.session_id(), [0; 16]);
         let e = wks.seal(b"to phone").unwrap();
+        assert_eq!(crate::session::EnvelopeHeader::parse(&e).unwrap().session_id, wks.session_id());
         assert_eq!(phone.open(&e).unwrap(), b"to phone");
         let e = phone.seal(b"to workstation").unwrap();
         assert_eq!(wks.open(&e).unwrap(), b"to workstation");
@@ -500,7 +513,10 @@ pub(crate) mod tests {
         let mut wks = accepted.session;
         let mut other_phone = b.session;
         let e = wks.seal(b"secret").unwrap();
-        assert!(other_phone.open(&e).is_err());
+        // Another handshake gives another session identifier, so the phone
+        // that was not accepted knows at once that it holds no such session.
+        assert_ne!(wks.session_id(), other_phone.session_id());
+        assert_eq!(other_phone.open(&e), Err(CryptoError::UnknownSession));
     }
 
     #[test]

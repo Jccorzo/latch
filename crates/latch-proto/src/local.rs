@@ -238,6 +238,11 @@ pub struct DeviceSummary {
     pub label: String,
     pub platform: DevicePlatform,
     pub paired_at_unix_ms: u64,
+    /// Set when the device said, in a signed notice, that it can no longer
+    /// use this pairing's session: the time the workstation learned it. The
+    /// user has to pair the device again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken_since_unix_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

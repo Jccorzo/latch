@@ -107,6 +107,7 @@ struct Keys {
     phone_to_workstation: [u8; 32],
     workstation_to_phone: [u8; 32],
     code: String,
+    session_id: [u8; 16],
 }
 
 /// Key derivation after the handshake, as section "Key derivation" states it.
@@ -118,7 +119,10 @@ fn derive(state: &Symmetric) -> Keys {
     hkdf.expand(b"latch/v0/session", &mut chains).unwrap();
     let mut code = [0u8; 4];
     hkdf.expand(b"latch/v0/sas", &mut code).unwrap();
+    let mut session_id = [0u8; 16];
+    hkdf.expand(b"latch/v1/session-id", &mut session_id).unwrap();
     Keys {
+        session_id,
         phone_to_workstation: chains[..32].try_into().unwrap(),
         workstation_to_phone: chains[32..].try_into().unwrap(),
         code: format!("{:06}", u32::from_be_bytes(code) % 1_000_000),
@@ -165,6 +169,7 @@ fn phone_side_of_the_handshake_matches_the_vector() {
     assert_eq!(hex::encode(&message), v.expected.handshake_hex, "handshake message");
     let keys = derive(&state);
     assert_eq!(keys.code, v.expected.code, "six-digit code");
+    assert_eq!(hex::encode(keys.session_id), v.expected.session_id_hex, "session identifier");
 
     // The derived chain keys must be the ones the library's sessions use:
     // sessions built from them open and reproduce the vector's envelopes.
@@ -172,6 +177,7 @@ fn phone_side_of_the_handshake_matches_the_vector() {
         Role::Workstation,
         &v.inputs.workstation_id,
         &v.inputs.device.device_id,
+        &keys.session_id,
         &keys.workstation_to_phone,
         &keys.phone_to_workstation,
     );
@@ -179,6 +185,7 @@ fn phone_side_of_the_handshake_matches_the_vector() {
         Role::Phone,
         &v.inputs.workstation_id,
         &v.inputs.device.device_id,
+        &keys.session_id,
         &keys.workstation_to_phone,
         &keys.phone_to_workstation,
     );
@@ -319,4 +326,55 @@ fn ed25519_public_keys_follow_rfc_8032() {
     use ed25519_dalek::Signer;
     let signature = key.sign(&unhex(&hello.signing_input_hex).unwrap());
     assert_eq!(hex::encode(signature.to_bytes()), hello.signature_hex);
+}
+
+#[test]
+fn a_session_broken_notice_is_signed_as_documented() {
+    // 03-envelope.md, "A session that is broken": the label, the two
+    // identifiers with their lengths, one byte for the sender, the 16-byte
+    // session identifier and the time, signed with Ed25519.
+    let file = Vectors::load(&docs_dir()).unwrap().notice;
+    assert_eq!(file.vectors.len(), 2);
+    for v in &file.vectors {
+        let n = &v.notice;
+        let (secret, public, sender) = match v.receiver.as_str() {
+            "phone" => (&file.identity_secret_hex, &file.identity_public_hex, 1u8),
+            _ => (&file.auth_secret_hex, &file.auth_public_hex, 2u8),
+        };
+        let mut input = b"latch/v1/session-broken\0".to_vec();
+        for id in [&n.workstation_id, &n.device_id] {
+            input.extend_from_slice(&(id.len() as u32).to_be_bytes());
+            input.extend_from_slice(id.as_bytes());
+        }
+        input.push(sender);
+        input.extend_from_slice(&n.session_id);
+        input.extend_from_slice(&n.sent_at_unix_ms.to_be_bytes());
+        assert_eq!(hex::encode(&input), v.signing_input_hex, "{}", v.name);
+
+        use ed25519_dalek::Signer;
+        let key = ed25519_dalek::SigningKey::from_bytes(&unhex_n(secret).unwrap());
+        assert_eq!(hex::encode(key.verifying_key().to_bytes()), *public);
+        assert_eq!(hex::encode(key.sign(&input).to_bytes()), v.signature_hex, "{}", v.name);
+        assert_eq!(n.signature, key.sign(&input).to_bytes());
+    }
+}
+
+#[test]
+fn the_envelope_header_carries_the_session_identifier() {
+    // 03-envelope.md, "Envelope layout": version 2, suite 1, direction,
+    // 16 bytes of session identifier, epoch, sequence number.
+    let file = Vectors::load(&docs_dir()).unwrap().envelope;
+    let id = unhex(&file.session_id_hex).unwrap();
+    assert_eq!(id.len(), 16);
+    for v in &file.seal {
+        let envelope = unhex(&v.envelope_hex).unwrap();
+        assert_eq!(envelope[0], 2, "version");
+        assert_eq!(envelope[1], 1, "suite");
+        assert_eq!(envelope[2], u8::from(v.sender == "phone"), "direction");
+        assert_eq!(&envelope[3..19], &id[..], "session identifier");
+        assert_eq!(&envelope[19..23], &[0, 0, 0, 0], "epoch");
+        assert_eq!(&envelope[23..31], &v.seq.to_be_bytes(), "sequence number");
+        assert_eq!(hex::encode(&envelope[31..55]), v.nonce_hex, "nonce");
+        assert_eq!(envelope.len(), 31 + 24 + v.framed_len + 16);
+    }
 }

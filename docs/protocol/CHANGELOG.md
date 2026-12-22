@@ -26,13 +26,17 @@ the full table are in
 | Label | Change |
 |:--|:--|
 | `latch/v1/device-id` | New: the hash that gives a device identifier |
+| `latch/v1/session-id` | New: the HKDF info that gives a session identifier |
+| `latch/v1/session-broken` | New: the signing input of a "session broken" notice |
 
 Not compatible:
 
 | Change | Before | Now |
 |:--|:--|:--|
 | A long gap in a session | More than 256 undelivered envelopes in one direction made every later envelope unreadable for good | A receiver accepts an envelope up to 65,536 numbers ahead (`MAX_GAP`) and keeps keys for the 256 highest skipped numbers (`MAX_SKIP_STORED`). An older skipped envelope fails with `too_old`, and the session carries on ([03-envelope.md](03-envelope.md#sequence-numbers-late-messages-and-limits)) |
-| Stored session state | `state_version` 1 | `state_version` 2, with `recv_floor`. A stored state of version 1 is refused: pair again |
+| Stored session state | `state_version` 1 | `state_version` 3, with `recv_floor` and `session_id`. A stored state of any other version is refused: pair again |
+| The envelope header | 15 bytes: version `1`, suite, direction, epoch, sequence number | 31 bytes: version `2`, suite, direction, **session identifier (16 bytes)**, epoch, sequence number. The identifier is derived at pairing (HKDF info `latch/v1/session-id`) and is part of the associated data. An envelope of version 1 is refused, and an envelope that names a session the receiver does not hold fails with `unknown_session` before any key is used. Every envelope is 16 bytes longer: the smallest is 583 bytes ([03-envelope.md](03-envelope.md#session-identifier)) |
+| A session that one side cannot use | Nothing said so: envelopes failed and the user was not told | A signed notice, `SessionBrokenNotice`, sent at most once per device in 10 minutes for `unknown_session` and `too_far_ahead`. From the workstation: frame `session.broken.send`, which the relay returns to the phone as `session_broken` in the events answer. From the phone: `POST /v1/devices/{device_id}/session-broken`, which the relay passes on as frame `session.broken`. A notice that verifies marks the pairing as broken and does nothing else ([03-envelope.md](03-envelope.md#a-session-that-is-broken)) |
 | `edited_args: null` in a decision | Accepted | Refused: `incomplete` on `EDIT_ARGS`, `unexpected_field` elsewhere |
 | The `APPROVE` of an event that cannot be blocked | Needed `biometric` for `HIGH` and `CRITICAL` | Never needs `biometric`: it acknowledges a notice. It needs `device_unlocked`, like every decision |
 | The user presence a decision needs | `biometric` for a kind that lets a `HIGH` or `CRITICAL` action run; nothing else was asked, and an event without an action counted as `LOW` | One rule, `latch_proto::event::required_presence`: every decision needs at least `device_unlocked` (`none` is never accepted, also for a denial); `REVERT` needs `biometric`; a kind that lets the action run needs `biometric` at `HIGH` or above, and **an event with no risk level counts as `HIGH`**, so `APPROVE` of a diff review and `CONTINUE` of a loop notice need `biometric` ([04-decisions.md](04-decisions.md#user_presence)) |
@@ -92,6 +96,7 @@ Compatible (a field that may be left out, with the old behaviour when it is):
 | `gate.mode` | `observe_only`: judged by policy and logged, never sent to a phone. Left out, `decide`, as before |
 | `notify.capabilities` | What the adapter can do later if the phone answers a loop notice. Left out, nothing |
 | `pair.code`: `replaces`; `pair.done`: `replaced_device_id` | The paired device that a new pairing removes, when the phone said it replaces one ([01-pairing.md](01-pairing.md#pairing-again)) |
+| `broken_since_unix_ms` in each entry of `devices` (`status` and `devices.list`) | The phone said, in a notice the daemon verified, that it cannot use this pairing's session. Show it and tell the user to pair again. Left out for a pairing that works |
 | `gate` answer: `stop_run` | The user asked for the whole run to stop. Left out, `false` |
 | `agent.agent_id`, `agent.agent_type` | Name a sub-agent |
 | `diff` in `gate` | The new optional fields of a diff summary ([07-events.md](07-events.md#diff_summary)). An inline patch over 1,024 bytes is no longer sent to the phone; the summary then says `patch_omitted` |

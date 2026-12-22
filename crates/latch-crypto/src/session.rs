@@ -9,17 +9,22 @@
 //!
 //! ```text
 //! offset  size  field
-//!      0     1  version (1)
+//!      0     1  version (2)
 //!      1     1  suite (1)
 //!      2     1  direction (0 workstation to phone, 1 phone to workstation)
-//!      3     4  epoch
-//!      7     8  sequence number
-//!     15    24  nonce
-//!     39     n  ciphertext and 16-byte tag
+//!      3    16  session identifier
+//!     19     4  epoch
+//!     23     8  sequence number
+//!     31    24  nonce
+//!     55     n  ciphertext and 16-byte tag
 //! ```
 //!
-//! The first 15 bytes, followed by the length-prefixed workstation and device
+//! The first 31 bytes, followed by the length-prefixed workstation and device
 //! identifiers, are authenticated as associated data.
+//!
+//! The session identifier is not secret. It is fixed for the life of the
+//! session and tells a receiver at once, before any key is tried, whether it
+//! holds the session an envelope was sealed with.
 //!
 //! The plaintext is framed before encryption as one compression byte (0, none),
 //! a four-byte payload length, the payload, and zero padding up to a multiple
@@ -37,11 +42,13 @@ use zeroize::Zeroize;
 use crate::keys::random_bytes;
 use crate::CryptoError;
 
-pub const ENVELOPE_VERSION: u8 = 1;
+pub const ENVELOPE_VERSION: u8 = 2;
 /// Suite 1: Noise `Xpsk1` pairing over X25519, HMAC-SHA-256 ratchet,
 /// XChaCha20-Poly1305 envelopes.
 pub const SUITE: u8 = 1;
-pub const HEADER_LEN: usize = 15;
+/// Length of a session identifier.
+pub const SESSION_ID_LEN: usize = 16;
+pub const HEADER_LEN: usize = 31;
 pub const NONCE_LEN: usize = 24;
 pub const TAG_LEN: usize = 16;
 pub const PAD_BLOCK: usize = 512;
@@ -58,7 +65,7 @@ pub const MAX_GAP: u64 = 65_536;
 pub const MAX_SKIP_STORED: u64 = 256;
 
 const COMPRESSION_NONE: u8 = 0;
-const STATE_VERSION: u8 = 2;
+const STATE_VERSION: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -82,6 +89,8 @@ pub struct EnvelopeHeader {
     pub version: u8,
     pub suite: u8,
     pub direction: u8,
+    /// The session the envelope was sealed with.
+    pub session_id: [u8; SESSION_ID_LEN],
     pub epoch: u32,
     pub seq: u64,
 }
@@ -95,8 +104,9 @@ impl EnvelopeHeader {
             version: envelope[0],
             suite: envelope[1],
             direction: envelope[2],
-            epoch: u32::from_be_bytes(envelope[3..7].try_into().expect("4 bytes")),
-            seq: u64::from_be_bytes(envelope[7..15].try_into().expect("8 bytes")),
+            session_id: envelope[3..19].try_into().expect("16 bytes"),
+            epoch: u32::from_be_bytes(envelope[19..23].try_into().expect("4 bytes")),
+            seq: u64::from_be_bytes(envelope[23..31].try_into().expect("8 bytes")),
         };
         if header.version != ENVELOPE_VERSION {
             return Err(CryptoError::Envelope("unsupported version"));
@@ -115,8 +125,9 @@ impl EnvelopeHeader {
         out[0] = self.version;
         out[1] = self.suite;
         out[2] = self.direction;
-        out[3..7].copy_from_slice(&self.epoch.to_be_bytes());
-        out[7..15].copy_from_slice(&self.seq.to_be_bytes());
+        out[3..19].copy_from_slice(&self.session_id);
+        out[19..23].copy_from_slice(&self.epoch.to_be_bytes());
+        out[23..31].copy_from_slice(&self.seq.to_be_bytes());
         out
     }
 }
@@ -138,6 +149,28 @@ mod key_b64 {
     }
 }
 
+mod id_hex {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::SESSION_ID_LEN;
+
+    pub fn serialize<S: Serializer>(id: &[u8; SESSION_ID_LEN], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&hex::encode(id))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<[u8; SESSION_ID_LEN], D::Error> {
+        let text = String::deserialize(d)?;
+        // Lowercase only, so that one identifier has one stored form.
+        if text.len() != 2 * SESSION_ID_LEN || text.bytes().any(|b| b.is_ascii_uppercase()) {
+            return Err(serde::de::Error::custom("session_id is not 32 lowercase hex characters"));
+        }
+        hex::decode(&text)
+            .map_err(serde::de::Error::custom)?
+            .try_into()
+            .map_err(|_| serde::de::Error::custom("session_id is not 16 bytes"))
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredKey(#[serde(with = "key_b64")] [u8; 32]);
 
@@ -155,6 +188,9 @@ pub struct Session {
     role: Role,
     workstation_id: String,
     device_id: String,
+    /// Public. In the header of every envelope of this session.
+    #[serde(with = "id_hex")]
+    session_id: [u8; SESSION_ID_LEN],
     epoch: u32,
     send: Chain,
     recv: Chain,
@@ -197,6 +233,7 @@ impl std::fmt::Debug for Session {
             .field("role", &self.role)
             .field("workstation_id", &self.workstation_id)
             .field("device_id", &self.device_id)
+            .field("session_id", &hex::encode(self.session_id))
             .field("epoch", &self.epoch)
             .field("send_seq", &self.send.next_seq)
             .field("recv_seq", &self.recv.next_seq)
@@ -259,11 +296,13 @@ fn unframe(mut framed: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
 }
 
 impl Session {
-    /// Builds a session from the two chain keys a pairing handshake produced.
+    /// Builds a session from the identifier and the two chain keys a pairing
+    /// handshake produced.
     pub(crate) fn new(
         role: Role,
         workstation_id: String,
         device_id: String,
+        session_id: [u8; SESSION_ID_LEN],
         workstation_to_phone: [u8; 32],
         phone_to_workstation: [u8; 32],
     ) -> Self {
@@ -276,6 +315,7 @@ impl Session {
             role,
             workstation_id,
             device_id,
+            session_id,
             epoch: 0,
             send: Chain { key: StoredKey(send), next_seq: 0 },
             recv: Chain { key: StoredKey(recv), next_seq: 0 },
@@ -284,19 +324,27 @@ impl Session {
         }
     }
 
-    /// Builds a session from chosen chain keys, at sequence number 0 in both
-    /// directions. For test vectors only: a real session comes from a
-    /// pairing handshake ([`crate::pairing`]) or from stored state
-    /// ([`Session::from_bytes`]).
+    /// Builds a session from a chosen identifier and chosen chain keys, at
+    /// sequence number 0 in both directions. For test vectors only: a real
+    /// session comes from a pairing handshake ([`crate::pairing`]) or from
+    /// stored state ([`Session::from_bytes`]).
     #[doc(hidden)]
     pub fn from_chain_keys(
         role: Role,
         workstation_id: &str,
         device_id: &str,
+        session_id: [u8; SESSION_ID_LEN],
         workstation_to_phone: [u8; 32],
         phone_to_workstation: [u8; 32],
     ) -> Self {
-        Session::new(role, workstation_id.to_owned(), device_id.to_owned(), workstation_to_phone, phone_to_workstation)
+        Session::new(
+            role,
+            workstation_id.to_owned(),
+            device_id.to_owned(),
+            session_id,
+            workstation_to_phone,
+            phone_to_workstation,
+        )
     }
 
     pub fn role(&self) -> Role {
@@ -309,6 +357,13 @@ impl Session {
 
     pub fn device_id(&self) -> &str {
         &self.device_id
+    }
+
+    /// The session's identifier: 16 bytes derived from the pairing
+    /// handshake, the same on both sides, and not secret. It is in the header
+    /// of every envelope.
+    pub fn session_id(&self) -> [u8; SESSION_ID_LEN] {
+        self.session_id
     }
 
     /// Serialises the state. The result contains secret keys.
@@ -368,6 +423,7 @@ impl Session {
             version: ENVELOPE_VERSION,
             suite: SUITE,
             direction: self.role.send_direction(),
+            session_id: self.session_id,
             epoch: self.epoch,
             seq,
         }
@@ -399,6 +455,7 @@ impl Session {
         if prepared.seq != self.send.next_seq
             || header.seq != prepared.seq
             || header.direction != self.role.send_direction()
+            || header.session_id != self.session_id
             || header.epoch != self.epoch
         {
             return Err(CryptoError::NotNext);
@@ -411,10 +468,17 @@ impl Session {
     /// Decrypts one message. The state changes only if the message is
     /// authentic, so a forged or corrupt envelope cannot desynchronise the
     /// session.
+    ///
+    /// An envelope that comes from the other side and names another session
+    /// is refused with [`CryptoError::UnknownSession`] before any key is
+    /// used.
     pub fn open(&mut self, envelope: &[u8]) -> Result<Vec<u8>, CryptoError> {
         let header = EnvelopeHeader::parse(envelope)?;
         if header.direction == self.role.send_direction() {
             return Err(CryptoError::WrongSession);
+        }
+        if header.session_id != self.session_id {
+            return Err(CryptoError::UnknownSession);
         }
         if header.epoch != self.epoch {
             return Err(CryptoError::WrongSession);
@@ -505,12 +569,15 @@ impl Session {
 pub(crate) mod tests {
     use super::*;
 
+    /// The session identifier of the test sessions.
+    pub(crate) const TEST_ID: [u8; SESSION_ID_LEN] = [0x5e; SESSION_ID_LEN];
+
     pub(crate) fn pair() -> (Session, Session) {
         let w2p = [0x11; 32];
         let p2w = [0x22; 32];
         (
-            Session::new(Role::Workstation, "wks_1".into(), "dev_1".into(), w2p, p2w),
-            Session::new(Role::Phone, "wks_1".into(), "dev_1".into(), w2p, p2w),
+            Session::new(Role::Workstation, "wks_1".into(), "dev_1".into(), TEST_ID, w2p, p2w),
+            Session::new(Role::Phone, "wks_1".into(), "dev_1".into(), TEST_ID, w2p, p2w),
         )
     }
 
@@ -564,7 +631,7 @@ pub(crate) mod tests {
         for _ in 0..seq {
             key = next_chain_key(&key);
         }
-        let mut wks = Session::new(Role::Workstation, "wks_1".into(), "dev_1".into(), key, [0x22; 32]);
+        let mut wks = Session::new(Role::Workstation, "wks_1".into(), "dev_1".into(), TEST_ID, key, [0x22; 32]);
         wks.send.next_seq = seq;
         wks.seal(payload).unwrap()
     }
@@ -629,7 +696,7 @@ pub(crate) mod tests {
         let good = wks.seal(b"payload").unwrap();
         let before = phone.to_bytes();
         let mut forged = good.clone();
-        forged[7..15].copy_from_slice(&MAX_GAP.to_be_bytes());
+        forged[23..31].copy_from_slice(&MAX_GAP.to_be_bytes());
         assert_eq!(phone.open(&forged), Err(CryptoError::Authentication));
         assert_eq!(phone.to_bytes(), before);
         assert_eq!(phone.open(&good).unwrap(), b"payload");
@@ -669,9 +736,12 @@ pub(crate) mod tests {
         wrong_seq.seq = 1;
         assert_eq!(wks.commit_seal(&wrong_seq), Err(CryptoError::NotNext));
         let mut wrong_header = wks.prepare_seal(b"x").unwrap();
-        wrong_header.envelope[14] = 1;
+        wrong_header.envelope[30] = 1;
         assert_eq!(wks.commit_seal(&wrong_header), Err(CryptoError::NotNext));
-        let short = PreparedEnvelope { envelope: vec![1, 1, 0], seq: 0 };
+        let mut other_session = wks.prepare_seal(b"x").unwrap();
+        other_session.envelope[3] ^= 1;
+        assert_eq!(wks.commit_seal(&other_session), Err(CryptoError::NotNext));
+        let short = PreparedEnvelope { envelope: vec![ENVELOPE_VERSION, 1, 0], seq: 0 };
         assert_eq!(wks.commit_seal(&short), Err(CryptoError::NotNext));
         // An uncommitted message leaves no gap: the next one sealed is 0.
         let sealed = wks.seal(b"sent").unwrap();
@@ -716,17 +786,68 @@ pub(crate) mod tests {
     fn tampering_is_rejected_without_changing_state() {
         let (mut wks, mut phone) = pair();
         let good = wks.seal(b"payload").unwrap();
-        for index in [0usize, 2, 5, 10, 20, 50, good.len() - 1] {
+        for index in [0usize, 1, 2, 3, 18, 19, 22, 23, 30, 31, 54, 55, good.len() - 1] {
             let mut bad = good.clone();
             bad[index] ^= 0x01;
             assert!(phone.open(&bad).is_err(), "byte {index} was not authenticated");
         }
         let before = phone.to_bytes();
         let mut bad_seq = good.clone();
-        bad_seq[14] = 3; // claim sequence number 3
+        bad_seq[30] = 3; // claim sequence number 3
         assert_eq!(phone.open(&bad_seq), Err(CryptoError::Authentication));
         assert_eq!(phone.to_bytes(), before);
         assert_eq!(phone.open(&good).unwrap(), b"payload");
+    }
+
+    #[test]
+    fn an_envelope_of_another_session_is_known_at_once() {
+        let (mut wks, mut phone) = pair();
+        let good = wks.seal(b"x").unwrap();
+        assert_eq!(EnvelopeHeader::parse(&good).unwrap().session_id, TEST_ID);
+        assert_eq!(wks.session_id(), TEST_ID);
+
+        // The same keys under another session identifier: refused by the
+        // identifier alone, whatever else the envelope says.
+        let mut stranger =
+            Session::new(Role::Workstation, "wks_1".into(), "dev_1".into(), [0x5d; 16], [0x11; 32], [0x22; 32]);
+        let foreign = stranger.seal(b"x").unwrap();
+        let before = phone.to_bytes();
+        assert_eq!(phone.open(&foreign), Err(CryptoError::UnknownSession));
+        // Also when it is far ahead, and when its body is cut short.
+        let mut far = foreign.clone();
+        far[23..31].copy_from_slice(&u64::MAX.to_be_bytes());
+        assert_eq!(phone.open(&far), Err(CryptoError::UnknownSession));
+        assert_eq!(phone.open(&foreign[..HEADER_LEN + NONCE_LEN + TAG_LEN]), Err(CryptoError::UnknownSession));
+        assert_eq!(phone.to_bytes(), before);
+
+        // The identifier is authenticated: an envelope whose identifier was
+        // rewritten to the receiver's does not open.
+        let mut rewritten = foreign.clone();
+        rewritten[3..19].copy_from_slice(&TEST_ID);
+        assert_eq!(phone.open(&rewritten), Err(CryptoError::Authentication));
+        assert_eq!(phone.to_bytes(), before);
+        assert_eq!(phone.open(&good).unwrap(), b"x");
+
+        // An envelope from this side is still "wrong session": the direction
+        // is looked at first.
+        assert_eq!(stranger.open(&foreign), Err(CryptoError::WrongSession));
+    }
+
+    #[test]
+    fn stored_state_keeps_the_session_identifier() {
+        let (wks, _) = pair();
+        let stored = String::from_utf8(wks.to_bytes()).unwrap();
+        assert!(stored.contains(&format!("\"session_id\":\"{}\"", hex::encode(TEST_ID))), "{stored}");
+        assert_eq!(Session::from_bytes(stored.as_bytes()).unwrap().session_id(), TEST_ID);
+        // State of the version before has no identifier and is refused.
+        let old = stored.replace("\"state_version\":3", "\"state_version\":2");
+        assert_ne!(old, stored);
+        assert_eq!(Session::from_bytes(old.as_bytes()).err(), Some(CryptoError::State));
+        let without = stored.replace(&format!("\"session_id\":\"{}\",", hex::encode(TEST_ID)), "");
+        assert_ne!(without, stored);
+        assert_eq!(Session::from_bytes(without.as_bytes()).err(), Some(CryptoError::State));
+        let upper = stored.replace(&hex::encode(TEST_ID), &hex::encode_upper(TEST_ID));
+        assert_eq!(Session::from_bytes(upper.as_bytes()).err(), Some(CryptoError::State));
     }
 
     #[test]
@@ -736,7 +857,7 @@ pub(crate) mod tests {
         // The sender cannot open its own message.
         assert_eq!(wks.open(&e), Err(CryptoError::WrongSession));
         // Same keys, different device identifier.
-        let mut other = Session::new(Role::Phone, "wks_1".into(), "dev_2".into(), [0x11; 32], [0x22; 32]);
+        let mut other = Session::new(Role::Phone, "wks_1".into(), "dev_2".into(), TEST_ID, [0x11; 32], [0x22; 32]);
         assert_eq!(other.open(&e), Err(CryptoError::Authentication));
     }
 

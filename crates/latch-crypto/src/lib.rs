@@ -8,6 +8,7 @@
 //! - [`session`]: a symmetric ratchet and the envelope format.
 //! - [`decision`]: signature and binding checks on a phone's decision.
 //! - [`keys`]: long-term keys and request signatures.
+//! - [`notice`]: the signed notice that says a session is broken.
 //! - [`blob`]: encryption of diffs stored on the relay.
 //!
 //! The specification is in `docs/protocol/`. Nothing here has had an external
@@ -16,6 +17,7 @@
 pub mod blob;
 pub mod decision;
 pub mod keys;
+pub mod notice;
 pub mod pairing;
 pub mod session;
 
@@ -37,6 +39,11 @@ pub enum CryptoError {
     Envelope(&'static str),
     #[error("envelope does not belong to this session")]
     WrongSession,
+    /// The envelope comes from the other side and carries a session
+    /// identifier that is not this session's. The receiver does not hold the
+    /// session it was sealed with.
+    #[error("envelope names a session this side does not hold")]
+    UnknownSession,
     #[error("envelope could not be authenticated")]
     Authentication,
     /// The sequence number was opened before.
@@ -64,4 +71,8 @@ pub enum CryptoError {
     Signature,
     #[error("session state is malformed")]
     State,
+    /// A "session broken" notice is not about the session it was checked
+    /// against. The text says how.
+    #[error("the notice does not count: {0}")]
+    Notice(&'static str),
 }

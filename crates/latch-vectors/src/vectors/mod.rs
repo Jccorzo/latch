@@ -7,6 +7,7 @@ pub mod decision;
 pub mod digest;
 pub mod envelope;
 pub mod identifiers;
+pub mod notice;
 pub mod pairing;
 pub mod signing;
 pub mod unknown;
