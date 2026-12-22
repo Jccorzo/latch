@@ -219,7 +219,7 @@ impl Engine {
                         slot_id: slot_id.to_owned(),
                         code: accepted.code.clone(),
                         device_label: untrusted_label(&accepted.device.label),
-                        platform: accepted.device.platform,
+                        platform: accepted.device.platform.clone(),
                     };
                 }
                 Some(Stage::Failed(code, why)) => return error(*code, *why),

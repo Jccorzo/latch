@@ -438,11 +438,12 @@ fn wait_plan(max_wait_ms: Option<u64>, general: &General) -> (Duration, OnTimeou
     }
 }
 
-fn urgency_for(risk: RiskLevel) -> Urgency {
+fn urgency_for(risk: &RiskLevel) -> Urgency {
     match risk {
         RiskLevel::Low | RiskLevel::Medium => Urgency::Normal,
         RiskLevel::High => Urgency::High,
-        RiskLevel::Critical => Urgency::Critical,
+        // A level this version does not know counts as above critical.
+        RiskLevel::Critical | RiskLevel::Unknown(_) => Urgency::Critical,
     }
 }
 
@@ -1166,7 +1167,7 @@ impl Engine {
                 command: shown.command,
                 args: shown.args,
                 cwd: shown.cwd,
-                risk_level,
+                risk_level: risk_level.clone(),
                 risk_reasons,
                 // The phone is told when it does not see the real action.
                 redacted: shown.altered,
@@ -1197,7 +1198,7 @@ impl Engine {
         let sending = Sending {
             event_id: event_id.clone(),
             kind: DeliveryKind::Alert,
-            urgency: urgency_for(risk_level),
+            urgency: urgency_for(&risk_level),
             expires_at_unix_ms: expires_at,
             plaintext,
             devices: devices.clone(),
@@ -1647,6 +1648,12 @@ impl Engine {
                 | RelayFrame::Challenge { .. }
                 | RelayFrame::HelloAck { .. }
                 | RelayFrame::Pong { .. } => {}
+                // A newer relay may send frame types this version does not
+                // know. They are noted and change nothing.
+                RelayFrame::Unknown(frame) => {
+                    let name = display::show_name(frame.type_name());
+                    self.log.info("relay.unknown_frame", &[("type", json!(name))]);
+                }
             },
         }
     }
@@ -1733,6 +1740,15 @@ impl Engine {
         };
         let signed = match serde_json::from_slice::<PhoneMessage>(&plaintext) {
             Ok(PhoneMessage::Decision { decision }) => *decision,
+            // A newer phone may send message types this version does not
+            // know. The envelope was opened, so the session moved on;
+            // nothing else is done with it.
+            Ok(PhoneMessage::Unknown(message)) => {
+                let name = display::show_name(message.type_name());
+                return self.log.warn("message.unknown", &[("device_id", json!(device_id)), ("type", json!(name))]);
+            }
+            // This includes a decision of a kind this version does not
+            // know: it is never acted on.
             Err(_) => return self.log.warn("decision.malformed", &ids),
         };
         // The identifier on the frame is the relay's word. The one inside
@@ -1799,7 +1815,7 @@ impl Engine {
 
     /// The relay refused something. `reference` says what.
     async fn on_refusal(&self, reference: Option<String>, code: Option<ErrorCode>) {
-        let code_name = code.map(|c| json!(c)).unwrap_or(json!("unknown"));
+        let code_name = code.as_ref().map(|c| json!(c)).unwrap_or(json!("unknown"));
         let Some(reference) = reference else {
             return self.log.warn("relay.error", &[("code", code_name)]);
         };

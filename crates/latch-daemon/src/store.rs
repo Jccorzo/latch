@@ -205,7 +205,7 @@ impl DeviceRecord {
         DeviceSummary {
             device_id: self.device_id.clone(),
             label: self.label.clone(),
-            platform: self.platform,
+            platform: self.platform.clone(),
             paired_at_unix_ms: self.paired_at_unix_ms,
         }
     }

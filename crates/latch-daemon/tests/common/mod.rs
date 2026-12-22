@@ -350,6 +350,12 @@ impl Phone {
         }
     }
 
+    /// Sends `plaintext`, sealed, where a decision for `event_id` goes.
+    pub async fn send_plaintext(&self, event_id: &str, plaintext: Vec<u8>) -> latch_testphone::Result<()> {
+        let event_id = event_id.to_owned();
+        self.with(move |phone| phone.send_plaintext(&event_id, &plaintext)).await
+    }
+
     pub async fn decide(
         &self,
         event: &Event,

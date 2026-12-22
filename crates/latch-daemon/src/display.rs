@@ -230,7 +230,11 @@ pub fn show_name(text: &str) -> String {
 pub fn show_diff(diff: &DiffSummary, options: Option<&Options>) -> DiffSummary {
     let mut counter = Counter { options, altered: false, redactions: 0 };
     let hunks = diff.inline_hunks.as_ref().and_then(|hunks| {
-        let HunkEncoding::Plain = hunks.encoding;
+        // A patch in an encoding this version does not know cannot be
+        // checked for secrets, so it is not sent.
+        if hunks.encoding != HunkEncoding::Plain {
+            return None;
+        }
         let text = std::str::from_utf8(&hunks.data).ok()?;
         let before = counter.redactions;
         let scrubbed = counter.scrub(text).ok()?;

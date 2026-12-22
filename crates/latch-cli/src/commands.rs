@@ -180,10 +180,10 @@ fn device_line(device: &DeviceSummary) -> String {
 
 fn pending_line(ui: &Ui, event: &PendingSummary) -> String {
     let risk = wire_name(&event.risk_level);
-    let risk = match event.risk_level {
+    let risk = match &event.risk_level {
         RiskLevel::Low => risk,
         RiskLevel::Medium => ui.paint(Tone::Warn, &risk),
-        RiskLevel::High | RiskLevel::Critical => ui.paint(Tone::Bad, &risk),
+        RiskLevel::High | RiskLevel::Critical | RiskLevel::Unknown(_) => ui.paint(Tone::Bad, &risk),
     };
     // Where the request comes from: the repository when the adapter named
     // one, else the working directory.

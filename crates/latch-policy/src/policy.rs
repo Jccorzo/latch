@@ -106,7 +106,7 @@ impl Policy {
         let judged: Vec<Judged> = analysis.parts.iter().map(|part| self.judge(action, part)).collect();
         let assessment = summarise(&judged);
         let general = &self.config.general;
-        let threshold = if context.bypass_mode { general.bypass_ask_threshold } else { general.ask_threshold };
+        let threshold = if context.bypass_mode { &general.bypass_ask_threshold } else { &general.ask_threshold };
 
         let mut used: Option<String> = None;
         let mut allowed = true;
@@ -125,7 +125,7 @@ impl Policy {
             }
             if let Some(rule) = self.allowed_by(action, part) {
                 used.get_or_insert(format!("allow rule `{rule}`"));
-            } else if part.level >= threshold {
+            } else if part.level >= *threshold {
                 allowed = false;
                 break;
             }
@@ -186,7 +186,7 @@ impl Policy {
         order.dedup();
         Judged {
             part,
-            level: order.first().map_or(RiskLevel::Low, |(level, _)| *level),
+            level: order.first().map_or(RiskLevel::Low, |(level, _)| level.clone()),
             reasons: order.into_iter().map(|(_, reason)| reason).collect(),
             must_ask,
         }
@@ -233,9 +233,9 @@ fn restriction(rules: &RuleSet, action: &ActionInput, part: &Part) -> Option<Str
 fn summarise(judged: &[Judged]) -> Assessment {
     let mut all: Vec<(RiskLevel, Reason)> = Vec::new();
     let mut parts: Vec<&Judged> = judged.iter().collect();
-    parts.sort_by_key(|part| std::cmp::Reverse(part.level));
+    parts.sort_by_key(|part| std::cmp::Reverse(part.level.clone()));
     for part in &parts {
-        all.extend(part.reasons.iter().map(|r| (part.level, *r)));
+        all.extend(part.reasons.iter().map(|r| (part.level.clone(), *r)));
     }
     let mut reasons = Vec::new();
     for (_, reason) in all {
@@ -243,5 +243,5 @@ fn summarise(judged: &[Judged]) -> Assessment {
             reasons.push(reason);
         }
     }
-    Assessment { risk_level: parts.first().map_or(RiskLevel::Low, |p| p.level), reasons }
+    Assessment { risk_level: parts.first().map_or(RiskLevel::Low, |p| p.level.clone()), reasons }
 }

@@ -270,7 +270,7 @@ impl Source<'_> {
 
     /// Applies a setting. A repository can only move it in the direction for
     /// which `tightens(old, new)` is true.
-    fn set<T: Copy + PartialEq, F: Copy + Into<T>>(
+    fn set<T: Clone + PartialEq, F: Copy + Into<T>>(
         &mut self,
         key: &str,
         current: &mut T,
@@ -279,7 +279,7 @@ impl Source<'_> {
     ) {
         let Some(new) = new else { return };
         let value: T = (*new.get_ref()).into();
-        if self.layer == Layer::User || tightens(*current, value) {
+        if self.layer == Layer::User || tightens(current.clone(), value.clone()) {
             *current = value;
         } else if value != *current {
             self.ignore(key, new.span(), "a repository can only tighten the user's policy");
@@ -362,7 +362,7 @@ impl Config {
 
     /// The level of a reason, after changes by the `[risk]` section.
     pub fn level_of(&self, reason: Reason) -> RiskLevel {
-        self.risk.get(&reason).copied().unwrap_or_else(|| reason.default_level())
+        self.risk.get(&reason).cloned().unwrap_or_else(|| reason.default_level())
     }
 
     fn merge(user: Option<(String, &str)>, repo: Option<(String, &str)>) -> Result<Config, ConfigError> {
@@ -414,7 +414,7 @@ impl Config {
             lower_level,
         );
         if let (Layer::Repository, Some(level)) = (s.layer, repository_threshold) {
-            general.bypass_ask_threshold = general.bypass_ask_threshold.min(level);
+            general.bypass_ask_threshold = general.bypass_ask_threshold.clone().min(level);
         }
 
         // `None` means no limit, so any limit is tighter.

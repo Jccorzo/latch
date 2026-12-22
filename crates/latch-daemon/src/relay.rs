@@ -559,7 +559,15 @@ mod tests {
 
     #[test]
     fn an_error_with_an_unknown_code_still_names_what_it_refuses() {
+        // A code this version does not know is read, as an unknown code.
         let text = r#"{"type":"error","code":"payment_required","message":"x","reference":"evt_1"}"#;
+        assert!(matches!(
+            serde_json::from_str::<RelayFrame>(text),
+            Ok(RelayFrame::Error { code: latch_proto::relay::ErrorCode::Unknown(_), .. })
+        ));
+        // An error frame that is broken in another way still refuses what
+        // it names.
+        let text = r#"{"type":"error","code":7,"reference":"evt_1"}"#;
         assert!(serde_json::from_str::<RelayFrame>(text).is_err());
         match unreadable(text) {
             Some(LinkEvent::UnreadableError { reference }) => assert_eq!(reference.as_deref(), Some("evt_1")),

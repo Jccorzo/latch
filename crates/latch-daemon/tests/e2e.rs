@@ -1353,6 +1353,52 @@ async fn status_reports_the_relay_the_quota_and_the_configuration() {
     world.stop().await;
 }
 
+/// A newer phone may send what this daemon does not know. A message of an
+/// unknown type is ignored; a decision of an unknown kind is never acted
+/// on. Either way the session moves on and the next decision counts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_message_this_version_does_not_know_changes_nothing() {
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let gate = world.gate(Gate::bash(HIGH).max_wait(20_000));
+    let event = phone.next_event().await;
+
+    let unknown = serde_json::json!({"type": "stop_request", "session_id": "sess_42"});
+    phone.send_plaintext(&event.event_id, serde_json::to_vec(&unknown).unwrap()).await.unwrap();
+    world.wait_for_log(&["message.unknown", "stop_request"]).await;
+
+    // A decision of a kind this version does not have. Its form is that of
+    // a real one: with a known kind it is read, and refused only for its
+    // signature.
+    let integrity = serde_json::json!(event.integrity);
+    let mut forged = serde_json::json!({
+        "type": "decision",
+        "decision": {
+            "event_id": event.event_id,
+            "workstation_id": event.workstation.id,
+            "device_id": world.status().await.devices[0].device_id,
+            "decision": "APPROVE",
+            "action_sha256": integrity["action_sha256"],
+            "pre_image_tree_sha256": integrity["pre_image_tree_sha256"],
+            "decided_at_unix_ms": latch_proto::ids::unix_ms(),
+            "nonce": "oKGio6SlpqeoqaqrrK2urw",
+            "user_presence": "biometric",
+            "signature": {"alg": "ES256", "sig": "AAAA"},
+        },
+    });
+    phone.send_plaintext(&event.event_id, serde_json::to_vec(&forged).unwrap()).await.unwrap();
+    world.wait_for_log(&["decision.refused", &event.event_id]).await;
+    forged["decision"]["decision"] = "APPROVE_FOREVER".into();
+    phone.send_plaintext(&event.event_id, serde_json::to_vec(&forged).unwrap()).await.unwrap();
+    world.wait_for_log(&["decision.malformed", &event.event_id]).await;
+    assert_eq!(world.status().await.pending.len(), 1, "the request still waits");
+
+    // The session is in step: a real decision is read and applied.
+    phone.decide(&event, DecisionKind::Approve, biometric()).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    world.stop().await;
+}
+
 /// Sends one line and reads one line on a raw connection.
 fn exchange(stream: &mut BufReader<UnixStream>, line: &[u8]) -> serde_json::Value {
     stream.get_mut().write_all(line).unwrap();
