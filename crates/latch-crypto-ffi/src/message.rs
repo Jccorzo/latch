@@ -33,6 +33,10 @@ pub enum EventType {
     /// say. Takes no decision. The text is `attention.message` in the
     /// event's JSON.
     Attention,
+    /// A type this version does not know. Takes no decision. Show it as an
+    /// event this version of the app cannot show; the type's text is
+    /// `event_type` in the event's JSON.
+    Unknown,
 }
 
 /// How risky the pending action is.
@@ -46,6 +50,10 @@ pub enum RiskLevel {
     High,
     /// Critical. A decision that lets the action run needs biometrics.
     Critical,
+    /// A level this version does not know. It counts as above critical:
+    /// show it as the most dangerous case. The level's text is
+    /// `action.risk_level` in the event's JSON.
+    Unknown,
 }
 
 /// What the user can answer.
@@ -194,6 +202,7 @@ pub(crate) fn summarize(event: &Event) -> Result<EventSummary, &'static str> {
             ProtoEventType::RunComplete => EventType::RunComplete,
             ProtoEventType::EventResolved => EventType::EventResolved,
             ProtoEventType::Attention => EventType::Attention,
+            ProtoEventType::Unknown(_) => EventType::Unknown,
         },
         workstation_id: event.workstation.id.clone(),
         workstation_label: event.workstation.label.clone(),
@@ -202,6 +211,7 @@ pub(crate) fn summarize(event: &Event) -> Result<EventSummary, &'static str> {
             ProtoRiskLevel::Medium => RiskLevel::Medium,
             ProtoRiskLevel::High => RiskLevel::High,
             ProtoRiskLevel::Critical => RiskLevel::Critical,
+            ProtoRiskLevel::Unknown(_) => RiskLevel::Unknown,
         },
         accepted_decisions: accepted.into_iter().map(DecisionKind::from_proto).collect(),
         acknowledge_only: event.is_acknowledge_only(),
@@ -325,6 +335,9 @@ fn read_message(plaintext: &[u8], workstation_id: &str) -> IncomingMessage {
     let unsupported = |reason: &str| IncomingMessage::Unsupported { reason: reason.to_owned() };
     match serde_json::from_slice::<WorkstationMessage>(plaintext) {
         Err(_) => unsupported("the message is not one this version reads"),
+        // A newer workstation may send message types this version does not
+        // know. The session has moved on; the app ignores the message.
+        Ok(WorkstationMessage::Unknown(_)) => unsupported("the message is of a type this version does not know"),
         Ok(WorkstationMessage::Paired { workstation_id: id, workstation_label }) => {
             if id != workstation_id {
                 return unsupported("the message names another workstation");

@@ -332,6 +332,9 @@ impl RelayErrorCode {
             ErrorCode::RateLimited => RelayErrorCode::RateLimited,
             ErrorCode::TooLarge => RelayErrorCode::TooLarge,
             ErrorCode::Internal => RelayErrorCode::Internal,
+            // The caller goes by the HTTP status for such a code; see
+            // `parse_error_response`.
+            ErrorCode::Unknown(_) => RelayErrorCode::Unrecognized,
         }
     }
 
@@ -376,10 +379,12 @@ const MAX_REFUSAL_MESSAGE: usize = 256;
 pub fn parse_error_response(status: u16, body: Vec<u8>) -> Result<RelayRefusal, LatchError> {
     guard(|| {
         let (code, message) = match serde_json::from_slice::<ErrorBody>(&body) {
+            // A code this version does not know says nothing it can act
+            // on: the status decides, as when there is no body.
+            Ok(ErrorBody { code: ErrorCode::Unknown(_), .. }) | Err(_) => (code_for_status(status), None),
             Ok(body) => {
                 (RelayErrorCode::from_proto(body.code), Some(body.message.chars().take(MAX_REFUSAL_MESSAGE).collect()))
             }
-            Err(_) => (code_for_status(status), None),
         };
         Ok(RelayRefusal { code, message, sealed_envelope: code.sealed_envelope() })
     })
@@ -478,10 +483,9 @@ mod tests {
     fn status_and_code_agree_with_the_protocol() {
         use latch_proto::phone::http_status;
         for code in ErrorCode::ALL {
-            let status = http_status(code);
+            let status = http_status(&code);
             let read = code_for_status(status);
-            let same_status: Vec<ErrorCode> =
-                ErrorCode::ALL.into_iter().filter(|c| http_status(*c) == status).collect();
+            let same_status: Vec<ErrorCode> = ErrorCode::ALL.into_iter().filter(|c| http_status(c) == status).collect();
             assert!(
                 same_status.into_iter().any(|c| RelayErrorCode::from_proto(c) == read),
                 "{status} is read as {read:?}, which the protocol answers with another status"

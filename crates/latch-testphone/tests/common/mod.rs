@@ -281,7 +281,9 @@ impl Workstation {
             .map(|(event_id, device_id, envelope)| {
                 assert_eq!(device_id, self.device_id());
                 let plaintext = self.peer.as_mut().unwrap().session.open(&envelope).unwrap();
-                let PhoneMessage::Decision { decision } = serde_json::from_slice(&plaintext).unwrap();
+                let PhoneMessage::Decision { decision } = serde_json::from_slice(&plaintext).unwrap() else {
+                    panic!("the phone sent something that is not a decision")
+                };
                 assert_eq!(decision.decision.event_id, event_id);
                 *decision
             })

@@ -116,7 +116,10 @@ impl Workstation {
                 let event = self.event.as_ref().ok_or("no event was sent")?;
                 let plaintext = pairing.session.open(&request.ciphertext).map_err(|e| e.to_string())?;
                 let PhoneMessage::Decision { decision } =
-                    serde_json::from_slice(&plaintext).map_err(|e| e.to_string())?;
+                    serde_json::from_slice(&plaintext).map_err(|e| e.to_string())?
+                else {
+                    return Err("the phone sent a message of an unknown type".to_owned());
+                };
                 // The same check the daemon runs before it lets an action go.
                 let keys = DevicePublicKeys::of(&pairing.device);
                 match latch_crypto::decision::check(

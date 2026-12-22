@@ -696,14 +696,14 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
         Capabilities { can_block: false, ..all },
     ];
     for event_type in ProtoEventType::ALL {
-        for risk in risks {
+        for risk in &risks {
             // An expired event is refused whatever else holds, so that case
             // is tried with one set of capabilities only.
             for (caps, is_expired) in
                 [(all, true), (capabilities[0], false), (capabilities[1], false), (capabilities[2], false)]
             {
-                let mut event: Event = workstation.event(risk);
-                event.event_type = event_type;
+                let mut event: Event = workstation.event(risk.clone());
+                event.event_type = event_type.clone();
                 event.capabilities = caps;
                 if is_expired {
                     event.integrity.expires_at_unix_ms = now - 1_000;
@@ -726,7 +726,7 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
     for event_type in [ProtoEventType::ApprovalRequest, ProtoEventType::DiffReview, ProtoEventType::LoopDetected] {
         for (risk, presence) in [(ProtoRiskLevel::Medium, 1), (ProtoRiskLevel::High, 0)] {
             let mut event: Event = workstation.event(risk);
-            event.event_type = event_type;
+            event.event_type = event_type.clone();
             for kind in ProtoDecisionKind::ALL {
                 for fields in field_shapes() {
                     compare(&event, kind, presence, fields);

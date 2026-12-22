@@ -306,7 +306,7 @@ impl Workstation {
                 Some(SendOutcome::Accepted(quota.clone()))
             }
             RelayFrame::Error { code, message, reference } if reference.as_deref() == Some(event_id) => {
-                Some(SendOutcome::Refused { code: *code, message: message.clone() })
+                Some(SendOutcome::Refused { code: code.clone(), message: message.clone() })
             }
             _ => None,
         })
@@ -397,9 +397,12 @@ impl Workstation {
         let device = self.devices.get_mut(device_id).ok_or_else(|| format!("no session with {device_id}"))?;
         let plaintext =
             device.session.open(ciphertext).map_err(|e| format!("the decision envelope does not open: {e}"))?;
-        let PhoneMessage::Decision { decision } =
-            serde_json::from_slice(&plaintext).map_err(|e| format!("the decision is not readable: {e}"))?;
-        Ok(*decision)
+        match serde_json::from_slice(&plaintext).map_err(|e| format!("the decision is not readable: {e}"))? {
+            PhoneMessage::Decision { decision } => Ok(*decision),
+            PhoneMessage::Unknown(message) => {
+                Err(format!("a message of type {:?} where a decision was expected", message.type_name()))
+            }
+        }
     }
 }
 

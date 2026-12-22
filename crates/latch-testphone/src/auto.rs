@@ -41,8 +41,12 @@ impl Verb {
     /// `None` when the event takes no decision, or when `deny` has no way to
     /// be carried out.
     pub fn decision_for(self, event: &Event) -> Option<DecisionKind> {
-        let kind = match (self, event.event_type) {
-            (_, EventType::RunComplete | EventType::EventResolved | EventType::Attention) => return None,
+        let kind = match (self, &event.event_type) {
+            // An event of a type this version does not know takes no
+            // decision, like a notice.
+            (_, EventType::RunComplete | EventType::EventResolved | EventType::Attention | EventType::Unknown(_)) => {
+                return None
+            }
             (Verb::Approve, EventType::LoopDetected) => DecisionKind::Continue,
             (Verb::Approve, _) => DecisionKind::Approve,
             (Verb::Deny, EventType::ApprovalRequest) => DecisionKind::Deny,
@@ -97,8 +101,8 @@ impl Rule {
             && self.command_contains.as_ref().is_none_or(|text| {
                 action.and_then(|a| a.command.as_ref()).is_some_and(|command| command.contains(text.as_str()))
             })
-            && self.risk.is_none_or(|r| action.is_some_and(|a| a.risk_level == r))
-            && self.event_type.is_none_or(|t| event.event_type == t)
+            && self.risk.as_ref().is_none_or(|r| action.is_some_and(|a| a.risk_level == *r))
+            && self.event_type.as_ref().is_none_or(|t| event.event_type == *t)
     }
 }
 

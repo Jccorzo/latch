@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence};
-use latch_proto::event::Event;
+use latch_proto::event::{Event, EventType, HunkEncoding, RiskLevel};
 use latch_testphone::auto::{self, AutoOptions, Policy, Report, Verb};
 use latch_testphone::{DecideOptions, Error, Item, TestPhone};
 
@@ -354,7 +354,12 @@ fn diff(event_id: &str, state: &StateArg) -> CliResult {
     let summary = event.diff_summary.ok_or("this event has no diff")?;
     let bytes = match (summary.external_blob, summary.inline_hunks) {
         (Some(blob), _) => phone.fetch_blob(&blob)?,
-        (None, Some(inline)) => inline.data,
+        (None, Some(inline)) => match inline.encoding {
+            HunkEncoding::Plain => inline.data,
+            HunkEncoding::Unknown(name) => {
+                return Err(format!("the diff is in an encoding this version does not know ({})", clean(&name)).into())
+            }
+        },
         (None, None) => return Err("the event carries no diff text".into()),
     };
     for line in String::from_utf8_lossy(&bytes).lines() {
@@ -391,6 +396,9 @@ fn describe_item(item: &Item) -> String {
         Item::DecisionRefused { event_id, reason } => {
             format!("the workstation refused the decision for {}: {}\n", clean(event_id), reason.as_wire())
         }
+        Item::UnknownMessage { message_type } => {
+            format!("a message of a type this version does not know ({}); ignored\n", clean(message_type))
+        }
         Item::Failed { seq, event_id, error } => {
             format!("cannot open message {seq} ({}): {}\n", clean(event_id), clean(&error.to_string()))
         }
@@ -421,7 +429,10 @@ fn describe(event: &Event) -> String {
         if let Some(cwd) = &action.cwd {
             line("directory", cwd);
         }
-        let mut risk = format!("{:?}", action.risk_level).to_uppercase();
+        let mut risk = match &action.risk_level {
+            RiskLevel::Unknown(text) => format!("{text} (not known to this version; counts as above CRITICAL)"),
+            known => serde_json::to_value(known).ok().and_then(|v| v.as_str().map(str::to_owned)).unwrap_or_default(),
+        };
         if !action.risk_reasons.is_empty() {
             let _ = write!(risk, " ({})", action.risk_reasons.join(", "));
         }
@@ -463,9 +474,13 @@ fn describe(event: &Event) -> String {
         let left = event.integrity.expires_at_unix_ms.saturating_sub(latch_proto::ids::unix_ms()) / 1000;
         line("expires in", &format!("{left} s"));
     }
-    let kind = serde_json::to_value(event.event_type).ok();
+    let kind = serde_json::to_value(&event.event_type).ok();
     let kind = kind.as_ref().and_then(|v| v.as_str()).unwrap_or_default();
-    format!("{} {kind} from {}\n{out}", clean(&event.event_id), clean(&event.workstation.label))
+    let note = match event.event_type {
+        EventType::Unknown(_) => " (an event this version cannot show; it takes no decision)",
+        _ => "",
+    };
+    format!("{} {}{note} from {}\n{out}", clean(&event.event_id), clean(kind), clean(&event.workstation.label))
 }
 
 /// Makes text from the other side safe to print. An agent chooses the command

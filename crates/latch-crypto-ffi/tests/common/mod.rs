@@ -217,7 +217,9 @@ impl Workstation {
     pub fn open_decision(&mut self, request_body: &[u8]) -> SignedDecision {
         let request: DecisionRequest = serde_json::from_slice(request_body).unwrap();
         let plaintext = self.session.open(&request.ciphertext).unwrap();
-        let PhoneMessage::Decision { decision } = serde_json::from_slice(&plaintext).unwrap();
+        let PhoneMessage::Decision { decision } = serde_json::from_slice(&plaintext).unwrap() else {
+            panic!("not a decision")
+        };
         *decision
     }
 

@@ -336,6 +336,21 @@ when (val message = opened.message) {
 }
 ```
 
+- **Values this version does not know.** A newer workstation or relay may
+  send what this version of the bindings has no name for. Nothing fails:
+  - `EventSummary.eventType` can be `unknown`. Show "an event this version
+    of the app cannot show". `acceptedDecisions` is empty for it, so offer
+    no decision.
+  - `EventSummary.riskLevel` can be `unknown`. It counts as **above
+    critical**: show the action as the most dangerous kind. Every decision
+    that lets it run is in `biometricDecisions`.
+  - A message of an unknown type arrives as `IncomingMessage.unsupported`.
+    Store `newState` and ignore the message.
+  - An inline patch whose `encoding` in the event JSON is not `plain`
+    cannot be shown: show the summary without the patch.
+  - A relay error code this version does not know is not passed on:
+    `parseErrorResponse` goes by the HTTP status then, as when the answer
+    has no body it can read.
 - An envelope in a push payload is base64url text. `decodeBase64url` turns it
   into the bytes `openEnvelope` takes.
 - `QueuedEnvelope.seq` is the relay's counter, for `afterSeq`. It is not

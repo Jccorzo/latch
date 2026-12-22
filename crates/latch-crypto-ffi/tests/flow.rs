@@ -337,7 +337,9 @@ fn raw_signatures_and_x509_public_keys_are_accepted() {
         let sealed = finish_decision(phone.state.clone(), prepared.prepared.clone(), signature, encoding).unwrap();
         let request: DecisionRequest = serde_json::from_slice(&sealed.request.body).unwrap();
         let plaintext = untouched.clone().open(&request.ciphertext).unwrap();
-        let PhoneMessage::Decision { decision } = serde_json::from_slice(&plaintext).unwrap();
+        let PhoneMessage::Decision { decision } = serde_json::from_slice(&plaintext).unwrap() else {
+            panic!("not a decision")
+        };
         assert_eq!(workstation.check(&event, &decision), Ok(()));
         decision.signature.sig
     };
@@ -728,10 +730,10 @@ fn a_refused_answer_is_read_into_a_code() {
         (ErrorCode::TooLarge, TooLarge, TakeBack),
         (ErrorCode::Internal, Internal, SendAgain),
     ];
-    assert_eq!(table.map(|row| row.0), ErrorCode::ALL, "the table has every code");
+    assert_eq!(table.clone().map(|row| row.0), ErrorCode::ALL, "the table has every code");
     for (proto, code, rule) in table {
-        let body = serde_json::to_vec(&ErrorBody { code: proto, message: "for the log".into() }).unwrap();
-        let refusal = parse_error_response(http_status(proto), body.clone()).unwrap();
+        let body = serde_json::to_vec(&ErrorBody { code: proto.clone(), message: "for the log".into() }).unwrap();
+        let refusal = parse_error_response(http_status(&proto), body.clone()).unwrap();
         assert_eq!(
             refusal,
             RelayRefusal { code, message: Some("for the log".into()), sealed_envelope: rule },

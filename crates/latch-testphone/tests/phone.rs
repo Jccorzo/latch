@@ -166,7 +166,7 @@ fn every_decision_kind_passes_the_workstation_check() {
     ];
     for (event_type, kinds) in cases {
         for kind in kinds {
-            let event = event(event_type, "npm test", RiskLevel::Medium);
+            let event = event(event_type.clone(), "npm test", RiskLevel::Medium);
             wks.send(&event);
             assert_eq!(received(&mut phone), std::slice::from_ref(&event.event_id));
             let options = DecideOptions {
@@ -295,7 +295,7 @@ fn a_failed_open_does_not_lose_state() {
     let items = phone.poll().unwrap().items;
     assert!(matches!(&items[0], Item::Failed { error: OpenError::Crypto(CryptoError::Authentication), .. }));
     assert!(matches!(&items[1], Item::Failed { error: OpenError::Crypto(CryptoError::Envelope(_)), .. }));
-    assert!(matches!(&items[2], Item::Failed { error: OpenError::Message(_), .. }));
+    assert!(matches!(&items[2], Item::UnknownMessage { message_type } if message_type == "from_the_future"));
     assert_eq!(items.len(), 3);
 
     drop(phone);
