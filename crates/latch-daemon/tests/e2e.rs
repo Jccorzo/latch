@@ -276,11 +276,10 @@ async fn a_high_risk_approval_without_biometric_is_refused() {
     // The event still waits, and the hook has no answer.
     assert_eq!(world.status().await.pending.len(), 1);
     assert!(!gate.is_finished());
-    // An approval that only says "biometric" is refused too: it must be
-    // signed by the key the phone keeps behind the biometric check.
-    let claimed = DecideOptions { sign_with_wrong_key: true, ..biometric() };
-    phone.decide(&event, DecisionKind::Approve, claimed).await.unwrap();
-    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::BadSignature);
+    // No decision is taken from a locked device, a denial included.
+    let locked = DecideOptions { presence: UserPresence::None, ..Default::default() };
+    phone.decide(&event, DecisionKind::Deny, locked).await.unwrap();
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::PresenceRequired);
     assert_eq!(world.status().await.pending.len(), 1);
     assert!(!gate.is_finished());
     // The same approval with biometric presence is accepted.
@@ -1234,7 +1233,11 @@ async fn a_loop_notice_can_stop_or_steer_the_run() {
     // `CONTINUE` leaves nothing behind.
     assert_eq!(world.call(notify(able)).await, Outcome::Ok);
     let event = phone.next_event().await;
+    // A loop notice names no risk level, which counts as high: letting the
+    // run go on needs a biometric check. With less it is refused.
     phone.decide(&event, DecisionKind::Continue, DecideOptions::default()).await.unwrap();
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::PresenceRequired);
+    phone.decide(&event, DecisionKind::Continue, biometric()).await.unwrap();
     world.wait_for_log(&["event.ended", &event.event_id, "CONTINUE"]).await;
     assert_eq!(verdict(&answer(world.gate(Gate::bash(LOW))).await), (Verdict::Allow, DecidedBy::Policy));
 

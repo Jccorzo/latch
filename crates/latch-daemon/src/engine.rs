@@ -1758,7 +1758,7 @@ impl Engine {
             let mut state = self.state();
             let State { core, waiters, .. } = &mut *state;
             let waiter = waiters.get(&event_id);
-            core.decide(&device_id, device.record.decision_keys(), &signed, unix_ms(), |edited| {
+            core.decide(&device_id, &device.record.decision_key, &signed, unix_ms(), |edited| {
                 let waiter = waiter?;
                 match waiter.policy.evaluate(edited, &waiter.context) {
                     PolicyDecision::Deny { reason } => Some(reason),

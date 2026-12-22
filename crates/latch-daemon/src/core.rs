@@ -27,7 +27,7 @@
 
 use std::collections::{BTreeMap, HashSet, VecDeque};
 
-use latch_crypto::decision::{DecisionError, DecisionKeys};
+use latch_crypto::decision::DecisionError;
 use latch_policy::{Context, TimeoutAction};
 use latch_proto::decision::{DecisionKind, PatternGrant, SignedDecision};
 use latch_proto::event::{Action, Event, EventType, RiskLevel};
@@ -298,7 +298,7 @@ impl Core {
     /// Applies a decision that a device sent.
     ///
     /// `device_id` is the device whose session opened the envelope, and
-    /// `keys` are that device's two stored keys. The event is found by the
+    /// `decision_key` is that device's stored key. The event is found by the
     /// identifier inside the signed decision; the one on the relay's frame is
     /// not trusted.
     ///
@@ -311,7 +311,7 @@ impl Core {
     pub fn decide(
         &mut self,
         device_id: &str,
-        keys: DecisionKeys<'_>,
+        decision_key: &[u8],
         signed: &SignedDecision,
         now_unix_ms: u64,
         edited_action_denied: impl FnOnce(&ActionInput) -> Option<String>,
@@ -324,7 +324,7 @@ impl Core {
         if !pending.devices.iter().any(|d| d == device_id) {
             return Err(Refusal::NotAddressed);
         }
-        latch_crypto::decision::check(&pending.event, signed, device_id, keys, now_unix_ms)?;
+        latch_crypto::decision::check(&pending.event, signed, device_id, decision_key, now_unix_ms)?;
         // The check above compares the decision with the event. This one
         // compares it with what will actually run, at the moment of release.
         if decision.decision.allows_action() {
@@ -517,7 +517,7 @@ impl Core {
 
 #[cfg(test)]
 mod tests {
-    use latch_crypto::decision::{DevicePublicKeys, SoftwareDecisionKeys};
+    use latch_crypto::decision::SoftwareDecisionKey;
     use latch_proto::decision::{Decision, GrantScope, UserPresence};
     use latch_proto::event::{AgentInfo, Capabilities, EventType, Integrity, WorkstationRef};
     use serde_json::json;
@@ -529,16 +529,16 @@ mod tests {
 
     struct Phone {
         device_id: String,
-        key: SoftwareDecisionKeys,
+        key: SoftwareDecisionKey,
     }
 
     impl Phone {
         fn new(device_id: &str) -> Phone {
-            Phone { device_id: device_id.to_owned(), key: SoftwareDecisionKeys::generate() }
+            Phone { device_id: device_id.to_owned(), key: SoftwareDecisionKey::generate() }
         }
 
-        fn public(&self) -> DevicePublicKeys {
-            self.key.public()
+        fn public(&self) -> Vec<u8> {
+            self.key.public_sec1()
         }
 
         /// A decision as a correct phone makes it: hashes copied from the
@@ -666,7 +666,7 @@ mod tests {
         let phone = Phone::new("dev_a");
         let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
         let signed = phone.sign(phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked));
-        let done = core.decide("dev_a", phone.public().as_keys(), &signed, T0 + 10, never_denied).unwrap();
+        let done = core.decide("dev_a", &phone.public(), &signed, T0 + 10, never_denied).unwrap();
         assert_eq!(done.event_id, "evt_1");
         assert_eq!(done.outcome.verdict, Verdict::Allow);
         assert_eq!(done.outcome.decided_by, DecidedBy::Phone);
@@ -687,13 +687,13 @@ mod tests {
         let (mut core, event) = core_with(notice);
         assert!(event.is_acknowledge_only());
         let deny = phone.sign(phone.decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked));
-        let refused = core.decide("dev_a", phone.public().as_keys(), &deny, T0 + 10, never_denied).unwrap_err();
+        let refused = core.decide("dev_a", &phone.public(), &deny, T0 + 10, never_denied).unwrap_err();
         assert_eq!(refused, Refusal::Check(DecisionError::NotAccepted));
         // It is not a request that waits for an answer on the workstation.
         assert!(core.summaries().is_empty());
         assert_eq!(core.resolve_local(None, true, None, T0 + 10).unwrap_err(), LocalRefusal::NotFound);
         let seen = phone.sign(phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked));
-        let done = core.decide("dev_a", phone.public().as_keys(), &seen, T0 + 10, never_denied).unwrap();
+        let done = core.decide("dev_a", &phone.public(), &seen, T0 + 10, never_denied).unwrap();
         assert_ne!(done.outcome.verdict, Verdict::Allow);
         assert!(!done.had_waiter);
         assert!(core.is_empty());
@@ -706,19 +706,18 @@ mod tests {
         // Text on a DENY is not a field of that kind: the decision is refused.
         let mut deny = phone.decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked);
         deny.steer_text = Some("smuggled".into());
-        let refused =
-            core.decide("dev_a", phone.public().as_keys(), &phone.sign(deny), T0 + 10, never_denied).unwrap_err();
+        let refused = core.decide("dev_a", &phone.public(), &phone.sign(deny), T0 + 10, never_denied).unwrap_err();
         assert_eq!(refused, Refusal::Check(DecisionError::UnexpectedField));
         assert!(core.is_pending("evt_1"));
         let deny = phone.decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked);
-        let done = core.decide("dev_a", phone.public().as_keys(), &phone.sign(deny), T0 + 10, never_denied).unwrap();
+        let done = core.decide("dev_a", &phone.public(), &phone.sign(deny), T0 + 10, never_denied).unwrap();
         assert_eq!((done.outcome.verdict, done.outcome.reason), (Verdict::Deny, None));
 
         let (mut core, event) = core_with(pending("evt_2", RiskLevel::Critical, &["dev_a"], false));
         // Blocking needs no biometric check, whatever the risk.
         let mut steer = phone.decision(&event, DecisionKind::Steer, UserPresence::DeviceUnlocked);
         steer.steer_text = Some("Use a transaction.".into());
-        let done = core.decide("dev_a", phone.public().as_keys(), &phone.sign(steer), T0 + 10, never_denied).unwrap();
+        let done = core.decide("dev_a", &phone.public(), &phone.sign(steer), T0 + 10, never_denied).unwrap();
         assert_eq!(done.outcome.verdict, Verdict::Deny);
         assert_eq!(done.outcome.decided_by, DecidedBy::Phone);
         assert_eq!(done.outcome.reason.as_deref(), Some("Use a transaction."));
@@ -731,8 +730,7 @@ mod tests {
         let grant = PatternGrant { pattern: "npm run *".into(), ttl_seconds: 900, scope: GrantScope::Session };
         let mut decision = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
         decision.pattern_grant = Some(grant.clone());
-        let done =
-            core.decide("dev_a", phone.public().as_keys(), &phone.sign(decision), T0 + 10, never_denied).unwrap();
+        let done = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap();
         assert_eq!(done.outcome.verdict, Verdict::Allow);
         let (stored, context) = done.grant.unwrap();
         assert_eq!(stored, grant);
@@ -742,15 +740,13 @@ mod tests {
         let (mut core, event) = core_with(pending("evt_2", RiskLevel::Medium, &["dev_a"], false));
         let mut decision = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
         decision.pattern_grant = Some(grant);
-        let refused =
-            core.decide("dev_a", phone.public().as_keys(), &phone.sign(decision), T0 + 10, never_denied).unwrap_err();
+        let refused = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap_err();
         assert_eq!(refused, Refusal::Check(DecisionError::UnexpectedField));
         // So is a grant that would last longer than the protocol allows.
         let long = PatternGrant { pattern: "npm run *".into(), ttl_seconds: 86_400, scope: GrantScope::Session };
         let mut decision = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
         decision.pattern_grant = Some(long);
-        let refused =
-            core.decide("dev_a", phone.public().as_keys(), &phone.sign(decision), T0 + 10, never_denied).unwrap_err();
+        let refused = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap_err();
         assert_eq!(refused, Refusal::Check(DecisionError::InvalidGrant));
         assert!(core.is_pending("evt_2"));
     }
@@ -764,7 +760,7 @@ mod tests {
         decision.edited_args = Some(edited.clone());
         let mut seen = None;
         let done = core
-            .decide("dev_a", phone.public().as_keys(), &phone.sign(decision.clone()), T0 + 10, |action| {
+            .decide("dev_a", &phone.public(), &phone.sign(decision.clone()), T0 + 10, |action| {
                 seen = Some(action.clone());
                 None
             })
@@ -779,7 +775,7 @@ mod tests {
 
         let (mut core, _) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
         let done = core
-            .decide("dev_a", phone.public().as_keys(), &phone.sign(decision), T0 + 10, |_| {
+            .decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, |_| {
                 Some("blocked by the deny rule `npm *`".into())
             })
             .unwrap();
@@ -795,23 +791,21 @@ mod tests {
         let (mut core, event) = core_with(pending("evt_1", RiskLevel::High, &["dev_a"], false));
         let weak = phone.sign(phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked));
         assert_eq!(
-            core.decide("dev_a", phone.public().as_keys(), &weak, T0 + 10, never_denied),
+            core.decide("dev_a", &phone.public(), &weak, T0 + 10, never_denied),
             Err(Refusal::Check(DecisionError::PresenceRequired))
         );
         // The refusal changed nothing: the event still waits, and a proper
         // approval answers it.
         assert!(core.is_pending("evt_1"));
-        // Saying "biometric" is not enough: the decision must be signed by
-        // the key the phone's hardware releases after the check. This one is
-        // signed by the key an app can use without one.
-        let claimed =
-            phone.key.decision_key().sign(phone.decision(&event, DecisionKind::Approve, UserPresence::Biometric));
-        let refused = core.decide("dev_a", phone.public().as_keys(), &claimed, T0 + 15, never_denied).unwrap_err();
+        // The claim is signed: raising it afterwards breaks the signature.
+        let mut claimed = weak.clone();
+        claimed.decision.user_presence = UserPresence::Biometric;
+        let refused = core.decide("dev_a", &phone.public(), &claimed, T0 + 15, never_denied).unwrap_err();
         assert_eq!(refused, Refusal::Check(DecisionError::BadSignature));
         assert_eq!(refused.reason(), Some(RefusalReason::BadSignature));
         assert!(core.is_pending("evt_1"));
         let strong = phone.sign(phone.decision(&event, DecisionKind::Approve, UserPresence::Biometric));
-        let done = core.decide("dev_a", phone.public().as_keys(), &strong, T0 + 20, never_denied).unwrap();
+        let done = core.decide("dev_a", &phone.public(), &strong, T0 + 20, never_denied).unwrap();
         assert_eq!(done.outcome.verdict, Verdict::Allow);
     }
 
@@ -822,13 +816,13 @@ mod tests {
         let mut decision = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
         decision.action_sha256 = Some([9; 32]);
         assert_eq!(
-            core.decide("dev_a", phone.public().as_keys(), &phone.sign(decision), T0 + 10, never_denied),
+            core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied),
             Err(Refusal::Check(DecisionError::ActionChanged))
         );
         let mut decision = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
         decision.pre_image_tree_sha256 = Some([9; 32]);
         assert_eq!(
-            core.decide("dev_a", phone.public().as_keys(), &phone.sign(decision), T0 + 10, never_denied),
+            core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied),
             Err(Refusal::Check(DecisionError::FilesChanged))
         );
         assert!(core.is_pending("evt_1"));
@@ -845,12 +839,12 @@ mod tests {
         let (mut core, event) = core_with(mixed);
         let approve = phone.sign(phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked));
         assert_eq!(
-            core.decide("dev_a", phone.public().as_keys(), &approve, T0 + 10, never_denied),
+            core.decide("dev_a", &phone.public(), &approve, T0 + 10, never_denied),
             Err(Refusal::HeldActionChanged)
         );
         // Blocking is always possible.
         let deny = phone.sign(phone.decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked));
-        assert!(core.decide("dev_a", phone.public().as_keys(), &deny, T0 + 10, never_denied).is_ok());
+        assert!(core.decide("dev_a", &phone.public(), &deny, T0 + 10, never_denied).is_ok());
     }
 
     #[test]
@@ -862,38 +856,38 @@ mod tests {
 
         // A device the event was not sent to, even with a valid signature.
         assert_eq!(
-            core.decide("dev_x", stranger.public().as_keys(), &approve(&stranger), T0 + 10, never_denied),
+            core.decide("dev_x", &stranger.public(), &approve(&stranger), T0 + 10, never_denied),
             Err(Refusal::NotAddressed)
         );
         // Signed by another key than the device's stored one.
         let mut forged = stranger.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
         forged.device_id = "dev_a".into();
         assert_eq!(
-            core.decide("dev_a", phone.public().as_keys(), &stranger.sign(forged), T0 + 10, never_denied),
+            core.decide("dev_a", &phone.public(), &stranger.sign(forged), T0 + 10, never_denied),
             Err(Refusal::Check(DecisionError::BadSignature))
         );
         // The envelope came from dev_a, the decision inside names dev_x.
         assert_eq!(
-            core.decide("dev_a", phone.public().as_keys(), &approve(&stranger), T0 + 10, never_denied),
+            core.decide("dev_a", &phone.public(), &approve(&stranger), T0 + 10, never_denied),
             Err(Refusal::Check(DecisionError::WrongTarget))
         );
         // Another workstation.
         let mut elsewhere = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
         elsewhere.workstation_id = "wks_2".into();
         assert_eq!(
-            core.decide("dev_a", phone.public().as_keys(), &phone.sign(elsewhere), T0 + 10, never_denied),
+            core.decide("dev_a", &phone.public(), &phone.sign(elsewhere), T0 + 10, never_denied),
             Err(Refusal::Check(DecisionError::WrongTarget))
         );
         // An event that never existed.
         let mut unknown = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
         unknown.event_id = "evt_9".into();
         assert_eq!(
-            core.decide("dev_a", phone.public().as_keys(), &phone.sign(unknown), T0 + 10, never_denied),
+            core.decide("dev_a", &phone.public(), &phone.sign(unknown), T0 + 10, never_denied),
             Err(Refusal::UnknownEvent)
         );
         // After its time.
         assert_eq!(
-            core.decide("dev_a", phone.public().as_keys(), &approve(&phone), EXPIRES + 1, never_denied),
+            core.decide("dev_a", &phone.public(), &approve(&phone), EXPIRES + 1, never_denied),
             Err(Refusal::Check(DecisionError::Expired))
         );
         assert!(core.is_pending("evt_1"));
@@ -914,7 +908,7 @@ mod tests {
         let revert = phone.decision(&event, DecisionKind::Revert, UserPresence::DeviceUnlocked);
         for decision in [steer, edit, kill, revert] {
             assert_eq!(
-                core.decide("dev_a", phone.public().as_keys(), &phone.sign(decision), T0 + 10, never_denied),
+                core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied),
                 Err(Refusal::Check(DecisionError::NotAccepted))
             );
         }
@@ -924,7 +918,7 @@ mod tests {
         let no_grant = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
         for decision in [empty_steer, no_grant] {
             assert_eq!(
-                core.decide("dev_a", phone.public().as_keys(), &phone.sign(decision), T0 + 10, never_denied),
+                core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied),
                 Err(Refusal::Check(DecisionError::Incomplete))
             );
         }
@@ -937,17 +931,14 @@ mod tests {
         let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a", "dev_b"], false));
         let deny = second.sign(second.decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked));
         let approve = first.sign(first.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked));
-        let done = core.decide("dev_b", second.public().as_keys(), &deny, T0 + 10, never_denied).unwrap();
+        let done = core.decide("dev_b", &second.public(), &deny, T0 + 10, never_denied).unwrap();
         assert_eq!(done.outcome.verdict, Verdict::Deny);
         assert_eq!(
-            core.decide("dev_a", first.public().as_keys(), &approve, T0 + 11, never_denied),
+            core.decide("dev_a", &first.public(), &approve, T0 + 11, never_denied),
             Err(Refusal::AlreadyDecided)
         );
         // The same decision again is no better.
-        assert_eq!(
-            core.decide("dev_b", second.public().as_keys(), &deny, T0 + 12, never_denied),
-            Err(Refusal::AlreadyDecided)
-        );
+        assert_eq!(core.decide("dev_b", &second.public(), &deny, T0 + 12, never_denied), Err(Refusal::AlreadyDecided));
         // Nor is a local answer, or the clock.
         assert_eq!(core.resolve_local(Some("evt_1"), true, None, T0 + 13), Err(LocalRefusal::NotFound));
         assert_eq!(core.expire("evt_1", EXPIRES + 1), None);
@@ -1035,10 +1026,7 @@ mod tests {
         let revoked = Phone::new("dev_a");
         let event = core.get("evt_2").unwrap().event.clone();
         let late = revoked.sign(revoked.decision(&event, DecisionKind::Approve, UserPresence::Biometric));
-        assert_eq!(
-            core.decide("dev_a", revoked.public().as_keys(), &late, T0 + 10, never_denied),
-            Err(Refusal::NotAddressed)
-        );
+        assert_eq!(core.decide("dev_a", &revoked.public(), &late, T0 + 10, never_denied), Err(Refusal::NotAddressed));
     }
 
     #[test]
