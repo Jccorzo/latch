@@ -36,9 +36,10 @@
 //! The daemon sends nothing anywhere except to the configured relay, and
 //! only sealed envelopes and the routing data the relay protocol defines.
 //!
-//! Not built yet: diff review with file hashes, presence from idle time,
-//! loop detection, and the Windows named pipe. On Windows the daemon does
-//! not start.
+//! Not built yet: diff review with file hashes, the local grace period
+//! (presence from idle time is there, and off unless the settings ask for
+//! it), loop detection, and the Windows named pipe. On Windows the daemon
+//! does not start.
 
 #![warn(missing_docs)]
 
@@ -56,7 +57,7 @@ pub mod store;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::json;
 use tokio::sync::{mpsc, watch};
@@ -121,11 +122,18 @@ pub struct Daemon {
 impl Daemon {
     /// Starts a daemon with the presence source the settings name.
     pub async fn start(settings: Settings) -> Result<Daemon, StartError> {
-        let presence = match settings.presence {
-            FixedPresence::Away => Fixed::away(),
-            FixedPresence::Present => Fixed::present(),
+        let presence: Arc<dyn Presence> = match settings.presence {
+            FixedPresence::Away => Arc::new(Fixed::away()),
+            FixedPresence::Present => Arc::new(Fixed::present()),
+            FixedPresence::System => {
+                // The threshold is the user's policy setting. A policy file
+                // that cannot be read gives the default.
+                let policy = latch_policy::Config::load(Some(&settings.home.join("config.toml")), None);
+                let seconds = policy.map(|config| config.general.afk_threshold_sec).unwrap_or(45);
+                Arc::new(crate::presence::System::start(std::time::Duration::from_secs(seconds)))
+            }
         };
-        Daemon::start_with_presence(settings, Arc::new(presence)).await
+        Daemon::start_with_presence(settings, presence).await
     }
 
     /// Starts a daemon: locks the home directory, loads the state, connects
@@ -270,6 +278,13 @@ impl Daemon {
         }
         let _ = tokio::time::timeout(DRAIN_LIMIT, &mut self.dispatcher).await;
         let _ = std::fs::remove_file(&self.socket_path);
+        // Tasks that were cancelled let go of the engine a moment later.
+        // Wait for that, so that the lock on the home directory is free
+        // when this returns: a new daemon may start right away.
+        let released = Instant::now() + DRAIN_LIMIT;
+        while (Arc::strong_count(&engine) > 2 || Arc::strong_count(&engine.store) > 1) && Instant::now() < released {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
         engine.log.info("daemon.stopped", &[]);
         engine.log.flush();
     }

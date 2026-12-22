@@ -99,7 +99,7 @@ pub(crate) fn bind(path: &Path) -> std::io::Result<UnixListener> {
     Ok(listener)
 }
 
-/// Accepts connections until `stop` becomes true. Returning drops every
+/// Accepts connections until `stop` becomes true, then ends every
 /// connection.
 pub(crate) async fn serve(
     listener: UnixListener,
@@ -129,9 +129,11 @@ pub(crate) async fn serve(
                 }
             },
             Some(_) = connections.join_next(), if !connections.is_empty() => {}
-            () = crate::relay::wait_stop(&mut stop) => return,
+            () = crate::relay::wait_stop(&mut stop) => break,
         }
     }
+    // Stop every connection, and wait until each has let go of the engine.
+    connections.shutdown().await;
 }
 
 /// One line from a caller.
@@ -241,6 +243,8 @@ async fn connection(stream: UnixStream, engine: Arc<Engine>, in_flight: Arc<InFl
     let mut lines = LineReader::new(read, max);
     let room = Arc::new(Semaphore::new(engine.settings.max_requests_per_connection));
     let mut requests = JoinSet::new();
+    // Pairing attempts started on this connection. They end with it.
+    let started_slots = Arc::new(std::sync::Mutex::new(Vec::new()));
     loop {
         let line = match lines.next().await {
             Ok(Line::Eof) | Err(_) => break,
@@ -275,6 +279,7 @@ async fn connection(stream: UnixStream, engine: Arc<Engine>, in_flight: Arc<InFl
         // requests in progress.
         let Ok(permit) = room.clone().acquire_owned().await else { break };
         let (engine, writer, entered) = (engine.clone(), writer.clone(), in_flight.enter());
+        let started_slots = started_slots.clone();
         requests.spawn(async move {
             let Request { id, operation } = request;
             let handled = std::panic::AssertUnwindSafe(engine.handle(operation)).catch_unwind().await;
@@ -282,6 +287,9 @@ async fn connection(stream: UnixStream, engine: Arc<Engine>, in_flight: Arc<InFl
                 engine.log.error("request.panicked", &[]);
                 Outcome::Error { code: LocalErrorCode::Internal, message: "the daemon failed on this request".into() }
             });
+            if let Outcome::PairStarted { slot_id, .. } = &outcome {
+                started_slots.lock().unwrap_or_else(|e| e.into_inner()).push(slot_id.clone());
+            }
             respond(&writer, id, outcome).await;
             drop((permit, entered));
         });
@@ -297,7 +305,13 @@ async fn connection(stream: UnixStream, engine: Arc<Engine>, in_flight: Arc<InFl
             }
         }
     }
-    // Dropping `requests` cancels what is still in progress.
+    // Cancel what is still in progress, and drop the pairing attempts this
+    // caller started and did not finish: nobody is left to compare codes.
+    requests.shutdown().await;
+    let slots = std::mem::take(&mut *started_slots.lock().unwrap_or_else(|e| e.into_inner()));
+    for slot_id in slots {
+        engine.pair_abandon(&slot_id);
+    }
 }
 
 #[cfg(test)]

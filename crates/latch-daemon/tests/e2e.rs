@@ -10,7 +10,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-use common::{blocking, fake_secret, Gate, Proxy, World, STEP};
+use common::{blocking, fake_secret, Conn, Gate, Proxy, World, STEP};
 use latch_daemon::store::StoreError;
 use latch_daemon::{Daemon, StartError};
 use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence};
@@ -710,14 +710,48 @@ async fn notices_reach_the_phone_and_accept_no_decision() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_from_an_adapter_that_cannot_block_is_a_notice() {
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+
+    let mut request = Gate::bash(MEDIUM).operation();
+    if let Operation::Gate { capabilities, .. } = &mut request {
+        capabilities.can_block = false;
+    }
+    // The caller is not kept waiting: nothing it does depends on the phone.
+    let started = Instant::now();
+    let outcome = match world.call(request).await {
+        Outcome::Gate { outcome } => outcome,
+        other => panic!("{other:?}"),
+    };
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(verdict(&outcome), (Verdict::Ask, DecidedBy::Policy));
+    // The phone gets something to acknowledge, not a question.
+    let event = phone.next_event().await;
+    assert_eq!(outcome.event_id.as_deref(), Some(event.event_id.as_str()));
+    assert!(event.is_acknowledge_only());
+    assert_eq!(event.accepted_decisions(), [DecisionKind::Approve]);
+    // Nothing waits on the workstation, so nothing is listed as waiting.
+    assert!(world.status().await.pending.is_empty());
+    // "Seen" clears it everywhere and releases nothing.
+    phone.approve(&event).await;
+    let ended = world.wait_for_log(&["event.ended", &event.event_id]).await;
+    assert!(ended.contains("\"verdict\":\"ask\""), "{ended}");
+    phone.wait_resolved(&event.event_id).await;
+
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pairing_waits_for_the_phone_and_can_be_declined() {
     let world = World::start().await;
+    let conn = Conn::open(&world.socket()).await;
 
-    match world.call(Operation::PairWait { slot_id: "slot_unknown".into() }).await {
+    match conn.call(Operation::PairWait { slot_id: "slot_unknown".into() }).await {
         Outcome::Error { code: LocalErrorCode::NotFound, .. } => {}
         other => panic!("{other:?}"),
     }
-    let (slot_id, app_url) = match world.call(Operation::PairStart { referrer: Some("docs".into()) }).await {
+    let (slot_id, app_url) = match conn.call(Operation::PairStart { referrer: Some("docs".into()) }).await {
         Outcome::PairStarted { slot_id, app_url, .. } => (slot_id, app_url),
         other => panic!("{other:?}"),
     };
@@ -729,15 +763,14 @@ async fn pairing_waits_for_the_phone_and_can_be_declined() {
     // The link holds the pairing secret. It is not in the log.
     world.wait_for_log(&["pair.started", &slot_id]).await;
     assert!(!world.log().contains(&app_url));
-    match world.call(Operation::PairConfirm { slot_id: slot_id.clone(), accept: true }).await {
+    match conn.call(Operation::PairConfirm { slot_id: slot_id.clone(), accept: true }).await {
         Outcome::Error { code: LocalErrorCode::BadRequest, .. } => {}
         other => panic!("confirming before a phone answered gave {other:?}"),
     }
 
     // `pair.wait` is sent first and answered when the phone has answered.
-    let socket = world.socket();
-    let waiting_slot = slot_id.clone();
-    let wait = tokio::spawn(async move { common::call(&socket, Operation::PairWait { slot_id: waiting_slot }).await });
+    let (waiting, waiting_slot) = (conn.clone(), slot_id.clone());
+    let wait = tokio::spawn(async move { waiting.call(Operation::PairWait { slot_id: waiting_slot }).await });
     let dir = world.phones.path().join("declined");
     let (phone, phone_code) =
         blocking(move || latch_testphone::TestPhone::pair(&app_url, &dir, "Declined phone").unwrap()).await;
@@ -749,7 +782,7 @@ async fn pairing_waits_for_the_phone_and_can_be_declined() {
         other => panic!("{other:?}"),
     }
     // The user says the codes differ.
-    assert_eq!(world.call(Operation::PairConfirm { slot_id: slot_id.clone(), accept: false }).await, Outcome::Ok);
+    assert_eq!(conn.call(Operation::PairConfirm { slot_id: slot_id.clone(), accept: false }).await, Outcome::Ok);
     assert!(world.status().await.devices.is_empty());
     assert!(std::fs::read_dir(world.home.path().join("devices")).unwrap().next().is_none());
     world.relay.log_lines().iter().for_each(|line| assert!(!line.contains("paired with workstation"), "{line}"));
@@ -760,12 +793,62 @@ async fn pairing_waits_for_the_phone_and_can_be_declined() {
     })
     .await;
     assert!(!paired);
-    match world.call(Operation::PairConfirm { slot_id, accept: true }).await {
+    match conn.call(Operation::PairConfirm { slot_id, accept: true }).await {
         Outcome::Error { code: LocalErrorCode::NotFound, .. } => {}
         other => panic!("{other:?}"),
     }
     assert_eq!(verdict(&answer(world.gate(Gate::bash(MEDIUM))).await), (Verdict::Ask, DecidedBy::Offline));
 
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pairing_attempt_ends_with_its_connection_or_its_link() {
+    // The relay keeps a slot for a short time only.
+    let relay = latch_dev_relay::Config { slot_ttl: Duration::from_millis(400), ..latch_dev_relay::Config::default() };
+    let world = World::start_with(relay, |_| {}).await;
+
+    // Nobody scans the link: `pair.wait` says that it expired.
+    let conn = Conn::open(&world.socket()).await;
+    let slot_id = match conn.call(Operation::PairStart { referrer: None }).await {
+        Outcome::PairStarted { slot_id, .. } => slot_id,
+        other => panic!("{other:?}"),
+    };
+    let started = Instant::now();
+    match conn.call(Operation::PairWait { slot_id }).await {
+        Outcome::Error { code: LocalErrorCode::Expired, .. } => {}
+        other => panic!("{other:?}"),
+    }
+    assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+    drop(conn);
+    world.stop().await;
+
+    // The caller goes away while it waits (Ctrl-C in `latch pair`): the
+    // attempt is dropped, and a phone that scans the link later is not
+    // paired.
+    let world = World::start().await;
+    let conn = Conn::open(&world.socket()).await;
+    let (slot_id, app_url) = match conn.call(Operation::PairStart { referrer: None }).await {
+        Outcome::PairStarted { slot_id, app_url, .. } => (slot_id, app_url),
+        other => panic!("{other:?}"),
+    };
+    drop(conn);
+    world.wait_for_log(&["pair.abandoned", &slot_id]).await;
+    match world.call(Operation::PairWait { slot_id: slot_id.clone() }).await {
+        Outcome::Error { code: LocalErrorCode::NotFound, .. } => {}
+        other => panic!("{other:?}"),
+    }
+    let dir = world.phones.path().join("late");
+    let late = blocking(move || latch_testphone::TestPhone::pair(&app_url, &dir, "Late phone")).await;
+    if let Ok((mut phone, _)) = late {
+        let paired = blocking(move || {
+            let _ = phone.poll();
+            phone.is_paired()
+        })
+        .await;
+        assert!(!paired);
+    }
+    assert!(world.status().await.devices.is_empty());
     world.stop().await;
 }
 

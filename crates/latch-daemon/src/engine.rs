@@ -14,9 +14,28 @@
 //! - Events are sealed one at a time (`send_lock`), so envelopes reach the
 //!   relay in the order of their sequence numbers.
 //! - What the relay has not acknowledged is kept in memory and sent again
-//!   after every login: `event.send` frames of events that still wait,
-//!   `event.resolved` until the event's expiry, `device.revoke` until the
-//!   relay confirms it (this one is also kept on disk).
+//!   after every login: `event.send` frames, `event.resolved` until the
+//!   event's expiry, `device.revoke` until the relay confirms it (this one
+//!   is also kept on disk).
+//!
+//! # A sealed envelope and its sequence number
+//!
+//! Sealing uses up a sequence number, and a phone gives up on a session
+//! after too many numbers that never arrive. So:
+//!
+//! - Nothing is sealed unless it can be sent now: the relay is connected and
+//!   knows the device, the quota is not known to be used up, the event has
+//!   time left, the payload fits, and no earlier frame is still without an
+//!   answer.
+//! - A frame the relay did not answer, or answered with "later", is sent
+//!   again as it is, the same bytes, until the relay answers or the event
+//!   expires. It is never sealed a second time. The hook does not wait for
+//!   this: it gets "no decision" when the relay takes too long.
+//! - When the relay refuses a frame for good, and the frame was sent only
+//!   once, and the session was not used for anything else since, the session
+//!   goes back to what it was before the seal. Any other use of the session
+//!   in between (a seal or an open) leaves the number used: going back then
+//!   could let an envelope be accepted twice.
 //!
 //! # Never hang the agent
 //!
@@ -73,6 +92,12 @@ const NOTICE_LIFETIME_MS: u64 = 30 * 60 * 1000;
 const QUOTA_PAUSE_MS: u64 = 60 * 1000;
 /// Most `event.resolved` frames kept for sending again.
 const MAX_RESOLVED_KEPT: usize = 1024;
+/// Longest time one frame gets before the connection is started over.
+const MAX_ACCEPT_PATIENCE: Duration = Duration::from_secs(300);
+/// First wait before a frame the relay answered "later" is sent again.
+const RETRY_MIN: Duration = Duration::from_secs(2);
+/// Longest such wait.
+const RETRY_MAX: Duration = Duration::from_secs(60);
 
 /// A paired device as the running daemon holds it.
 pub(crate) struct Device {
@@ -111,12 +136,55 @@ struct Rollback {
 }
 
 /// An `event.send` frame that may have to be sent again.
+///
+/// The sealed bytes are kept until the relay has said what it did with
+/// them. A frame that got no answer is sent again as it is, never sealed
+/// again: the first copy may have arrived.
 struct Outgoing {
     frame: WorkstationFrame,
     accepted: bool,
     expires_at_unix_ms: u64,
     sends: u32,
     rollback: Vec<Rollback>,
+    /// The event ended here before the relay accepted the frame.
+    over: bool,
+    /// The relay did not answer this frame in time, or said "later". While
+    /// one such frame is waiting, nothing new is sealed.
+    unanswered: bool,
+    last_sent: Instant,
+    /// When to send the frame again on this connection.
+    retry_at: Option<Instant>,
+}
+
+impl Outgoing {
+    /// How long the relay gets to answer this frame before the connection
+    /// is started over. It grows with each try.
+    fn patience(&self, accept_wait: Duration) -> Duration {
+        let doubled = accept_wait.saturating_mul(1 << self.sends.saturating_sub(1).min(8));
+        doubled.min(MAX_ACCEPT_PATIENCE).max(accept_wait)
+    }
+
+    fn sent_again(&mut self) {
+        self.sends += 1;
+        self.accepted = false;
+        self.last_sent = Instant::now();
+        self.retry_at = None;
+    }
+}
+
+/// An event to seal and send. See [`Engine::send_event`].
+pub(crate) struct Sending {
+    pub(crate) event_id: String,
+    pub(crate) kind: DeliveryKind,
+    pub(crate) urgency: Urgency,
+    pub(crate) expires_at_unix_ms: u64,
+    pub(crate) plaintext: Vec<u8>,
+    pub(crate) devices: Vec<Arc<Device>>,
+    /// Sent just before, in the same breath: pairing uses it for
+    /// `pair.accept`, which must reach the relay before the first envelope.
+    pub(crate) first: Option<WorkstationFrame>,
+    /// Send only if the event still waits in the core when its turn comes.
+    pub(crate) only_while_pending: bool,
 }
 
 /// Why the relay did not take an event.
@@ -206,6 +274,13 @@ impl State {
         self.quota.as_ref().is_some_and(|q| {
             q.pushes_limit.is_some_and(|limit| q.pushes_used >= limit) && now_unix_ms < q.period_ends_unix_ms
         })
+    }
+
+    /// Whether the relay has left a frame without an answer. Nothing new is
+    /// sealed then: each seal uses up a sequence number, and a phone gives
+    /// up on a session after too many numbers that never arrive.
+    fn relay_stalled(&self, now_unix_ms: u64) -> bool {
+        self.outbox.values().any(|sent| sent.unanswered && !sent.accepted && now_unix_ms <= sent.expires_at_unix_ms)
     }
 
     /// The devices an event can be sent to right now, in a stable order.
@@ -445,6 +520,11 @@ impl Engine {
     /// leave a gap in the sequence numbers.
     async fn roll_back(&self, rollback: Vec<Rollback>) {
         let _sending = self.send_lock.lock().await;
+        self.roll_back_locked(rollback).await;
+    }
+
+    /// As [`Engine::roll_back`], for a caller that holds the send lock.
+    async fn roll_back_locked(&self, rollback: Vec<Rollback>) {
         for item in rollback {
             let mut chain = item.device.chain.lock().await;
             if chain.version != item.version || item.device.revoked.load(Ordering::SeqCst) {
@@ -460,22 +540,26 @@ impl Engine {
     }
 
     /// Seals an event for each device and hands it to the relay. On success
-    /// the frame is kept until the relay accepts it or the event ends.
+    /// the frame is kept until the relay has answered for it.
     ///
-    /// `first` is sent just before, in the same breath: pairing uses it for
-    /// `pair.accept`, which must reach the relay before the first envelope.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) async fn send_event(
-        &self,
-        event_id: &str,
-        kind: DeliveryKind,
-        urgency: Urgency,
-        expires_at_unix_ms: u64,
-        plaintext: &[u8],
-        devices: &[Arc<Device>],
-        first: Option<WorkstationFrame>,
-    ) -> Result<(), &'static str> {
+    /// The work runs in a task of its own. A caller that stops waiting (its
+    /// deadline passed, or its connection closed) does not stop it half way,
+    /// which would leave a seal without a frame.
+    pub(crate) async fn send_event(self: &Arc<Self>, sending: Sending) -> Result<(), &'static str> {
+        let engine = self.clone();
+        let sent = tokio::spawn(async move { engine.send_now(sending).await });
+        sent.await.unwrap_or(Err("the request could not be sent"))
+    }
+
+    async fn send_now(&self, sending: Sending) -> Result<(), &'static str> {
+        let Sending { event_id, kind, urgency, expires_at_unix_ms, plaintext, devices, first, only_while_pending } =
+            sending;
+        let (event_id, plaintext, devices) = (event_id.as_str(), plaintext.as_slice(), devices.as_slice());
         let _sending = self.send_lock.lock().await;
+        // Checked before anything is sealed, and again before it is sent.
+        if only_while_pending && !self.state().core.is_pending(event_id) {
+            return Err("the request ended before it was sent");
+        }
         let mut deliveries = Vec::new();
         let mut rollback = Vec::new();
         for device in devices {
@@ -496,19 +580,43 @@ impl Engine {
             live_activity: None,
         };
         if let Some(first) = first {
-            self.link.send(&first).map_err(|_| "the relay cannot be reached")?;
+            if self.link.send(&first).is_err() {
+                // Nothing left this machine: the seals are taken back.
+                self.roll_back_locked(rollback).await;
+                return Err("the relay cannot be reached");
+            }
+        }
+        if only_while_pending && !self.state().core.is_pending(event_id) {
+            // The caller gave up while the seals were being saved.
+            self.roll_back_locked(rollback).await;
+            return Err("the request ended before it was sent");
         }
         // Kept before it is sent, so that the relay's answer always finds it.
-        let outgoing = Outgoing { frame: frame.clone(), accepted: false, expires_at_unix_ms, sends: 1, rollback };
+        let outgoing = Outgoing {
+            frame: frame.clone(),
+            accepted: false,
+            expires_at_unix_ms,
+            sends: 1,
+            rollback,
+            over: false,
+            unanswered: false,
+            last_sent: Instant::now(),
+            retry_at: None,
+        };
         self.state().outbox.insert(event_id.to_owned(), outgoing);
         let refused = match self.link.send(&frame) {
-            // Not connected right now: the frame goes out after the next
-            // login, and whoever waits for it has its own time limit.
+            // The connection went away a moment ago: the same bytes go out
+            // after the next login, and whoever waits has its own time
+            // limit.
             Ok(()) | Err(SendError::NotConnected) => return Ok(()),
             Err(SendError::Busy) => "too many frames are waiting for the relay",
             Err(SendError::TooLarge) => "the request is too large for the relay",
         };
-        self.state().outbox.remove(event_id);
+        // The frame was not handed to the connection at all.
+        let unsent = self.state().outbox.remove(event_id);
+        if let Some(unsent) = unsent {
+            self.roll_back_locked(unsent.rollback).await;
+        }
         Err(refused)
     }
 
@@ -523,12 +631,22 @@ impl Engine {
         let (waiter, tell_relay) = {
             let mut state = self.state();
             state.acks.remove(&event_id);
-            let tell_relay = match state.outbox.remove(&event_id) {
-                Some(sent) => {
+            // A frame the relay has not answered stays: it may have to be
+            // sent again, as it is, so that its sequence number is not lost.
+            let sent = match state.outbox.get_mut(&event_id) {
+                Some(sent) if !sent.accepted => {
+                    sent.over = true;
+                    Some(sent.expires_at_unix_ms)
+                }
+                Some(_) => state.outbox.remove(&event_id).map(|sent| sent.expires_at_unix_ms),
+                None => None,
+            };
+            let tell_relay = match sent {
+                Some(expires_at_unix_ms) => {
                     if state.resolved.len() >= MAX_RESOLVED_KEPT {
                         state.resolved.pop_first();
                     }
-                    state.resolved.insert(event_id.clone(), sent.expires_at_unix_ms);
+                    state.resolved.insert(event_id.clone(), expires_at_unix_ms);
                     true
                 }
                 None => false,
@@ -648,7 +766,13 @@ impl Engine {
             }
             Operation::PairStart { referrer } => self.pair_start(referrer).await,
             Operation::PairWait { slot_id } => self.pair_wait(&slot_id).await,
-            Operation::PairConfirm { slot_id, accept } => self.pair_confirm(&slot_id, accept).await,
+            Operation::PairConfirm { slot_id, accept } => {
+                // In a task of its own: a caller that goes away in the
+                // middle must not leave a pairing half done.
+                let engine = self.clone();
+                let confirmed = tokio::spawn(async move { engine.pair_confirm(&slot_id, accept).await });
+                confirmed.await.unwrap_or_else(|_| error(LocalErrorCode::Internal, "the pairing could not be finished"))
+            }
             Operation::DevicesList => Outcome::Devices { devices: self.device_summaries() },
             Operation::DevicesRevoke { device_id } => self.revoke(&device_id).await,
             Operation::Shutdown => {
@@ -802,7 +926,7 @@ impl Engine {
     }
 
     async fn gate(
-        &self,
+        self: &Arc<Self>,
         agent: AgentInfo,
         action: ActionInput,
         capabilities: Capabilities,
@@ -853,9 +977,15 @@ impl Engine {
                 .info("gate.not_sent", &[("cause", json!(cause)), ("why", json!(why)), ("bypass_mode", json!(bypass))]);
             no_decision(cause, bypass, None, why)
         };
-        let (whereabouts, paired, devices, quota_used_up) = {
+        let (whereabouts, paired, devices, quota_used_up, stalled) = {
             let state = self.state();
-            (self.whereabouts(&state, now), state.devices.len(), state.sendable(), state.quota_used_up(now))
+            (
+                self.whereabouts(&state, now),
+                state.devices.len(),
+                state.sendable(),
+                state.quota_used_up(now),
+                state.relay_stalled(now),
+            )
         };
         match whereabouts {
             Whereabouts::PhoneOff => return local(DecidedBy::Present, "sending to the phone is switched off"),
@@ -872,6 +1002,9 @@ impl Engine {
         }
         if devices.is_empty() {
             return local(DecidedBy::Offline, "the relay does not know the paired phone");
+        }
+        if stalled {
+            return local(DecidedBy::Offline, "the relay has not answered an earlier request");
         }
         if quota_used_up {
             return local(DecidedBy::Quota, "the push quota is used up");
@@ -890,7 +1023,11 @@ impl Engine {
             return timeout_outcome(on_timeout, bypass, None);
         }
         let deadline = started + wait;
-        let expires_at = now + wait.as_millis() as u64;
+        // An adapter that cannot hold the action back does not wait for the
+        // phone. Its request goes out as a notice: the phone can only
+        // acknowledge it, and the caller is answered at once.
+        let notice_only = !capabilities.can_block;
+        let expires_at = now + if notice_only { NOTICE_LIFETIME_MS } else { wait.as_millis() as u64 };
 
         let event_id = new_id(EVENT_PREFIX);
         let mut event = Event {
@@ -928,17 +1065,51 @@ impl Engine {
             return local(DecidedBy::Offline, "the request is too large to send");
         };
 
+        let sending = Sending {
+            event_id: event_id.clone(),
+            kind: DeliveryKind::Alert,
+            urgency: urgency_for(risk_level),
+            expires_at_unix_ms: expires_at,
+            plaintext,
+            devices: devices.clone(),
+            first: None,
+            only_while_pending: true,
+        };
+        let sent_bytes = sending.plaintext.len();
+        let pending = Pending {
+            event,
+            held_action: Some(action),
+            devices: devices.iter().map(|d| d.record.device_id.clone()).collect(),
+            context: prepared.context.clone(),
+            has_waiter: !notice_only,
+            on_timeout,
+        };
+        if notice_only {
+            if !self.state().core.register(pending) {
+                return local(DecidedBy::Offline, "too many requests are waiting");
+            }
+            let sent = tokio::time::timeout_at(deadline, self.send_event(sending)).await;
+            self.log.info(
+                "gate.notice",
+                &[
+                    ("event_id", json!(event_id)),
+                    ("harness", json!(agent.harness)),
+                    ("risk_level", json!(risk_level)),
+                    ("sent", json!(matches!(sent, Ok(Ok(()))))),
+                ],
+            );
+            if !matches!(sent, Ok(Ok(()))) {
+                if let Some(resolution) = self.withdraw(&event_id, DecidedBy::Offline, "the notice was not sent") {
+                    self.finish(resolution).await;
+                }
+            }
+            let why = "the adapter cannot hold this action, so the phone was only told about it";
+            return no_decision(DecidedBy::Policy, bypass, Some(event_id), why);
+        }
+
         let (answer, mut answered) = oneshot::channel();
         let (ack, mut acked) = oneshot::channel();
         {
-            let pending = Pending {
-                event,
-                held_action: Some(action),
-                devices: devices.iter().map(|d| d.record.device_id.clone()).collect(),
-                context: prepared.context.clone(),
-                has_waiter: true,
-                on_timeout,
-            };
             let mut state = self.state();
             if !state.core.register(pending) {
                 drop(state);
@@ -956,7 +1127,7 @@ impl Engine {
                 ("harness", json!(agent.harness)),
                 ("risk_level", json!(risk_level)),
                 ("devices", json!(devices.len())),
-                ("bytes", json!(plaintext.len())),
+                ("bytes", json!(sent_bytes)),
                 ("redactions", json!(shown.redactions)),
                 ("wait_ms", json!(wait.as_millis() as u64)),
                 ("bypass_mode", json!(bypass)),
@@ -965,11 +1136,9 @@ impl Engine {
 
         // From here on the answer always comes through `answered`: each
         // branch below only ends the event, and `settle` answers.
-        let urgency = urgency_for(risk_level);
         // Sealing saves to disk, and a disk can be slow: the deadline covers
         // this too.
-        let send = self.send_event(&event_id, DeliveryKind::Alert, urgency, expires_at, &plaintext, &devices, None);
-        let ended = match tokio::time::timeout_at(deadline, send).await {
+        let ended = match tokio::time::timeout_at(deadline, self.send_event(sending)).await {
             Err(_) => self.expire(&event_id, unix_ms().max(expires_at)),
             Ok(Err(why)) => self.withdraw(&event_id, DecidedBy::Offline, why),
             Ok(Ok(())) => {
@@ -993,6 +1162,9 @@ impl Engine {
                             Ok(Ok(())) | Err(_) => accepted = true,
                         },
                         _ = &mut accept_by, if !accepted => {
+                            if let Some(sent) = self.state().outbox.get_mut(&event_id) {
+                                sent.unanswered = true;
+                            }
                             let why = "the relay did not take the request in time";
                             break self.withdraw(&event_id, DecidedBy::Offline, why);
                         }
@@ -1023,7 +1195,7 @@ impl Engine {
 
     /// Sends a notice to the phones. Nothing waits for an answer, and a
     /// notice that cannot be sent now is dropped.
-    async fn notify(&self, agent: AgentInfo, notice: Notice) {
+    async fn notify(self: &Arc<Self>, agent: AgentInfo, notice: Notice) {
         let now = unix_ms();
         let kind = match &notice {
             Notice::RunComplete { .. } => "run_complete",
@@ -1031,14 +1203,14 @@ impl Engine {
             Notice::Attention { .. } => "attention",
         };
         let dropped = |why: &str| self.log.info("notice.dropped", &[("kind", json!(kind)), ("why", json!(why))]);
-        let (whereabouts, devices, quota_used_up) = {
+        let (whereabouts, devices, quota_used_up, stalled) = {
             let state = self.state();
-            (self.whereabouts(&state, now), state.sendable(), state.quota_used_up(now))
+            (self.whereabouts(&state, now), state.sendable(), state.quota_used_up(now), state.relay_stalled(now))
         };
         if whereabouts != Whereabouts::Away {
             return dropped("the user is at the workstation");
         }
-        if devices.is_empty() || !self.link.is_connected() {
+        if devices.is_empty() || !self.link.is_connected() || stalled {
             return dropped("no phone can be reached");
         }
         if quota_used_up {
@@ -1092,10 +1264,21 @@ impl Engine {
         let Some(plaintext) = display::fit_event(&mut event, payload_limit(devices.len())) else {
             return dropped("the notice is too large to send");
         };
-        match self.send_event(&event_id, DeliveryKind::Alert, urgency, expires_at, &plaintext, &devices, None).await {
+        let count = devices.len();
+        let sending = Sending {
+            event_id: event_id.clone(),
+            kind: DeliveryKind::Alert,
+            urgency,
+            expires_at_unix_ms: expires_at,
+            plaintext,
+            devices,
+            first: None,
+            only_while_pending: false,
+        };
+        match self.send_event(sending).await {
             Ok(()) => self.log.info(
                 "notice.sent",
-                &[("event_id", json!(event_id)), ("kind", json!(kind)), ("devices", json!(devices.len()))],
+                &[("event_id", json!(event_id)), ("kind", json!(kind)), ("devices", json!(count))],
             ),
             Err(why) => dropped(why),
         }
@@ -1105,7 +1288,7 @@ impl Engine {
     /// device, right after `pair.accept`. Returns the channel that reports
     /// whether the relay took it.
     pub(crate) async fn send_paired(
-        &self,
+        self: &Arc<Self>,
         device: &Arc<Device>,
         accept: WorkstationFrame,
     ) -> Result<(String, oneshot::Receiver<Result<(), Refused>>), &'static str> {
@@ -1119,20 +1302,17 @@ impl Engine {
         let event_id = new_id(EVENT_PREFIX);
         let (ack, acked) = oneshot::channel();
         self.state().acks.insert(event_id.clone(), ack);
-        let expires_at = unix_ms() + NOTICE_LIFETIME_MS;
-        let devices = std::slice::from_ref(device);
-        let sent = self
-            .send_event(
-                &event_id,
-                DeliveryKind::Background,
-                Urgency::Low,
-                expires_at,
-                &plaintext,
-                devices,
-                Some(accept),
-            )
-            .await;
-        if let Err(why) = sent {
+        let sending = Sending {
+            event_id: event_id.clone(),
+            kind: DeliveryKind::Background,
+            urgency: Urgency::Low,
+            expires_at_unix_ms: unix_ms() + NOTICE_LIFETIME_MS,
+            plaintext,
+            devices: vec![device.clone()],
+            first: Some(accept),
+            only_while_pending: false,
+        };
+        if let Err(why) = self.send_event(sending).await {
             self.state().acks.remove(&event_id);
             return Err(why);
         }
@@ -1170,6 +1350,8 @@ impl Engine {
 
     async fn housekeeping(&self) {
         let now = unix_ms();
+        let mut resend = Vec::new();
+        let mut restart = false;
         let overdue = {
             let mut state = self.state();
             let expired: Vec<String> =
@@ -1179,6 +1361,31 @@ impl Engine {
                 if !state.core.is_pending(&id) {
                     state.outbox.remove(&id);
                     state.acks.remove(&id);
+                }
+            }
+            // Frames the relay has not answered.
+            if self.link.is_connected() {
+                let accept_wait = self.settings.relay_accept_wait;
+                for sent in state.outbox.values_mut() {
+                    if sent.accepted || now > sent.expires_at_unix_ms {
+                        continue;
+                    }
+                    match sent.retry_at {
+                        // The relay said "later": the same bytes again.
+                        Some(at) if at <= Instant::now() => {
+                            sent.sent_again();
+                            resend.push(sent.frame.clone());
+                        }
+                        Some(_) => {}
+                        // No answer at all: the connection is not to be
+                        // trusted. After the next login everything that is
+                        // unanswered goes out again.
+                        None if sent.last_sent.elapsed() >= sent.patience(accept_wait) => {
+                            sent.unanswered = true;
+                            restart = true;
+                        }
+                        None => {}
+                    }
                 }
             }
             state.resolved.retain(|_, expires| now <= *expires);
@@ -1192,6 +1399,14 @@ impl Engine {
                 .collect();
             overdue.iter().filter_map(|id| state.core.expire(id, now)).collect::<Vec<_>>()
         };
+        if restart {
+            self.log.warn("relay.not_answering", &[]);
+            self.link.restart();
+        } else {
+            for frame in resend {
+                let _ = self.link.send(&frame);
+            }
+        }
         for resolution in overdue {
             self.finish(resolution).await;
         }
@@ -1204,21 +1419,32 @@ impl Engine {
             LinkEvent::UnreadableError { reference } => self.on_refusal(reference, None).await,
             LinkEvent::Frame(frame) => match frame {
                 RelayFrame::EventAccepted { event_id, quota } => {
-                    let mut state = self.state();
-                    state.quota = Some(quota);
-                    state.quota_refused_until_unix_ms = 0;
-                    if state.core.is_pending(&event_id) {
-                        if let Some(sent) = state.outbox.get_mut(&event_id) {
-                            sent.accepted = true;
-                            sent.rollback.clear();
+                    let ended_meanwhile = {
+                        let mut state = self.state();
+                        state.quota = Some(quota);
+                        state.quota_refused_until_unix_ms = 0;
+                        let ended_meanwhile = if state.core.is_pending(&event_id) {
+                            if let Some(sent) = state.outbox.get_mut(&event_id) {
+                                sent.accepted = true;
+                                sent.unanswered = false;
+                                sent.retry_at = None;
+                                sent.rollback.clear();
+                            }
+                            false
+                        } else {
+                            // A notice, the `Paired` message, or an event
+                            // that ended while the relay was slow: nothing
+                            // more will happen to it here.
+                            state.outbox.remove(&event_id).is_some_and(|sent| sent.over)
+                        };
+                        if let Some(ack) = state.acks.remove(&event_id) {
+                            let _ = ack.send(Ok(()));
                         }
-                    } else {
-                        // A notice, or the `Paired` message: delivered, and
-                        // nothing more will happen to it here.
-                        state.outbox.remove(&event_id);
-                    }
-                    if let Some(ack) = state.acks.remove(&event_id) {
-                        let _ = ack.send(Ok(()));
+                        ended_meanwhile
+                    };
+                    if ended_meanwhile {
+                        // The relay has the event now, and it is over.
+                        let _ = self.link.send(&WorkstationFrame::EventResolved { event_id });
                     }
                 }
                 RelayFrame::Decision { event_id, device_id, ciphertext } => {
@@ -1288,13 +1514,12 @@ impl Engine {
                 orphaned.extend(core.withdraw(&event_id, DecidedBy::Offline, why));
             }
             for sent in outbox.values_mut() {
-                // Sent again whether or not it was accepted before: a relay
-                // that restarted may have lost it, and one that still has it
-                // answers `event.accepted` again. Until it does, an error
-                // that names the event is a refusal of it.
+                // Sent again, the same bytes, whether or not it was accepted
+                // before: a relay that restarted may have lost it, and one
+                // that still has it answers `event.accepted` again. Until it
+                // does, an error that names the event is a refusal of it.
                 if now <= sent.expires_at_unix_ms {
-                    sent.sends += 1;
-                    sent.accepted = false;
+                    sent.sent_again();
                     frames.push(sent.frame.clone());
                 }
             }
@@ -1379,13 +1604,35 @@ impl Engine {
                 return;
             }
             if let Some(slot) = state.slots.get_mut(&reference) {
-                slot.fail("the relay refused the pairing");
+                match code {
+                    Some(ErrorCode::Expired) => {
+                        slot.fail_with(LocalErrorCode::Expired, "the pairing link expired before a phone answered")
+                    }
+                    _ => slot.fail("the relay refused the pairing"),
+                }
                 return;
             }
             // An error about an event the relay had accepted is about
             // something else, such as an `event.resolved` for an event the
             // relay already dropped.
-            if !state.outbox.get(&reference).is_some_and(|sent| !sent.accepted) {
+            let Some(waiting) = state.outbox.get_mut(&reference).filter(|sent| !sent.accepted) else {
+                return;
+            };
+            // "Later", or a fault in the relay that leaves open whether it
+            // took the frame: the sealed bytes are kept and sent again. The
+            // sequence number is not taken back, and nothing is sealed anew.
+            if matches!(code, Some(ErrorCode::RateLimited | ErrorCode::Internal)) {
+                let wait = RETRY_MIN.saturating_mul(1 << waiting.sends.saturating_sub(1).min(8)).min(RETRY_MAX);
+                waiting.unanswered = true;
+                waiting.retry_at = Some(Instant::now() + wait);
+                self.log.warn(
+                    "relay.later",
+                    &[
+                        ("event_id", json!(reference)),
+                        ("code", code_name),
+                        ("retry_in_ms", json!(wait.as_millis() as u64)),
+                    ],
+                );
                 return;
             }
             let sent = state.outbox.remove(&reference).expect("checked above");

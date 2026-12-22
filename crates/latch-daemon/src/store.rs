@@ -266,14 +266,11 @@ pub struct BadDeviceFile {
     pub reason: String,
 }
 
-/// Whether a device identifier may be used as a file name and in a relay
-/// frame: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, not starting with a
-/// dot. The first part is the relay's own rule.
+/// Whether a device identifier may be used here: the protocol's rule for
+/// identifiers (`latch_proto::ids::is_valid_id`), and not starting with a
+/// dot, because the identifier is also a file name in `devices/`.
 pub fn valid_device_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 64
-        && !id.starts_with('.')
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+    latch_proto::ids::is_valid_id(id) && !id.starts_with('.')
 }
 
 /// The locked home directory.
@@ -601,8 +598,8 @@ mod tests {
             device_id: device_id.to_owned(),
             label: "Test phone".into(),
             platform: DevicePlatform::Test,
-            decision_key: vec![4; 65],
-            auth_key: vec![5; 32],
+            decision_key: latch_crypto::decision::SoftwareDecisionKey::generate().public_sec1(),
+            auth_key: latch_crypto::keys::SigningIdentity::generate().public().to_vec(),
             app_version: None,
         };
         let phone = respond(offer.link(), &device, &AgreementKeypair::generate().private).unwrap();

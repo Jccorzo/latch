@@ -309,8 +309,8 @@ impl Core {
             edited_args: None,
             event_id: id.clone(),
         };
-        // Only the fields that belong to the decision's kind are used. Text
-        // on an APPROVE or a grant on a DENY is ignored.
+        // Only the fields that belong to the decision's kind are read. The
+        // check above has already refused a decision that carries others.
         let mut grant = None;
         let outcome = match decision.decision {
             DecisionKind::Approve | DecisionKind::Continue => phone(Verdict::Allow, None),
@@ -349,6 +349,13 @@ impl Core {
                 phone(Verdict::Deny, Some("The user asked to undo these changes from their phone.".into()))
             }
         };
+        // An event from an adapter that cannot hold its action is a notice.
+        // Its APPROVE means "seen": it ends the event and releases nothing.
+        let outcome = if pending.event.is_acknowledge_only() {
+            no_decision(DecidedBy::Phone, pending.bypass(), id.clone(), "the phone acknowledged a notice")
+        } else {
+            outcome
+        };
         let ending = Ending::Decision { device_id: device_id.to_owned(), kind: decision.decision };
         let pending = self.finish(event_id).expect("the event was found above");
         Ok(Resolution { grant, ..Self::end(&pending, outcome, ending) })
@@ -365,7 +372,13 @@ impl Core {
     ) -> Result<Resolution, LocalRefusal> {
         let event_id = match event_id {
             Some(id) => id.to_owned(),
-            None => self.pending.keys().next().cloned().ok_or(LocalRefusal::NotFound)?,
+            // A notice waits for nobody, so it is never "the oldest request".
+            None => self
+                .pending
+                .iter()
+                .find(|(_, pending)| pending.has_waiter)
+                .map(|(id, _)| id.clone())
+                .ok_or(LocalRefusal::NotFound)?,
         };
         let pending = self.pending.get(&event_id).ok_or(LocalRefusal::NotFound)?;
         if now_unix_ms > pending.expires_at() {
@@ -607,12 +620,37 @@ mod tests {
     }
 
     #[test]
+    fn a_notice_can_only_be_acknowledged_and_releases_nothing() {
+        let phone = Phone::new("dev_a");
+        let mut notice = pending("evt_1", RiskLevel::Medium, &["dev_a"], false);
+        notice.event.capabilities.can_block = false;
+        notice.has_waiter = false;
+        let (mut core, event) = core_with(notice);
+        assert!(event.is_acknowledge_only());
+        let deny = phone.sign(phone.decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked));
+        let refused = core.decide("dev_a", &phone.public(), &deny, T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::NotAccepted));
+        // It is not a request that waits for an answer on the workstation.
+        assert!(core.summaries().is_empty());
+        assert_eq!(core.resolve_local(None, true, None, T0 + 10).unwrap_err(), LocalRefusal::NotFound);
+        let seen = phone.sign(phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked));
+        let done = core.decide("dev_a", &phone.public(), &seen, T0 + 10, never_denied).unwrap();
+        assert_ne!(done.outcome.verdict, Verdict::Allow);
+        assert!(!done.had_waiter);
+        assert!(core.is_empty());
+    }
+
+    #[test]
     fn deny_and_steer_block_and_only_steer_carries_text() {
         let phone = Phone::new("dev_a");
         let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
-        // Text on a DENY is not a field of that kind: it is not used.
+        // Text on a DENY is not a field of that kind: the decision is refused.
         let mut deny = phone.decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked);
         deny.steer_text = Some("smuggled".into());
+        let refused = core.decide("dev_a", &phone.public(), &phone.sign(deny), T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::UnexpectedField));
+        assert!(core.is_pending("evt_1"));
+        let deny = phone.decision(&event, DecisionKind::Deny, UserPresence::DeviceUnlocked);
         let done = core.decide("dev_a", &phone.public(), &phone.sign(deny), T0 + 10, never_denied).unwrap();
         assert_eq!((done.outcome.verdict, done.outcome.reason), (Verdict::Deny, None));
 
@@ -643,8 +681,15 @@ mod tests {
         let (mut core, event) = core_with(pending("evt_2", RiskLevel::Medium, &["dev_a"], false));
         let mut decision = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
         decision.pattern_grant = Some(grant);
-        let done = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap();
-        assert_eq!(done.grant, None);
+        let refused = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::UnexpectedField));
+        // So is a grant that would last longer than the protocol allows.
+        let long = PatternGrant { pattern: "npm run *".into(), ttl_seconds: 86_400, scope: GrantScope::Session };
+        let mut decision = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
+        decision.pattern_grant = Some(long);
+        let refused = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::InvalidGrant));
+        assert!(core.is_pending("evt_2"));
     }
 
     #[test]

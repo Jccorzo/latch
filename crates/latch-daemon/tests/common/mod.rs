@@ -89,7 +89,10 @@ impl World {
     /// Pairs a new test phone through the daemon's socket, as `latch pair`
     /// would: start, let the phone answer, compare the codes, confirm.
     pub async fn pair(&self, label: &str) -> Phone {
-        let (slot_id, app_url) = match self.call(Operation::PairStart { referrer: None }).await {
+        // One connection for the whole exchange: a pairing attempt ends with
+        // the connection that started it.
+        let conn = Conn::open(&self.socket()).await;
+        let (slot_id, app_url) = match conn.call(Operation::PairStart { referrer: None }).await {
             Outcome::PairStarted { slot_id, app_url, expires_at_unix_ms } => {
                 assert!(expires_at_unix_ms > latch_proto::ids::unix_ms());
                 (slot_id, app_url)
@@ -100,7 +103,7 @@ impl World {
         let phone_label = label.to_owned();
         let (phone, phone_code) =
             blocking(move || TestPhone::pair(&app_url, &dir, &phone_label).expect("the phone answers the link")).await;
-        match self.call(Operation::PairWait { slot_id: slot_id.clone() }).await {
+        match conn.call(Operation::PairWait { slot_id: slot_id.clone() }).await {
             Outcome::PairCode { slot_id: answered, code, device_label } => {
                 assert_eq!(answered, slot_id);
                 assert_eq!(code, phone_code, "both sides must show the same code");
@@ -109,7 +112,7 @@ impl World {
             other => panic!("pair.wait answered {other:?}"),
         }
         let device_id = phone.device_id().to_owned();
-        match self.call(Operation::PairConfirm { slot_id, accept: true }).await {
+        match conn.call(Operation::PairConfirm { slot_id, accept: true }).await {
             Outcome::PairDone { device } => {
                 assert_eq!(device.device_id, device_id);
                 assert_eq!(device.label, label);
@@ -252,6 +255,27 @@ pub async fn call(socket: &Path, operation: Operation) -> Outcome {
     .await
 }
 
+/// One connection to the daemon that carries several requests, through the
+/// real client.
+#[derive(Clone)]
+pub struct Conn(Arc<Mutex<latch_client::Client>>);
+
+impl Conn {
+    pub async fn open(socket: &Path) -> Conn {
+        let socket = socket.to_owned();
+        blocking(move || {
+            let client = latch_client::Client::connect_and_greet(&socket, "latch-daemon tests", STEP);
+            Conn(Arc::new(Mutex::new(client.expect("the daemon's socket"))))
+        })
+        .await
+    }
+
+    pub async fn call(&self, operation: Operation) -> Outcome {
+        let client = self.0.clone();
+        blocking(move || client.lock().unwrap().call(operation, STEP).expect("an answer")).await
+    }
+}
+
 /// The test phone, usable from async tests.
 #[derive(Clone)]
 pub struct Phone {
@@ -260,6 +284,12 @@ pub struct Phone {
 }
 
 impl Phone {
+    /// Wraps a phone that was paired by other means.
+    pub fn new(phone: TestPhone) -> Phone {
+        let device_id = phone.device_id().to_owned();
+        Phone { inner: Arc::new(Mutex::new(phone)), device_id }
+    }
+
     pub async fn with<T: Send + 'static>(&self, work: impl FnOnce(&mut TestPhone) -> T + Send + 'static) -> T {
         let inner = self.inner.clone();
         blocking(move || work(&mut inner.lock().unwrap())).await

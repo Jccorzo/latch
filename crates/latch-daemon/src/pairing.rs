@@ -16,6 +16,7 @@
 //!    it.
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use latch_crypto::pairing::{AcceptedPairing, PairingOffer};
 use latch_proto::ids::{new_id, unix_ms};
@@ -39,8 +40,8 @@ enum Stage {
     Answered(Box<AcceptedPairing>),
     /// `pair.confirm` is at work.
     Confirming,
-    /// The attempt failed. The text is for the user.
-    Failed(&'static str),
+    /// The attempt failed. The code and the text are for the caller.
+    Failed(LocalErrorCode, &'static str),
 }
 
 /// One pairing attempt.
@@ -59,8 +60,13 @@ impl Slot {
 
     /// Ends the attempt.
     pub(crate) fn fail(&mut self, why: &'static str) {
+        self.fail_with(LocalErrorCode::BadRequest, why);
+    }
+
+    /// Ends the attempt, with the error code its caller gets.
+    pub(crate) fn fail_with(&mut self, code: LocalErrorCode, why: &'static str) {
         self.offer = None;
-        self.stage = Stage::Failed(why);
+        self.stage = Stage::Failed(code, why);
         self.changed.send_replace(());
     }
 }
@@ -75,38 +81,11 @@ fn untrusted_label(text: &str) -> String {
     text.chars().filter(|c| !c.is_control()).take(MAX_LABEL_CHARS).collect::<String>().trim().to_owned()
 }
 
-/// Whether the bytes are a P-256 public key that signatures can be checked
-/// against.
-fn usable_decision_key(key: &[u8]) -> bool {
-    use latch_proto::decision::{
-        Decision, DecisionKind, DecisionSignature, SignatureAlg, SignedDecision, UserPresence,
-    };
-    // The crypto crate has no call that only reads a key. Checking any
-    // signature reads the key first, and says so when it cannot.
-    let probe = SignedDecision {
-        decision: Decision {
-            event_id: String::new(),
-            workstation_id: String::new(),
-            device_id: String::new(),
-            decision: DecisionKind::Deny,
-            steer_text: None,
-            pattern_grant: None,
-            edited_args: None,
-            action_sha256: None,
-            pre_image_tree_sha256: None,
-            decided_at_unix_ms: 0,
-            nonce: Vec::new(),
-            user_presence: UserPresence::None,
-        },
-        signature: DecisionSignature { alg: SignatureAlg::Es256, sig: Vec::new() },
-    };
-    latch_crypto::decision::verify_signature(&probe, key) != Err(latch_crypto::CryptoError::Key)
-}
-
 /// Checks a phone's answer before the user is asked to compare codes.
 ///
 /// `from_relay` is what the relay says about the device. `accepted` is what
-/// the phone itself said, inside the encrypted handshake.
+/// the phone itself said, inside the encrypted handshake; opening the
+/// handshake has already checked the identifier's form and both keys.
 pub(crate) fn vet(
     from_relay: &RelayDevice,
     accepted: &AcceptedPairing,
@@ -125,9 +104,6 @@ pub(crate) fn vet(
     }
     if paired_devices >= MAX_DEVICES {
         return Err("too many devices are paired; revoke one first");
-    }
-    if device.auth_key.len() != 32 || !usable_decision_key(&device.decision_key) {
-        return Err("the phone's keys cannot be used");
     }
     Ok(())
 }
@@ -244,7 +220,7 @@ impl Engine {
                         device_label: untrusted_label(&accepted.device.label),
                     };
                 }
-                Some(Stage::Failed(why)) => return error(LocalErrorCode::BadRequest, *why),
+                Some(Stage::Failed(code, why)) => return error(*code, *why),
                 Some(Stage::Confirming) => {
                     return error(LocalErrorCode::BadRequest, "this pairing is already being confirmed");
                 }
@@ -260,7 +236,7 @@ impl Engine {
         }
     }
 
-    pub(crate) async fn pair_confirm(&self, slot_id: &str, accept: bool) -> Outcome {
+    pub(crate) async fn pair_confirm(self: &Arc<Self>, slot_id: &str, accept: bool) -> Outcome {
         let accepted = {
             let mut state = self.state();
             let Some(slot) = state.slots.get_mut(slot_id) else {
@@ -269,13 +245,13 @@ impl Engine {
             match std::mem::replace(&mut slot.stage, Stage::Confirming) {
                 Stage::Answered(accepted) => *accepted,
                 other => {
-                    let message = match &other {
-                        Stage::Failed(why) => *why,
-                        Stage::Confirming => "this pairing is already being confirmed",
-                        _ => "no phone has answered this pairing yet",
+                    let (code, message) = match &other {
+                        Stage::Failed(code, why) => (*code, *why),
+                        Stage::Confirming => (LocalErrorCode::BadRequest, "this pairing is already being confirmed"),
+                        _ => (LocalErrorCode::BadRequest, "no phone has answered this pairing yet"),
                     };
                     slot.stage = other;
-                    return error(LocalErrorCode::BadRequest, message);
+                    return error(code, message);
                 }
             }
         };
@@ -359,6 +335,20 @@ impl Engine {
         }
         self.log.info("pair.done", &[("slot_id", json!(slot_id)), ("device_id", json!(device_id))]);
         Outcome::PairDone { device: summary }
+    }
+
+    /// Drops a pairing attempt whose caller went away before it confirmed
+    /// or declined. A confirmation that is already at work is left alone.
+    pub(crate) fn pair_abandon(&self, slot_id: &str) {
+        {
+            let mut state = self.state();
+            match state.slots.get(slot_id).map(|slot| &slot.stage) {
+                None | Some(Stage::Confirming) => return,
+                Some(_) => state.slots.remove(slot_id),
+            };
+        }
+        let _ = self.link.send(&WorkstationFrame::PairReject { slot_id: slot_id.to_owned() });
+        self.log.info("pair.abandoned", &[("slot_id", json!(slot_id))]);
     }
 
     /// Removes a device whose pairing did not complete, here and on the
@@ -451,20 +441,29 @@ mod tests {
 
     #[test]
     fn identifiers_and_keys_that_cannot_be_used_are_refused() {
-        for bad_id in ["../dev", ".dev", "dev 1", &"d".repeat(65)] {
-            let device = description(bad_id);
-            assert_eq!(
-                vet(&relay_copy(&device), &answer(&device), false, 0),
-                Err("the phone's device identifier cannot be used"),
-                "{bad_id:?}"
-            );
+        let handshake = |device: &DeviceDescription| {
+            let offer = PairingOffer::new("https://relay.example", "slot_1", "wks_1", "laptop", [9; 32], None);
+            let phone = respond(offer.link(), device, &AgreementKeypair::generate().private).unwrap();
+            offer.accept(&phone.handshake).map(|_| ())
+        };
+        // Opening the handshake refuses these.
+        for bad_id in ["../dev", "dev 1", &"d".repeat(65)] {
+            assert!(handshake(&description(bad_id)).is_err(), "{bad_id:?}");
         }
         // 65 bytes that are not a point on the curve.
         let mut device = description("dev_1");
         device.decision_key = vec![4; 65];
-        assert_eq!(vet(&relay_copy(&device), &answer(&device), false, 0), Err("the phone's keys cannot be used"));
-        assert!(usable_decision_key(&SoftwareDecisionKey::generate().public_sec1()));
-        assert!(!usable_decision_key(&[]));
+        assert!(handshake(&device).is_err());
+        let mut device = description("dev_1");
+        device.auth_key = vec![0; 32];
+        assert!(handshake(&device).is_err());
+        // An identifier the protocol allows and that cannot be a file name
+        // here.
+        let device = description(".dev");
+        assert_eq!(
+            vet(&relay_copy(&device), &answer(&device), false, 0),
+            Err("the phone's device identifier cannot be used")
+        );
     }
 
     #[test]

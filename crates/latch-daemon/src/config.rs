@@ -10,7 +10,7 @@
 //! relay = "https://relay.example"   # no default: without it nothing is sent
 //! label = "Work laptop"             # shown on the phone
 //! log_level = "info"                # error, warn, info or debug
-//! presence = "away"                 # "away" or "present": see `crate::presence`
+//! presence = "away"                 # "away", "present" or "system": see `crate::presence`
 //! away_override_min = 720           # how long `latch away on|off` lasts
 //! relay_accept_wait_ms = 3000       # how long the relay may take to accept an event
 //! relay_ca_file = "/path/ca.pem"    # extra root certificates for the relay
@@ -60,7 +60,7 @@ pub enum ConfigError {
     },
 }
 
-/// What the fixed presence source reports. See [`crate::presence`].
+/// Which presence source the daemon uses. See [`crate::presence`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FixedPresence {
@@ -68,6 +68,8 @@ pub enum FixedPresence {
     Away,
     /// Somebody is at the workstation: the harness asks them itself.
     Present,
+    /// Ask the operating system: idle time and screen lock.
+    System,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -96,7 +98,8 @@ pub struct Settings {
     /// Name of this workstation, shown on the phone. When `None`, the name
     /// stored at first start is used.
     pub label: Option<String>,
-    /// What the presence source reports until the idle detector is wired in.
+    /// Which presence source is used. The default sends every request to
+    /// the phone.
     pub presence: FixedPresence,
     /// Run for a container or a cloud machine: nobody is ever at the
     /// keyboard, so presence is always "away".
@@ -221,6 +224,8 @@ pub struct RelayUrl {
     /// Lower-cased host, without brackets.
     host: String,
     port: u16,
+    /// The host as the protocol signs it; see [`RelayUrl::signing_host`].
+    signing_host: String,
 }
 
 impl RelayUrl {
@@ -231,6 +236,9 @@ impl RelayUrl {
     pub fn parse(text: &str) -> Result<RelayUrl, ConfigError> {
         let refuse = |reason: &str| ConfigError::Relay { url: text.to_owned(), reason: reason.to_owned() };
         let trimmed = text.trim().trim_end_matches('/');
+        // The protocol's own rule first: the same URL goes into pairing
+        // links, and a phone refuses a link whose relay breaks it.
+        latch_proto::pairing::validate_relay_url(trimmed).map_err(|e| refuse(&e.to_string()))?;
         let (tls, rest) = if let Some(rest) = trimmed.strip_prefix("https://") {
             (true, rest)
         } else if let Some(rest) = trimmed.strip_prefix("http://") {
@@ -265,7 +273,8 @@ impl RelayUrl {
         if port == 0 {
             return Err(bad_port());
         }
-        let url = RelayUrl { tls, host: host.to_ascii_lowercase(), port };
+        let signing_host = latch_proto::relay::signing_host(trimmed).map_err(|e| refuse(&e.to_string()))?;
+        let url = RelayUrl { tls, host: host.to_ascii_lowercase(), port, signing_host };
         if !tls && !url.is_loopback() {
             return Err(refuse("http:// is only allowed for a relay on this machine; use https://"));
         }
@@ -292,20 +301,13 @@ impl RelayUrl {
         self.port
     }
 
-    /// The relay host as it is signed in `hello`, and as the WebSocket
-    /// library sends it in the `Host` header: the lower-cased host, with
-    /// `:port` only when the port is not the default for the scheme. An IPv6
-    /// address keeps its brackets.
-    ///
-    /// The protocol crate is to get a helper for this; until then this is the
-    /// one place that computes it.
-    pub fn signing_host(&self) -> String {
-        let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
-        if self.port == if self.tls { 443 } else { 80 } {
-            host
-        } else {
-            format!("{host}:{}", self.port)
-        }
+    /// The relay host as it is signed in `hello`
+    /// (`latch_proto::relay::signing_host`), which is also what the WebSocket
+    /// library sends in the `Host` header: the lower-cased host, with `:port`
+    /// only when the port is not the default for the scheme. An IPv6 address
+    /// keeps its brackets.
+    pub fn signing_host(&self) -> &str {
+        &self.signing_host
     }
 
     /// The base URL, as it goes into a pairing link: `https://host[:port]`.

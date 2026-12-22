@@ -1,12 +1,15 @@
 //! Whether somebody is at the workstation.
 //!
 //! The daemon asks a [`Presence`] source and combines its answer with the
-//! manual mode set by the `away` request. The real source, which reads the
-//! operating system's idle time, is built separately and is to be wired in
-//! through this trait. Until then the daemon uses [`Fixed`], which always
-//! gives the same answer.
+//! manual mode set by the `away` request. [`Fixed`] always gives the same
+//! answer. [`System`] asks the operating system through `latch-afk`, on a
+//! thread of its own, and is used only when the settings ask for it: the
+//! daemon has no local grace period yet, so a person who is at the keyboard
+//! and does not answer the harness is not reached on the phone afterwards.
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use latch_proto::local::AwayMode;
 
@@ -40,6 +43,67 @@ impl Fixed {
 impl Presence for Fixed {
     fn is_present(&self) -> bool {
         self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// A source that reads the operating system's idle time and lock state.
+///
+/// A thread takes a sample, decides, and sleeps until the next sample is
+/// due. [`Presence::is_present`] reads the last decision and never waits.
+/// Until the first sample is in, and whenever the system cannot tell, the
+/// answer is "away": the request goes to the phone.
+#[derive(Debug)]
+pub struct System {
+    present: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl System {
+    /// Starts sampling this machine. `afk_threshold` is the idle time from
+    /// which the person counts as away.
+    pub fn start(afk_threshold: Duration) -> System {
+        System::with_source(latch_afk::system_source(), afk_threshold)
+    }
+
+    /// Starts sampling the given source.
+    pub fn with_source(source: Box<dyn latch_afk::IdleSource>, afk_threshold: Duration) -> System {
+        let present = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (shared, stopped) = (present.clone(), stop.clone());
+        let thread = std::thread::Builder::new().name("latchd-presence".into()).spawn(move || {
+            let config = latch_afk::PresenceConfig { afk_threshold, headless: false };
+            let mut tracker = latch_afk::PresenceTracker::new(config);
+            let mut sampler = latch_afk::Sampler::new(source);
+            let hints = latch_afk::Hints::default();
+            let started = Instant::now();
+            while !stopped.load(Ordering::SeqCst) {
+                let now_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                // A failed sample is "nothing is known", which counts as away.
+                let signals = sampler.sample(&hints, now_ms).unwrap_or_default();
+                let verdict = tracker.update(&signals, now_ms);
+                shared.store(!verdict.is_away(), Ordering::SeqCst);
+                // Woken early only to stop.
+                std::thread::park_timeout(latch_afk::next_sample_in(&verdict, &config));
+            }
+        });
+        // Without the thread the answer stays "away".
+        System { present, stop, thread: thread.ok() }
+    }
+}
+
+impl Presence for System {
+    fn is_present(&self) -> bool {
+        self.present.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for System {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(thread) = &self.thread {
+            thread.thread().unpark();
+        }
     }
 }
 
@@ -124,6 +188,38 @@ impl AwayState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_system_source_is_away_until_a_sample_says_otherwise() {
+        use latch_afk::{FixedSource, Signals};
+        let wait_for = |source: &System, wanted: bool| {
+            let give_up = Instant::now() + Duration::from_secs(20);
+            while source.is_present() != wanted {
+                assert!(Instant::now() < give_up, "presence never became {wanted}");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        // Input three seconds ago, with a threshold of 45 seconds: present.
+        let active = System::with_source(Box::new(FixedSource::new(Signals::desktop(3_000))), Duration::from_secs(45));
+        wait_for(&active, true);
+        // No input for ten minutes: away, and it stays so.
+        let idle = System::with_source(Box::new(FixedSource::new(Signals::desktop(600_000))), Duration::from_secs(45));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!idle.is_present());
+        // A source that cannot tell counts as away.
+        let unknown = System::with_source(Box::new(latch_afk::UnsupportedSource), Duration::from_secs(45));
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(!unknown.is_present());
+        // Dropping the source stops its thread.
+        let thread = {
+            let mut active = active;
+            active.stop.store(true, Ordering::SeqCst);
+            let thread = active.thread.take().unwrap();
+            thread.thread().unpark();
+            thread
+        };
+        thread.join().unwrap();
+    }
 
     #[test]
     fn auto_follows_the_source() {

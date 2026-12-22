@@ -123,13 +123,23 @@ pub struct LinkConfig {
 pub struct Link {
     connected: Arc<AtomicBool>,
     out: mpsc::Sender<String>,
+    /// Counts requests to start the connection over.
+    restart: Arc<watch::Sender<u64>>,
 }
 
 impl Link {
     /// A link with no relay behind it: never connected.
     pub fn none() -> Link {
         let (out, _) = mpsc::channel(1);
-        Link { connected: Arc::new(AtomicBool::new(false)), out }
+        Link { connected: Arc::new(AtomicBool::new(false)), out, restart: Arc::new(watch::channel(0).0) }
+    }
+
+    /// Drops the current connection, if there is one, and logs in again.
+    /// For a relay that is connected and has stopped answering frames.
+    pub fn restart(&self) {
+        if self.is_connected() {
+            self.restart.send_modify(|count| *count += 1);
+        }
     }
 
     /// Whether we are logged in to the relay right now.
@@ -213,8 +223,9 @@ pub fn spawn(
 ) -> (Link, tokio::task::JoinHandle<()>) {
     let (out, queue) = mpsc::channel(OUT_QUEUE);
     let connected = Arc::new(AtomicBool::new(false));
-    let link = Link { connected: connected.clone(), out };
-    let task = Task { config, events, log, stop, queue, connected };
+    let (restart, restarts) = watch::channel(0);
+    let link = Link { connected: connected.clone(), out, restart: Arc::new(restart) };
+    let task = Task { config, events, log, stop, queue, connected, restarts };
     (link, tokio::spawn(task.run()))
 }
 
@@ -225,6 +236,7 @@ struct Task {
     stop: watch::Receiver<bool>,
     queue: mpsc::Receiver<String>,
     connected: Arc<AtomicBool>,
+    restarts: watch::Receiver<u64>,
 }
 
 /// How one connection ended.
@@ -333,7 +345,7 @@ impl Task {
             }
             _ => return Err("the relay did not start with a challenge".to_owned()),
         };
-        let input = hello_signing_input(&nonce, &self.config.url.signing_host(), &self.config.workstation_id);
+        let input = hello_signing_input(&nonce, self.config.url.signing_host(), &self.config.workstation_id);
         let hello = WorkstationFrame::Hello {
             protocol_version: latch_proto::PROTOCOL_VERSION,
             workstation_id: self.config.workstation_id.clone(),
@@ -375,6 +387,10 @@ impl Task {
         };
         self.log.info("relay.connected", &[("tier", json!(welcome.tier)), ("devices", json!(welcome.devices.len()))]);
         *logged_in = true;
+        // A restart asked for before this login was about an older
+        // connection.
+        let mut restarts = self.restarts.clone();
+        restarts.borrow_and_update();
         self.connected.store(true, Ordering::SeqCst);
         if self.events.send(LinkEvent::Connected(welcome)).await.is_err() {
             return End::Stopped;
@@ -421,6 +437,13 @@ impl Task {
                     if let Err(reason) = write(&mut socket, text, write_limit).await {
                         return End::Lost(reason);
                     }
+                }
+                changed = restarts.changed() => {
+                    if changed.is_ok() {
+                        return End::Lost("the relay did not answer a frame; starting over".to_owned());
+                    }
+                    // Every `Link` is gone: nothing more will be sent.
+                    return End::Stopped;
                 }
                 () = crate::relay::wait_stop(&mut stop) => {
                     // Send what is queued, then say goodbye. Bounded, so that
