@@ -101,7 +101,13 @@ fn a_daemon_that_accepts_nobody_does_not_hold_anything_up() {
     }
     std::thread::sleep(Duration::from_millis(100));
     let started = Instant::now();
-    assert_eq!(latch(dir.path()).status(), Err(Unavailable::NotResponding));
+    // Linux makes the caller wait when the queue is full; macOS refuses the
+    // connection at once. Either way the caller gets an answer quickly.
+    let status = latch(dir.path()).status();
+    assert!(
+        matches!(status, Err(Unavailable::NotResponding | Unavailable::NotRunning)),
+        "unexpected status: {status:?}"
+    );
     let decision = latch(dir.path()).request_approval(request().wait_at_most(Duration::from_millis(300))).wait();
     assert_eq!(decision.verdict, Verdict::NoOpinion);
     assert!(started.elapsed() < Duration::from_secs(2));
