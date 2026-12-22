@@ -1306,6 +1306,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "latch-embed"
+version = "0.0.1"
+dependencies = [
+ "latch-client",
+ "latch-daemon",
+ "latch-dev-relay",
+ "latch-embed",
+ "latch-proto",
+ "latch-testphone",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "latch-git"
 version = "0.0.1"
 dependencies = [
