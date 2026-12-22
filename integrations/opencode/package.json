@@ -1,0 +1,22 @@
+{
+  "name": "@latch/opencode",
+  "version": "0.0.0",
+  "private": true,
+  "description": "OpenCode plugin that asks Latch before a tool runs.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "exports": { ".": "./dist/latch.js" },
+  "files": ["dist", "README.md"],
+  "scripts": {
+    "build": "node ../bundle.mjs src/index.ts dist/latch.js && node ../bundle.mjs src/install.ts dist/install.js",
+    "check": "tsc -p tsconfig.json",
+    "test": "node --test --test-timeout=30000 \"test/*.test.ts\"",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@latch/client": "0.0.0",
+    "@opencode-ai/plugin": "1.19.6",
+    "@opencode/plugin": "2.6.7"
+  }
+}

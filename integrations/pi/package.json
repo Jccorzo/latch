@@ -1,0 +1,23 @@
+{
+  "name": "@latch/pi",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Pi and omp extension that asks Latch before a tool runs.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "exports": { ".": "./dist/latch.js" },
+  "files": ["dist", "README.md"],
+  "pi": { "extensions": ["./dist/latch.js"] },
+  "scripts": {
+    "build": "node ../bundle.mjs src/index.ts dist/latch.js && node ../bundle.mjs src/install.ts dist/install.js",
+    "check": "tsc -p tsconfig.json",
+    "test": "node --test --test-timeout=30000 \"test/*.test.ts\"",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.11.0",
+    "@latch/client": "0.0.0",
+    "@oh-my-pi/pi-coding-agent": "19.8.9"
+  }
+}
