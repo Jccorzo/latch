@@ -15,9 +15,10 @@
 //! - **The session state is a blob in, a blob out.** A call that moves the
 //!   session returns the new state next to its result. The app stores the
 //!   new state before it uses the result.
-//! - **The decision key never comes here.** [`prepare_decision`] returns the
-//!   bytes to sign, the phone's hardware keystore signs them, and
-//!   [`finish_decision`] checks the signature before it seals anything.
+//! - **The two signing keys never come here.** [`prepare_decision`] returns
+//!   the bytes to sign and says which key must sign them, the phone's
+//!   hardware keystore signs, and [`finish_decision`] checks the signature
+//!   before it seals anything.
 //! - **No network.** Calls that concern the relay return a request for the
 //!   app to send.
 //! - **One error type**, [`LatchError`], and no panic crosses the boundary.
@@ -36,14 +37,14 @@ mod state;
 
 pub use blob::open_blob;
 pub use decision::{
-    finish_decision, max_grant_ttl_seconds, prepare_decision, DecisionOptions, GrantScope, PatternGrant,
-    PreparedDecision, SealedDecision, SignatureEncoding, UserPresence,
+    finish_decision, max_grant_ttl_seconds, prepare_decision, DecisionOptions, DecisionSigningKey, GrantScope,
+    PatternGrant, PreparedDecision, SealedDecision, SignatureEncoding, UserPresence,
 };
 pub use error::LatchError;
 pub use keys::{create_device_keys, DeviceKeys};
 pub use message::{
     event_summary, open_envelope, BlobSummary, DecisionKind, EventSummary, EventType, IncomingMessage, OpenedEnvelope,
-    RiskLevel,
+    RefusalReason, RiskLevel,
 };
 pub use pairing::{
     parse_pairing_link, respond_to_pairing, DeviceInfo, PairingLinkInfo, PairingResponse, Platform, PushEnvironment,

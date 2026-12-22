@@ -17,6 +17,7 @@ use std::time::Duration;
 use common::*;
 use latch_conformance::actors::{PairedDevice, Workstation};
 use latch_conformance::net::{HttpResponse, Net, Url};
+use latch_crypto::decision::DevicePublicKeys;
 use latch_crypto::keys::SigningIdentity;
 use latch_crypto_ffi::*;
 use latch_dev_relay::{Config, Relay};
@@ -89,7 +90,9 @@ async fn the_phones_requests_work_against_the_reference_relay() {
         live_activity_token: None,
         environment: Some(PushEnvironment::Sandbox),
     };
-    let pairing = respond_to_pairing(link, keys, keystore.public_sec1(), device_info(), Some(push)).unwrap();
+    let pairing =
+        respond_to_pairing(link, keys, keystore.public_sec1(), keystore.presence_sec1(), device_info(), Some(push))
+            .unwrap();
     let mut phone = Stored {
         auth_key,
         device_id: pairing.device_id.clone(),
@@ -119,7 +122,7 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     workstation.send(&WorkstationFrame::PairAccept { slot_id: slot_id.clone(), device: device.clone() }).await.unwrap();
     workstation.devices.insert(
         device.device_id.clone(),
-        PairedDevice { session: accepted.session, decision_key: accepted.device.decision_key.clone() },
+        PairedDevice { session: accepted.session, keys: DevicePublicKeys::of(&accepted.device) },
     );
     let seen = workstation.frames_until_pong().await.unwrap();
     assert!(!seen.iter().any(|frame| matches!(frame, RelayFrame::Error { .. })), "{seen:?}");
@@ -176,7 +179,7 @@ async fn the_phones_requests_work_against_the_reference_relay() {
         options_for(DecisionKind::Steer, UserPresence::DeviceUnlocked),
     )
     .unwrap();
-    let signature = phone.keystore.sign_der(&prepared.signing_input);
+    let signature = phone.keystore.sign_der(prepared.signing_key, &prepared.signing_input);
     let before = phone.state.clone();
     let sealed =
         finish_decision(before.clone(), prepared.prepared.clone(), signature.clone(), SignatureEncoding::Der).unwrap();
@@ -203,9 +206,9 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     assert_eq!(from, phone.device_id);
     assert_eq!(ciphertext, sealed.envelope);
     let decision = workstation.open_decision(&phone.device_id, &ciphertext).unwrap();
-    let decision_key = workstation.devices[&phone.device_id].decision_key.clone();
+    let keys = workstation.devices[&phone.device_id].keys.clone();
     assert_eq!(
-        latch_crypto::decision::check(&event, &decision, &phone.device_id, &decision_key, workstation.relay_now()),
+        latch_crypto::decision::check(&event, &decision, &phone.device_id, keys.as_keys(), workstation.relay_now()),
         Ok(())
     );
     assert_eq!(decision.decision.steer_text.as_deref(), Some("Do it another way."));

@@ -9,7 +9,7 @@
 
 use latch_proto::decision::DecisionKind as ProtoDecisionKind;
 use latch_proto::event::{Event, EventType as ProtoEventType, RiskLevel as ProtoRiskLevel};
-use latch_proto::phone::WorkstationMessage;
+use latch_proto::phone::{RefusalReason as ProtoRefusalReason, WorkstationMessage};
 use zeroize::Zeroizing;
 
 use crate::error::{guard, LatchError};
@@ -172,7 +172,7 @@ pub(crate) fn summarize(event: &Event) -> Result<EventSummary, &'static str> {
     let accepted = event.accepted_decisions();
     let biometric: Vec<DecisionKind> = accepted
         .iter()
-        .filter(|kind| event.risk_level().requires_biometric() && kind.allows_action())
+        .filter(|kind| event.requires_biometric(**kind))
         .map(|kind| DecisionKind::from_proto(*kind))
         .collect();
     Ok(EventSummary {
@@ -216,6 +216,51 @@ pub fn event_summary(event_json: String) -> Result<EventSummary, LatchError> {
     guard(|| summarize(&parse_event(&event_json)?).map_err(LatchError::InvalidArgument))
 }
 
+/// Why the workstation refused a decision this phone sent. The values are
+/// the protocol's; see `docs/protocol/04-decisions.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RefusalReason {
+    /// The decision names another event, workstation or device.
+    WrongTarget,
+    /// The signature does not verify under the key for the decision's user
+    /// presence.
+    BadSignature,
+    /// The action the workstation holds is not the one the decision was
+    /// signed over.
+    ActionChanged,
+    /// The files changed since the event was made.
+    FilesChanged,
+    /// The decision arrived after the event's time to answer.
+    Expired,
+    /// The event does not take this kind of decision.
+    NotAccepted,
+    /// The decision needed a biometric check and did not carry one.
+    PresenceRequired,
+    /// The decision lacks a field its kind needs.
+    Incomplete,
+    /// The decision carries a field its kind does not take.
+    UnexpectedField,
+    /// The pattern grant is not within the limits.
+    InvalidGrant,
+}
+
+impl RefusalReason {
+    fn from_proto(reason: ProtoRefusalReason) -> Self {
+        match reason {
+            ProtoRefusalReason::WrongTarget => RefusalReason::WrongTarget,
+            ProtoRefusalReason::BadSignature => RefusalReason::BadSignature,
+            ProtoRefusalReason::ActionChanged => RefusalReason::ActionChanged,
+            ProtoRefusalReason::FilesChanged => RefusalReason::FilesChanged,
+            ProtoRefusalReason::Expired => RefusalReason::Expired,
+            ProtoRefusalReason::NotAccepted => RefusalReason::NotAccepted,
+            ProtoRefusalReason::PresenceRequired => RefusalReason::PresenceRequired,
+            ProtoRefusalReason::Incomplete => RefusalReason::Incomplete,
+            ProtoRefusalReason::UnexpectedField => RefusalReason::UnexpectedField,
+            ProtoRefusalReason::InvalidGrant => RefusalReason::InvalidGrant,
+        }
+    }
+}
+
 /// What an envelope held.
 // One value is made per envelope and handed straight to the caller, so the
 // size difference between the cases costs nothing worth a `Box`.
@@ -235,6 +280,15 @@ pub enum IncomingMessage {
         summary: EventSummary,
         /// The whole event as JSON, in the protocol's event schema.
         event_json: String,
+    },
+    /// The workstation refused a decision this phone sent. The event still
+    /// waits: show it as unanswered again, with the reason, so the user does
+    /// not believe the decision counted.
+    DecisionRefused {
+        /// The event the refused decision was for.
+        event_id: String,
+        /// Why it was refused.
+        reason: RefusalReason,
     },
     /// The envelope was authentic, but this version of the library cannot
     /// use what was inside. The session moved all the same: store
@@ -274,6 +328,12 @@ fn read_message(plaintext: &[u8], workstation_id: &str) -> IncomingMessage {
                 (Err(reason), _) => unsupported(reason),
                 (_, Err(_)) => unsupported("the event could not be written as JSON"),
             }
+        }
+        Ok(WorkstationMessage::DecisionRefused { event_id, reason }) => {
+            if path_segment(&event_id).is_none() {
+                return unsupported("the event identifier is not valid");
+            }
+            IncomingMessage::DecisionRefused { event_id, reason: RefusalReason::from_proto(reason) }
         }
     }
 }

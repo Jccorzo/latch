@@ -1,7 +1,9 @@
 // A phone played in Kotlin through the generated binding, against the
-// example workstation (examples/workstation.rs). The decision key is a JCA
-// P-256 key: the same `Signature` API an Android app uses, with the JVM's
-// software provider in place of the Android Keystore.
+// example workstation (examples/workstation.rs). The decision key and the
+// presence key are JCA P-256 keys: the same `Signature` API an Android app
+// uses, with the JVM's software provider in place of the Android Keystore.
+// A real app makes the presence key with a rule that asks for a biometric
+// check at every use.
 //
 // Run by scripts/check-bindings.sh. Argument: path of the workstation program.
 
@@ -66,10 +68,11 @@ fun main(args: Array<String>) {
     val v = versions()
     println("binding ${v.bindingVersion}, protocol ${v.protocolVersion}, schema ${v.schemaVersion}")
 
-    // Pair. The public key goes in as `getEncoded()` returns it.
+    // Pair. The public keys go in as `getEncoded()` returns them.
     val info = parsePairingLink(workstation.link)
     check(info.workstationLabel == "Smoke test")
     val decisionKey = newDecisionKey()
+    val presenceKey = newDecisionKey()
     check(decisionKey.public.encoded.size == 91) { "the JCA public key is not 91 bytes of X.509" }
     val keys = createDeviceKeys()
     val pairing =
@@ -77,6 +80,7 @@ fun main(args: Array<String>) {
             workstation.link,
             keys,
             decisionKey.public.encoded,
+            presenceKey.public.encoded,
             DeviceInfo(label = "Kotlin smoke test", platform = Platform.ANDROID),
             PushRegistration(service = PushService.NO_PUSH),
         )
@@ -86,6 +90,17 @@ fun main(args: Array<String>) {
     check(accepted[1] == pairing.deviceId)
     var state = pairing.state
     check(accepted[2] == hex(sessionInfo(state).decisionPublicKey)) { "the workstation got another decision key" }
+    check(accepted[3] == hex(sessionInfo(state).presencePublicKey)) { "the workstation got another presence key" }
+    expectError<LatchException.InvalidKey>("one key for both purposes") {
+        respondToPairing(
+            workstation.link,
+            createDeviceKeys(),
+            decisionKey.public.encoded,
+            decisionKey.public.encoded,
+            DeviceInfo(label = "Kotlin smoke test", platform = Platform.ANDROID),
+            PushRegistration(service = PushService.NO_PUSH),
+        )
+    }
 
     // The pairing confirmation.
     val pairedEnvelope = unhex(workstation.ask("paired", "envelope"))
@@ -112,7 +127,14 @@ fun main(args: Array<String>) {
         val other = sign("SHA256withECDSA", newDecisionKey(), approve.signingInput)
         finishDecision(state, approve.prepared, other, SignatureEncoding.DER)
     }
-    val der = sign("SHA256withECDSA", decisionKey, approve.signingInput)
+    // A biometric decision is signed with the presence key. The decision
+    // key's signature over the same bytes is refused.
+    check(approve.signingKey == DecisionSigningKey.PRESENCE)
+    expectError<LatchException.InvalidSignature>("a biometric decision signed with the decision key") {
+        val unlocked = sign("SHA256withECDSA", decisionKey, approve.signingInput)
+        finishDecision(state, approve.prepared, unlocked, SignatureEncoding.DER)
+    }
+    val der = sign("SHA256withECDSA", presenceKey, approve.signingInput)
     val sealedApprove = finishDecision(state, approve.prepared, der, SignatureEncoding.DER)
     state = sealedApprove.newState
     val answer = workstation.ask("decision ${hex(sealedApprove.request.body)}", "accepted")
@@ -145,6 +167,7 @@ fun main(args: Array<String>) {
             DecisionOptions(UserPresence.DEVICE_UNLOCKED, patternGrant = tooLong),
         )
     }
+    check(steer.signingKey == DecisionSigningKey.DECISION)
     val raw = sign("SHA256withECDSAinP1363Format", decisionKey, steer.signingInput)
     check(raw.size == 64)
     val sealedSteer = finishDecision(state, steer.prepared, raw, SignatureEncoding.RAW)
@@ -153,12 +176,14 @@ fun main(args: Array<String>) {
     check(sessionInfo(state).generation == 5uL) { "generation is ${sessionInfo(state).generation}" }
 
     // An approval request whose agent cannot be held back: a notice. It takes
-    // one decision, which means "seen".
-    val third = openEnvelope(state, unhex(workstation.ask("notice LOW", "envelope")))
+    // one decision, which means "seen", and that needs no biometric check
+    // even at high risk.
+    val third = openEnvelope(state, unhex(workstation.ask("notice HIGH", "envelope")))
     state = third.newState
     val notice = third.message as IncomingMessage.Event
     check(notice.summary.acknowledgeOnly)
     check(notice.summary.acceptedDecisions == listOf(DecisionKind.APPROVE))
+    check(notice.summary.biometricDecisions.isEmpty())
     expectError<LatchException.DecisionNotAccepted>("a denial of a notice") {
         prepareDecision(state, notice.eventJson, DecisionKind.DENY, DecisionOptions(UserPresence.DEVICE_UNLOCKED))
     }
@@ -168,6 +193,14 @@ fun main(args: Array<String>) {
     state = sealedSeen.newState
     check(workstation.ask("decision ${hex(sealedSeen.request.body)}", "accepted") == "APPROVE none")
     check(sessionInfo(state).generation == 7uL) { "generation is ${sessionInfo(state).generation}" }
+
+    // The workstation says it refused a decision.
+    val fourth = openEnvelope(state, unhex(workstation.ask("refuse", "envelope")))
+    state = fourth.newState
+    val refused = fourth.message as IncomingMessage.DecisionRefused
+    check(refused.eventId == notice.summary.eventId)
+    check(refused.reason == RefusalReason.PRESENCE_REQUIRED)
+    check(sessionInfo(state).generation == 8uL) { "generation is ${sessionInfo(state).generation}" }
 
     // A refusal from the relay, read from its body, and from the status alone.
     val body = """{"code":"not_found","message":"no such event"}""".toByteArray()

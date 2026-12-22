@@ -6,7 +6,7 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use latch_crypto::decision::{DecisionError, SoftwareDecisionKey};
+use latch_crypto::decision::{DecisionError, SoftwareDecisionKeys};
 use latch_crypto_ffi::*;
 use latch_proto::decision::{
     Decision, DecisionKind as ProtoDecisionKind, GrantScope as ProtoGrantScope, PatternGrant as ProtoPatternGrant,
@@ -48,7 +48,15 @@ fn invalid_pairing_link() {
     let local = offer("http://127.0.0.1:8787").link().to_app_url();
     assert_eq!(parse_pairing_link(local.clone()).unwrap().relay_url, "http://127.0.0.1:8787");
     let keys = create_device_keys().unwrap();
-    let response = respond_to_pairing(local, keys, Keystore::new().public_sec1(), device_info(), None).unwrap();
+    let response = respond_to_pairing(
+        local,
+        keys,
+        Keystore::new().public_sec1(),
+        Keystore::new().presence_sec1(),
+        device_info(),
+        None,
+    )
+    .unwrap();
     assert!(response.request.url.starts_with("http://127.0.0.1:8787/v1/pair/"));
     // A slot that would point the pairing request somewhere else.
     let slot = offer(RELAY).link().slot_id.clone();
@@ -59,7 +67,15 @@ fn invalid_pairing_link() {
         assert_eq!(parse_pairing_link(link.clone()).err(), Some(LatchError::InvalidPairingLink), "{link}");
         let keys = create_device_keys().unwrap();
         assert_eq!(
-            respond_to_pairing(link.clone(), keys, Keystore::new().public_sec1(), device_info(), None).err(),
+            respond_to_pairing(
+                link.clone(),
+                keys,
+                Keystore::new().public_sec1(),
+                Keystore::new().presence_sec1(),
+                device_info(),
+                None
+            )
+            .err(),
             Some(LatchError::InvalidPairingLink),
             "{link}"
         );
@@ -70,9 +86,12 @@ fn invalid_pairing_link() {
 fn invalid_key() {
     let link = offer(RELAY).link().to_app_url();
     let keystore = Keystore::new();
-    let respond = |auth: Vec<u8>, agreement: Vec<u8>, decision: Vec<u8>| {
+    let respond_both = |auth: Vec<u8>, agreement: Vec<u8>, decision: Vec<u8>, presence: Vec<u8>| {
         let keys = DeviceKeys { auth_key: auth, agreement_key: agreement };
-        respond_to_pairing(link.clone(), keys, decision, device_info(), None).map(|_| ())
+        respond_to_pairing(link.clone(), keys, decision, presence, device_info(), None).map(|_| ())
+    };
+    let respond = |auth: Vec<u8>, agreement: Vec<u8>, decision: Vec<u8>| {
+        respond_both(auth, agreement, decision, keystore.presence_sec1())
     };
     let sec1 = keystore.public_sec1();
     assert_eq!(respond(vec![1; 32], vec![2; 32], sec1.clone()), Ok(()));
@@ -103,8 +122,17 @@ fn invalid_key() {
         ("X.509 with a point off the curve", x509_off_curve),
         ("X.509 with a byte missing", keystore.public_x509()[..90].to_vec()),
     ] {
-        assert_eq!(respond(vec![1; 32], vec![2; 32], key), Err(LatchError::InvalidKey), "{name}");
+        assert_eq!(respond(vec![1; 32], vec![2; 32], key.clone()), Err(LatchError::InvalidKey), "{name}");
+        // The presence key goes through the same check.
+        assert_eq!(respond_both(vec![1; 32], vec![2; 32], sec1.clone(), key), Err(LatchError::InvalidKey), "{name}");
     }
+    // One key given for both purposes, in the same form or in two forms.
+    assert_eq!(respond_both(vec![1; 32], vec![2; 32], sec1.clone(), sec1.clone()), Err(LatchError::InvalidKey));
+    assert_eq!(
+        respond_both(vec![1; 32], vec![2; 32], sec1.clone(), keystore.public_x509()),
+        Err(LatchError::InvalidKey)
+    );
+    assert_eq!(respond_both(vec![1; 32], vec![2; 32], sec1.clone(), keystore.presence_x509()), Ok(()));
 
     // The auth key when signing a request.
     let request = events_request("dev_1".into(), 0).unwrap();
@@ -159,7 +187,7 @@ fn invalid_argument() {
 
     // A prepared decision that is not what `prepare_decision` returned.
     let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::Biometric)).unwrap();
-    let signature = phone.keystore.sign_der(&prepared.signing_input);
+    let signature = phone.keystore.sign_der(prepared.signing_key, &prepared.signing_input);
     let finish =
         |prepared: Vec<u8>| finish_decision(phone.state.clone(), prepared, signature.clone(), SignatureEncoding::Der);
     assert!(is_invalid_argument(finish(vec![])));
@@ -183,14 +211,30 @@ fn pairing_failed() {
     let device = DeviceInfo { label: "x".repeat(5000), platform: Platform::Android, app_version: None };
     let keys = create_device_keys().unwrap();
     assert_eq!(
-        respond_to_pairing(link.clone(), keys, Keystore::new().public_sec1(), device, None).err(),
+        respond_to_pairing(
+            link.clone(),
+            keys,
+            Keystore::new().public_sec1(),
+            Keystore::new().presence_sec1(),
+            device,
+            None
+        )
+        .err(),
         Some(LatchError::PairingFailed)
     );
     // The guide promises room for about 3 KB of label and app version.
     let device =
         DeviceInfo { label: "x".repeat(2_900), platform: Platform::Android, app_version: Some("y".repeat(100)) };
     let keys = create_device_keys().unwrap();
-    assert!(respond_to_pairing(link, keys, Keystore::new().public_sec1(), device, None).is_ok());
+    assert!(respond_to_pairing(
+        link,
+        keys,
+        Keystore::new().public_sec1(),
+        Keystore::new().presence_sec1(),
+        device,
+        None
+    )
+    .is_ok());
 }
 
 #[test]
@@ -274,7 +318,7 @@ fn wrong_session() {
     );
     // Prepared in one session, finished with the state of another.
     let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::Biometric)).unwrap();
-    let signature = phone.keystore.sign_der(&prepared.signing_input);
+    let signature = phone.keystore.sign_der(prepared.signing_key, &prepared.signing_input);
     assert_eq!(
         finish_decision(
             other_phone.state.clone(),
@@ -426,7 +470,7 @@ fn finish_checks_fields_and_grants_itself() {
         let mut value: serde_json::Value = serde_json::from_slice(&prepared.prepared).unwrap();
         change(&mut value["decision"]);
         let decision: Decision = serde_json::from_value(value["decision"].clone()).unwrap();
-        let signature = phone.keystore.sign_der(&decision.signing_input());
+        let signature = phone.keystore.sign_der(prepared.signing_key, &decision.signing_input());
         finish_decision(phone.state.clone(), serde_json::to_vec(&value).unwrap(), signature, SignatureEncoding::Der)
     };
     let unchanged = finish_changed(&phone, DecisionKind::Approve, &|_| {});
@@ -561,7 +605,7 @@ fn field_shapes() -> Vec<Fields> {
 #[test]
 fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
     let (workstation, phone) = pair();
-    let software_key = SoftwareDecisionKey::generate();
+    let software_key = SoftwareDecisionKeys::generate();
     let now = unix_ms();
 
     let presences = [
@@ -612,7 +656,7 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
                 user_presence: proto_presence,
             }),
             &phone.device_id,
-            &software_key.public_sec1(),
+            software_key.public().as_keys(),
             now,
         )
         .map_err(|error| match error {
