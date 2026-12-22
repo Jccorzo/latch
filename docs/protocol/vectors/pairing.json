@@ -6,6 +6,8 @@
     "The chain keys are not listed. An implementation is correct when it produces the same code and can open and reproduce the envelopes.",
     "The handshake rejections are checked by the workstation of the vector named `pairing`.",
     "For a refused link, expected_error names the reason the reference parser gives. Another parser must refuse the link; it need not use the same words.",
+    "A handshake rejection with the error `device_key: ...` is a sound handshake whose device description carries a public key that is not usable. `pairing_payload` is a sound handshake whose device description cannot be read or names the device with an invalid identifier.",
+    "An offer answers one handshake. To check the rejections, build the workstation's offer again from the inputs for each one.",
     "All keys are fake test values."
   ],
   "vectors": [
@@ -259,18 +261,84 @@
       "name": "decision_key_wrong_length",
       "description": "The handshake is sound, but the device description's decision key is 33 bytes, not 65.",
       "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471c53db9965527658b7e56764eed4e473215ba71659ba32a49c809c79b641bb6eadee9b10f7e44acc72ee7b59ef4594b4be10693b53a191634f5dacc24613f0ea8e7ff8e0eb405ca70c6e3fc67f47eeb4997b7c02af9914fa50d7b06032689ce9a045bebff93d1d6da56a3906a405d213e5f877279e276068c343320610b6229ae627431ff6116568ea8e41b46d6f4ce539676f83f2d270166ee0a70938a9a4a25d6f8f6eae5e94674f6803f8423c1059993cfd326b6c5323a4a8c0ab9dae5eb79aee10f776aa5dbf3d4383374c4cff0074c6041e4094beb942609264713738fe",
-      "expected_error": "pairing_payload"
+      "expected_error": "device_key: decision_key"
+    },
+    {
+      "name": "decision_key_compressed",
+      "description": "The decision key is the right point in its compressed form: 33 bytes that start with 02 or 03. Only the uncompressed form is accepted.",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471c53db9965527658b7e56764eed4e473215ba71659ba32a49c809c79b641bb6eadee9b10f7e44acc72ee7b59ef4594b4be10693b53a191634f5dacc24613f0ea8e7ff8e0eb405ca70c6e3fc67f47eeb4997b7c01959914fa50d7b06032689ce9a045bebff93d1d6da56a3906a405d213e5f877279e276068c343320610b6229ae627431ff6116568ea8e41b46d6f4ce539676f83f2d270166ee0a70938a9a4a25d6f8f6eae5e94674f6803f8423c1059993cfd326b6c5323a4a8c0ab9dae5eb79aee10f776aa5dbf3d4383374c4cff001efb8c1655439fe70d5dfd16c4e6309d",
+      "expected_error": "device_key: decision_key"
+    },
+    {
+      "name": "decision_key_not_on_curve",
+      "description": "The decision key is 65 bytes that start with 04, but one bit of the y coordinate is flipped, so the point is not on the P-256 curve.",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471c53db9965527658b7e56764eed4e473215ba71659ba32a49c809c79b641bb6eadee9b10f7e44acc72ee7b59ef4594b4be10693b53a191634f5dacc24613f0ea8e7ff8e0eb405ca70c6e3fc67f47eeb4997b7c02af9914fa50d7b06032689ce9a045bebff93d1d6da56a3906a405d213e5f877279e276068c343320610b622c88d725a22c74d4c3acec439ef255c77b42a6a42e7ecf7420f5deda1422d92b2966b799f5798048e694e156b972712027ba915de2522201162efeb86acb2a637bb97da25c67cb74ee44006fc41302a8b125d97314727db48d210a70ea610b464a0c06190f6ca2d3a6b325d785a065a71e1b41963fe67351b6e1d2b72c338792b523fbd609cc27dd489d8315a",
+      "expected_error": "device_key: decision_key"
+    },
+    {
+      "name": "decision_key_hybrid_form",
+      "description": "The decision key is the right point in the SEC1 hybrid form: 65 bytes that start with 06 or 07. The first byte must be 04.",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471c53db9965527658b7e56764eed4e473215ba71659ba32a49c809c79b641bb6eadee9b10f7e44acc72ee7b59ef4594b4be10693b53a191634f5dacc24613f0ea8e7ff8e0eb405ca70c6e3fc67f47eeb4997b7c02959914fa50d7b06032689ce9a045bebff93d1d6da56a3906a405d213e5f877279e276068c343320610b622c88d725a22c74d4c3acec439ef255c77b42a6a42e7ecf7420f5deda1422d92b2966b799f5798048e694e116b972712027ba915de2522201162efeb86acb2a637bb97da25c67cb74ee44006fc41302a8b125d97314727db48d210a70ea610b464a0c06190f6ca2d3a6b325d785a065a71e1b41963fe67351b6e1d2b72cab12a16b5b69f067477dce755094625",
+      "expected_error": "device_key: decision_key"
+    },
+    {
+      "name": "decision_key_all_zero",
+      "description": "The decision key is 65 zero bytes.",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471c53db9965527658b7e56764eed4e473215ba71659ba32a49c809c79b641bb6eadee9b10f7e44acc72ee7b59ef4594b4be10693b53a191634f5dacc24613f0ea8e7ff8e0eb405ca70c6e3fc67f47eeb4997b7c01acec0cee68c9a445265e9e9096559b90f024135f9e5e3c18dc23f22a9c8c6650962a6c5ae16f3f3f089b16f98b44632bc3387b42ceb622cf0e4762c01e7956f4c9fb771177c4957918b790b25a7c9979802c8d5f441d6b972712027ba915de2522201162efeb86acb2a637bb97da25c67cb74ee44006fc41302a8b125d97314727db48d210a70ea610b464a0c06190f6ca2d3a6b325d785a065a71e1b41963fe67351b6e1d2b72a59bd8b0aaa13fc3ec52623c96de8687",
+      "expected_error": "device_key: decision_key"
     },
     {
       "name": "auth_key_wrong_length",
       "description": "The handshake is sound, but the device description's auth key is 31 bytes, not 32.",
       "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471c53db9965527658b7e56764eed4e473215ba71659ba32a49c809c79b641bb6eadee9b10f7e44acc72ee7b59ef4594b4be10693b53a191634f5dacc24613f0ea8e7ff8e0eb405ca70c6e3fc67f47eeb4997b7c02af9914fa50d7b06032689ce9a045bebff93d1d6da56a3906a405d213e5f877279e276068c343320610b622c88d725a22c74d4c3acec439ef255c77b42a6a42e7ecf7420f5deda1422d92b2966b799f5798048e694e116b972712027ba915de2522201162efeb86acb2a637bb97da25c67cb74ee44006fc41302a8b125d97314727db48d210a70ea610b464a0c06ed1f8c46e2b6b1d746b4d074077e0f8017bec792b05710e744646d801dcd2730ae7e08c933bb180c8",
-      "expected_error": "pairing_payload"
+      "expected_error": "device_key: auth_key"
+    },
+    {
+      "name": "auth_key_identity_point",
+      "description": "The auth key is the encoding of the identity point of the Ed25519 curve (01 followed by 31 zero bytes). It has order 1.",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471c53db9965527658b7e56764eed4e473215ba71659ba32a49c809c79b641bb6eadee9b10f7e44acc72ee7b59ef4594b4be10693b53a191634f5dacc24613f0ea8e7ff8e0eb405ca70c6e3fc67f47eeb4997b7c02af9914fa50d7b06032689ce9a045bebff93d1d6da56a3906a405d213e5f877279e276068c343320610b622c88d725a22c74d4c3acec439ef255c77b42a6a42e7ecf7420f5deda1422d92b2966b799f5798048e694e116b972712027ba915de2522201162c7d5a38bac9f4080bedd22df58853ec45e32ec46233c9c3c2f8e094c52d04ad41e8119bf27bd57d1ef58b2f6ca2d3a6b325d785a065a71e1b41963fe67351b6e1d2b723eb81a27191128b9fd3990bddba5b599",
+      "expected_error": "device_key: auth_key"
+    },
+    {
+      "name": "auth_key_order_two",
+      "description": "The auth key is the point of order 2.",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471c53db9965527658b7e56764eed4e473215ba71659ba32a49c809c79b641bb6eadee9b10f7e44acc72ee7b59ef4594b4be10693b53a191634f5dacc24613f0ea8e7ff8e0eb405ca70c6e3fc67f47eeb4997b7c02af9914fa50d7b06032689ce9a045bebff93d1d6da56a3906a405d213e5f877279e276068c343320610b622c88d725a22c74d4c3acec439ef255c77b42a6a42e7ecf7420f5deda1422d92b2966b799f5798048e694e116b972712027ba915de2522201162b1d4bd95b2815e9ea0c33cc1469b20da402cf2583d228222319017524cce54ca009f07a139a349cff12acbf6ca2d3a6b325d785a065a71e1b41963fe67351b6e1d2b724dcba54235e5e1d1373b20f4c1200bc8",
+      "expected_error": "device_key: auth_key"
+    },
+    {
+      "name": "auth_key_order_four",
+      "description": "The auth key is 32 zero bytes, a point of order 4.",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471c53db9965527658b7e56764eed4e473215ba71659ba32a49c809c79b641bb6eadee9b10f7e44acc72ee7b59ef4594b4be10693b53a191634f5dacc24613f0ea8e7ff8e0eb405ca70c6e3fc67f47eeb4997b7c02af9914fa50d7b06032689ce9a045bebff93d1d6da56a3906a405d213e5f877279e276068c343320610b622c88d725a22c74d4c3acec439ef255c77b42a6a42e7ecf7420f5deda1422d92b2966b799f5798048e694e116b972712027ba915de2522201162c7c5a38bac9f4080bedd22df58853ec45e32ec46233c9c3c2f8e094c52d04ad41e8119bf27bd57d1ef58b2f6ca2d3a6b325d785a065a71e1b41963fe67351b6e1d2b7211afc5d7ddaa498d052c40c0247b8b4e",
+      "expected_error": "device_key: auth_key"
+    },
+    {
+      "name": "auth_key_order_eight",
+      "description": "The auth key is a point of order 8.",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471c53db9965527658b7e56764eed4e473215ba71659ba32a49c809c79b641bb6eadee9b10f7e44acc72ee7b59ef4594b4be10693b53a191634f5dacc24613f0ea8e7ff8e0eb405ca70c6e3fc67f47eeb4997b7c02af9914fa50d7b06032689ce9a045bebff93d1d6da56a3906a405d213e5f877279e276068c343320610b622c88d725a22c74d4c3acec439ef255c77b42a6a42e7ecf7420f5deda1422d92b2966b799f5798048e694e116b972712027ba915de2522201162ccf18b9c87e64ab8b5ab21d86e9b2ccf2706805e5a33851b1c8e10596bfb46a02c943fbd0fbb27c4f158a6f6ca2d3a6b325d785a065a71e1b41963fe67351b6e1d2b72af9c8a9851ac17de1e753bd40432fe02",
+      "expected_error": "device_key: auth_key"
+    },
+    {
+      "name": "auth_key_not_a_point",
+      "description": "The auth key is 32 bytes that are not the encoding of any point: 02 followed by 31 zero bytes.",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471c53db9965527658b7e56764eed4e473215ba71659ba32a49c809c79b641bb6eadee9b10f7e44acc72ee7b59ef4594b4be10693b53a191634f5dacc24613f0ea8e7ff8e0eb405ca70c6e3fc67f47eeb4997b7c02af9914fa50d7b06032689ce9a045bebff93d1d6da56a3906a405d213e5f877279e276068c343320610b622c88d725a22c74d4c3acec439ef255c77b42a6a42e7ecf7420f5deda1422d92b2966b799f5798048e694e116b972712027ba915de2522201162c7e3a38bac9f4080bedd22df58853ec45e32ec46233c9c3c2f8e094c52d04ad41e8119bf27bd57d1ef58b2f6ca2d3a6b325d785a065a71e1b41963fe67351b6e1d2b724620850c8daa8adf364636db3b8b7a5b",
+      "expected_error": "device_key: auth_key"
     },
     {
       "name": "device_id_empty",
       "description": "The handshake is sound, but the device identifier is empty.",
       "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f2bc564744d018ec57758643ce2a62374ae8cbb2d7449bb0419e663e0caddcc38b617f878adf1cd08f9924bda65a77858ef45aefdf74b3b6d1097b5386465f7a73103c0eeb965a393eb4b779630742add6473b2aada396675bd9b04e364fb86692b6786bda2649da6c92d172aa9263c6ac703d93189f8524382394956d47115163ca023dca960522ec516636acd8028c36d2a01e02a4c7feae3df4f720ca7bd573d908e8b2d47b07e8735a96d343d16ce543525589725861822481f0ac5c3adadbb8677898dac0de67ae653a77e03dd581418af0e07a0262f29b33bbb6fee69dc1b9225da052d80532241208a56b3f250db",
+      "expected_error": "pairing_payload"
+    },
+    {
+      "name": "device_id_with_slash",
+      "description": "The device identifier holds a character outside `A-Z a-z 0-9 _ - .`.",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8c30471d4cc5877a06231ed8e77578fc88b5217407b51c4bde67e7d892ce3dfb43bf2ee4a0c946b4c449d074a3290ba25f94e5e610357556b094654e59e1963b0cf0e0d867f680cd11669b065805cc755bc8f5cc103a2ea5f502dc53fda15b5e78bea9ef218ae7f8291f6dbc723121c40ec61b9aba5f59925f5b22e11d241f2380038dbf577738e6344e5ce49f16f43b6240e42f7c50dad1d374277dc8f6147b97a4877362b35db84ff63c6c332ddd5a0b4175a90cf3183e711a21d9f1b38cbf8957aeccc41ad42d8e3cc25014fb5f1435af4d00b72b2f3fb36ae52f9f2e9b148f7fffc03bc9f6d6216b35732073cc66159f988db2cffca4611d0932c098",
+      "expected_error": "pairing_payload"
+    },
+    {
+      "name": "device_id_too_long",
+      "description": "The device identifier is 65 characters. The limit is 64.",
+      "handshake_hex": "50a61409b1ddd0325e9b16b700e719e9772c07000b1bd7786e907c653d20495dd0f1b2ca9d2d3575a5bd34ea3bba0ca451f8ee3ec3178f2720ed64d27e1c2ded05f14155c8a824b2b086b9908e6198415d8a78ea0ef2f84af039f8e56a0f6d8d227c48078fcd3106220ce3b13330ba80b027750ff3420dee66f0c8d6da31f049be68ace6dd4eb1d44bdb62aa6f55e44f95f2f6567d3356b193685954ea9c0045b9bb963cb6a7e30705ec2b6223dc005ce3a2d5247c6ccfdd21ce5dee8a760a3de5f3a371a9a59349707aba7c142af40ddd34b6a85e33ed496f5994772b07168f33edbd461a1dd31d544bd7b810f43a427cb838596f8dbdea00197ac8a75b34baa9aa7748a87fb615845b312a70fa362916659b1e803509577924cbf0bda185ab7bb59bff06ee5d8310dc7631da4c2f5ff15f0fba3c654cfa6eec7dfa7a97099870cfd62f89bca049037e31336f6001785edc8d6d36ef0f626174664a488a632a5d5eac826b42113907262a1a424b5522699ad6ae6c91961f4e6747fddb8b46287fe89c004ba96195c3fa055e5ae44bdf",
       "expected_error": "pairing_payload"
     }
   ],
@@ -352,12 +420,72 @@
     },
     {
       "name": "http_relay",
-      "description": "The relay URL may use http, for a relay on a development machine.",
+      "description": "The relay URL may use http when its host is this machine: 127.0.0.0/8, localhost or [::1]. That is for a relay on a development machine.",
       "url": "latch://pair?v=0&r=http%3A%2F%2F127.0.0.1%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
       "parsed": {
         "relay": "http://127.0.0.1:8787",
         "slot_id": "slot_00000000000000000000000003",
         "workstation_id": "wks_00000000000000000000000001",
+        "workstation_label": "Test laptop & café",
+        "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
+        "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
+        "identity_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "referrer": null
+      }
+    },
+    {
+      "name": "http_relay_localhost",
+      "description": "The name localhost counts as this machine, in any letter case.",
+      "url": "latch://pair?v=0&r=http%3A%2F%2FLocalHost%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "parsed": {
+        "relay": "http://LocalHost:8787",
+        "slot_id": "slot_00000000000000000000000003",
+        "workstation_id": "wks_00000000000000000000000001",
+        "workstation_label": "Test laptop & café",
+        "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
+        "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
+        "identity_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "referrer": null
+      }
+    },
+    {
+      "name": "http_relay_ipv6_loopback",
+      "description": "The IPv6 loopback address, in square brackets.",
+      "url": "latch://pair?v=0&r=http%3A%2F%2F%5B%3A%3A1%5D%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "parsed": {
+        "relay": "http://[::1]:8787",
+        "slot_id": "slot_00000000000000000000000003",
+        "workstation_id": "wks_00000000000000000000000001",
+        "workstation_label": "Test laptop & café",
+        "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
+        "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
+        "identity_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "referrer": null
+      }
+    },
+    {
+      "name": "relay_with_port_and_path",
+      "description": "The relay URL may have a port and a path. It is kept as written.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example%3A8443%2Flatch&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "parsed": {
+        "relay": "https://relay.example:8443/latch",
+        "slot_id": "slot_00000000000000000000000003",
+        "workstation_id": "wks_00000000000000000000000001",
+        "workstation_label": "Test laptop & café",
+        "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
+        "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
+        "identity_key_hex": "8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c",
+        "referrer": null
+      }
+    },
+    {
+      "name": "identifiers_at_the_limits",
+      "description": "A slot of one character and a workstation identifier of 64 characters that uses every kind of character an identifier may hold.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=s&w=wks.A-z_09999999999999999999999999999999999999999999999999999999&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "parsed": {
+        "relay": "https://relay.example",
+        "slot_id": "s",
+        "workstation_id": "wks.A-z_09999999999999999999999999999999999999999999999999999999",
         "workstation_label": "Test laptop & café",
         "pairing_key_hex": "ce8d3ad1ccb633ec7b70c17814a5c76ecd029685050d344745ba05870e587d59",
         "pairing_secret_hex": "0303030303030303030303030303030303030303030303030303030303030303",
@@ -422,6 +550,150 @@
       "expected_error": "pairing_link: relay must be an http or https URL"
     },
     {
+      "name": "relay_http_not_loopback",
+      "description": "The relay URL uses http and its host is not this machine.",
+      "url": "latch://pair?v=0&r=http%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay must be https unless its host is this machine"
+    },
+    {
+      "name": "relay_http_private_address",
+      "description": "An address on a local network is not this machine. Plain http is refused.",
+      "url": "latch://pair?v=0&r=http%3A%2F%2F192.168.1.20%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay must be https unless its host is this machine"
+    },
+    {
+      "name": "relay_http_name_that_starts_with_localhost",
+      "description": "Only the exact name localhost counts as this machine.",
+      "url": "latch://pair?v=0&r=http%3A%2F%2Flocalhost.example%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay must be https unless its host is this machine"
+    },
+    {
+      "name": "relay_http_short_ipv4",
+      "description": "127.1 is a spelling of 127.0.0.1 to some URL libraries and a DNS name to others. An IPv4 address must be four decimal numbers.",
+      "url": "latch://pair?v=0&r=http%3A%2F%2F127.1%3A8787&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay has no usable host"
+    },
+    {
+      "name": "relay_with_user_info",
+      "description": "The relay URL has a user name before the host. A reader could take the text before @ for the host.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example%40other.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay must not have a user name or password"
+    },
+    {
+      "name": "relay_with_password",
+      "description": "The relay URL has a user name and a password.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Fuser%3Asecret%40relay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay must not have a user name or password"
+    },
+    {
+      "name": "relay_with_query",
+      "description": "The relay URL has a query.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example%2F%3Fnext%3Dx&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay must not have a query or fragment"
+    },
+    {
+      "name": "relay_with_fragment",
+      "description": "The relay URL has a fragment.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example%23x&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay must not have a query or fragment"
+    },
+    {
+      "name": "relay_without_host",
+      "description": "The relay URL has no host.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2F&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay has no usable host"
+    },
+    {
+      "name": "relay_without_host_with_path",
+      "description": "The relay URL has a path and no host.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2F%2Fv1&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay has no usable host"
+    },
+    {
+      "name": "relay_bad_port",
+      "description": "The relay URL has a port over 65535.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example%3A99999&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay has a bad port"
+    },
+    {
+      "name": "relay_host_with_bad_character",
+      "description": "The host of the relay URL holds a character a DNS name may not hold.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay_1.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay has no usable host"
+    },
+    {
+      "name": "relay_host_not_ascii",
+      "description": "The host of the relay URL is not ASCII. An international name must be written in its xn-- form.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Fb%C3%BCcher.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay has a character a URL may not hold"
+    },
+    {
+      "name": "relay_with_space",
+      "description": "The relay URL holds a space.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example%2Fa+b&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay has a character a URL may not hold"
+    },
+    {
+      "name": "relay_with_backslash",
+      "description": "The relay URL holds a backslash, which some URL libraries read as a slash.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example%5C%40other.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay has a character a URL may not hold"
+    },
+    {
+      "name": "relay_scheme_in_upper_case",
+      "description": "The scheme of the relay URL must be written in lower case.",
+      "url": "latch://pair?v=0&r=HTTPS%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay must be an http or https URL"
+    },
+    {
+      "name": "empty_relay",
+      "description": "The relay parameter is present and empty.",
+      "url": "latch://pair?v=0&r=&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: relay must be an http or https URL"
+    },
+    {
+      "name": "empty_slot",
+      "description": "The slot parameter is present and empty.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: slot is not a valid identifier"
+    },
+    {
+      "name": "empty_workstation",
+      "description": "The workstation parameter is present and empty.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: workstation is not a valid identifier"
+    },
+    {
+      "name": "slot_with_slash",
+      "description": "The slot holds a slash. A slot is one segment of a URL path on the relay.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot%2F..%2Fx&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: slot is not a valid identifier"
+    },
+    {
+      "name": "slot_is_dot_dot",
+      "description": "The slot is `..`, which a URL library reads as the parent directory.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=..&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: slot is not a valid identifier"
+    },
+    {
+      "name": "slot_too_long",
+      "description": "The slot is 65 characters. The limit is 64.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: slot is not a valid identifier"
+    },
+    {
+      "name": "workstation_with_space",
+      "description": "The workstation identifier holds a space.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks+1&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: workstation is not a valid identifier"
+    },
+    {
+      "name": "workstation_not_ascii",
+      "description": "The workstation identifier holds a letter outside ASCII.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_caf%C3%A9&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: workstation is not a valid identifier"
+    },
+    {
       "name": "short_key",
       "description": "The pairing key decodes to 31 bytes.",
       "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfQ&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
@@ -456,6 +728,30 @@
       "description": "The web form with its parameters in the query, not the fragment.",
       "url": "https://latch.example/pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
       "expected_error": "pairing_link: not a pairing URL"
+    },
+    {
+      "name": "web_form_without_host",
+      "description": "The web form has no host: the address is https:///pair.",
+      "url": "https:///pair#v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: not a pairing URL"
+    },
+    {
+      "name": "web_form_pair_is_the_host",
+      "description": "The web form has a host named pair and no /pair path.",
+      "url": "https://pair#v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: not a pairing URL"
+    },
+    {
+      "name": "web_form_with_user_info",
+      "description": "The web form has a user name before the host.",
+      "url": "https://latch.example@other.example/pair#v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "expected_error": "pairing_link: not a pairing URL"
+    },
+    {
+      "name": "app_form_with_fragment",
+      "description": "The app form followed by a fragment. Nothing may follow the parameters.",
+      "url": "latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w#x",
+      "expected_error": "pairing_link: the app form has no fragment"
     },
     {
       "name": "other_scheme",

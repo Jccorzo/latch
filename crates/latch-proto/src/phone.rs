@@ -3,10 +3,14 @@
 //! The phone uses HTTPS. Every request after pairing carries three headers:
 //!
 //! - `Latch-Device`: the device identifier;
-//! - `Latch-Timestamp`: Unix milliseconds;
+//! - `Latch-Timestamp`: Unix milliseconds as plain decimal digits; see
+//!   [`parse_timestamp`];
 //! - `Latch-Signature`: Ed25519 over [`request_signing_input`], base64url.
 //!
 //! The relay rejects a timestamp more than five minutes from its own clock.
+//!
+//! A refused request is answered with an [`ErrorBody`] and the HTTP status
+//! [`http_status`] gives for its code.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,7 +19,7 @@ use sha2::{Digest, Sha256};
 use crate::decision::SignedDecision;
 use crate::encoding::put_field;
 use crate::event::Event;
-use crate::relay::{DeliveryKind, RelayDevice};
+use crate::relay::{DeliveryKind, ErrorCode, RelayDevice};
 
 pub const HEADER_DEVICE: &str = "latch-device";
 pub const HEADER_TIMESTAMP: &str = "latch-timestamp";
@@ -23,6 +27,62 @@ pub const HEADER_SIGNATURE: &str = "latch-signature";
 
 /// Largest clock difference the relay accepts on a signed request.
 pub const MAX_CLOCK_SKEW_MS: u64 = 5 * 60 * 1000;
+
+/// Reads the value of the `Latch-Timestamp` header.
+///
+/// The value is Unix milliseconds as plain decimal digits: no sign, no
+/// leading zero (the number zero is the single digit `0`), no fraction or
+/// exponent, no white space, and at most the largest 64-bit unsigned value.
+/// Anything else gives `None`, and a relay refuses the request.
+///
+/// A phone writes the header with `u64::to_string`, which gives this form.
+pub fn parse_timestamp(text: &str) -> Option<u64> {
+    let plain = !text.is_empty()
+        && text.len() <= 20
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && (text == "0" || !text.starts_with('0'));
+    if plain {
+        text.parse().ok()
+    } else {
+        None
+    }
+}
+
+/// The JSON body of every refused phone request: `{"code": ..., "message": ...}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ErrorBody {
+    /// The same codes as the `error` frame on the workstation's WebSocket.
+    pub code: ErrorCode,
+    /// Text for a developer's log. Not for parsing and not for showing to a
+    /// user.
+    pub message: String,
+}
+
+/// The HTTP status a relay sends with each error code.
+///
+/// | Code | Status |
+/// |:--|:--|
+/// | `bad_request`, `unsupported_version` | 400 |
+/// | `unauthorized` | 401 |
+/// | `not_found` | 404 |
+/// | `expired` | 410 |
+/// | `too_large` | 413 |
+/// | `rate_limited`, `quota_exceeded` | 429 |
+/// | `internal` | 500 |
+///
+/// A phone reads the code from the body and uses the status only when there
+/// is no body it can read.
+pub fn http_status(code: ErrorCode) -> u16 {
+    match code {
+        ErrorCode::BadRequest | ErrorCode::UnsupportedVersion => 400,
+        ErrorCode::Unauthorized => 401,
+        ErrorCode::NotFound => 404,
+        ErrorCode::Expired => 410,
+        ErrorCode::TooLarge => 413,
+        ErrorCode::RateLimited | ErrorCode::QuotaExceeded => 429,
+        ErrorCode::Internal => 500,
+    }
+}
 
 /// Bytes a phone signs for one HTTPS request.
 pub fn request_signing_input(
@@ -150,5 +210,54 @@ mod tests {
         assert_ne!(base, request_signing_input("GET", "/v1/devices/dev_1/events?after=3", 11, "dev_1", b""));
         assert_ne!(base, request_signing_input("GET", "/v1/devices/dev_1/events?after=3", 10, "dev_2", b""));
         assert_ne!(base, request_signing_input("GET", "/v1/devices/dev_1/events?after=3", 10, "dev_1", b"x"));
+    }
+
+    #[test]
+    fn timestamp_is_plain_decimal_digits() {
+        for (text, value) in
+            [("0", 0), ("7", 7), ("1800000000000", 1_800_000_000_000), ("18446744073709551615", u64::MAX)]
+        {
+            assert_eq!(parse_timestamp(text), Some(value), "{text}");
+            assert_eq!(value.to_string(), text, "the writer gives the same text");
+        }
+        for bad in [
+            "",
+            "+1800000000000",
+            "-1",
+            "01800000000000",
+            "00",
+            "1.8e12",
+            "1800000000000.0",
+            " 1800000000000",
+            "1800000000000 ",
+            "1_800_000_000_000",
+            "0x1a3185c5000",
+            "18446744073709551616",
+            "118446744073709551615",
+            "\u{661}\u{668}",
+            "soon",
+        ] {
+            assert_eq!(parse_timestamp(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn error_body_is_code_and_message() {
+        let body = ErrorBody { code: ErrorCode::NotFound, message: "unknown slot".into() };
+        let text = serde_json::to_string(&body).unwrap();
+        assert_eq!(text, r#"{"code":"not_found","message":"unknown slot"}"#);
+        assert_eq!(serde_json::from_str::<ErrorBody>(&text).unwrap(), body);
+    }
+
+    #[test]
+    fn every_error_code_has_a_refusal_status() {
+        use ErrorCode::*;
+        for code in ErrorCode::ALL {
+            let expected = if code == Internal { 500..600 } else { 400..500 };
+            assert!(expected.contains(&http_status(code)), "{code:?}");
+        }
+        assert_eq!(http_status(Unauthorized), 401);
+        assert_eq!(http_status(Expired), 410);
+        assert_eq!(http_status(QuotaExceeded), http_status(RateLimited));
     }
 }

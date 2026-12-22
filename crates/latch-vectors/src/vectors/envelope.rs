@@ -1,7 +1,6 @@
 //! Vectors for envelopes and the ratchet.
 
 use latch_crypto::session::{Role, Session};
-use latch_proto::encoding::b64_encode;
 use serde::{Deserialize, Serialize};
 
 use crate::fixtures;
@@ -155,8 +154,7 @@ fn direction(sender: Role) -> u8 {
     }
 }
 
-/// Builds a session at position 0 from two chain keys, through the stored
-/// state format described in `docs/protocol/03-envelope.md`.
+/// Builds a session at position 0 from two chain keys.
 pub fn session(
     role: Role,
     workstation_id: &str,
@@ -164,21 +162,7 @@ pub fn session(
     workstation_to_phone: &[u8; 32],
     phone_to_workstation: &[u8; 32],
 ) -> Session {
-    let (send, recv) = match role {
-        Role::Workstation => (workstation_to_phone, phone_to_workstation),
-        Role::Phone => (phone_to_workstation, workstation_to_phone),
-    };
-    let state = serde_json::json!({
-        "state_version": 1,
-        "role": role_name(role),
-        "workstation_id": workstation_id,
-        "device_id": device_id,
-        "epoch": 0,
-        "send": {"key": b64_encode(send), "next_seq": 0},
-        "recv": {"key": b64_encode(recv), "next_seq": 0},
-        "skipped": {},
-    });
-    Session::from_bytes(state.to_string().as_bytes()).expect("hand-written state is valid")
+    Session::from_chain_keys(role, workstation_id, device_id, *workstation_to_phone, *phone_to_workstation)
 }
 
 /// The receiving half of a session's stored state: the next expected

@@ -24,6 +24,20 @@ pub enum DecisionKind {
 }
 
 impl DecisionKind {
+    /// Every kind, in the order of the specification's table.
+    pub const ALL: [DecisionKind; 10] = [
+        DecisionKind::Approve,
+        DecisionKind::ApprovePattern,
+        DecisionKind::Deny,
+        DecisionKind::Steer,
+        DecisionKind::EditArgs,
+        DecisionKind::RequestChanges,
+        DecisionKind::Revert,
+        DecisionKind::Pause,
+        DecisionKind::Kill,
+        DecisionKind::Continue,
+    ];
+
     pub fn as_wire(self) -> &'static str {
         match self {
             DecisionKind::Approve => "APPROVE",
@@ -45,6 +59,23 @@ impl DecisionKind {
             self,
             DecisionKind::Approve | DecisionKind::ApprovePattern | DecisionKind::EditArgs | DecisionKind::Continue
         )
+    }
+
+    /// True when a decision of this kind carries `steer_text`. A kind that
+    /// takes a field requires it; a kind that does not take it must not
+    /// carry it. No field is optional.
+    pub fn takes_steer_text(self) -> bool {
+        matches!(self, DecisionKind::Steer | DecisionKind::RequestChanges)
+    }
+
+    /// True when a decision of this kind carries `pattern_grant`.
+    pub fn takes_pattern_grant(self) -> bool {
+        self == DecisionKind::ApprovePattern
+    }
+
+    /// True when a decision of this kind carries `edited_args`.
+    pub fn takes_edited_args(self) -> bool {
+        self == DecisionKind::EditArgs
     }
 }
 
@@ -77,13 +108,28 @@ pub enum GrantScope {
     Repository,
 }
 
+/// Longest lifetime of a pattern grant: eight hours. A decision that asks
+/// for more is refused.
+pub const MAX_GRANT_TTL_SECONDS: u32 = 8 * 60 * 60;
+
 /// A temporary rule created by `APPROVE_PATTERN`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PatternGrant {
-    /// Command pattern, in the syntax of `.latch.toml` allow rules.
+    /// Command pattern, in the syntax of `.latch.toml` allow rules. Not
+    /// blank.
     pub pattern: String,
+    /// How long the rule lasts: 1 to [`MAX_GRANT_TTL_SECONDS`].
     pub ttl_seconds: u32,
     pub scope: GrantScope,
+}
+
+impl PatternGrant {
+    /// True when the pattern is not blank and the lifetime is from one
+    /// second to [`MAX_GRANT_TTL_SECONDS`]. The pattern's syntax is not
+    /// checked here.
+    pub fn is_within_limits(&self) -> bool {
+        !self.pattern.trim().is_empty() && (1..=MAX_GRANT_TTL_SECONDS).contains(&self.ttl_seconds)
+    }
 }
 
 /// Signature algorithm of a decision. Only `ES256` is defined: ECDSA with
@@ -110,11 +156,15 @@ pub struct Decision {
     pub workstation_id: String,
     pub device_id: String,
     pub decision: DecisionKind,
+    /// Text for the agent. Required for `STEER` and `REQUEST_CHANGES`, and
+    /// refused on every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steer_text: Option<String>,
+    /// Required for `APPROVE_PATTERN`, and refused on every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pattern_grant: Option<PatternGrant>,
-    /// Replacement tool arguments for `EDIT_ARGS`.
+    /// Replacement tool arguments. Required for `EDIT_ARGS`, and refused on
+    /// every other kind.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edited_args: Option<serde_json::Value>,
     /// Copied from the event's `integrity` block.
@@ -263,5 +313,36 @@ mod tests {
         assert_eq!(json["user_presence"], "biometric");
         let back: SignedDecision = serde_json::from_value(json).unwrap();
         assert_eq!(back, signed);
+    }
+
+    #[test]
+    fn each_optional_field_belongs_to_the_kinds_that_need_it() {
+        use DecisionKind::*;
+        for kind in DecisionKind::ALL {
+            assert_eq!(kind.takes_steer_text(), matches!(kind, Steer | RequestChanges), "{kind:?}");
+            assert_eq!(kind.takes_pattern_grant(), kind == ApprovePattern, "{kind:?}");
+            assert_eq!(kind.takes_edited_args(), kind == EditArgs, "{kind:?}");
+            let taken = [kind.takes_steer_text(), kind.takes_pattern_grant(), kind.takes_edited_args()];
+            assert!(taken.iter().filter(|t| **t).count() <= 1, "{kind:?} takes more than one field");
+        }
+        // The list has every kind once.
+        let names: std::collections::HashSet<&str> = DecisionKind::ALL.iter().map(|k| k.as_wire()).collect();
+        assert_eq!(names.len(), DecisionKind::ALL.len());
+    }
+
+    #[test]
+    fn grant_limits() {
+        let grant = |pattern: &str, ttl_seconds: u32| PatternGrant {
+            pattern: pattern.into(),
+            ttl_seconds,
+            scope: GrantScope::Session,
+        };
+        assert_eq!(MAX_GRANT_TTL_SECONDS, 28_800);
+        assert!(grant("npm test", 1).is_within_limits());
+        assert!(grant("npm test", MAX_GRANT_TTL_SECONDS).is_within_limits());
+        assert!(!grant("npm test", MAX_GRANT_TTL_SECONDS + 1).is_within_limits());
+        assert!(!grant("npm test", 0).is_within_limits());
+        assert!(!grant("", 900).is_within_limits());
+        assert!(!grant(" \t\n", 900).is_within_limits());
     }
 }

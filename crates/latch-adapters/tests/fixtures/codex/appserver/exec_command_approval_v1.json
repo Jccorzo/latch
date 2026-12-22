@@ -1,0 +1,13 @@
+{
+  "id": "srv-7",
+  "method": "execCommandApproval",
+  "params": {
+    "conversationId": "019b6f2e-7a41-7c20-9d53-2f6f1c0a4e11",
+    "callId": "call_Lg9",
+    "approvalId": null,
+    "command": [ "git", "commit", "-m", "Cap the retry backoff" ],
+    "cwd": "/home/dev/src/orders-api",
+    "reason": null,
+    "parsedCmd": [ { "type": "unknown", "cmd": "git commit -m 'Cap the retry backoff'" } ]
+  }
+}

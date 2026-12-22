@@ -1,0 +1,18 @@
+{
+  "id": 41,
+  "method": "item/commandExecution/requestApproval",
+  "params": {
+    "kind": "command",
+    "threadId": "019b6f2e-7a41-7c20-9d53-2f6f1c0a4e11",
+    "turnId": "019b6f2e-9c05-7b12-8a40-5d1e7f3b2c90",
+    "itemId": "call_Qm3x8Vt2",
+    "startedAtMs": 1797803520000,
+    "approvalId": null,
+    "environmentId": null,
+    "reason": "Needs network access to reach the database",
+    "command": "pnpm prisma migrate deploy",
+    "cwd": "/home/dev/src/orders-api",
+    "commandActions": [ { "type": "unknown", "command": "pnpm prisma migrate deploy" } ],
+    "proposedExecpolicyAmendment": [ "pnpm", "prisma" ]
+  }
+}

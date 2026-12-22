@@ -136,6 +136,47 @@
         "expires_at_unix_ms": 1800001800000
       }
     },
+    "approval_medium_cannot_block": {
+      "schema_version": "1.0",
+      "event_id": "evt_00000000000000000000000004",
+      "event_type": "APPROVAL_REQUEST",
+      "workstation": {
+        "id": "wks_00000000000000000000000001",
+        "label": "Test laptop & café"
+      },
+      "agent": {
+        "adapter": "A1",
+        "harness": "example-harness",
+        "version": "1.2.3",
+        "session_id": "ses_example",
+        "repo_name": "billing-service",
+        "worktree": "feat/webhook-retry",
+        "bypass_mode": false
+      },
+      "action": {
+        "tool": "bash",
+        "command": "pnpm prisma migrate deploy",
+        "args": {
+          "background": false,
+          "timeout": 60
+        },
+        "cwd": "/src/billing-service",
+        "risk_level": "MEDIUM",
+        "risk_reasons": []
+      },
+      "capabilities": {
+        "can_block": false,
+        "can_steer": true,
+        "can_edit_args": true,
+        "can_cancel": true
+      },
+      "integrity": {
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "issued_at_unix_ms": 1800000000000,
+        "expires_at_unix_ms": 1800001800000
+      }
+    },
     "diff_review": {
       "schema_version": "1.0",
       "event_id": "evt_00000000000000000000000006",
@@ -1214,6 +1255,235 @@
       "now_unix_ms": 1800000031500
     },
     {
+      "name": "approve_pattern_longest_lifetime",
+      "description": "A pattern grant of exactly 28800 seconds, eight hours. That is the longest lifetime accepted.",
+      "event": "approval_medium",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f3030303030303030303030303030303030303030303030303032"
+        },
+        {
+          "field": "decision: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "decision",
+          "hex": "415050524f56455f5041545445524e"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "pattern_grant",
+          "hex": "00000015706e706d20707269736d61206d696772617465202a0000708000"
+        },
+        {
+          "field": "edited_args (canonical JSON): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000001e6465765f30303030303030303030303030303030303030303030303030320000000f415050524f56455f5041545445524effffffff0000001e00000015706e706d20707269736d61206d696772617465202a0000708000ffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "304402203e9a98896d30c1c224897ede35863365d3fd956aa85aa55977eee4c96ac4826f022027d2cb7252618612c64357c49da3fe764e87a86337a3fc27c66905076cb3d3ea",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate *",
+          "ttl_seconds": 28800,
+          "scope": "session"
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCID6amIltMMHCJIl-3jWGM2XT_ZVqqFqlWXfu5MlqxIJvAiAn0styUmGGEsZDV8Sdo_52ToeoYzej_CfGaQUHbLPT6g"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
+      "name": "acknowledge_cannot_block",
+      "description": "The event's adapter cannot block, so the action is not waiting. APPROVE is the one decision such an event accepts; it acknowledges the notice.",
+      "event": "approval_medium_cannot_block",
+      "signing_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f6465636973696f6e00"
+        },
+        {
+          "field": "event_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "event_id",
+          "hex": "6576745f3030303030303030303030303030303030303030303030303034"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f3030303030303030303030303030303030303030303030303032"
+        },
+        {
+          "field": "decision: length",
+          "hex": "00000007"
+        },
+        {
+          "field": "decision",
+          "hex": "415050524f5645"
+        },
+        {
+          "field": "steer_text: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "pattern_grant: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "edited_args (canonical JSON): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "action_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "action_sha256",
+          "hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+        },
+        {
+          "field": "pre_image_tree_sha256: length",
+          "hex": "00000020"
+        },
+        {
+          "field": "pre_image_tree_sha256",
+          "hex": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c"
+        },
+        {
+          "field": "decided_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76302f6465636973696f6e000000001e6576745f30303030303030303030303030303030303030303030303030340000001e776b735f30303030303030303030303030303030303030303030303030310000001e6465765f303030303030303030303030303030303030303030303030303200000007415050524f5645ffffffffffffffffffffffff0000002082ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50000000202c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c000001a3185cc91800000010a0a1a2a3a4a5a6a7a8a9aaabacadaeaf0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3045022100b1f8ce04a4c673a9f70dca935bf6b0a50dc274d1d4e4d4ac79993f188c1a7c2b022027555ead66d7a7a9b9b339e195bba7c45dabaab2a0293c580e5d839089268e22",
+      "signature_is_deterministic": true,
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQCx-M4EpMZzqfcNypNb9rClDcJ00dTk1Kx5mT8YjBp8KwIgJ1VerWbXp6m5sznhlbunxF2rqrKgKTxYDl2DkIkmjiI"
+        }
+      },
+      "now_unix_ms": 1800000031500
+    },
+    {
       "name": "approve_at_expiry",
       "description": "The same approval checked at exactly expires_at_unix_ms. The event expires only after that instant.",
       "event": "approval_medium",
@@ -2136,6 +2406,554 @@
       "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
       "now_unix_ms": 1800000031500,
       "expected_error": "incomplete"
+    },
+    {
+      "name": "approve_with_steer_text",
+      "description": "A plain APPROVE that carries steer_text. Only STEER and REQUEST_CHANGES take text.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE",
+        "steer_text": "Looks fine.",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIAvNbFwqJTdl5B-lx7ry8ilB6BrJALJtrpmKvxYiMnjfAiAty6Th8qRaNv45w9kZjECHLfe-rCUsRuo-igj_wKMULQ"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "unexpected_field"
+    },
+    {
+      "name": "approve_with_empty_steer_text",
+      "description": "The text is the empty string. The field is present, and that is enough to refuse.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE",
+        "steer_text": "",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQCdEFNvuIMKr2dsVoKM4Y1Ph8_wLpTYu3q6ApF0zUICsQIgaZ6GiP8Wa7BWdpV3iP447vzfrdPATfxn_cmseeskqzA"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "unexpected_field"
+    },
+    {
+      "name": "deny_with_steer_text",
+      "description": "DENY takes no text. A denial with a message for the agent is a STEER.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "DENY",
+        "steer_text": "Do not touch the database.",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQChrvxpcqwDlhdsIQYEpw9aVRZwLv4OlAdWxrCCSrO4HgIgc92ip2FSGRWzQBCD_UlgeZGc-TJEDfGYltLZS1Of8-g"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "unexpected_field"
+    },
+    {
+      "name": "approve_with_edited_args",
+      "description": "A plain APPROVE that carries edited_args. A workstation that applied them would run something the phone showed as a plain approval.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE",
+        "edited_args": {
+          "command": "pnpm prisma migrate reset --force"
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIEGn6FiDMJW1Dy2QtKLVq0Efzafc0-BJ5RdhG8ZCkGi3AiAqnkVVNjC6FF1FPyh9uDnlZx9yE2eHglDiA549e1ZPEg"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "unexpected_field"
+    },
+    {
+      "name": "approve_with_pattern_grant",
+      "description": "A plain APPROVE that carries a pattern grant. Only APPROVE_PATTERN creates a rule.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate *",
+          "ttl_seconds": 900,
+          "scope": "session"
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIDDfPqzQBNQ1HJay9xH3eX8aXTRVBGJtK1a3wwPEC_OfAiEA_1tFUnSdqHk9m-upnOyDUO8g6wKnlCxCM9foyOTZkK4"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "unexpected_field"
+    },
+    {
+      "name": "deny_with_pattern_grant",
+      "description": "A DENY that carries a pattern grant.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "DENY",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate *",
+          "ttl_seconds": 900,
+          "scope": "session"
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDPDn8_n1Lee_Y3My3vVwhBwDTj0GATUbIYelSkEpVgNQIgJwp3s5FddGhFCl2QvEufJ_k2QDwKfQ_ukPQGZSUEZGc"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "unexpected_field"
+    },
+    {
+      "name": "steer_with_edited_args",
+      "description": "A complete STEER that also carries edited_args.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "STEER",
+        "steer_text": "Make the column nullable and add a backfill script.",
+        "edited_args": {
+          "timeout": 120
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIF1rVOJR7BT6kkTBSnK3YyHnXCC2sPMn5KABSyVaJXujAiBzkvn5oO05aMm3Q4ZiHA_0FA4g0brBhE1DvZSl1FMDvw"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "unexpected_field"
+    },
+    {
+      "name": "edit_args_with_steer_text",
+      "description": "A complete EDIT_ARGS that also carries steer_text.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "EDIT_ARGS",
+        "steer_text": "With a longer timeout.",
+        "edited_args": {
+          "timeout": 120
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIACLxYhTwxCcrAE1hgkFNndOEs8RROI9izYmmC43Xm1ZAiEAxqAY5duzIZuN8Jy9x-gIs8mS-535ctopSjbu6vfryOc"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "unexpected_field"
+    },
+    {
+      "name": "kill_with_steer_text",
+      "description": "KILL takes no text.",
+      "event": "loop_detected",
+      "signed": {
+        "event_id": "evt_00000000000000000000000008",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "KILL",
+        "steer_text": "Stop.",
+        "action_sha256": null,
+        "pre_image_tree_sha256": null,
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIGLt1jDNWmL6QbaB8JWkKfUNSnnyTUeWmylrOCwwzPJNAiBnFXCoiLtYBWV92WxONRvfd87v9Q4BgZSlFuWY-BrDog"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "unexpected_field"
+    },
+    {
+      "name": "steer_without_text_with_edited_args",
+      "description": "Two faults: the STEER has no text, and it carries edited_args. A missing field is checked before an extra one, so the result is incomplete.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "STEER",
+        "edited_args": {
+          "timeout": 120
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQD-f0AJYA5nfwJr01zKfD-qMf182XCrXybsNt2F2BPsGQIhAOmqfIrJx_oiQzX-ZI2mw5OMpZxo02sYSy65dMSo65cg"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "incomplete"
+    },
+    {
+      "name": "pattern_grant_too_long",
+      "description": "The grant asks for 28801 seconds. The longest lifetime is 28800 seconds, eight hours. The workstation refuses; it does not shorten the grant, because the phone showed the user the longer time.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate *",
+          "ttl_seconds": 28801,
+          "scope": "session"
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDrXFrBGub62tl-pfBtAvNMDFhXSUjV3QL8-Qd7xmdtiQIgdB0NSSmQ1noTgyKDAprxczTuYXakE8mhdKm-bgLrOwM"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "pattern_grant_longest_number",
+      "description": "The grant asks for 4294967295 seconds, the largest value the field can hold.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate *",
+          "ttl_seconds": 4294967295,
+          "scope": "session"
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIESoCbQ9afu-vgiubz5CmMW0vCoZTw5g0pL6FQ8Q2gXZAiEA_zRtqoONfA1m8HsaRZGog-uNKinKLKhZRjS1i5GHCEE"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "pattern_grant_no_lifetime",
+      "description": "The grant's lifetime is 0 seconds.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate *",
+          "ttl_seconds": 0,
+          "scope": "session"
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQCZYMEyLlIeV_nB_KbzlW846fWaRWV5Bmt8GSGvsSTaIAIgQvozUwJpeqTygomOQOTuFvBvbcA4wMKDg7NVcFryKaI"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "pattern_grant_empty_pattern",
+      "description": "The grant's pattern is empty.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "",
+          "ttl_seconds": 900,
+          "scope": "session"
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDsesrlr63NDt--pbG9HWl7YyhE1XKeHpQrsND81ljxsQIgJp91hrZ6O_vwRM79XkSGB_igLIsVQ6_edGawl0UhrHQ"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "pattern_grant_blank_pattern",
+      "description": "The grant's pattern is only white space.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": " \t",
+          "ttl_seconds": 900,
+          "scope": "session"
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQDN08dFaO4n2g6LPUimpW8U_Ab5noEUx4VqiGCtLAWkpQIhAMgC1wxHx4fw7svY5w7rJ6dmpa1sZNI_SlleUTo_lMZg"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "invalid_grant"
+    },
+    {
+      "name": "pattern_grant_empty_with_steer_text",
+      "description": "Two faults: an extra field and an empty pattern. The extra field is checked first.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE_PATTERN",
+        "steer_text": "Any migration.",
+        "pattern_grant": {
+          "pattern": "",
+          "ttl_seconds": 900,
+          "scope": "session"
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQDaeiBkxE3vKmWfFRhs1q46H_Q6VDqBVSTo-IFhKjAFKAIhANC5zQiVSk2tYXO8bgE0OH2PXf6OxRVJfAxeC4xappbs"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "unexpected_field"
+    },
+    {
+      "name": "deny_cannot_block",
+      "description": "The event's adapter cannot block, so nothing is waiting and nothing can be denied. The workstation does not offer DENY and refuses one that arrives.",
+      "event": "approval_medium_cannot_block",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "DENY",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQC45nd2DB18RvvloXKhkkG7KV6vIPnx1_DPNJFbBUiAPgIgalqgFKoZr711vcasHlHPZIMtHkUL5mY-YLpE733OcGg"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "not_accepted"
+    },
+    {
+      "name": "steer_cannot_block",
+      "description": "The adapter can steer, but it cannot block. STEER stops the pending action first, so it is refused.",
+      "event": "approval_medium_cannot_block",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "STEER",
+        "steer_text": "Use a transaction.",
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDPeAwE1Z48QXPdic1ACeLytXlNosQN6JpQdZVgfswxxwIgZvJYIF2C20ay1q0jbl4S8AUXAvn3pdDZlVZPj3SYNR4"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "not_accepted"
+    },
+    {
+      "name": "approve_pattern_cannot_block",
+      "description": "A rule for later actions cannot be attached to a notice.",
+      "event": "approval_medium_cannot_block",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "APPROVE_PATTERN",
+        "pattern_grant": {
+          "pattern": "pnpm prisma migrate *",
+          "ttl_seconds": 900,
+          "scope": "session"
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQCOUilAtwDWeTjtKi4EIGN03Z-U_PxOPXebnNU0jYX_lAIhAOoz0vNU5EHDoDRRVu7iaGXq1OW--1oqTnCwwhTARMAG"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "not_accepted"
+    },
+    {
+      "name": "edit_args_cannot_block",
+      "description": "The action already ran or is running with its own arguments.",
+      "event": "approval_medium_cannot_block",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_00000000000000000000000002",
+        "decision": "EDIT_ARGS",
+        "edited_args": {
+          "timeout": 120
+        },
+        "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1800000031000,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQC1BY_4HFMF9RdPooYTDvZZdpSMOVeOOpGSc6pRlsg6IwIhAPqPud_PLWa6TAc3cBY9lcvUPSlD3QATqny2nlYGpj-5"
+        }
+      },
+      "device_id": "dev_00000000000000000000000002",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "not_accepted"
     },
     {
       "name": "wrong_stored_key_length",

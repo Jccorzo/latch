@@ -1,0 +1,14 @@
+{
+  "session_id": "019b6f2e-7a41-7c20-9d53-2f6f1c0a4e11",
+  "turn_id": "019b6f2e-9c05-7b12-8a40-5d1e7f3b2c90",
+  "transcript_path": "/home/dev/.codex/sessions/2026/12/22/rollout-019b6f2e.jsonl",
+  "cwd": "/home/dev/src/orders-api",
+  "hook_event_name": "PermissionRequest",
+  "model": "gpt-5.1-codex",
+  "permission_mode": "default",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "pnpm prisma migrate deploy",
+    "description": "Apply the pending migration"
+  }
+}

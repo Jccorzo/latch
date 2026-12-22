@@ -5,7 +5,7 @@
 //! is talking to it. It cannot open an envelope or sign a decision.
 
 use latch_crypto::keys::verify_signature;
-use latch_proto::phone::{request_signing_input, MAX_CLOCK_SKEW_MS};
+use latch_proto::phone::{parse_timestamp, request_signing_input, MAX_CLOCK_SKEW_MS};
 use latch_proto::relay::{hello_signing_input, ErrorCode};
 
 use crate::state::Refusal;
@@ -41,7 +41,10 @@ pub(crate) fn check_device_request(
     now_unix_ms: u64,
 ) -> Result<(), Refusal> {
     let unauthorized = |message: &str| Refusal::new(ErrorCode::Unauthorized, message);
-    let timestamp: u64 = headers.timestamp.parse().map_err(|_| unauthorized("timestamp is not a number"))?;
+    // Plain decimal digits only: `+17` and `017` are refused before the
+    // signature is looked at.
+    let timestamp =
+        parse_timestamp(headers.timestamp).ok_or_else(|| unauthorized("timestamp is not plain decimal digits"))?;
     if timestamp.abs_diff(now_unix_ms) > MAX_CLOCK_SKEW_MS {
         return Err(unauthorized("timestamp is too far from the relay's clock"));
     }
@@ -93,6 +96,13 @@ mod tests {
         assert!(check(&now, &good, "GET", path, b"x").is_err());
         assert!(check(&now, "not base64 !", "GET", path, b"").is_err());
         assert!(check("soon", &good, "GET", path, b"").is_err());
+
+        // The same number in another spelling is refused, though the
+        // signature covers the number and would verify.
+        for spelling in [format!("+{NOW}"), format!("0{NOW}"), format!(" {NOW}"), format!("{NOW} "), format!("{NOW}.0")]
+        {
+            assert!(check(&spelling, &good, "GET", path, b"").is_err(), "{spelling:?} was accepted");
+        }
 
         // Exactly at the limit is accepted; one millisecond past it is not,
         // in either direction, even with a valid signature.

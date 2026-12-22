@@ -9,7 +9,7 @@ use crate::pattern::{CommandPattern, PatternError};
 use crate::policy::Context;
 
 /// Longest life of a grant. A longer request is shortened to this.
-pub const MAX_TTL_SECONDS: u32 = 8 * 60 * 60;
+pub const MAX_TTL_SECONDS: u32 = latch_proto::decision::MAX_GRANT_TTL_SECONDS;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum GrantError {

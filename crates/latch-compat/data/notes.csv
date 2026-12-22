@@ -1,0 +1,185 @@
+id,integration_note
+opencode,"OpenCode plugin at .opencode/plugins/latch.ts (permission, tool and doom_loop events)"
+orca,Hooks of the CLI harnesses it starts on the local machine
+openai-codex,codex app-server JSON-RPC proxy + MCP write elicitation + codex shim
+t3-code,"Hooks of the Claude Code, Codex and OpenCode CLIs it starts"
+zed,latch acp-wrap in Zed agent_servers + terminal thread hooks
+cline,Latch MCP approval server + Cline CLI shim
+warp,Hooks of the Claude Code and Codex CLIs running inside Warp
+multica,latchd --headless beside the Antigravity and Claude Code workers
+goose,Goose MCP extension hook + CLI PTY wrapper
+herdr,Herdr notification socket bridge + hooks of the CLIs in its panes
+aider,latch run -- aider VT100 prompt matcher + libgit2 auto-commit diff review
+omp-oh-my-pi,omp tool_call extension (can also edit arguments) + RPC mode
+continue,Continue cn CLI wrapper + MCP approval server
+aionui,"Starts Claude Code, Codex, OpenCode and other CLIs; their hooks and shims"
+cursor,Cursor Agent CLI shim + .cursor/hooks.json / MCP elicitation gate
+crush,Crush MCP (stdio/sse) approval gate + PTY wrapper
+cmux,Bridge from the cmux notification bus + hooks of the CLIs in its panes
+vibe-kanban,Hooks of the Claude Code and Codex CLIs it runs in worktrees
+paseo,Hooks of the CLI harnesses it starts
+happy,"Hooks of the CLI harnesses it starts; it takes over the whole session, so check for conflicts"
+archon,Latch as a human-approval node inside an Archon flow
+opcode,Desktop GUI for Claude Code; Claude Code hooks
+gas-town,"Hooks of the CLIs it runs, with loop alerts across parallel agents"
+coder-agents,latchd --headless in a Coder workspace template
+paradev-superset,Hooks of the CLI harnesses it starts; latch-embed socket as a later option
+claudian,Agents in an Obsidian vault; Claude Code and Codex hooks
+orchestrator-inc,Hooks of the CLI harnesses it starts
+cloudcli,Hooks of the CLI harnesses it starts
+aperant,"Starts several autonomous sessions; CLI hooks and shims, with loop alerts"
+openchamber,"Desktop, web and VS Code client for OpenCode; the OpenCode plugin"
+omnigent,CLI hooks and shims; latch-embed socket as a later option
+open-swe,Latch approval call or MCP approval tool before a pull request is merged
+openrig,"Persistent networks of Claude Code, Codex and Pi agents; hooks and the Pi extension"
+atlas,CLI hooks and shims; diff review
+claude-squad,"tmux manager for Claude Code, Codex, OpenCode and Amp; hooks of the CLIs in its panes"
+bb,MCP gate + child-process shims
+emdash,Scheduled runs in worktrees; hooks of the CLIs it starts
+clawteam,"CLI hooks and shims, with loop alerts across a group of agents"
+1code,Claude Code and Codex hooks
+agent-of-empires,"Runs Claude Code, OpenCode, Codex, Gemini CLI, Pi and Copilot CLI; hooks, the Pi extension and shims"
+codeg,Local hooks on the desktop; latchd --headless in Docker
+monocode,Hooks of the CLI harnesses it starts
+codex-monitor,Codex only; codex app-server proxy
+codexhost,codex shim + hooks of the other CLIs it starts
+zeron,Local hooks on each device; latchd --headless for remote sessions
+claude-codex-bridge,"Runs Codex, Claude Code, Gemini CLI, Kimi, Qwen Code, Cursor, Copilot, Pi and OpenCode; one adapter per CLI"
+open-inspect,latchd --headless beside the background agents
+athas,ACP and MCP
+automaker,Claude Code hooks
+workmux,Git worktrees with tmux and SSH; hooks of the CLIs in its panes
+collaborator,Electron desktop app; hooks and shims of the CLIs it starts
+happier,Hooks of the CLIs it starts + the Pi extension
+cloudroom,Moves sessions between a Mac and a cloud sandbox; Latch is needed on both sides
+codenomad,OpenCode client; the OpenCode plugin
+agent-teams,CLI hooks and shims
+nodeterm,Canvas of tmux-backed agent sessions; hooks of the CLIs in them
+synara,Hooks of the CLI harnesses it starts
+supacode,Persistent macOS worktree sessions; CLI hooks and shims
+cate,Embedded terminals; hooks of the CLIs running in them
+nimbalyst,"Hooks of the Claude Code, Codex and OpenCode CLIs it starts"
+xum,Local hooks on the desktop; latchd --headless in cloud workspaces
+cli-agent-orchestrator,"tmux orchestrator for Claude Code, Kiro and Codex; hooks of the CLIs in its panes"
+lody,Hooks of the CLI harnesses it starts
+traycer,CLI hooks and shims
+ghostex,Hooks of the CLI harnesses it starts
+dmux,Worktree tmux multiplexer; hooks of the CLIs in its panes
+tern-stencil-labs,Tern Surface Protocol status block (tern-sdk and Luau) + hooks of the CLIs in its panes
+agtx,"Runs Claude Code, Codex, Cursor, OpenCode and Grok in a terminal; CLI hooks and shims"
+ai-devkit,CLI hooks and shims
+waku,"Native Rust desktop app; hooks of the CLIs it starts, latch-embed socket as a later option"
+agor,latchd --headless; approval gate for the web board
+jean,"Worktree runner for Claude Code, Codex, Cursor, OpenCode and Pi; hooks and the Pi extension"
+agent-deck,"Session manager for Claude Code, Gemini CLI, OpenCode and Codex; hooks of the CLIs it starts"
+antumi,"Runs Claude Code, Codex and Cursor; CLI hooks"
+kandev,Hooks of the CLIs it starts; diff review when a card reaches the review column
+ccmanager,"Manages Claude Code, Gemini CLI, Codex, Cursor, Copilot, Cline, OpenCode and Kimi; hooks or a shim per CLI"
+alethe,Real PTY panes; hooks of the CLIs running in them
+cezar,"Runs Claude Code, Codex, OpenCode and Pi locally or on a server; Latch is needed on each machine"
+loki-mode,Issue-to-pull-request runner; approval before the merge step
+baocode,CLI hooks and shims
+parallel-code,"Worktree runner for Claude Code, Codex and Copilot; hooks of the CLIs it starts"
+gooeypi,GUI for Pi and omp; the Pi extension
+facadecode,Agent panel in the IDE
+tarobird,"Runs Codex, Claude Code and DeepSeek"
+agent-manager,"Multiplexer for Claude Code, Codex, OpenCode and Gemini CLI"
+termio,"Terminal runtime for CLI agents, an alternative to tmux"
+prowl,Native macOS orchestrator; hooks of the CLIs it starts
+diri,"Native app for Claude Code, Codex and Gemini CLI"
+agentbox,Isolated boxes that keep the user's IDE and terminal; latchd inside the box
+49-agents-ide,Runs native CLIs on several machines; Latch is needed on each machine
+tmux-ide,"Daemon over tmux, local and over SSH; bridge its notifications to Latch"
+claudexor,Control plane for several harnesses; hooks of the CLIs it starts
+async-code,Background UI for Claude Code and Codex
+better-agent-terminal,Shows several Claude Code terminals; Claude Code hooks
+agent-kanban,Approval before the merge step of the board
+calyx,macOS terminal based on Ghostty; hooks of the CLIs running in it
+mixdog,Lead and worker agents on the desktop
+icode-workbench,"Runs Claude Code, Codex, OpenCode and Pi, also in WSL and over SSH; Latch is needed on each machine"
+dash-syv-ai,Claude Code in several worktrees; Claude Code hooks
+orbi,GitHub issue to pull request; approval before the merge step
+octopus,ACP GUI for many agents
+contrabass,Terminal orchestrator for Linear and GitHub issues
+constellagent,"Parallel terminals, editors and worktrees"
+corgi,Terminal multiplexer based on Ghostty; hooks of the CLIs in its panes
+akari,"Worktrees for Claude Code, Kimi and Aider"
+opencognit,"Desktop window for Claude Code, Codex, Gemini CLI, Kimi and Hermes"
+amux-andyrewlee,Parallel terminal UI; hooks of the CLIs it starts
+kangentic,Starts many CLIs and supports MCP
+ccswarm,Runs YAML flows inside Herdr tabs
+kanvibe,"macOS Kanban board over Herdr, tmux and zellij"
+5dive,Self-hosted server built on bash
+agetor,Local worktree Kanban board
+agentic-orchestrator,Supervised local runs; hooks of the CLIs it starts
+open-space,Several Claude Code sessions on the desktop; Claude Code hooks
+muxflow,SSH and tmux IDE; Latch is needed on the remote machine
+goodboy,Issue-to-worktree runner on the local machine
+agentsdock,Desktop and mobile clients for a self-hosted agent server; Latch is needed on the server
+helicon,GUI for the Muse Code CLI; needs a Muse Code hook profile
+canopy-julien-simon,Parallel Claude Code sessions on macOS; Claude Code hooks
+garcon,Self-hosted browser workspace
+vespin,Mac and web workspace with manager agents
+crewly,"Builds teams of Claude Code, Codex and Gemini CLI agents"
+mercury-cli,Autonomous CLI agent; PTY wrapper and MCP gate
+gpty,Several PTYs in a Godot and Rust app
+zuse,Rust and GPUI control plane
+muxel,GPUI multiplexer
+alera,"Flutter, Rust and Ghostty app"
+orchbee,Starts many CLIs; one adapter per CLI
+verde,Native desktop workspace written in Zig
+agent-dock,"Lark, web and ACP workbench"
+coder-studio,Browser workspace
+termote,Rust app with several remote panes
+mudroom,"Runs in local VM clones, with pull request review; Latch is needed inside the VM"
+krill,Rust worktree workspace
+agent-session-manager,"Claude Code, Gemini CLI, Aider and OpenCode sessions"
+piwright,GUI for Pi; the Pi extension
+tern-nirmitee-tech,"macOS terminal for Claude Code, Codex and Aider"
+beep,Connects machines peer to peer
+fateui,GUI for the Pi agent; the Pi extension
+taskhandoff,Self-hosted remote control plane
+vaquita,The directory says it uses no hooks for its own status polling; PATH shim
+shepherd,"Supports Claude Code, Codex, AdaL, OpenCode, Gemini CLI, Aider, Goose, Plandex and gptme"
+owlspace,Remote MCP
+tamok,Needs Tailscale
+ancilla,Muse Code
+omp-ade-el,Emacs client for omp
+zulv,"Runs Pi, omp, OpenCode and fx"
+amp,"Hooks of the Amp CLI, or the PTY wrapper"
+claude-code,"PreToolUse, Notification, Stop and SubagentStop hooks in ~/.claude/settings.json"
+conductor,"Worktree app for Claude Code, Codex, Cursor and OpenCode; hooks of the CLIs it starts"
+devin,Devin CLI wrapper; approval gate for the hosted agent
+gemini-cli,Gemini CLI hooks + shim
+github-copilot,Copilot CLI wrapper + MCP approval server for VS Code and CLI agent sessions
+gitkraken-kepler,Parallel agent sessions; CLI hooks and MCP
+google-antigravity,"Hooks for the Antigravity CLI (agy), or a shim reading its stream-json output"
+grok-app,Has its own ACP session manager
+ivy-tendril,Uses Cloudflare quick tunnels
+jetbrains-air,ACP host; latch acp-wrap in its agent settings
+kilo-code,"VS Code, JetBrains and CLI versions (kilo run --auto); CLI hooks + MCP"
+kiro,Kiro CLI through ACP or the PTY wrapper
+kodo,Orchestrator for long unattended runs; hooks of the CLIs it starts
+lemon,Elixir/OTP daemon
+linear,Webhook from Linear agent sessions to the approval gate
+luvus,UHP 1.0 host; also uses SSH
+moonfold,Supports several agent drivers and the ACP registry
+multi-agent-shogun,Used over SSH; Latch is needed on the remote machine
+muxy,GPUI desktop app
+openhands,"Agent server on a laptop, VM or Docker; confirmation callback plugin"
+orc,The directory says it starts agents in bypass mode; PATH shim reports the run as unguarded
+pi,Pi tool_call extension and RPC wrapper; the directory says Pi has no permission prompts of its own
+planweave,ACP catalog
+pokegents,Uses the Codex and Claude ACP adapters
+qm-from-yc,Workspace based on Pi; the Pi extension
+qwen-code,Qwen Code hooks (~/.qwen) and MCP
+raycast-agents,macOS workspace running Claude Code and Codex; their hooks
+rex,Terminal multiplexer
+scion,Orchestrates several harnesses; latchd --headless in its containers
+sidequest,The directory says it starts Codex in bypass mode by default; PATH shim reports the run as unguarded
+swe-agent,Approval before the patch or draft pull request step
+thinkrail,IDE based on Pi; the Pi extension
+thurbox,Lua panes that run unmodified CLIs; hooks of the CLIs in its panes
+tug,macOS canvas for Claude Code; Claude Code hooks
+vs-code,MCP write-approval server + Claude Code and Codex hooks inside the VS Code agents window
+zencoder,MCP or CLI wrapper

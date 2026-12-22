@@ -214,6 +214,32 @@ fn offer(inputs: &PairingInputs) -> Result<PairingOffer, String> {
     ))
 }
 
+/// The compressed SEC1 form of an uncompressed P-256 point: `02` or `03`,
+/// by the parity of y, then x.
+fn compressed(uncompressed: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x02 | (uncompressed[64] & 1)];
+    out.extend_from_slice(&uncompressed[1..33]);
+    out
+}
+
+/// The encodings of the eight points of small order on the Ed25519 curve.
+/// Number 0 is the identity, 1 has order 2, 2 and 3 have order 4, and 4 to 7
+/// have order 8.
+pub const WEAK_ED25519_KEYS: [&str; 8] = [
+    "0100000000000000000000000000000000000000000000000000000000000000",
+    "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+    "0000000000000000000000000000000000000000000000000000000000000000",
+    "0000000000000000000000000000000000000000000000000000000000000080",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+];
+
+fn weak_auth_key(number: usize) -> Vec<u8> {
+    hex::decode(WEAK_ED25519_KEYS[number]).expect("constant is hex")
+}
+
 fn base_inputs(referrer: Option<&str>) -> PairingInputs {
     PairingInputs {
         relay: fixtures::RELAY_URL.into(),
@@ -400,18 +426,91 @@ pub fn generate() -> PairingFile {
             "decision_key_wrong_length",
             "The handshake is sound, but the device description's decision key is 33 bytes, not 65.",
             changed_device(&|d| d.decision_key.truncate(33)),
-            "pairing_payload",
+            "device_key: decision_key",
+        ),
+        reject(
+            "decision_key_compressed",
+            "The decision key is the right point in its compressed form: 33 bytes that start with 02 or 03. Only \
+             the uncompressed form is accepted.",
+            changed_device(&|d| d.decision_key = compressed(&d.decision_key)),
+            "device_key: decision_key",
+        ),
+        reject(
+            "decision_key_not_on_curve",
+            "The decision key is 65 bytes that start with 04, but one bit of the y coordinate is flipped, so the \
+             point is not on the P-256 curve.",
+            changed_device(&|d| d.decision_key[64] ^= 0x01),
+            "device_key: decision_key",
+        ),
+        reject(
+            "decision_key_hybrid_form",
+            "The decision key is the right point in the SEC1 hybrid form: 65 bytes that start with 06 or 07. The \
+             first byte must be 04.",
+            changed_device(&|d| d.decision_key[0] = 0x06 | (d.decision_key[64] & 1)),
+            "device_key: decision_key",
+        ),
+        reject(
+            "decision_key_all_zero",
+            "The decision key is 65 zero bytes.",
+            changed_device(&|d| d.decision_key = vec![0; 65]),
+            "device_key: decision_key",
         ),
         reject(
             "auth_key_wrong_length",
             "The handshake is sound, but the device description's auth key is 31 bytes, not 32.",
             changed_device(&|d| d.auth_key.truncate(31)),
-            "pairing_payload",
+            "device_key: auth_key",
+        ),
+        reject(
+            "auth_key_identity_point",
+            "The auth key is the encoding of the identity point of the Ed25519 curve (01 followed by 31 zero \
+             bytes). It has order 1.",
+            changed_device(&|d| d.auth_key = weak_auth_key(0)),
+            "device_key: auth_key",
+        ),
+        reject(
+            "auth_key_order_two",
+            "The auth key is the point of order 2.",
+            changed_device(&|d| d.auth_key = weak_auth_key(1)),
+            "device_key: auth_key",
+        ),
+        reject(
+            "auth_key_order_four",
+            "The auth key is 32 zero bytes, a point of order 4.",
+            changed_device(&|d| d.auth_key = weak_auth_key(2)),
+            "device_key: auth_key",
+        ),
+        reject(
+            "auth_key_order_eight",
+            "The auth key is a point of order 8.",
+            changed_device(&|d| d.auth_key = weak_auth_key(4)),
+            "device_key: auth_key",
+        ),
+        reject(
+            "auth_key_not_a_point",
+            "The auth key is 32 bytes that are not the encoding of any point: 02 followed by 31 zero bytes.",
+            changed_device(&|d| {
+                d.auth_key = vec![0; 32];
+                d.auth_key[0] = 2;
+            }),
+            "device_key: auth_key",
         ),
         reject(
             "device_id_empty",
             "The handshake is sound, but the device identifier is empty.",
             changed_device(&|d| d.device_id.clear()),
+            "pairing_payload",
+        ),
+        reject(
+            "device_id_with_slash",
+            "The device identifier holds a character outside `A-Z a-z 0-9 _ - .`.",
+            changed_device(&|d| d.device_id = "dev_1/../dev_2".into()),
+            "pairing_payload",
+        ),
+        reject(
+            "device_id_too_long",
+            "The device identifier is 65 characters. The limit is 64.",
+            changed_device(&|d| d.device_id = "d".repeat(65)),
             "pairing_payload",
         ),
     ];
@@ -424,6 +523,20 @@ pub fn generate() -> PairingFile {
         change(&mut parsed);
         LinkAcceptance { name: name.into(), description: description.into(), url, parsed }
     };
+    // The link of the main vector with another relay value, or other identifiers.
+    let with_relay = |relay: &str| {
+        let mut other = link.clone();
+        other.relay = relay.into();
+        other.to_app_url()
+    };
+    let with_ids = |slot: &str, workstation: &str| {
+        let mut other = link.clone();
+        other.slot_id = slot.into();
+        other.workstation_id = workstation.into();
+        other.to_app_url()
+    };
+    let long_id = format!("wks.A-z_0{}", "9".repeat(55));
+    assert_eq!(long_id.len(), latch_proto::ids::MAX_ID_LEN);
     let label_encoded = "n=Test+laptop+%26+caf%C3%A9";
     assert!(parameters.contains(label_encoded), "label encoding changed: {parameters}");
     let link_acceptances = vec![
@@ -460,12 +573,38 @@ pub fn generate() -> PairingFile {
         ),
         accept(
             "http_relay",
-            "The relay URL may use http, for a relay on a development machine.",
-            format!(
-                "latch://pair?{}",
-                parameters.replace("r=https%3A%2F%2Frelay.example", "r=http%3A%2F%2F127.0.0.1%3A8787")
-            ),
+            "The relay URL may use http when its host is this machine: 127.0.0.0/8, localhost or [::1]. That is \
+             for a relay on a development machine.",
+            with_relay("http://127.0.0.1:8787"),
             &|p| p.relay = "http://127.0.0.1:8787".into(),
+        ),
+        accept(
+            "http_relay_localhost",
+            "The name localhost counts as this machine, in any letter case.",
+            with_relay("http://LocalHost:8787"),
+            &|p| p.relay = "http://LocalHost:8787".into(),
+        ),
+        accept(
+            "http_relay_ipv6_loopback",
+            "The IPv6 loopback address, in square brackets.",
+            with_relay("http://[::1]:8787"),
+            &|p| p.relay = "http://[::1]:8787".into(),
+        ),
+        accept(
+            "relay_with_port_and_path",
+            "The relay URL may have a port and a path. It is kept as written.",
+            with_relay("https://relay.example:8443/latch"),
+            &|p| p.relay = "https://relay.example:8443/latch".into(),
+        ),
+        accept(
+            "identifiers_at_the_limits",
+            "A slot of one character and a workstation identifier of 64 characters that uses every kind of \
+             character an identifier may hold.",
+            with_ids("s", &long_id),
+            &|p| {
+                p.slot_id = "s".into();
+                p.workstation_id = long_id.clone();
+            },
         ),
     ];
 
@@ -495,7 +634,104 @@ pub fn generate() -> PairingFile {
         reject_link(
             "relay_not_http",
             "The relay URL does not start with https:// or http://.",
-            app_url.replace("r=https%3A%2F%2F", "r=ftp%3A%2F%2F"),
+            with_relay("ftp://relay.example"),
+        ),
+        reject_link(
+            "relay_http_not_loopback",
+            "The relay URL uses http and its host is not this machine.",
+            with_relay("http://relay.example"),
+        ),
+        reject_link(
+            "relay_http_private_address",
+            "An address on a local network is not this machine. Plain http is refused.",
+            with_relay("http://192.168.1.20:8787"),
+        ),
+        reject_link(
+            "relay_http_name_that_starts_with_localhost",
+            "Only the exact name localhost counts as this machine.",
+            with_relay("http://localhost.example:8787"),
+        ),
+        reject_link(
+            "relay_http_short_ipv4",
+            "127.1 is a spelling of 127.0.0.1 to some URL libraries and a DNS name to others. An IPv4 address \
+             must be four decimal numbers.",
+            with_relay("http://127.1:8787"),
+        ),
+        reject_link(
+            "relay_with_user_info",
+            "The relay URL has a user name before the host. A reader could take the text before @ for the host.",
+            with_relay("https://relay.example@other.example"),
+        ),
+        reject_link(
+            "relay_with_password",
+            "The relay URL has a user name and a password.",
+            with_relay("https://user:secret@relay.example"),
+        ),
+        reject_link("relay_with_query", "The relay URL has a query.", with_relay("https://relay.example/?next=x")),
+        reject_link("relay_with_fragment", "The relay URL has a fragment.", with_relay("https://relay.example#x")),
+        reject_link("relay_without_host", "The relay URL has no host.", with_relay("https://")),
+        reject_link("relay_without_host_with_path", "The relay URL has a path and no host.", with_relay("https:///v1")),
+        reject_link(
+            "relay_bad_port",
+            "The relay URL has a port over 65535.",
+            with_relay("https://relay.example:99999"),
+        ),
+        reject_link(
+            "relay_host_with_bad_character",
+            "The host of the relay URL holds a character a DNS name may not hold.",
+            with_relay("https://relay_1.example"),
+        ),
+        reject_link(
+            "relay_host_not_ascii",
+            "The host of the relay URL is not ASCII. An international name must be written in its xn-- form.",
+            with_relay("https://b\u{fc}cher.example"),
+        ),
+        reject_link("relay_with_space", "The relay URL holds a space.", with_relay("https://relay.example/a b")),
+        reject_link(
+            "relay_with_backslash",
+            "The relay URL holds a backslash, which some URL libraries read as a slash.",
+            with_relay("https://relay.example\\@other.example"),
+        ),
+        reject_link(
+            "relay_scheme_in_upper_case",
+            "The scheme of the relay URL must be written in lower case.",
+            with_relay("HTTPS://relay.example"),
+        ),
+        reject_link("empty_relay", "The relay parameter is present and empty.", with_relay("")),
+        reject_link(
+            "empty_slot",
+            "The slot parameter is present and empty.",
+            with_ids("", &fixtures::workstation_id()),
+        ),
+        reject_link(
+            "empty_workstation",
+            "The workstation parameter is present and empty.",
+            with_ids(&fixtures::slot_id(), ""),
+        ),
+        reject_link(
+            "slot_with_slash",
+            "The slot holds a slash. A slot is one segment of a URL path on the relay.",
+            with_ids("slot/../x", &fixtures::workstation_id()),
+        ),
+        reject_link(
+            "slot_is_dot_dot",
+            "The slot is `..`, which a URL library reads as the parent directory.",
+            with_ids("..", &fixtures::workstation_id()),
+        ),
+        reject_link(
+            "slot_too_long",
+            "The slot is 65 characters. The limit is 64.",
+            with_ids(&"s".repeat(65), &fixtures::workstation_id()),
+        ),
+        reject_link(
+            "workstation_with_space",
+            "The workstation identifier holds a space.",
+            with_ids(&fixtures::slot_id(), "wks 1"),
+        ),
+        reject_link(
+            "workstation_not_ascii",
+            "The workstation identifier holds a letter outside ASCII.",
+            with_ids(&fixtures::slot_id(), "wks_caf\u{e9}"),
         ),
         reject_link(
             "short_key",
@@ -527,6 +763,26 @@ pub fn generate() -> PairingFile {
             "The web form with its parameters in the query, not the fragment.",
             main.expected.web_url.replace("/pair#", "/pair?"),
         ),
+        reject_link(
+            "web_form_without_host",
+            "The web form has no host: the address is https:///pair.",
+            format!("https:///pair#{parameters}"),
+        ),
+        reject_link(
+            "web_form_pair_is_the_host",
+            "The web form has a host named pair and no /pair path.",
+            format!("https://pair#{parameters}"),
+        ),
+        reject_link(
+            "web_form_with_user_info",
+            "The web form has a user name before the host.",
+            format!("https://latch.example@other.example/pair#{parameters}"),
+        ),
+        reject_link(
+            "app_form_with_fragment",
+            "The app form followed by a fragment. Nothing may follow the parameters.",
+            format!("{app_url}#x"),
+        ),
         reject_link("other_scheme", "Not a pairing link at all.", "https://latch.example/".into()),
     ];
 
@@ -543,6 +799,13 @@ pub fn generate() -> PairingFile {
             "The handshake rejections are checked by the workstation of the vector named `pairing`.".into(),
             "For a refused link, expected_error names the reason the reference parser gives. Another parser must \
              refuse the link; it need not use the same words."
+                .into(),
+            "A handshake rejection with the error `device_key: ...` is a sound handshake whose device description \
+             carries a public key that is not usable. `pairing_payload` is a sound handshake whose device \
+             description cannot be read or names the device with an invalid identifier."
+                .into(),
+            "An offer answers one handshake. To check the rejections, build the workstation's offer again from \
+             the inputs for each one."
                 .into(),
             "All keys are fake test values.".into(),
         ],
@@ -635,9 +898,9 @@ pub fn verify(file: &PairingFile) -> Result<(), String> {
     }
 
     let base = file.vectors.first().ok_or("no pairing vector")?;
-    let offer = offer(&base.inputs)?;
     for r in &file.handshake_rejections {
-        match offer.accept(&unhex(&r.handshake_hex)?) {
+        // An offer answers one handshake, so each case gets its own.
+        match offer(&base.inputs)?.accept(&unhex(&r.handshake_hex)?) {
             Ok(_) => return Err(format!("{}: accepted, but must be refused", r.name)),
             Err(e) if crypto_error_name(&e) == r.expected_error => {}
             Err(e) => {

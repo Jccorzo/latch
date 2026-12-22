@@ -15,16 +15,17 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post, put};
 use axum::{Json, Router};
 use http_body_util::BodyExt;
-use latch_proto::ids::unix_ms;
+use latch_proto::ids::{is_valid_id, unix_ms};
 use latch_proto::phone::{
-    DecisionRequest, PairCompleteRequest, PushRegistration, HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
+    http_status, DecisionRequest, ErrorBody, PairCompleteRequest, PushRegistration, HEADER_DEVICE, HEADER_SIGNATURE,
+    HEADER_TIMESTAMP,
 };
-use latch_proto::relay::ErrorCode;
-use serde::{Deserialize, Serialize};
+use latch_proto::relay::{signing_host, ErrorCode};
+use serde::Deserialize;
 
 use crate::auth::{self, SignedHeaders};
 use crate::rate::TokenBucket;
-use crate::state::{valid_id, Refusal};
+use crate::state::Refusal;
 use crate::{ws, Shared};
 
 /// How much of an oversized body is read and thrown away before answering,
@@ -32,15 +33,6 @@ use crate::{ws, Shared};
 const DRAIN_BYTES: usize = 32 * 1024 * 1024;
 /// How many per-connection buckets are kept before idle ones are dropped.
 const MAX_BUCKETS: usize = 4096;
-
-/// The JSON body of every refused HTTP request.
-#[derive(Debug, Serialize, Deserialize)]
-pub struct ErrorBody {
-    /// The same codes as the `error` frame on the WebSocket.
-    pub code: ErrorCode,
-    /// Text for a developer. Not for showing to a user.
-    pub message: String,
-}
 
 struct ApiError(Refusal);
 
@@ -54,17 +46,10 @@ fn refuse(code: ErrorCode, message: &str) -> ApiError {
     ApiError(Refusal::new(code, message))
 }
 
-/// The HTTP status used for each error code.
+/// The HTTP status used for each error code: the table in
+/// `latch_proto::phone::http_status`.
 pub(crate) fn status_for(code: ErrorCode) -> StatusCode {
-    match code {
-        ErrorCode::BadRequest | ErrorCode::UnsupportedVersion => StatusCode::BAD_REQUEST,
-        ErrorCode::Unauthorized => StatusCode::UNAUTHORIZED,
-        ErrorCode::NotFound => StatusCode::NOT_FOUND,
-        ErrorCode::Expired => StatusCode::GONE,
-        ErrorCode::QuotaExceeded | ErrorCode::RateLimited => StatusCode::TOO_MANY_REQUESTS,
-        ErrorCode::TooLarge => StatusCode::PAYLOAD_TOO_LARGE,
-        ErrorCode::Internal => StatusCode::INTERNAL_SERVER_ERROR,
-    }
+    StatusCode::from_u16(http_status(code)).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 impl IntoResponse for ApiError {
@@ -110,7 +95,8 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .with_state(shared)
 }
 
-/// The host the client believes it is talking to, lower-cased.
+/// The host the client believes it is talking to, lower-cased, as it wrote
+/// it in the `Host` header.
 fn request_host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
     headers
         .get(HOST)
@@ -123,12 +109,24 @@ fn request_host(headers: &HeaderMap, uri: &Uri) -> Option<String> {
 /// The relay host a hello signature must cover, and the URL prefix for blob
 /// uploads. Both come from `public_url` when it is set, and from the request
 /// otherwise.
+///
+/// The relay host follows `latch_proto::relay::signing_host`: this relay
+/// serves plain HTTP, so a port the client wrote is dropped only when it is
+/// 80. The upload prefix keeps the host as the client wrote it.
 fn public_names(shared: &Shared, headers: &HeaderMap, uri: &Uri) -> Option<(String, String)> {
     if let Some((host, base)) = &shared.public {
         return Some((host.clone(), base.clone()));
     }
-    let host = request_host(headers, uri)?;
-    let base = format!("http://{host}");
+    names_for_host(&request_host(headers, uri)?)
+}
+
+/// The relay host and the upload prefix for a `Host` header value.
+fn names_for_host(host_header: &str) -> Option<(String, String)> {
+    if host_header.contains(['/', '?', '#']) {
+        return None;
+    }
+    let base = format!("http://{host_header}");
+    let host = signing_host(&base).ok()?;
     Some((host, base))
 }
 
@@ -141,7 +139,7 @@ async fn ws_upgrade(
 ) -> Result<Response, ApiError> {
     check_rate(&shared, peer)?;
     let (host, upload_base) =
-        public_names(&shared, &headers, &uri).ok_or_else(|| refuse(ErrorCode::BadRequest, "no Host header"))?;
+        public_names(&shared, &headers, &uri).ok_or_else(|| refuse(ErrorCode::BadRequest, "no usable Host header"))?;
     let max = shared.limits.max_frame_bytes;
     Ok(upgrade
         .max_message_size(max)
@@ -311,7 +309,7 @@ async fn blob_upload(
     request: Request,
 ) -> Result<Response, ApiError> {
     check_rate(&shared, peer)?;
-    if !valid_id(&blob_id) {
+    if !is_valid_id(&blob_id) {
         return Err(refuse(ErrorCode::NotFound, "unknown or expired blob"));
     }
     let size = shared.state().blob_upload_size(unix_ms(), &blob_id)?;
@@ -319,4 +317,34 @@ async fn blob_upload(
     let data = read_body(request.into_body(), cap).await?;
     shared.state().blob_put(unix_ms(), &blob_id, data)?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_signed_host_drops_only_the_default_port() {
+        let names = names_for_host;
+        let pair = |host: &str, base: &str| Some((host.to_owned(), base.to_owned()));
+        assert_eq!(names("127.0.0.1:8787"), pair("127.0.0.1:8787", "http://127.0.0.1:8787"));
+        assert_eq!(names("relay.example"), pair("relay.example", "http://relay.example"));
+        // A client that wrote the default port out signs the same host as
+        // one that left it off.
+        assert_eq!(names("relay.example:80"), pair("relay.example", "http://relay.example:80"));
+        assert_eq!(names("[::1]:8787"), pair("[::1]:8787", "http://[::1]:8787"));
+        // A Host header that is not host[:port] names no relay.
+        for bad in ["", "user@relay.example", "relay.example:port", "relay example", "relay.example/x", "a?b", "a#b"] {
+            assert_eq!(names(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn statuses_follow_the_shared_table() {
+        for code in ErrorCode::ALL {
+            assert_eq!(status_for(code).as_u16(), http_status(code), "{code:?}");
+        }
+        assert_eq!(status_for(ErrorCode::Expired), StatusCode::GONE);
+        assert_eq!(status_for(ErrorCode::TooLarge), StatusCode::PAYLOAD_TOO_LARGE);
+    }
 }

@@ -1,11 +1,25 @@
 //! Checks on a decision returned by a phone.
 
-use latch_proto::decision::{Decision, DecisionKind, DecisionSignature, SignatureAlg, SignedDecision, UserPresence};
+use latch_proto::decision::{Decision, DecisionSignature, SignatureAlg, SignedDecision, UserPresence};
 use latch_proto::event::Event;
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{DerSignature, VerifyingKey};
 
 use crate::CryptoError;
+
+/// Checks that `decision_key` is a usable P-256 public key in the one form
+/// the protocol uses: 65 bytes, the byte `04` followed by the two
+/// coordinates of a point on the curve.
+///
+/// A compressed point (33 bytes), a point that is not on the curve and the
+/// point at infinity are refused. P-256 has no small subgroups, so a point on
+/// the curve needs no further check.
+pub fn validate_decision_key(decision_key: &[u8]) -> Result<(), CryptoError> {
+    if decision_key.len() != 65 || decision_key[0] != 0x04 {
+        return Err(CryptoError::Key);
+    }
+    VerifyingKey::from_sec1_bytes(decision_key).map(|_| ()).map_err(|_| CryptoError::Key)
+}
 
 /// Verifies the ES256 signature on a decision against a device's decision
 /// key (SEC1-encoded P-256 point).
@@ -35,6 +49,14 @@ pub enum DecisionError {
     PresenceRequired,
     #[error("the decision is missing a required field")]
     Incomplete,
+    /// The decision carries `steer_text`, `pattern_grant` or `edited_args`
+    /// and its kind does not use that field.
+    #[error("the decision carries a field its kind does not use")]
+    UnexpectedField,
+    /// The pattern grant has a blank pattern, or a lifetime of zero or of
+    /// more than `latch_proto::decision::MAX_GRANT_TTL_SECONDS`.
+    #[error("the pattern grant is blank or its lifetime is out of range")]
+    InvalidGrant,
 }
 
 /// Checks a decision against the event it answers.
@@ -48,7 +70,13 @@ pub enum DecisionError {
 /// 5. the event type and the adapter's capabilities accept the decision;
 /// 6. a decision that lets a high or critical action run carries biometric
 ///    user presence;
-/// 7. it carries the fields its kind needs.
+/// 7. it carries the fields its kind needs;
+/// 8. it carries no field its kind does not use;
+/// 9. a pattern grant has a pattern and a lifetime of at most eight hours.
+///
+/// Which kind takes which field is in `latch_proto::decision::DecisionKind`:
+/// `takes_steer_text`, `takes_pattern_grant` and `takes_edited_args`. A kind
+/// requires the field it takes and refuses the others.
 ///
 /// The caller is responsible for two further checks, which need state this
 /// function does not have: that the event has not already been decided, and
@@ -84,17 +112,22 @@ pub fn check(
     {
         return Err(DecisionError::PresenceRequired);
     }
+    let kind = d.decision;
     let complete = d.nonce.len() >= 16
-        && match d.decision {
-            DecisionKind::Steer | DecisionKind::RequestChanges => {
-                d.steer_text.as_deref().is_some_and(|t| !t.trim().is_empty())
-            }
-            DecisionKind::ApprovePattern => d.pattern_grant.is_some(),
-            DecisionKind::EditArgs => d.edited_args.is_some(),
-            _ => true,
-        };
+        && (!kind.takes_steer_text() || d.steer_text.as_deref().is_some_and(|t| !t.trim().is_empty()))
+        && (!kind.takes_pattern_grant() || d.pattern_grant.is_some())
+        && (!kind.takes_edited_args() || d.edited_args.is_some());
     if !complete {
         return Err(DecisionError::Incomplete);
+    }
+    let unexpected = (d.steer_text.is_some() && !kind.takes_steer_text())
+        || (d.pattern_grant.is_some() && !kind.takes_pattern_grant())
+        || (d.edited_args.is_some() && !kind.takes_edited_args());
+    if unexpected {
+        return Err(DecisionError::UnexpectedField);
+    }
+    if d.pattern_grant.as_ref().is_some_and(|grant| !grant.is_within_limits()) {
+        return Err(DecisionError::InvalidGrant);
     }
     Ok(())
 }
@@ -145,7 +178,7 @@ impl SoftwareDecisionKey {
 
 #[cfg(all(test, feature = "software-signer"))]
 mod tests {
-    use latch_proto::decision::{GrantScope, PatternGrant};
+    use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, MAX_GRANT_TTL_SECONDS};
     use latch_proto::event::{Action, Capabilities, EventType, Integrity, RiskLevel, WorkstationRef};
 
     use super::*;
@@ -305,6 +338,167 @@ mod tests {
         let mut d = decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
         d.nonce = vec![1; 8];
         assert_eq!(check(&event, &key.sign(d), "dev_1", &pk, 1_500), Err(DecisionError::Incomplete));
+    }
+
+    fn grant(pattern: &str, ttl_seconds: u32) -> PatternGrant {
+        PatternGrant { pattern: pattern.into(), ttl_seconds, scope: GrantScope::Session }
+    }
+
+    /// An event of the right type for `kind`, with every capability.
+    fn event_for(kind: DecisionKind) -> Event {
+        let mut event = event(RiskLevel::Low);
+        event.capabilities = Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true };
+        event.event_type = match kind {
+            DecisionKind::RequestChanges | DecisionKind::Revert => EventType::DiffReview,
+            DecisionKind::Pause | DecisionKind::Kill | DecisionKind::Continue => EventType::LoopDetected,
+            _ => EventType::ApprovalRequest,
+        };
+        event
+    }
+
+    /// A decision of `kind` with exactly the field that kind needs.
+    fn complete(event: &Event, kind: DecisionKind) -> Decision {
+        let mut d = decision(event, kind, UserPresence::DeviceUnlocked);
+        if kind.takes_steer_text() {
+            d.steer_text = Some("use a transaction".into());
+        }
+        if kind.takes_pattern_grant() {
+            d.pattern_grant = Some(grant("npm test*", 900));
+        }
+        if kind.takes_edited_args() {
+            d.edited_args = Some(serde_json::json!({"command": "ls"}));
+        }
+        d
+    }
+
+    #[test]
+    fn every_kind_is_accepted_with_exactly_its_own_field() {
+        let key = SoftwareDecisionKey::generate();
+        let pk = key.public_sec1();
+        for kind in DecisionKind::ALL {
+            let event = event_for(kind);
+            assert_eq!(check(&event, &key.sign(complete(&event, kind)), "dev_1", &pk, 1_500), Ok(()), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_field_the_kind_does_not_use_is_refused() {
+        let key = SoftwareDecisionKey::generate();
+        let pk = key.public_sec1();
+        for kind in DecisionKind::ALL {
+            let event = event_for(kind);
+            if !kind.takes_steer_text() {
+                let mut d = complete(&event, kind);
+                d.steer_text = Some("and also this".into());
+                assert_eq!(
+                    check(&event, &key.sign(d), "dev_1", &pk, 1_500),
+                    Err(DecisionError::UnexpectedField),
+                    "steer_text on {kind:?}"
+                );
+                // Present but empty is still present.
+                let mut d = complete(&event, kind);
+                d.steer_text = Some(String::new());
+                assert_eq!(check(&event, &key.sign(d), "dev_1", &pk, 1_500), Err(DecisionError::UnexpectedField));
+            }
+            if !kind.takes_pattern_grant() {
+                let mut d = complete(&event, kind);
+                d.pattern_grant = Some(grant("npm test*", 900));
+                assert_eq!(
+                    check(&event, &key.sign(d), "dev_1", &pk, 1_500),
+                    Err(DecisionError::UnexpectedField),
+                    "pattern_grant on {kind:?}"
+                );
+            }
+            if !kind.takes_edited_args() {
+                let mut d = complete(&event, kind);
+                d.edited_args = Some(serde_json::json!({"command": "rm -rf /"}));
+                assert_eq!(
+                    check(&event, &key.sign(d), "dev_1", &pk, 1_500),
+                    Err(DecisionError::UnexpectedField),
+                    "edited_args on {kind:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_kind_without_its_field_is_incomplete() {
+        let key = SoftwareDecisionKey::generate();
+        let pk = key.public_sec1();
+        for kind in DecisionKind::ALL {
+            if !(kind.takes_steer_text() || kind.takes_pattern_grant() || kind.takes_edited_args()) {
+                continue;
+            }
+            let event = event_for(kind);
+            let bare = key.sign(decision(&event, kind, UserPresence::DeviceUnlocked));
+            assert_eq!(check(&event, &bare, "dev_1", &pk, 1_500), Err(DecisionError::Incomplete), "{kind:?}");
+        }
+        let event = event_for(DecisionKind::Steer);
+        let mut blank = complete(&event, DecisionKind::Steer);
+        blank.steer_text = Some("  \n".into());
+        assert_eq!(check(&event, &key.sign(blank), "dev_1", &pk, 1_500), Err(DecisionError::Incomplete));
+    }
+
+    #[test]
+    fn a_pattern_grant_has_a_pattern_and_a_bounded_lifetime() {
+        let key = SoftwareDecisionKey::generate();
+        let pk = key.public_sec1();
+        let event = event_for(DecisionKind::ApprovePattern);
+        let with = |g: PatternGrant| {
+            let mut d = complete(&event, DecisionKind::ApprovePattern);
+            d.pattern_grant = Some(g);
+            check(&event, &key.sign(d), "dev_1", &pk, 1_500)
+        };
+        assert_eq!(with(grant("npm test*", 1)), Ok(()));
+        assert_eq!(with(grant("npm test*", MAX_GRANT_TTL_SECONDS)), Ok(()));
+        assert_eq!(with(grant("npm test*", MAX_GRANT_TTL_SECONDS + 1)), Err(DecisionError::InvalidGrant));
+        assert_eq!(with(grant("npm test*", u32::MAX)), Err(DecisionError::InvalidGrant));
+        assert_eq!(with(grant("npm test*", 0)), Err(DecisionError::InvalidGrant));
+        assert_eq!(with(grant("", 900)), Err(DecisionError::InvalidGrant));
+        assert_eq!(with(grant("   ", 900)), Err(DecisionError::InvalidGrant));
+    }
+
+    #[test]
+    fn an_event_that_cannot_block_accepts_only_an_acknowledgement() {
+        let key = SoftwareDecisionKey::generate();
+        let pk = key.public_sec1();
+        let mut event = event_for(DecisionKind::Approve);
+        event.capabilities.can_block = false;
+        let approve = key.sign(complete(&event, DecisionKind::Approve));
+        assert_eq!(check(&event, &approve, "dev_1", &pk, 1_500), Ok(()));
+        for kind in [DecisionKind::Deny, DecisionKind::ApprovePattern, DecisionKind::Steer, DecisionKind::EditArgs] {
+            let signed = key.sign(complete(&event, kind));
+            assert_eq!(check(&event, &signed, "dev_1", &pk, 1_500), Err(DecisionError::NotAccepted), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn decision_key_validation() {
+        let key = SoftwareDecisionKey::generate().public_sec1();
+        assert_eq!(validate_decision_key(&key), Ok(()));
+
+        // The same point, compressed: a valid key in a form the protocol does not use.
+        let compressed = VerifyingKey::from_sec1_bytes(&key).unwrap().to_sec1_point(true).as_bytes().to_vec();
+        assert_eq!(compressed.len(), 33);
+        assert_eq!(validate_decision_key(&compressed), Err(CryptoError::Key));
+
+        // One coordinate changed: not on the curve.
+        let mut off_curve = key.clone();
+        off_curve[64] ^= 1;
+        assert_eq!(validate_decision_key(&off_curve), Err(CryptoError::Key));
+
+        // Right length, wrong first byte.
+        for tag in [0x00, 0x02, 0x03, 0x05, 0x06, 0x07] {
+            let mut wrong_tag = key.clone();
+            wrong_tag[0] = tag;
+            assert_eq!(validate_decision_key(&wrong_tag), Err(CryptoError::Key), "tag {tag:#04x}");
+        }
+
+        assert_eq!(validate_decision_key(&[0x04; 65]), Err(CryptoError::Key));
+        assert_eq!(validate_decision_key(&[0u8; 65]), Err(CryptoError::Key));
+        assert_eq!(validate_decision_key(&[0x00]), Err(CryptoError::Key), "the point at infinity");
+        assert_eq!(validate_decision_key(&key[..64]), Err(CryptoError::Key));
+        assert_eq!(validate_decision_key(&[]), Err(CryptoError::Key));
     }
 
     #[test]

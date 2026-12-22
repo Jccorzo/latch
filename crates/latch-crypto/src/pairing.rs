@@ -74,6 +74,9 @@ fn derive(handshake: &mut snow::HandshakeState) -> Derived {
 }
 
 /// The workstation's side of one pairing attempt.
+///
+/// An offer is single use: [`PairingOffer::accept`] takes it by value, so the
+/// same single-use key and secret can never process a second handshake.
 pub struct PairingOffer {
     link: PairingLink,
     pairing_key: AgreementKeypair,
@@ -147,7 +150,31 @@ impl PairingOffer {
     }
 
     /// Processes the phone's handshake message.
-    pub fn accept(&self, handshake: &[u8]) -> Result<AcceptedPairing, CryptoError> {
+    ///
+    /// This uses the offer up, whether it succeeds or fails: an offer answers
+    /// one handshake. The relay's slot is single use as well, so after a
+    /// failure the user starts pairing again with a new offer and a new QR
+    /// code. Take what you need from [`PairingOffer::link`] before calling.
+    ///
+    /// The device description inside the handshake is checked before
+    /// anything is returned:
+    ///
+    /// - `device_id` passes `latch_proto::ids::is_valid_id`, or the error is
+    ///   [`CryptoError::PairingPayload`];
+    /// - `decision_key` passes [`crate::decision::validate_decision_key`] and
+    ///   `auth_key` passes [`crate::keys::validate_auth_key`], or the error
+    ///   is [`CryptoError::DeviceKey`].
+    ///
+    /// A second call on the same offer does not compile:
+    ///
+    /// ```compile_fail,E0382
+    /// use latch_crypto::pairing::PairingOffer;
+    ///
+    /// let offer = PairingOffer::new("https://relay.example", "slot_1", "wks_1", "laptop", [9; 32], None);
+    /// let _ = offer.accept(&[]);
+    /// let _ = offer.accept(&[]); // the offer was used up by the first call
+    /// ```
+    pub fn accept(self, handshake: &[u8]) -> Result<AcceptedPairing, CryptoError> {
         if handshake.len() > MAX_HANDSHAKE {
             return Err(CryptoError::Handshake);
         }
@@ -163,9 +190,12 @@ impl PairingOffer {
         let len = state.read_message(handshake, &mut payload).map_err(|_| CryptoError::Handshake)?;
         payload.truncate(len);
         let device: DeviceDescription = serde_json::from_slice(&payload).map_err(|_| CryptoError::PairingPayload)?;
-        if device.decision_key.len() != 65 || device.auth_key.len() != 32 || device.device_id.is_empty() {
+        if !latch_proto::ids::is_valid_id(&device.device_id) {
             return Err(CryptoError::PairingPayload);
         }
+        crate::decision::validate_decision_key(&device.decision_key)
+            .map_err(|_| CryptoError::DeviceKey("decision_key"))?;
+        crate::keys::validate_auth_key(&device.auth_key).map_err(|_| CryptoError::DeviceKey("auth_key"))?;
         let device_agreement_key: [u8; 32] =
             state.get_remote_static().and_then(|k| k.try_into().ok()).ok_or(CryptoError::Handshake)?;
         let derived = derive(&mut state);
@@ -251,20 +281,32 @@ pub(crate) mod tests {
     use latch_proto::pairing::DevicePlatform;
 
     use super::*;
+    use crate::keys::SigningIdentity;
 
+    /// A device description with real public keys, made from fixed secrets.
     pub(crate) fn device() -> DeviceDescription {
+        let decision_key = p256::ecdsa::SigningKey::from_slice(&[4; 32]).unwrap();
         DeviceDescription {
             device_id: "dev_01TEST".into(),
             label: "Test phone".into(),
             platform: DevicePlatform::Test,
-            decision_key: vec![4; 65],
-            auth_key: vec![5; 32],
+            decision_key: decision_key.verifying_key().to_sec1_point(false).as_bytes().to_vec(),
+            auth_key: SigningIdentity::from_bytes(&[5; 32]).public().to_vec(),
             app_version: None,
         }
     }
 
     fn offer() -> PairingOffer {
         PairingOffer::new("https://relay.example", "slot_1", "wks_1", "laptop", [9; 32], None)
+    }
+
+    /// The error from pairing with a device description changed by `change`.
+    fn accept_changed(change: impl Fn(&mut DeviceDescription)) -> Result<AcceptedPairing, CryptoError> {
+        let offer = offer();
+        let mut described = device();
+        change(&mut described);
+        let response = respond(offer.link(), &described, &AgreementKeypair::generate().private).unwrap();
+        offer.accept(&response.handshake)
     }
 
     #[test]
@@ -312,16 +354,32 @@ pub(crate) mod tests {
         }
     }
 
+    /// An offer that can be built again with the same secrets, to try several
+    /// handshakes against what is one offer on the wire.
+    fn fixed_offer() -> PairingOffer {
+        PairingOffer::with_secrets(
+            "https://relay.example",
+            "slot_1",
+            "wks_1",
+            "laptop",
+            [9; 32],
+            None,
+            [7; 32],
+            [8; 32],
+        )
+    }
+
     #[test]
     fn tampered_handshake_fails() {
-        let offer = offer();
-        let response = respond(offer.link(), &device(), &AgreementKeypair::generate().private).unwrap();
+        let response = respond(fixed_offer().link(), &device(), &AgreementKeypair::generate().private).unwrap();
         for index in [0, 31, 40, response.handshake.len() - 1] {
             let mut bad = response.handshake.clone();
             bad[index] ^= 1;
-            assert!(offer.accept(&bad).is_err(), "byte {index} was not authenticated");
+            assert!(fixed_offer().accept(&bad).is_err(), "byte {index} was not authenticated");
         }
-        assert!(offer.accept(&[]).is_err());
+        assert!(fixed_offer().accept(&[]).is_err());
+        assert!(fixed_offer().accept(&vec![0; MAX_HANDSHAKE + 1]).is_err());
+        assert!(fixed_offer().accept(&response.handshake).is_ok());
     }
 
     #[test]
@@ -337,11 +395,73 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_offer_answers_one_handshake_and_a_new_offer_has_new_secrets() {
+        // `accept` takes the offer by value, so a second call on the same
+        // offer does not compile. What can be tested at run time is that the
+        // next offer shares nothing with the one that was used: a handshake
+        // made for the first link is refused by the second offer.
+        let first = offer();
+        let first_link = first.link().clone();
+        let phone = AgreementKeypair::generate();
+        let answer = respond(&first_link, &device(), &phone.private).unwrap();
+        first.accept(&answer.handshake).unwrap();
+
+        let second = offer();
+        assert_ne!(second.link().pairing_key, first_link.pairing_key);
+        assert_ne!(second.link().pairing_secret, first_link.pairing_secret);
+        assert_eq!(second.accept(&answer.handshake).unwrap_err(), CryptoError::Handshake);
+    }
+
+    #[test]
     fn malformed_device_description_is_rejected() {
-        let offer = offer();
-        let mut bad = device();
-        bad.decision_key = vec![4; 33];
-        let response = respond(offer.link(), &bad, &AgreementKeypair::generate().private).unwrap();
-        assert_eq!(offer.accept(&response.handshake).unwrap_err(), CryptoError::PairingPayload);
+        assert!(accept_changed(|_| {}).is_ok());
+        for bad_id in ["", "..", "dev/1", "dev 1", &"d".repeat(65)] {
+            assert_eq!(accept_changed(|d| d.device_id = bad_id.into()).unwrap_err(), CryptoError::PairingPayload);
+        }
+    }
+
+    #[test]
+    fn a_decision_key_that_is_not_an_uncompressed_p256_point_is_rejected() {
+        let refused = CryptoError::DeviceKey("decision_key");
+        let good = device().decision_key;
+        let compressed = p256::ecdsa::VerifyingKey::from_sec1_bytes(&good).unwrap().to_sec1_point(true);
+        let mut off_curve = good.clone();
+        off_curve[40] ^= 0x10;
+        let mut hybrid = good.clone();
+        hybrid[0] = 0x06 | (good[64] & 1);
+        for bad in [
+            vec![4; 65],
+            vec![0; 65],
+            vec![4; 33],
+            compressed.as_bytes().to_vec(),
+            off_curve,
+            hybrid,
+            good[..64].to_vec(),
+            vec![0],
+            vec![],
+        ] {
+            assert_eq!(accept_changed(|d| d.decision_key = bad.clone()).unwrap_err(), refused, "{}", hex::encode(&bad));
+        }
+    }
+
+    #[test]
+    fn an_auth_key_that_is_not_a_usable_ed25519_key_is_rejected() {
+        let refused = CryptoError::DeviceKey("auth_key");
+        let mut no_point = vec![0u8; 32];
+        no_point[0] = 2;
+        let mut cases = vec![vec![5; 31], vec![5; 33], vec![], no_point];
+        cases.extend(crate::keys::tests::WEAK_KEYS.iter().map(|k| hex::decode(k).unwrap()));
+        for bad in cases {
+            assert_eq!(accept_changed(|d| d.auth_key = bad.clone()).unwrap_err(), refused, "{}", hex::encode(&bad));
+        }
+    }
+
+    #[test]
+    fn the_decision_key_is_checked_before_the_auth_key() {
+        let both = accept_changed(|d| {
+            d.decision_key = vec![4; 65];
+            d.auth_key = vec![0; 32];
+        });
+        assert_eq!(both.unwrap_err(), CryptoError::DeviceKey("decision_key"));
     }
 }

@@ -265,6 +265,80 @@ receiver's stored state byte for byte the same.
 `vectors/envelope.json`, `sequences`, shows the session state after each step
 of three delivery orders, including the two limits.
 
+### A message that was sealed and not sent
+
+> **Interim rule.** This section is a stopgap for version 0. It limits how
+> often a sender uses up a sequence number for nothing; it does not remove
+> the 256-message limit and it gives no way back for a session that passed
+> it. The limit itself, and what replaces this rule, are open
+> ([open-items.md](open-items.md#r-8-a-gap-of-more-than-256-messages-ends-a-session)).
+
+Sealing uses up a sequence number at once, before anyone knows whether the
+envelope will reach the relay. A receiver gives up on a session when more than
+256 numbers in a row never arrive. So every number a sender uses up for an
+envelope that is then thrown away brings the session closer to its end, and a
+workstation that keeps sealing while the relay keeps refusing reaches the end
+with no attacker involved.
+
+**A sender MUST NOT consume a sequence number for a message that it does not
+hand to the relay successfully.** "Handed to the relay successfully" means
+the relay answered that it took the envelope: `event.accepted` for an
+`event.send`, and a 204 for a decision request.
+
+In practice, for the workstation and the phone alike:
+
+1. **Check first, seal last.** Seal only when the message is about to be
+   sent. Before sealing, check what can be checked without the relay's
+   answer: the connection is up and logged in, the account is not known to
+   be over quota (`hello_ack`, `quota.update`, a `quota_exceeded` error not
+   yet followed by a new period), the event has not expired, and the payload
+   fits. A message that fails one of these is not sealed.
+2. **No answer: send the same envelope again.** When the connection breaks,
+   or no answer comes, the sender does not know whether the relay took the
+   envelope. It MUST keep the sealed bytes and send exactly those bytes
+   again. It MUST NOT seal the message a second time, and it MUST NOT go
+   back to the earlier sequence number: if the first copy did arrive, a
+   second envelope with the same number would be refused as a replay, and
+   two envelopes with different numbers would hand the same event to the
+   phone twice. If both copies of one envelope arrive, the second is refused
+   as a replay, which is harmless. The same holds for a refusal that says
+   "later" (`rate_limited`).
+3. **A definite refusal: take the number back.** When the relay answers that
+   it did not take the envelope and will not take it later (`quota_exceeded`,
+   `too_large`, `expired`, `not_found`, `bad_request`), the envelope is dead
+   and its number must not stay used. The sender goes back to the session
+   state from just before the seal, so that the next message uses the same
+   number.
+4. **Never throw away sealed envelopes in bulk.** A sender that holds sealed
+   envelopes for a device (for example because the relay was unreachable)
+   sends them, in order, when it can. If it decides to drop them instead, it
+   goes back to the session state from before the first of them.
+5. **A relay SHOULD NOT drop an envelope it took** without delivering it. An
+   expired event stops being pushed; its envelope is still the only thing
+   that lets the phone's chain move past that number.
+
+**What the reference `Session` gives for step 3, and what it lacks.**
+`Session::seal` advances the sending chain in place and cannot be undone: the
+chain is one-way, so the earlier chain key is gone. The only way back today
+is to keep a copy of the whole session from before the seal (`Session` can be
+cloned, or stored with `to_bytes`) and to put that copy back. This is correct
+**only if the session opened nothing in between**, because the copy also
+holds the receiving chain and the skipped keys: putting it back after an
+`open` would let that envelope be accepted a second time. A caller therefore
+has to keep one session's `seal`, the wait for the relay's answer and any
+`open` from overlapping. That is workable for a daemon that handles one frame
+at a time per device, and easy to get wrong. An interface that seals without
+advancing and advances only on success is needed to make step 3 safe by
+construction; it is described in the open item and is not part of version 0.
+
+When the stored state is involved, the order is: seal, store the session,
+then send. A sender that crashes after storing and before sending has used
+one number for nothing. This rule accepts that: it is one number, not a run
+of them. The other order, send and then store, is worse: after a crash the
+same number would go to a different message, and the receiver would refuse
+one of the two as a replay. A sender that stored the state after the seal and
+then gets a definite refusal stores the earlier state again.
+
 ## Epoch
 
 The header has a 32-bit epoch, meant to count re-keyings of a session. In
@@ -352,5 +426,7 @@ SHA-256 against the event before decrypting.
 
 The associated data is the same constant for every blob. It does not bind the
 blob to its identifier or to an event; the per-blob key and the hash in the
-event do that. How a blob is uploaded and downloaded is not defined yet
+event do that. A phone downloads a blob with a signed request
+([05-phone-api.md](05-phone-api.md#get-v1blobsblob_id)). How a workstation
+uploads one is not defined yet
 ([open-items.md](open-items.md#n-6-blobs-associated-data-upload-and-download)).

@@ -19,18 +19,24 @@ pub struct SealedBlob {
     pub ciphertext_sha256: [u8; 32],
 }
 
+/// Encrypts a blob under a fresh random key and nonce.
 pub fn seal(plaintext: &[u8]) -> SealedBlob {
-    let key = random_bytes::<32>();
-    let nonce = random_bytes::<24>();
-    let cipher = XChaCha20Poly1305::new((&key).into());
+    seal_with(&random_bytes::<32>(), &random_bytes::<24>(), plaintext)
+}
+
+/// As [`seal`], with a caller-chosen key and nonce. For test vectors only: a
+/// key must never encrypt two blobs.
+#[doc(hidden)]
+pub fn seal_with(key: &[u8; 32], nonce: &[u8; 24], plaintext: &[u8]) -> SealedBlob {
+    let cipher = XChaCha20Poly1305::new(key.into());
     let body = cipher
-        .encrypt(&XNonce::from(nonce), Payload { msg: plaintext, aad: AAD })
+        .encrypt(&XNonce::from(*nonce), Payload { msg: plaintext, aad: AAD })
         .expect("encryption of an in-memory buffer cannot fail");
     let mut ciphertext = Vec::with_capacity(24 + body.len());
-    ciphertext.extend_from_slice(&nonce);
+    ciphertext.extend_from_slice(nonce);
     ciphertext.extend_from_slice(&body);
     let ciphertext_sha256 = Sha256::digest(&ciphertext).into();
-    SealedBlob { key, ciphertext, ciphertext_sha256 }
+    SealedBlob { key: *key, ciphertext, ciphertext_sha256 }
 }
 
 pub fn open(key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, CryptoError> {
@@ -57,5 +63,19 @@ mod tests {
         *bad.last_mut().unwrap() ^= 1;
         assert_eq!(open(&sealed.key, &bad), Err(CryptoError::Authentication));
         assert_eq!(open(&[0u8; 32], &sealed.ciphertext), Err(CryptoError::Authentication));
+    }
+
+    #[test]
+    fn seal_with_is_deterministic_and_opens() {
+        let (key, nonce) = ([0x41; 32], [0x42; 24]);
+        let a = seal_with(&key, &nonce, b"diff");
+        let b = seal_with(&key, &nonce, b"diff");
+        assert_eq!(a.ciphertext, b.ciphertext);
+        assert_eq!(a.key, key);
+        assert_eq!(&a.ciphertext[..24], &nonce);
+        assert_eq!(a.ciphertext.len(), 24 + 4 + 16);
+        assert_eq!(a.ciphertext_sha256, <[u8; 32]>::from(Sha256::digest(&a.ciphertext)));
+        assert_eq!(open(&key, &a.ciphertext).unwrap(), b"diff");
+        assert_ne!(seal_with(&key, &[0x43; 24], b"diff").ciphertext, a.ciphertext);
     }
 }

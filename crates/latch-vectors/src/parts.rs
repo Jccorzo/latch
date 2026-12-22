@@ -120,6 +120,7 @@ pub fn crypto_error_name(error: &CryptoError) -> String {
         CryptoError::Replay(seq) => format!("replay: {seq}"),
         CryptoError::TooFarAhead => "too_far_ahead".into(),
         CryptoError::TooLarge => "too_large".into(),
+        CryptoError::DeviceKey(which) => format!("device_key: {which}"),
         CryptoError::Key => "key".into(),
         CryptoError::Signature => "signature".into(),
         CryptoError::State => "state".into(),
@@ -137,6 +138,8 @@ pub fn decision_error_name(error: &DecisionError) -> &'static str {
         DecisionError::NotAccepted => "not_accepted",
         DecisionError::PresenceRequired => "presence_required",
         DecisionError::Incomplete => "incomplete",
+        DecisionError::UnexpectedField => "unexpected_field",
+        DecisionError::InvalidGrant => "invalid_grant",
     }
 }
 
@@ -145,6 +148,7 @@ pub fn proto_error_name(error: &ProtoError) -> String {
     match error {
         ProtoError::PairingLink(detail) => format!("pairing_link: {detail}"),
         ProtoError::Encoding(_) => "encoding".into(),
+        ProtoError::RelayUrl(detail) => format!("relay_url: {detail}"),
     }
 }
 

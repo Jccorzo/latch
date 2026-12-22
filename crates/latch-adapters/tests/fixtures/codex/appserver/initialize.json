@@ -1,0 +1,8 @@
+{
+  "id": 0,
+  "method": "initialize",
+  "params": {
+    "clientInfo": { "name": "example-ide", "title": "Example IDE", "version": "3.4.1" },
+    "capabilities": { "experimentalApi": false, "requestAttestation": false }
+  }
+}

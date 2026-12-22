@@ -96,10 +96,10 @@ fn read(response: std::result::Result<Response<Body>, ureq::Error>, limit: u64) 
 
 /// Checks that an identifier is safe as one segment of a URL path.
 /// Identifiers come from the pairing link and from events, so one that could
-/// point the request somewhere else is refused.
+/// point the request somewhere else is refused. The rule is the shared one,
+/// `latch_proto::ids::is_valid_id`.
 pub(crate) fn path_segment(id: &str) -> Result<&str> {
-    let safe = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
-    if !id.is_empty() && id.chars().all(safe) {
+    if latch_proto::ids::is_valid_id(id) {
         Ok(id)
     } else {
         Err(Error::BadId(id.to_owned()))
@@ -113,7 +113,9 @@ mod tests {
     #[test]
     fn path_segments_cannot_leave_their_place() {
         assert_eq!(path_segment("evt_01JFD8K9W2").unwrap(), "evt_01JFD8K9W2");
-        for bad in ["", "..", "a/b", "a?b", "a#b", "a%2fb", "a b"] {
+        assert_eq!(path_segment("a.b-c_d").unwrap(), "a.b-c_d");
+        let too_long = "x".repeat(65);
+        for bad in ["", ".", "..", "a/b", "a?b", "a#b", "a%2fb", "a b", &too_long] {
             assert!(matches!(path_segment(bad), Err(Error::BadId(_))), "{bad:?} was accepted");
         }
     }

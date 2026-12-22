@@ -120,6 +120,7 @@
       "properties": {
         "can_block": {
           "default": false,
+          "description": "The adapter can hold the action until a decision arrives, and stop it.\nWithout this an `APPROVAL_REQUEST` is a notice that can only be\nacknowledged; see [`Event::is_acknowledge_only`].",
           "type": "boolean"
         },
         "can_cancel": {

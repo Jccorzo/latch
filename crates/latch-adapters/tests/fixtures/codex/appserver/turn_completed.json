@@ -1,0 +1,18 @@
+{
+  "method": "turn/completed",
+  "params": {
+    "threadId": "019b6f2e-7a41-7c20-9d53-2f6f1c0a4e11",
+    "turn": {
+      "id": "019b6f2e-9c05-7b12-8a40-5d1e7f3b2c90",
+      "clientTurnId": null,
+      "rootTurnId": null,
+      "items": [],
+      "itemsView": "full",
+      "status": "completed",
+      "error": null,
+      "startedAt": 1797803500,
+      "completedAt": 1797803560,
+      "durationMs": 60250
+    }
+  }
+}

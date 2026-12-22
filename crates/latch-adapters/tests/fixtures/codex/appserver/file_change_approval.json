@@ -1,0 +1,12 @@
+{
+  "id": 43,
+  "method": "item/fileChange/requestApproval",
+  "params": {
+    "threadId": "019b6f2e-7a41-7c20-9d53-2f6f1c0a4e11",
+    "turnId": "019b6f2e-9c05-7b12-8a40-5d1e7f3b2c90",
+    "itemId": "call_Fc7",
+    "startedAtMs": 1797803522000,
+    "reason": "Writes outside the workspace",
+    "grantRoot": null
+  }
+}

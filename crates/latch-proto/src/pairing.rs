@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::encoding::{b64_decode, b64_encode};
+use crate::url::UrlError;
 use crate::ProtoError;
 
 /// Version of the pairing link format.
@@ -19,9 +20,12 @@ pub const PAIRING_LINK_VERSION: u32 = 0;
 ///   server.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PairingLink {
-    /// Base URL of the relay, such as `https://relay.example`.
+    /// Base URL of the relay, such as `https://relay.example`. See
+    /// [`validate_relay_url`] for what is accepted.
     pub relay: String,
+    /// The slot the relay issued. Passes [`crate::ids::is_valid_id`].
     pub slot_id: String,
+    /// The workstation's identifier. Passes [`crate::ids::is_valid_id`].
     pub workstation_id: String,
     pub workstation_label: String,
     /// Single-use X25519 public key for this pairing attempt.
@@ -61,16 +65,20 @@ impl PairingLink {
         format!("{}/pair#{}", site.trim_end_matches('/'), self.parameters())
     }
 
-    /// Parses either form.
+    /// Parses either form, and refuses a link that fails [`PairingLink::validate`].
+    ///
+    /// A link is untrusted input: anyone can print a QR code. The rules are in
+    /// `docs/protocol/01-pairing.md`, and `vectors/pairing.json` lists links
+    /// that must parse and links that must not.
     pub fn parse(url: &str) -> Result<Self, ProtoError> {
         let err = |m: &str| ProtoError::PairingLink(m.to_owned());
         let parameters = if let Some(rest) = url.strip_prefix("latch://pair?") {
-            rest
-        } else if let Some((before, fragment)) = url.split_once('#') {
-            let path = before.split('?').next().unwrap_or(before);
-            if !(before.starts_with("https://") && path.trim_end_matches('/').ends_with("/pair")) {
-                return Err(err("not a pairing URL"));
+            if rest.contains('#') {
+                return Err(err("the app form has no fragment"));
             }
+            rest
+        } else if let Some((address, fragment)) = url.split_once('#') {
+            check_web_address(address)?;
             fragment
         } else {
             return Err(err("not a pairing URL"));
@@ -103,12 +111,8 @@ impl PairingLink {
         if version.as_deref() != Some("0") {
             return Err(err("unsupported pairing link version"));
         }
-        let relay = relay.ok_or_else(|| err("missing relay"))?;
-        if !(relay.starts_with("https://") || relay.starts_with("http://")) {
-            return Err(err("relay must be an http or https URL"));
-        }
-        Ok(PairingLink {
-            relay,
+        let link = PairingLink {
+            relay: relay.ok_or_else(|| err("missing relay"))?,
             slot_id: slot_id.ok_or_else(|| err("missing slot"))?,
             workstation_id: workstation_id.ok_or_else(|| err("missing workstation"))?,
             workstation_label: label.unwrap_or_default(),
@@ -116,7 +120,70 @@ impl PairingLink {
             pairing_secret: pairing_secret.ok_or_else(|| err("missing pairing secret"))?,
             identity_key: identity_key.ok_or_else(|| err("missing identity key"))?,
             referrer,
+        };
+        link.validate()?;
+        Ok(link)
+    }
+
+    /// Checks the parts of a link that have a rule: the relay URL
+    /// ([`validate_relay_url`]) and the two identifiers
+    /// ([`crate::ids::is_valid_id`]).
+    ///
+    /// [`PairingLink::parse`] applies this to every link it reads. A
+    /// workstation should call it on a link it built before showing it, so
+    /// that it never shows a QR code that every phone will refuse.
+    pub fn validate(&self) -> Result<(), ProtoError> {
+        let err = |m: &str| ProtoError::PairingLink(m.to_owned());
+        validate_relay_url(&self.relay)?;
+        if !crate::ids::is_valid_id(&self.slot_id) {
+            return Err(err("slot is not a valid identifier"));
+        }
+        if !crate::ids::is_valid_id(&self.workstation_id) {
+            return Err(err("workstation is not a valid identifier"));
+        }
+        Ok(())
+    }
+}
+
+/// Checks the base URL of a relay, as carried in a pairing link.
+///
+/// - It is `https://host[:port]`, with an optional path.
+/// - `http://` is accepted only when the host is on the same machine:
+///   `localhost`, an address in `127.0.0.0/8`, or `[::1]`. That is for a relay
+///   on a development machine.
+/// - The host is a DNS name in ASCII, an IPv4 address written as four decimal
+///   numbers, or an IPv6 address in square brackets.
+/// - It has no user name or password, no query and no fragment.
+/// - The scheme is written in lower case.
+pub fn validate_relay_url(relay: &str) -> Result<(), ProtoError> {
+    let err = |m: &str| ProtoError::PairingLink(m.to_owned());
+    let url = crate::url::parse(relay, &["https", "http"]).map_err(|e| {
+        err(match e {
+            UrlError::Scheme => "relay must be an http or https URL",
+            UrlError::Characters => "relay has a character a URL may not hold",
+            UrlError::UserInfo => "relay must not have a user name or password",
+            UrlError::Host => "relay has no usable host",
+            UrlError::Port => "relay has a bad port",
         })
+    })?;
+    if url.has_query || url.has_fragment {
+        return Err(err("relay must not have a query or fragment"));
+    }
+    if url.scheme == "http" && !url.loopback {
+        return Err(err("relay must be https unless its host is this machine"));
+    }
+    Ok(())
+}
+
+/// Checks the part of the web form before `#`: `https://<host>...`, with a
+/// real host and a path that ends in `/pair`.
+fn check_web_address(address: &str) -> Result<(), ProtoError> {
+    let not_a_link = || ProtoError::PairingLink("not a pairing URL".to_owned());
+    let url = crate::url::parse(address, &["https"]).map_err(|_| not_a_link())?;
+    if url.path.trim_end_matches('/').ends_with("/pair") {
+        Ok(())
+    } else {
+        Err(not_a_link())
     }
 }
 
@@ -196,5 +263,94 @@ mod tests {
         assert!(PairingLink::parse(&short_key).is_err());
         let bad_relay = link().to_app_url().replace("https%3A%2F%2Frelay.example", "ftp%3A%2F%2Fx");
         assert!(PairingLink::parse(&bad_relay).is_err());
+    }
+
+    fn with(change: impl Fn(&mut PairingLink)) -> Result<PairingLink, ProtoError> {
+        let mut changed = link();
+        change(&mut changed);
+        PairingLink::parse(&changed.to_app_url())
+    }
+
+    #[test]
+    fn identifiers_must_pass_the_shared_rule() {
+        assert!(with(|l| l.slot_id = "slot.1-A_b".into()).is_ok());
+        for bad in ["", "..", "a/b", "a b", "slot?x", &"s".repeat(65)] {
+            assert!(with(|l| l.slot_id = bad.into()).is_err(), "slot {bad:?}");
+            assert!(with(|l| l.workstation_id = bad.into()).is_err(), "workstation {bad:?}");
+        }
+        // Present with no value is not the same as a valid identifier.
+        let empty_slot = link().to_app_url().replace("s=slot_01ABC", "s=");
+        assert!(PairingLink::parse(&empty_slot).is_err());
+    }
+
+    #[test]
+    fn relay_must_be_https_or_http_on_this_machine() {
+        for good in [
+            "https://relay.example",
+            "https://relay.example:8443",
+            "https://relay.example/latch",
+            "https://192.0.2.7",
+            "http://localhost:8787",
+            "http://127.0.0.1:8787",
+            "http://127.8.9.10",
+            "http://[::1]:8787",
+        ] {
+            assert!(with(|l| l.relay = good.into()).is_ok(), "{good}");
+        }
+        for bad in [
+            "http://relay.example",
+            "http://192.168.1.20:8787",
+            "http://localhost.example",
+            "http://127.1",
+            "https://relay.example@other.example",
+            "https://user:pw@relay.example",
+            "https://relay.example?x=1",
+            "https://relay.example/#frag",
+            "https://",
+            "https:///v1",
+            "https://relay.example:99999",
+            "HTTPS://relay.example",
+            "https://relay.example/a b",
+            "wss://relay.example",
+        ] {
+            assert!(with(|l| l.relay = bad.into()).is_err(), "{bad}");
+            assert!(validate_relay_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn web_form_needs_a_real_host_and_the_pair_path() {
+        let parameters = link().to_app_url().replace("latch://pair?", "");
+        for good in
+            ["https://latch.example/pair", "https://latch.example/app/pair/", "https://latch.example/pair?utm=x"]
+        {
+            assert_eq!(PairingLink::parse(&format!("{good}#{parameters}")).unwrap(), link(), "{good}");
+        }
+        for bad in [
+            "https://pair",
+            "https:///pair",
+            "https://user@latch.example/pair",
+            "https://latch.example/xpair",
+            "https://latch.example/pair/more",
+            "https://latch.example:0/pair",
+            "http://localhost/pair",
+        ] {
+            assert!(PairingLink::parse(&format!("{bad}#{parameters}")).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn app_form_has_no_fragment() {
+        let url = format!("{}#ignored", link().to_app_url());
+        assert!(PairingLink::parse(&url).is_err());
+    }
+
+    #[test]
+    fn validate_is_what_parse_applies() {
+        assert!(link().validate().is_ok());
+        let mut bad = link();
+        bad.relay = "http://relay.example".into();
+        assert!(bad.validate().is_err());
+        assert!(PairingLink::parse(&bad.to_app_url()).is_err());
     }
 }

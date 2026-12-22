@@ -1,0 +1,12 @@
+{
+  "session_id": "019b6f2e-7a41-7c20-9d53-2f6f1c0a4e11",
+  "turn_id": "019b6f2e-9c05-7b12-8a40-5d1e7f3b2c90",
+  "transcript_path": null,
+  "cwd": "/home/dev/src/orders-api",
+  "hook_event_name": "PreToolUse",
+  "model": "gpt-5.1-codex",
+  "permission_mode": "default",
+  "tool_name": "Bash",
+  "tool_use_id": "call_Qm3x8Vt2",
+  "tool_input": { "command": "cargo test -p orders" }
+}
