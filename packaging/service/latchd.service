@@ -1,0 +1,33 @@
+# systemd user unit: runs latchd while you are logged in.
+#
+# Install by hand (docs/install.md has the same steps):
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp latchd.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now latchd.service
+#
+# If latchd is not in ~/.latch/bin, change ExecStart. `%h` is your home
+# directory. Do not start another latchd by hand as well: two cannot share a
+# home directory, and the second one stops with an error.
+
+[Unit]
+Description=Latch workstation daemon
+# After five failed starts in a minute, stop trying. `systemctl --user
+# status latchd` then shows why.
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=%h/.latch/bin/latchd --foreground
+# latchd exits with 0 when it is asked to end, and with 1 when it cannot run.
+Restart=on-failure
+RestartSec=5
+UMask=0077
+# latchd writes its own log, ~/.latch/logs/latchd.log. With --foreground it
+# prints the same lines, so the journal has them too, together with errors
+# from before the log file is open.
+
+[Install]
+WantedBy=default.target

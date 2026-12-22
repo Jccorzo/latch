@@ -1,0 +1,19 @@
+{
+  "name": "latch-unpublished",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Approve, deny or redirect your local coding agents from your phone",
+  "license": "Apache-2.0",
+  "bin": {
+    "latch": "bin/latch.js",
+    "latchd": "bin/latchd.js"
+  },
+  "scripts": {
+    "postinstall": "node lib/postinstall.js",
+    "test": "node --test test.js"
+  },
+  "files": ["bin", "lib", "release.json"],
+  "os": ["darwin", "linux"],
+  "cpu": ["x64", "arm64"],
+  "engines": { "node": ">=18" }
+}

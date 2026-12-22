@@ -1,0 +1,61 @@
+# Template of the Homebrew formula. packaging/render.py fills in the names
+# between @ signs from a release's SHA256SUMS. Do not edit a filled-in copy:
+# change this file and run it again.
+#
+# To verify: no Homebrew was available where this was written. Run
+# `brew audit --strict --formula latch` and `brew install --formula` on the
+# filled-in file before it goes into a tap.
+class Latch < Formula
+  desc "Approve, deny or redirect local coding agents from your phone"
+  homepage "https://github.com/@REPOSITORY@"
+  version "@VERSION@"
+  license "Apache-2.0"
+
+  on_macos do
+    on_arm do
+      url "https://github.com/@REPOSITORY@/releases/download/v@VERSION@/latch-v@VERSION@-aarch64-apple-darwin.tar.gz"
+      sha256 "@SHA256:aarch64-apple-darwin@"
+    end
+    on_intel do
+      url "https://github.com/@REPOSITORY@/releases/download/v@VERSION@/latch-v@VERSION@-x86_64-apple-darwin.tar.gz"
+      sha256 "@SHA256:x86_64-apple-darwin@"
+    end
+  end
+
+  on_linux do
+    on_arm do
+      url "https://github.com/@REPOSITORY@/releases/download/v@VERSION@/latch-v@VERSION@-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "@SHA256:aarch64-unknown-linux-gnu@"
+    end
+    on_intel do
+      url "https://github.com/@REPOSITORY@/releases/download/v@VERSION@/latch-v@VERSION@-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "@SHA256:x86_64-unknown-linux-gnu@"
+    end
+  end
+
+  def install
+    bin.install "latch", "latchd"
+    generate_completions_from_executable(bin/"latch", "completions")
+  end
+
+  service do
+    run [opt_bin/"latchd", "--foreground"]
+    keep_alive successful_exit: false
+  end
+
+  def caveats
+    <<~EOS
+      Start the daemon with `latchd`, or at every login with
+        brew services start latch
+      Then connect your coding agent and pair a phone:
+        latch init
+      Before you uninstall, remove Latch's hooks: see docs/install.md in
+        https://github.com/@REPOSITORY@
+    EOS
+  end
+
+  test do
+    assert_equal "latch #{version}", shell_output("#{bin}/latch --version").strip
+    assert_equal "latchd #{version}", shell_output("#{bin}/latchd --version").strip
+  end
+end
