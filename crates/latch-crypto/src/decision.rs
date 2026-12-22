@@ -375,6 +375,7 @@ mod tests {
             cwd: Some("/src/app".into()),
             risk_level: risk,
             risk_reasons: vec![],
+            redacted: false,
         };
         Event {
             schema_version: latch_proto::SCHEMA_VERSION.into(),
@@ -394,6 +395,8 @@ mod tests {
             run_summary: None,
             resolves_event_id: None,
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: false, can_cancel: true },
+            attention: None,
+            redacted: false,
         }
     }
 

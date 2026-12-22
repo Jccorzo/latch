@@ -56,6 +56,9 @@ pub enum Notice {
     },
 }
 
+// A request is built once and written to the socket. Boxing the large
+// fields would change every place that builds or reads one for no gain.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op")]
 pub enum Operation {

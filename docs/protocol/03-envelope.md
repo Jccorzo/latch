@@ -466,15 +466,21 @@ The event then carries a reference to it.
 The plaintext is not framed, padded or compressed, so the stored size shows
 the plaintext size exactly (stored size minus 40).
 
+The stored form is at most 5,000,000 bytes
+(`latch_proto::event::BLOB_MAX_BYTES`), so the plaintext is at most 4,999,960.
+A workstation does not make a larger blob: it sends the event without the
+patch and says so in it ([07-events.md](07-events.md#diff_summary)).
+
 Opening fails with `key` when the key is not 32 bytes, with
 `envelope: blob is too short` when the stored form is shorter than 40 bytes,
 and with `authentication` when the tag does not verify.
 
 The reference inside an event is `diff_summary.external_blob`
 ([07-events.md](07-events.md#diff_summary)): the blob's identifier, its key,
-`ciphertext_sha256` and `size`. The key travels inside the event's envelope,
-so the relay never sees it. A phone that downloads a blob SHOULD check its
-SHA-256 against the event before decrypting.
+`ciphertext_sha256` and `size`, which is the size of the stored form. The key
+travels inside the event's envelope, so the relay never sees it. A phone that
+downloads a blob SHOULD check its length and its SHA-256 against the event
+before decrypting.
 
 The associated data is the same constant for every blob. It does not bind the
 blob to its identifier or to an event; the per-blob key and the hash in the

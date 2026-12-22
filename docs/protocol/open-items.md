@@ -83,11 +83,11 @@ not run next to a `latchd`.
   encryption if it is to be bound.
 - The upload is not defined: the method for `upload_url`, its headers, how the
   relay knows the uploader is the workstation that asked, and what it answers.
-- `size` in `BlobRef` has no stated meaning. The examples use the stored size.
 - A blob is not padded. Its stored size is the plaintext size plus 40, so the
   relay learns the exact size of every large diff.
-- Not defined: the largest blob, how long the relay keeps one, and whether a
-  blob is deleted when its event is resolved or expires.
+- Not defined: how long the relay keeps a blob, and whether a blob is
+  deleted when its event is resolved or expires. (The largest blob is now
+  defined: `BLOB_MAX_BYTES`.)
 - The download is now defined
   ([05-phone-api.md](05-phone-api.md#get-v1blobsblob_id)): a signed `GET` that
   answers the stored bytes. The upload is still open.
@@ -261,7 +261,7 @@ holding the notes is not misled.
 | D-23 | Slot lifetime | Five minutes | Whatever `pair.slot.expires_at_unix_ms` says (N-12) |
 | D-24 | Event lifetime | Thirty minutes | Whatever the workstation writes in `expires_at_unix_ms` |
 | D-25 | Push payload | A custom object with named fields | No type (N-7) |
-| D-26 | Inline diff budget | 3 kilobytes of hunks fit in a push | They do not; see R-11 |
+| D-26 | Inline diff budget | 3 kilobytes of hunks fit in a push | They do not. The limit is 1,024 bytes (`INLINE_PATCH_MAX_BYTES`); see the Settled table |
 
 ---
 
@@ -560,18 +560,6 @@ None of this is content. It is a fairly detailed activity record. Whether the
 sequence number and epoch need to be in clear at all (they could be encrypted
 under a header key, as in other ratchets) is worth asking.
 
-### R-11. Inline diffs barely fit in a push
-
-A push payload is about 4 kilobytes. An envelope is base64 in it, the event is
-JSON in the envelope, and inline hunks are base64 again in that JSON. Padding
-rounds up to 512 bytes. With the example approval event (about 900 bytes of
-JSON), roughly 1.2 kilobytes of raw diff is the most that still fits in five
-blocks; the design notes assumed 3 kilobytes. See the size table in
-[05-phone-api.md](05-phone-api.md#push-payloads).
-
-Either the push is treated as a signal and the phone always fetches, or the
-inline limit is set from this arithmetic, or the event encoding changes.
-
 ### R-12. Live Activity state is not authenticated
 
 By design it is cleartext. It is also unauthenticated: the relay or the push
@@ -659,3 +647,8 @@ it is written.
 | A check without the signature | `decision::check_unsigned(event, decision, device_id, now)` runs every rule but the signature; `check` is built on it, and the phone binding uses it before asking for a signature | [04-decisions.md](04-decisions.md#the-check-without-the-signature) |
 | The phone learns that its decision was refused | `WorkstationMessage::DecisionRefused { event_id, reason }`, with `reason` one of the ten check names. No `resolved` message was added: the relay's `resolved` list and `EVENT_RESOLVED` already say that an event is over (N-13) | [04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused) |
 | Identifiers (was "nothing checks their shape") | One rule for every identifier: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, not `.` or `..`. Exported as `latch_proto::ids::is_valid_id` and applied by the link parser, the workstation, the reference relay and the test phone | [00-conventions.md](00-conventions.md#identifiers) |
+| R-11. Inline diffs barely fit in a push | The inline limit is set from the arithmetic: `INLINE_PATCH_MAX_BYTES` = 1,024, so the example approval request with a full inline diff takes five blocks (3,487 characters in a push). The platform limits themselves are still marked "To verify" | [05-phone-api.md](05-phone-api.md#push-payloads) |
+| N-6 (part). Blob size | `BLOB_MAX_BYTES` = 5,000,000, and `BlobRef.size` is the stored size (nonce, ciphertext, tag). Upload, lifetime and associated data are still open in N-6 | [07-events.md](07-events.md#diff_summary) |
+| What the phone is shown | `Event.redacted` and `Action.redacted` say that the phone sees a scrubbed form. `integrity.action_sha256` covers the real action, and a phone never compares it with what it displays | [07-events.md](07-events.md#what-the-phone-is-shown) |
+| Diff summary additions | `secrets_hidden`, `hidden_by_repository_rules`, `nested_repositories` and `patch_omitted`, all optional | [07-events.md](07-events.md#diff_summary) |
+| A notice for "the agent needs you" | `EventType::ATTENTION` with an `attention { message }` object; it accepts no decision. `agent` gains optional `agent_id` and `agent_type` for sub-agents | [07-events.md](07-events.md#attention) |

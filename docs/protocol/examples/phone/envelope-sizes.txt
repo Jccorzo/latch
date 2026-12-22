@@ -8,7 +8,8 @@ blocks  largest payload  envelope bytes  base64url characters
      7             3579            3639                  4852
      8             4091            4151                  5535
 
-example message                         payload bytes  blocks  base64url characters
-paired                                            109       1                   756
-event (the approval request example)              910       2                  1439
-decision (the approve example)                    600       2                  1439
+example message                                            payload bytes  blocks  base64url characters
+paired                                                               109       1                   756
+event (the approval request example)                                 910       2                  1439
+decision (the approve example)                                       600       2                  1439
+event (that request with a 1024-byte inline diff)                   2405       5                  3487

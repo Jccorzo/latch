@@ -5,7 +5,7 @@
 
 use latch_crypto::session::Role;
 use latch_proto::decision::{DecisionKind, SignedDecision, MAX_GRANT_TTL_SECONDS};
-use latch_proto::event::{Capabilities, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary};
+use latch_proto::event::{Capabilities, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary, INLINE_PATCH_MAX_BYTES};
 use latch_proto::local::{
     ActionInput, AwayMode, DaemonStatus, DecidedBy, DeviceSummary, GateOutcome, LocalErrorCode, Notice, Operation,
     Outcome, PendingSummary, Request, Response, Verdict, LOCAL_PROTOCOL_VERSION,
@@ -61,6 +61,18 @@ pub fn decision_request_body(pairing: &PairingFile) -> String {
 /// A table of envelope sizes: for each number of padding blocks, the
 /// largest payload, the envelope length and its base64url length; then the
 /// same for the example messages of the pairing vector.
+/// How many padding blocks a payload of this length takes.
+pub fn blocks_for(payload_len: usize) -> usize {
+    (5 + payload_len).div_ceil(crate::manual::PAD_BLOCK)
+}
+
+/// The length of the message that carries the example approval request with
+/// the largest inline diff.
+pub fn largest_inline_diff_payload_len() -> usize {
+    let event = fixtures::approval_event_with_largest_inline_diff();
+    serde_json::to_vec(&WorkstationMessage::Event { event: Box::new(event) }).expect("an event serialises").len()
+}
+
 fn envelope_sizes(pairing: &PairingFile) -> String {
     let base64_len = |bytes: usize| (bytes * 4).div_ceil(3);
     let envelope_len = |blocks: usize| 15 + 24 + blocks * crate::manual::PAD_BLOCK + 16;
@@ -73,17 +85,25 @@ fn envelope_sizes(pairing: &PairingFile) -> String {
             base64_len(envelope)
         ));
     }
-    out.push_str("\nexample message                         payload bytes  blocks  base64url characters\n");
-    let names = ["paired", "event (the approval request example)", "decision (the approve example)"];
-    for (name, envelope) in names.iter().zip(&pairing.vectors[0].expected.envelopes) {
-        let blocks = (5 + envelope.payload.len()).div_ceil(crate::manual::PAD_BLOCK);
-        assert_eq!(envelope.envelope_hex.len() / 2, envelope_len(blocks));
+    out.push_str(
+        "\nexample message                                            payload bytes  blocks  base64url characters\n",
+    );
+    let mut row = |name: &str, payload_len: usize| {
+        let blocks = blocks_for(payload_len);
         out.push_str(&format!(
-            "{name:<38}  {:>13}  {blocks:>6}  {:>20}\n",
-            envelope.payload.len(),
+            "{name:<57}  {payload_len:>13}  {blocks:>6}  {:>20}\n",
             base64_len(envelope_len(blocks))
         ));
+    };
+    let names = ["paired", "event (the approval request example)", "decision (the approve example)"];
+    for (name, envelope) in names.iter().zip(&pairing.vectors[0].expected.envelopes) {
+        assert_eq!(envelope.envelope_hex.len() / 2, envelope_len(blocks_for(envelope.payload.len())));
+        row(name, envelope.payload.len());
     }
+    row(
+        &format!("event (that request with a {INLINE_PATCH_MAX_BYTES}-byte inline diff)"),
+        largest_inline_diff_payload_len(),
+    );
     out
 }
 
@@ -119,9 +139,10 @@ fn accepted_decisions() -> String {
         EventType::LoopDetected => fixtures::loop_event(),
         EventType::RunComplete => fixtures::run_complete_event(),
         EventType::EventResolved => fixtures::event_resolved_event(),
+        EventType::Attention => fixtures::attention_event(),
     };
     let none = Capabilities::default();
-    let rows: [(EventType, &str, Capabilities); 11] = [
+    let rows: [(EventType, &str, Capabilities); 12] = [
         (EventType::ApprovalRequest, "none", none),
         (
             EventType::ApprovalRequest,
@@ -137,6 +158,7 @@ fn accepted_decisions() -> String {
         (EventType::LoopDetected, "all", fixtures::all_capabilities()),
         (EventType::RunComplete, "all", fixtures::all_capabilities()),
         (EventType::EventResolved, "all", fixtures::all_capabilities()),
+        (EventType::Attention, "all", fixtures::all_capabilities()),
     ];
     let mut out = String::from("event type        capabilities          accepted decisions\n");
     for (event_type, label, capabilities) in rows {
@@ -410,6 +432,9 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     out.json("events/loop-detected.json", &fixtures::loop_event());
     out.json("events/run-complete.json", &fixtures::run_complete_event());
     out.json("events/event-resolved.json", &fixtures::event_resolved_event());
+    out.json("events/attention.json", &fixtures::attention_event());
+    out.json("events/approval-request-redacted.json", &fixtures::approval_event_redacted());
+    out.json("events/diff-review-omitted.json", &fixtures::diff_event_omitted());
     let full = src.digest.actions.iter().find(|a| a.name == "full").expect("digest vector exists");
     out.table("events/action-digest-input.txt", &full.digest_input_parts);
 

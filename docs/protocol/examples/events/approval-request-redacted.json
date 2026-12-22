@@ -1,0 +1,39 @@
+{
+  "schema_version": "1.0",
+  "event_id": "evt_00000000000000000000000013",
+  "event_type": "APPROVAL_REQUEST",
+  "workstation": {
+    "id": "wks_00000000000000000000000001",
+    "label": "Test laptop & café"
+  },
+  "agent": {
+    "adapter": "A1",
+    "harness": "example-harness",
+    "version": "1.2.3",
+    "session_id": "ses_example",
+    "repo_name": "billing-service",
+    "worktree": "feat/webhook-retry",
+    "bypass_mode": false
+  },
+  "action": {
+    "tool": "bash",
+    "command": "psql --host db.internal --password=[REDACTED:password] -c 'select 1'",
+    "cwd": "/src/billing-service",
+    "risk_level": "MEDIUM",
+    "risk_reasons": [],
+    "redacted": true
+  },
+  "capabilities": {
+    "can_block": true,
+    "can_steer": true,
+    "can_edit_args": false,
+    "can_cancel": true
+  },
+  "integrity": {
+    "action_sha256": "3601c2f100deccbfc306ecaf95b02a73e4a12d1f5c474a185c1dea4f4a52bd05",
+    "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+    "issued_at_unix_ms": 1800000000000,
+    "expires_at_unix_ms": 1800001800000
+  },
+  "redacted": true
+}

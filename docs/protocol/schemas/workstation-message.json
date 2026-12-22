@@ -17,6 +17,10 @@
             "null"
           ]
         },
+        "redacted": {
+          "description": "True when `tool`, `command`, `args` or `cwd` here are not the ones\nthat will run: the workstation replaced secrets with markers, or cut\nlong text, before it sent the event. `integrity.action_sha256` is\nalways over the real action, so a phone must never compute a digest\nfrom what it displays and compare the two.",
+          "type": "boolean"
+        },
         "risk_level": {
           "$ref": "#/$defs/RiskLevel"
         },
@@ -42,6 +46,20 @@
         "adapter": {
           "description": "Adapter that produced the event: `A1` to `A7`, or `embed`.",
           "type": "string"
+        },
+        "agent_id": {
+          "description": "The harness's identifier for the sub-agent that raised the event,\nwhen the event comes from a sub-agent and not from the main agent of\nthe session.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_type": {
+          "description": "What kind of sub-agent it is, in the harness's own words, such as\n`reviewer` or `explorer`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "bypass_mode": {
           "default": false,
@@ -87,6 +105,19 @@
       ],
       "type": "object"
     },
+    "Attention": {
+      "description": "What an `ATTENTION` event says.",
+      "properties": {
+        "message": {
+          "description": "The harness's own words, with secrets replaced: \"waiting for your\ninput\", for example.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "message"
+      ],
+      "type": "object"
+    },
     "BlobRef": {
       "description": "A diff too large for a push payload, stored encrypted on the relay.",
       "properties": {
@@ -102,6 +133,7 @@
           "type": "string"
         },
         "size": {
+          "description": "Size of the blob as stored, in bytes: nonce, ciphertext and tag. The\nsame number as `size` in `blob.request`, and what a download\nreturns. The patch inside is 40 bytes shorter. At most\n[`BLOB_MAX_BYTES`].",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
@@ -160,6 +192,12 @@
           "minimum": 0,
           "type": "integer"
         },
+        "hidden_by_repository_rules": {
+          "description": "How many of `secrets_hidden` were found by a rule that comes from the\nrepository itself, and not from the user's own configuration. A\nhostile repository could use such a rule to hide part of a change, so\na phone points these out. Zero when absent.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
         "inline_hunks": {
           "anyOf": [
             {
@@ -171,6 +209,23 @@
           ]
         },
         "insertions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nested_repositories": {
+          "description": "Paths of submodules and other repositories inside the working tree,\nwith secrets replaced. Changes inside them are not part of this\ndiff, and the reader must be told so.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "patch_omitted": {
+          "description": "True when there is a patch and it is neither in `inline_hunks` nor in\n`external_blob`: it was too large, was not text, or could not be\nchecked for secrets. The counts still stand. The reader must be told\nthat there is more to see at the workstation.",
+          "type": "boolean"
+        },
+        "secrets_hidden": {
+          "description": "How many secrets the workstation replaced with markers in the patch\nand in its paths. Zero when absent.",
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
@@ -204,6 +259,17 @@
               "type": "null"
             }
           ]
+        },
+        "attention": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Attention"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "For `ATTENTION`: what the agent wants."
         },
         "capabilities": {
           "$ref": "#/$defs/Capabilities",
@@ -242,6 +308,10 @@
               "type": "null"
             }
           ]
+        },
+        "redacted": {
+          "description": "True when the phone sees a scrubbed form of this event: somewhere in\nit the workstation replaced a secret with a marker, cut long text, or\nleft a part out. For the action alone see [`Action::redacted`].",
+          "type": "boolean"
         },
         "resolves_event_id": {
           "description": "For `EVENT_RESOLVED`: the event that was decided elsewhere.",
@@ -301,6 +371,11 @@
         {
           "const": "EVENT_RESOLVED",
           "description": "An earlier event was decided elsewhere. Clears it on other devices.",
+          "type": "string"
+        },
+        {
+          "const": "ATTENTION",
+          "description": "The agent needs its user: it waits for input, or has something to\nsay. Informational; the text is in [`Event::attention`].",
           "type": "string"
         }
       ]

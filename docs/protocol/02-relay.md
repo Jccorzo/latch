@@ -435,7 +435,7 @@ A diff too large for an event is encrypted separately and stored on the relay
 | Field | Value |
 |:--|:--|
 | `request_id` | Any text; copied into the answer |
-| `size` | Size of the encrypted blob in bytes: nonce, ciphertext and tag |
+| `size` | Size of the encrypted blob in bytes: nonce, ciphertext and tag. At most 5,000,000 (`latch_proto::event::BLOB_MAX_BYTES`); a relay MUST accept a blob of that size and MAY refuse a larger one with `too_large` |
 | `ciphertext_sha256` | SHA-256 of the encrypted blob, hex |
 
 ### `blob.ticket` (relay to workstation)

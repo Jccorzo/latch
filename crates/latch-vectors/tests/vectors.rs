@@ -129,6 +129,36 @@ fn digest_vectors_hold() {
     digest::verify(&committed().digest).unwrap();
 }
 
+/// The inline limit is set so that an approval request with the largest
+/// inline diff still fits in a push: five padding blocks, which are 3,487
+/// characters of base64url, under the 4,000 bytes of the smaller of the two
+/// push services.
+#[test]
+fn the_largest_inline_diff_fits_in_a_push() {
+    use latch_proto::event::INLINE_PATCH_MAX_BYTES;
+    let event = fixtures::approval_event_with_largest_inline_diff();
+    let hunks = event.diff_summary.as_ref().unwrap().inline_hunks.as_ref().unwrap();
+    assert_eq!(hunks.data.len(), INLINE_PATCH_MAX_BYTES);
+    let payload = latch_vectors::examples::largest_inline_diff_payload_len();
+    let blocks = latch_vectors::examples::blocks_for(payload);
+    assert!(blocks <= 5, "{payload} bytes take {blocks} blocks");
+    let envelope = 15 + 24 + blocks * 512 + 16;
+    let base64url = (envelope * 4).div_ceil(3);
+    assert!(base64url + 500 <= 4000, "{base64url} characters leave too little for the rest of the push");
+}
+
+/// What a phone is shown is not what the digest covers when the action was
+/// scrubbed.
+#[test]
+fn a_redacted_action_does_not_hash_to_the_digest_in_its_event() {
+    let event = fixtures::approval_event_redacted();
+    let shown = event.action.as_ref().unwrap();
+    assert!(shown.redacted && event.redacted);
+    assert_eq!(event.integrity.action_sha256, Some(fixtures::action_with_secret().digest()));
+    assert_ne!(event.integrity.action_sha256, Some(shown.digest()));
+    assert!(!event.capabilities.can_edit_args);
+}
+
 #[test]
 fn relay_hello_vectors_hold() {
     let file = committed().relay_hello;
