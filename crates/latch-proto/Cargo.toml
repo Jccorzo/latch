@@ -1,0 +1,19 @@
+[package]
+name = "latch-proto"
+description = "Latch wire protocol: events, decisions, relay frames and pairing links"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+base64.workspace = true
+hex.workspace = true
+getrandom.workspace = true
+schemars.workspace = true
+form_urlencoded.workspace = true

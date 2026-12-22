@@ -1,0 +1,36 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/Jccorzo/latch"
+
+[workspace.dependencies]
+latch-proto = { path = "crates/latch-proto", version = "0.0.1" }
+latch-crypto = { path = "crates/latch-crypto", version = "0.0.1" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+sha2 = "0.11"
+hmac = "0.13"
+hkdf = "0.13"
+base64 = "0.22"
+hex = "0.4"
+getrandom = "0.4"
+zeroize = "1"
+schemars = "1"
+form_urlencoded = "1"
+chacha20poly1305 = "0.11"
+x25519-dalek = "3"
+ed25519-dalek = "3"
+p256 = { version = "0.14", features = ["ecdsa"] }
+snow = { version = "0.10", default-features = false, features = ["std", "default-resolver", "use-chacha20poly1305", "use-sha2", "use-curve25519", "use-getrandom", "risky-raw-split"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

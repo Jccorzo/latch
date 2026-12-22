@@ -1,0 +1,30 @@
+//! Wire protocol for Latch.
+//!
+//! This crate holds data shapes only: events, decisions, relay frames and the
+//! pairing link. It performs no encryption and no network I/O. The written
+//! specification is in `docs/protocol/` and this crate is its reference
+//! implementation.
+
+pub mod decision;
+pub mod encoding;
+pub mod event;
+pub mod ids;
+pub mod local;
+pub mod pairing;
+pub mod phone;
+pub mod relay;
+
+/// Version exchanged in the first relay frame. Bumped on any incompatible
+/// change to frames, envelopes or signing inputs.
+pub const PROTOCOL_VERSION: u32 = 0;
+
+/// Version of the event and decision JSON bodies.
+pub const SCHEMA_VERSION: &str = "1.0";
+
+#[derive(Debug, thiserror::Error)]
+pub enum ProtoError {
+    #[error("invalid pairing link: {0}")]
+    PairingLink(String),
+    #[error("invalid encoding: {0}")]
+    Encoding(String),
+}

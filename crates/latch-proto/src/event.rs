@@ -1,0 +1,342 @@
+//! Events sent from the workstation to the phone.
+//!
+//! Every adapter produces these shapes, so the phone and the policy engine do
+//! not depend on which harness raised the event.
+
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::decision::DecisionKind;
+use crate::encoding::{canonical_json, put_field, put_opt_field};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum EventType {
+    /// A tool call needs a human decision.
+    ApprovalRequest,
+    /// A diff is ready for review.
+    DiffReview,
+    /// The loop, hang or burn detector fired.
+    LoopDetected,
+    /// The agent stopped. Informational.
+    RunComplete,
+    /// An earlier event was decided elsewhere. Clears it on other devices.
+    EventResolved,
+}
+
+impl EventType {
+    /// Decisions the workstation accepts for this event type. An adapter's
+    /// capabilities narrow the list further; see [`Event::accepted_decisions`].
+    pub fn accepted_decisions(self) -> &'static [DecisionKind] {
+        use DecisionKind::*;
+        match self {
+            EventType::ApprovalRequest => &[Approve, ApprovePattern, Deny, Steer, EditArgs],
+            EventType::DiffReview => &[Approve, RequestChanges, Revert],
+            EventType::LoopDetected => &[Pause, Steer, Kill, Continue],
+            EventType::RunComplete | EventType::EventResolved => &[],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RiskLevel {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl RiskLevel {
+    /// High and critical decisions must carry biometric user presence.
+    pub fn requires_biometric(self) -> bool {
+        self >= RiskLevel::High
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorkstationRef {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct AgentInfo {
+    /// Adapter that produced the event: `A1` to `A7`, or `embed`.
+    pub adapter: String,
+    pub harness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
+    /// The ADE or wrapper that launched the harness, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launched_by: Option<String>,
+    /// True when the harness runs with its own permission prompts disabled.
+    #[serde(default)]
+    pub bypass_mode: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Action {
+    pub tool: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Structured tool arguments, when the harness provides them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub args: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    pub risk_level: RiskLevel,
+    #[serde(default)]
+    pub risk_reasons: Vec<String>,
+}
+
+impl Action {
+    /// SHA-256 over the parts of the action that will be executed: tool,
+    /// command, arguments and working directory. Risk fields are excluded,
+    /// because they describe the action and do not change what runs.
+    pub fn digest(&self) -> [u8; 32] {
+        let mut input = Vec::new();
+        input.extend_from_slice(b"latch/v0/action\0");
+        put_field(&mut input, self.tool.as_bytes());
+        put_opt_field(&mut input, self.command.as_deref().map(str::as_bytes));
+        let args = self.args.as_ref().map(canonical_json);
+        put_opt_field(&mut input, args.as_deref());
+        put_opt_field(&mut input, self.cwd.as_deref().map(str::as_bytes));
+        Sha256::digest(&input).into()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HunkEncoding {
+    /// UTF-8 unified diff.
+    Plain,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct InlineHunks {
+    pub encoding: HunkEncoding,
+    /// Hunk bytes, base64url without padding.
+    #[serde(with = "crate::encoding::b64")]
+    #[schemars(with = "String")]
+    pub data: Vec<u8>,
+}
+
+/// A diff too large for a push payload, stored encrypted on the relay.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BlobRef {
+    pub blob_id: String,
+    /// Random 32-byte key for this blob only, base64url. It travels inside the
+    /// envelope, so the relay never sees it.
+    #[serde(with = "crate::encoding::b64")]
+    #[schemars(with = "String")]
+    pub key: Vec<u8>,
+    /// SHA-256 of the ciphertext as stored.
+    #[serde(with = "crate::encoding::hex32")]
+    #[schemars(with = "String")]
+    pub ciphertext_sha256: [u8; 32],
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct DiffSummary {
+    pub files_changed: u32,
+    pub insertions: u32,
+    pub deletions: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inline_hunks: Option<InlineHunks>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_blob: Option<BlobRef>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LoopKind {
+    /// The same tool call repeated without progress.
+    Repeat,
+    /// No output for longer than the configured limit.
+    Hang,
+    /// Token or cost budget exceeded.
+    Burn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LoopInfo {
+    pub kind: LoopKind,
+    pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_count: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunSummary {
+    /// `completed`, `failed` or `cancelled`.
+    pub outcome: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+/// What the adapter that raised the event can carry out. The phone shows only
+/// actions the adapter supports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
+pub struct Capabilities {
+    #[serde(default)]
+    pub can_block: bool,
+    #[serde(default)]
+    pub can_steer: bool,
+    #[serde(default)]
+    pub can_edit_args: bool,
+    #[serde(default)]
+    pub can_cancel: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Integrity {
+    /// [`Action::digest`] of the pending action, when the event has one.
+    #[serde(default, with = "crate::encoding::hex32_opt")]
+    #[schemars(with = "Option<String>")]
+    pub action_sha256: Option<[u8; 32]>,
+    /// Hash of the files the action or diff applies to, as they were when the
+    /// event was issued.
+    #[serde(default, with = "crate::encoding::hex32_opt")]
+    #[schemars(with = "Option<String>")]
+    pub pre_image_tree_sha256: Option<[u8; 32]>,
+    pub issued_at_unix_ms: u64,
+    pub expires_at_unix_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Event {
+    pub schema_version: String,
+    pub event_id: String,
+    pub event_type: EventType,
+    pub workstation: WorkstationRef,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<Action>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_summary: Option<DiffSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_info: Option<LoopInfo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_summary: Option<RunSummary>,
+    /// For `EVENT_RESOLVED`: the event that was decided elsewhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolves_event_id: Option<String>,
+    #[serde(default)]
+    pub capabilities: Capabilities,
+    pub integrity: Integrity,
+}
+
+impl Event {
+    /// Risk level of the pending action, or `Low` when the event has none.
+    pub fn risk_level(&self) -> RiskLevel {
+        self.action.as_ref().map(|a| a.risk_level).unwrap_or(RiskLevel::Low)
+    }
+
+    /// Decisions the workstation will accept for this event: the list for the
+    /// event type, narrowed by what the adapter can carry out.
+    pub fn accepted_decisions(&self) -> Vec<DecisionKind> {
+        self.event_type
+            .accepted_decisions()
+            .iter()
+            .copied()
+            .filter(|kind| match kind {
+                DecisionKind::Steer => self.capabilities.can_steer,
+                DecisionKind::EditArgs => self.capabilities.can_edit_args,
+                DecisionKind::Kill | DecisionKind::Pause => self.capabilities.can_cancel,
+                _ => true,
+            })
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn action() -> Action {
+        Action {
+            tool: "bash".into(),
+            command: Some("pnpm prisma migrate deploy".into()),
+            args: Some(serde_json::json!({"timeout": 60, "background": false})),
+            cwd: Some("/src/billing".into()),
+            risk_level: RiskLevel::High,
+            risk_reasons: vec!["database_migration".into()],
+        }
+    }
+
+    #[test]
+    fn digest_ignores_risk_fields() {
+        let a = action();
+        let mut b = action();
+        b.risk_level = RiskLevel::Low;
+        b.risk_reasons.clear();
+        assert_eq!(a.digest(), b.digest());
+    }
+
+    #[test]
+    fn digest_changes_with_command_args_and_cwd() {
+        let base = action().digest();
+        let mut a = action();
+        a.command = Some("pnpm prisma migrate reset".into());
+        assert_ne!(a.digest(), base);
+        let mut b = action();
+        b.args = Some(serde_json::json!({"timeout": 61, "background": false}));
+        assert_ne!(b.digest(), base);
+        let mut c = action();
+        c.cwd = None;
+        assert_ne!(c.digest(), base);
+    }
+
+    #[test]
+    fn digest_ignores_argument_key_order() {
+        let mut a = action();
+        a.args = Some(serde_json::from_str(r#"{"background":false,"timeout":60}"#).unwrap());
+        assert_eq!(a.digest(), action().digest());
+    }
+
+    #[test]
+    fn capabilities_narrow_accepted_decisions() {
+        let mut event = Event {
+            schema_version: crate::SCHEMA_VERSION.into(),
+            event_id: "evt_1".into(),
+            event_type: EventType::ApprovalRequest,
+            workstation: WorkstationRef { id: "wks_1".into(), label: "laptop".into() },
+            agent: None,
+            action: Some(action()),
+            diff_summary: None,
+            loop_info: None,
+            run_summary: None,
+            resolves_event_id: None,
+            capabilities: Capabilities { can_block: true, ..Default::default() },
+            integrity: Integrity {
+                action_sha256: Some(action().digest()),
+                pre_image_tree_sha256: None,
+                issued_at_unix_ms: 1,
+                expires_at_unix_ms: 2,
+            },
+        };
+        assert_eq!(
+            event.accepted_decisions(),
+            vec![DecisionKind::Approve, DecisionKind::ApprovePattern, DecisionKind::Deny]
+        );
+        event.capabilities.can_steer = true;
+        assert!(event.accepted_decisions().contains(&DecisionKind::Steer));
+    }
+
+    #[test]
+    fn event_type_uses_wire_names() {
+        assert_eq!(serde_json::to_string(&EventType::ApprovalRequest).unwrap(), "\"APPROVAL_REQUEST\"");
+        assert_eq!(serde_json::to_string(&RiskLevel::Critical).unwrap(), "\"CRITICAL\"");
+    }
+}
