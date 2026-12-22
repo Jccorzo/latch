@@ -28,7 +28,7 @@ describe("client", { skip: NO_UNIX_SOCKET }, () => {
 
   test("agrees on a version and sends requests in the documented form", async () => {
     const client = await connect();
-    assert.equal(client.protocolVersion, 0);
+    assert.equal(client.protocolVersion, 1);
     assert.equal(client.daemonVersion, "9.9.9");
     const outcome = await client.gate(request(), { timeoutMs: 10_000 });
     assert.deepEqual(outcome, { verdict: "allow", decided_by: "policy" });
@@ -73,6 +73,11 @@ describe("client", { skip: NO_UNIX_SOCKET }, () => {
     });
     daemon.onGate = () => FakeDaemon.outcome("ask", "offline");
     assert.deepEqual(await ask(), { opinion: true, outcome: { verdict: "ask", decided_by: "offline" } });
+    // A word that only a newer daemon knows is passed on.
+    daemon.onGate = () => FakeDaemon.outcome("ask", "carrier_pigeon", { stop_run: true });
+    assert.deepEqual(await ask(), { opinion: true, outcome: { verdict: "ask", decided_by: "carrier_pigeon" } });
+    daemon.onGate = () => FakeDaemon.outcome("deny", "phone", { stop_run: true });
+    assert.deepEqual(await ask(), { opinion: true, outcome: { verdict: "deny", decided_by: "phone", stop_run: true } });
   });
 
   test("no daemon: no opinion, at once", async () => {
@@ -109,7 +114,7 @@ describe("client", { skip: NO_UNIX_SOCKET }, () => {
   });
 
   test("a daemon that answers `hello` with another version: no opinion", async () => {
-    daemon.onHello = () => ({ result: "hello", daemon_version: "2.0.0", local_protocol_version: 1 });
+    daemon.onHello = () => ({ result: "hello", daemon_version: "2.0.0", local_protocol_version: 2 });
     await none("unsupported_version");
     assert.equal(daemon.requests.length, 0);
   });

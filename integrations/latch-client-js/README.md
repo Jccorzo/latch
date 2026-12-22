@@ -40,8 +40,13 @@ Everything that depends on the version is in [`src/protocol.ts`](src/protocol.ts
 The client offers the versions it knows, best first, and uses the first one the
 daemon accepts. When there is none, the result is "no opinion".
 
-Version 0 has no request to withdraw a gate. Closing the connection does it, so
-an aborted `gateOrFallThrough` closes its connection.
+It speaks version 1. The `withdraw` request of that version needs the event's
+identifier, which a waiting gate does not know yet. Closing the connection
+withdraws a gate too, so an aborted `gateOrFallThrough` closes its connection.
+
+A `deny` with `stop_run` means that the user stopped the whole run. `Adapter`
+treats it as a plain `deny`, and the plugins here offer no stop
+(`can_cancel: false`).
 
 ## Settings
 
