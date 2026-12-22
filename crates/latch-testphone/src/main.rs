@@ -83,12 +83,20 @@ enum Command {
     Approve {
         #[command(flatten)]
         target: Target,
-        /// Also allow commands that match this pattern for a while.
+        /// Also take the grant the event suggests under this number, as
+        /// `events` lists them, counted from 1: matching commands are then
+        /// allowed for a while without asking.
+        #[arg(long, value_name = "NUMBER", conflicts_with_all = ["args", "pattern"])]
+        grant: Option<usize>,
+        /// For testing a workstation: send a grant with this pattern, made
+        /// up here. A workstation takes only a grant its event suggested,
+        /// unchanged, and refuses any other.
         #[arg(long, conflicts_with = "args")]
         pattern: Option<String>,
-        /// How long the pattern lasts, in seconds.
+        /// With `--pattern`: how long the grant lasts, in seconds.
         #[arg(long, default_value_t = 900, requires = "pattern")]
         ttl: u32,
+        /// With `--pattern`: how far the grant reaches.
         #[arg(long, value_enum, default_value = "session", requires = "pattern")]
         scope: Scope,
         /// Approve with these tool arguments instead, as JSON.
@@ -157,6 +165,7 @@ impl From<Presence> for UserPresence {
 enum Scope {
     Session,
     Repository,
+    Worktree,
 }
 
 type CliResult = Result<(), Box<dyn std::error::Error>>;
@@ -178,11 +187,23 @@ fn run(command: Command) -> CliResult {
         }
         Command::Events { state, wait, json } => events(&state, wait, json),
         Command::Diff { event_id, state } => diff(&event_id, &state),
-        Command::Approve { target, pattern, ttl, scope, args } => {
+        Command::Approve { target, grant, pattern, ttl, scope, args } => {
+            if let Some(number) = grant {
+                return decide_with(&target, |event| {
+                    let suggestions = event.grant_suggestions();
+                    let grant = number
+                        .checked_sub(1)
+                        .and_then(|index| suggestions.get(index))
+                        .ok_or_else(|| format!("this event suggests {} grant(s)", suggestions.len()))?;
+                    let options = DecideOptions { pattern_grant: Some((*grant).clone()), ..Default::default() };
+                    Ok((DecisionKind::ApprovePattern, options))
+                });
+            }
             if let Some(pattern) = pattern {
                 let scope = match scope {
                     Scope::Session => GrantScope::Session,
                     Scope::Repository => GrantScope::Repository,
+                    Scope::Worktree => GrantScope::Worktree,
                 };
                 let grant = PatternGrant { pattern, ttl_seconds: ttl, scope };
                 let options = DecideOptions { pattern_grant: Some(grant), ..Default::default() };
@@ -373,10 +394,21 @@ fn decide_verb(target: &Target, verb: Verb, text: Option<String>) -> CliResult {
     decide(target, |event| verb.decision_for(event), DecideOptions { steer_text: text, ..Default::default() })
 }
 
-fn decide(target: &Target, kind_for: impl Fn(&Event) -> Option<DecisionKind>, mut options: DecideOptions) -> CliResult {
+fn decide(target: &Target, kind_for: impl Fn(&Event) -> Option<DecisionKind>, options: DecideOptions) -> CliResult {
+    decide_with(target, |event| {
+        let kind = kind_for(event).ok_or("this event cannot be answered that way")?;
+        Ok((kind, options))
+    })
+}
+
+/// As [`decide`], for a decision whose fields depend on the event.
+fn decide_with(
+    target: &Target,
+    build: impl FnOnce(&Event) -> Result<(DecisionKind, DecideOptions), String>,
+) -> CliResult {
     let mut phone = TestPhone::open(&target.state.state)?;
     let event = find_event(&mut phone, &target.event_id)?;
-    let kind = kind_for(&event).ok_or("this event cannot be answered that way")?;
+    let (kind, mut options) = build(&event)?;
     options.presence = target.presence.into();
     options.steer_text = auto::text_for(kind, options.steer_text);
     // Sent anyway, so that the workstation's checks can be tested.
@@ -493,6 +525,14 @@ fn describe(event: &Event) -> String {
         if action.redacted {
             line("note", "the action shown is not the exact one that runs: secrets were hidden or text was cut");
         }
+    }
+    for (index, grant) in event.grant_suggestions().iter().enumerate() {
+        let reach = match grant.scope {
+            GrantScope::Session => "in this session",
+            GrantScope::Repository => "in this repository",
+            GrantScope::Worktree => "in this working tree",
+        };
+        line(&format!("grant {}", index + 1), &format!("`{}` for {} s {reach}", grant.pattern, grant.ttl_seconds));
     }
     if let Some(d) = &event.diff_summary {
         line("diff", &format!("{} files, +{} -{}", d.files_changed, d.insertions, d.deletions));

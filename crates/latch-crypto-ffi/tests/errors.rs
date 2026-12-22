@@ -453,21 +453,52 @@ fn refused_decisions() {
     );
     assert_eq!(commented(DecisionKind::Steer, vec![]), None);
 
-    // InvalidGrant: a blank pattern, or a lifetime outside 1 second to eight
-    // hours.
-    let approve_pattern = |pattern: &str, ttl_seconds: u32| {
-        let options =
-            DecisionOptions { pattern_grant: Some(grant(pattern, ttl_seconds)), ..options(UserPresence::Biometric) };
-        prepare(DecisionKind::ApprovePattern, options)
+    // InvalidGrant: anything but the grant the event suggested, unchanged.
+    // An app cannot widen the pattern, lengthen or shorten the lifetime,
+    // change the scope, or make up a grant.
+    assert_eq!(summary.suggested_grants, [grant("npm test*", 900)]);
+    let approve_grant = |grant: PatternGrant| {
+        prepare(
+            DecisionKind::ApprovePattern,
+            DecisionOptions { pattern_grant: Some(grant), ..options(UserPresence::Biometric) },
+        )
     };
+    let approve_pattern = |pattern: &str, ttl_seconds: u32| approve_grant(grant(pattern, ttl_seconds));
     assert_eq!(max_grant_ttl_seconds(), MAX_GRANT_TTL_SECONDS);
-    assert_eq!(approve_pattern("npm test*", 1), None);
-    assert_eq!(approve_pattern("npm test*", max_grant_ttl_seconds()), None);
-    assert_eq!(approve_pattern("npm test*", max_grant_ttl_seconds() + 1), Some(LatchError::InvalidGrant));
-    assert_eq!(approve_pattern("npm test*", u32::MAX), Some(LatchError::InvalidGrant));
-    assert_eq!(approve_pattern("npm test*", 0), Some(LatchError::InvalidGrant));
-    assert_eq!(approve_pattern("", 900), Some(LatchError::InvalidGrant));
-    assert_eq!(approve_pattern(" \t", 900), Some(LatchError::InvalidGrant));
+    assert_eq!(approve_grant(summary.suggested_grants[0].clone()), None);
+    for (pattern, ttl_seconds) in [
+        ("npm test*", 1),
+        ("npm test*", 899),
+        ("npm test*", 901),
+        ("npm test*", max_grant_ttl_seconds()),
+        ("npm test*", max_grant_ttl_seconds() + 1),
+        ("npm test*", u32::MAX),
+        ("npm test*", 0),
+        ("npm test", 900),
+        ("npm *", 900),
+        ("*", 900),
+        ("npm test* ", 900),
+        ("", 900),
+        (" \t", 900),
+    ] {
+        assert_eq!(approve_pattern(pattern, ttl_seconds), Some(LatchError::InvalidGrant), "{pattern:?} {ttl_seconds}");
+    }
+    for scope in [GrantScope::Repository, GrantScope::Worktree] {
+        let other = PatternGrant { scope, ..grant("npm test*", 900) };
+        assert_eq!(approve_grant(other), Some(LatchError::InvalidGrant), "{scope:?}");
+    }
+    // An event that suggests nothing does not take the kind at all.
+    let mut bare = workstation.event(ProtoRiskLevel::Low);
+    bare.suggested_grants.clear();
+    let (bare_summary, bare_json) = phone.open_event(&workstation.seal_event(&bare));
+    assert!(bare_summary.suggested_grants.is_empty());
+    assert!(!bare_summary.accepted_decisions.contains(&DecisionKind::ApprovePattern));
+    let with_grant =
+        DecisionOptions { pattern_grant: Some(grant("npm test*", 900)), ..options(UserPresence::Biometric) };
+    assert_eq!(
+        phone.prepare(&bare_json, DecisionKind::ApprovePattern, with_grant).err(),
+        Some(LatchError::DecisionNotAccepted)
+    );
 
     // An event that only informs takes no decision at all.
     let mut done = workstation.event(ProtoRiskLevel::Low);

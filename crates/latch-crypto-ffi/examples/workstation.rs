@@ -71,6 +71,12 @@ impl Workstation {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
+            // One grant the phone may take with `ApprovePattern`.
+            suggested_grants: vec![latch_proto::decision::PatternGrant {
+                pattern: "npm test*".into(),
+                ttl_seconds: 900,
+                scope: latch_proto::decision::GrantScope::Session,
+            }],
             capabilities: Capabilities { can_block, can_steer: true, can_edit_args: false, can_cancel: true },
             attention: None,
             redacted: false,

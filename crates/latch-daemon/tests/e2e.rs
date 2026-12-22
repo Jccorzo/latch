@@ -199,22 +199,104 @@ async fn the_phone_decides_and_the_hook_gets_the_answer() {
     // is allowed by the grant without a push.
     let gate = world.gate(Gate::bash(MEDIUM));
     let event = phone.next_event().await;
-    let grant = PatternGrant { pattern: "npm install *".into(), ttl_seconds: 600, scope: GrantScope::Session };
-    let with_grant = DecideOptions { pattern_grant: Some(grant), ..DecideOptions::default() };
+    // The workstation suggests the command itself, for fifteen minutes,
+    // and nothing wider. There is no repository here, so the grant is for
+    // the session.
+    let suggested = PatternGrant { pattern: MEDIUM.into(), ttl_seconds: 900, scope: GrantScope::Session };
+    assert_eq!(event.suggested_grants, std::slice::from_ref(&suggested));
+    assert!(event.accepted_decisions().contains(&DecisionKind::ApprovePattern));
+    // A grant the phone made up, and the suggestion made wider or longer,
+    // are refused, and the request keeps waiting.
+    for invented in [
+        PatternGrant { pattern: "npm install *".into(), ..suggested.clone() },
+        PatternGrant { pattern: "npm".into(), ..suggested.clone() },
+        PatternGrant { ttl_seconds: 28_800, ..suggested.clone() },
+        PatternGrant { scope: GrantScope::Repository, ..suggested.clone() },
+    ] {
+        let options = DecideOptions { pattern_grant: Some(invented), ..DecideOptions::default() };
+        phone.decide(&event, DecisionKind::ApprovePattern, options).await.unwrap();
+        assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::InvalidGrant);
+    }
+    assert!(!world.home.path().join("grants.json").exists());
+    let with_grant = DecideOptions { pattern_grant: Some(suggested), ..DecideOptions::default() };
     phone.decide(&event, DecisionKind::ApprovePattern, with_grant).await.unwrap();
     assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
     let pushes_before = pushes(&world);
-    let granted = answer(world.gate(Gate::bash("npm install is-odd"))).await;
+    let granted = answer(world.gate(Gate::bash(MEDIUM))).await;
     assert_eq!(verdict(&granted), (Verdict::Allow, DecidedBy::Policy));
     assert_eq!(pushes(&world), pushes_before);
     // The grant is for that session only.
-    let mut other_session = Gate::bash("npm install is-odd").max_wait(300);
+    let mut other_session = Gate::bash(MEDIUM).max_wait(300);
     other_session.session_id = "session-2".into();
     assert_eq!(verdict(&answer(world.gate(other_session)).await), (Verdict::Ask, DecidedBy::Timeout));
-    // And it is on disk, with nothing but the pattern and where it applies.
+    // And for that command only: another package is asked about again.
+    let other_command = Gate::bash("npm install is-odd").max_wait(300);
+    assert_eq!(verdict(&answer(world.gate(other_command)).await), (Verdict::Ask, DecidedBy::Timeout));
+    // And it is on disk, with nothing but the pattern, where it applies and
+    // the risk it was given for.
     let stored = std::fs::read_to_string(world.home.path().join("grants.json")).unwrap();
-    assert!(stored.contains("npm install *") && stored.contains("session-1"), "{stored}");
+    assert!(stored.contains(MEDIUM) && stored.contains("session-1") && stored.contains("MEDIUM"), "{stored}");
 
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grant_does_not_reach_an_action_of_higher_risk() {
+    // One form of the command is of high risk on this workstation.
+    let wider = format!("{MEDIUM} --global");
+    let rules = format!("[rules]\nhigh_risk_bash_patterns = [\"{wider}\"]\n");
+    let world = World::start_with(latch_dev_relay::Config::default(), |settings| {
+        std::fs::write(settings.home.join("config.toml"), rules).unwrap();
+    })
+    .await;
+    let phone = world.pair("Test phone").await;
+
+    // The user takes the grant a medium-risk request suggests.
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = phone.next_event().await;
+    assert_eq!(event.risk_level(), RiskLevel::Medium);
+    let suggested = event.suggested_grants[0].clone();
+    assert_eq!(suggested.pattern, MEDIUM);
+    let with_grant = DecideOptions { pattern_grant: Some(suggested.clone()), ..DecideOptions::default() };
+    phone.decide(&event, DecisionKind::ApprovePattern, with_grant).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    assert_eq!(verdict(&answer(world.gate(Gate::bash(MEDIUM))).await), (Verdict::Allow, DecidedBy::Policy));
+
+    // The high-risk form matches the grant's pattern, word for word. The
+    // grant does not cover it: the user is asked again.
+    let gate = world.gate(Gate::bash(&wider).max_wait(2_000));
+    let event = phone.next_event().await;
+    assert_eq!(event.risk_level(), RiskLevel::High);
+    assert_eq!(event.action.as_ref().unwrap().command.as_deref(), Some(wider.as_str()));
+    // And nothing is suggested for it, so no grant can come from it:
+    // not the one the user holds, and not one made up.
+    assert!(event.suggested_grants.is_empty());
+    assert!(!event.accepted_decisions().contains(&DecisionKind::ApprovePattern));
+    let again =
+        DecideOptions { pattern_grant: Some(suggested), presence: UserPresence::Biometric, ..DecideOptions::default() };
+    phone.decide(&event, DecisionKind::ApprovePattern, again).await.unwrap();
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::NotAccepted);
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Ask, DecidedBy::Timeout));
+
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workstation_set_to_give_no_grants_suggests_none() {
+    let world = World::start_with(latch_dev_relay::Config::default(), |settings| settings.grant_ttl_seconds = 0).await;
+    let phone = world.pair("Test phone").await;
+    let gate = world.gate(Gate::bash(MEDIUM).max_wait(2_000));
+    let event = phone.next_event().await;
+    assert!(event.suggested_grants.is_empty());
+    assert!(!event.accepted_decisions().contains(&DecisionKind::ApprovePattern));
+    let grant = PatternGrant { pattern: MEDIUM.into(), ttl_seconds: 900, scope: GrantScope::Session };
+    let options = DecideOptions { pattern_grant: Some(grant), ..DecideOptions::default() };
+    phone.decide(&event, DecisionKind::ApprovePattern, options).await.unwrap();
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::NotAccepted);
+    // A plain approval still works.
+    phone.decide(&event, DecisionKind::Approve, DecideOptions::default()).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    assert!(!world.home.path().join("grants.json").exists());
     world.stop().await;
 }
 

@@ -53,19 +53,44 @@ pub enum UserPresence {
 pub enum GrantScope {
     /// The agent session that raised the event.
     Session,
-    /// Every session in the same repository.
+    /// Every working tree of the same repository.
     Repository,
+    /// The one working tree the action ran in.
+    Worktree,
 }
 
-/// A temporary rule made by `ApprovePattern`.
+impl GrantScope {
+    pub(crate) fn into_proto(self) -> ProtoGrantScope {
+        match self {
+            GrantScope::Session => ProtoGrantScope::Session,
+            GrantScope::Repository => ProtoGrantScope::Repository,
+            GrantScope::Worktree => ProtoGrantScope::Worktree,
+        }
+    }
+
+    pub(crate) fn from_proto(scope: ProtoGrantScope) -> Self {
+        match scope {
+            ProtoGrantScope::Session => GrantScope::Session,
+            ProtoGrantScope::Repository => GrantScope::Repository,
+            ProtoGrantScope::Worktree => GrantScope::Worktree,
+        }
+    }
+}
+
+/// A temporary rule: matching commands run without asking for a while.
+///
+/// The workstation proposes grants; the app does not build one. Take a
+/// value from `EventSummary.suggested_grants` and pass it back unchanged
+/// in `DecisionOptions.pattern_grant`. A grant with any part changed is
+/// refused with `InvalidGrant`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PatternGrant {
-    /// Command pattern, in the syntax of the workstation's allow rules. Not
-    /// blank.
+    /// Command pattern, in the syntax of the workstation's allow rules.
+    /// Show it to the user as it is.
     pub pattern: String,
     /// How long the rule lasts, in seconds: from 1 to
-    /// [`max_grant_ttl_seconds`]. The workstation does not shorten a longer
-    /// one; it refuses the decision.
+    /// [`max_grant_ttl_seconds`], and 900 or less unless the workstation's
+    /// owner configured more. Show it to the user.
     pub ttl_seconds: u32,
     /// How far the rule reaches.
     pub scope: GrantScope,
@@ -132,7 +157,8 @@ pub struct DecisionOptions {
     /// Text for the agent, not blank. For `Steer` and `RequestChanges` only.
     #[uniffi(default = None)]
     pub steer_text: Option<String>,
-    /// For `ApprovePattern` only.
+    /// For `ApprovePattern` only: one of `EventSummary.suggested_grants`,
+    /// unchanged.
     #[uniffi(default = None)]
     pub pattern_grant: Option<PatternGrant>,
     /// Replacement tool arguments as JSON text: any JSON value except
@@ -152,8 +178,9 @@ pub struct DecisionOptions {
     pub comments: Vec<LineComment>,
 }
 
-/// The longest lifetime of a pattern grant, in seconds: eight hours. Do not
-/// offer the user more.
+/// The longest lifetime a pattern grant can have, in seconds: eight hours.
+/// A workstation suggests less: the lifetime to show is the one in the
+/// suggested grant.
 #[uniffi::export]
 pub fn max_grant_ttl_seconds() -> u32 {
     MAX_GRANT_TTL_SECONDS
@@ -279,10 +306,7 @@ pub fn prepare_decision(
             pattern_grant: options.pattern_grant.map(|grant| ProtoPatternGrant {
                 pattern: grant.pattern,
                 ttl_seconds: grant.ttl_seconds,
-                scope: match grant.scope {
-                    GrantScope::Session => ProtoGrantScope::Session,
-                    GrantScope::Repository => ProtoGrantScope::Repository,
-                },
+                scope: grant.scope.into_proto(),
             }),
             edited_args,
             comments: options

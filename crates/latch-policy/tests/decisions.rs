@@ -253,6 +253,58 @@ fn a_grant_stays_in_its_scope() {
 }
 
 #[test]
+fn a_grant_never_covers_more_risk_than_the_action_it_was_given_for() {
+    let policy = Policy::default();
+    // One pattern, three commands it matches, of rising risk.
+    let (low, medium, high) = ("git status", "git commit -m x", "git push");
+    assert_eq!(risk(&shell(low)).0, Low);
+    assert_eq!(risk(&shell(medium)).0, Medium);
+    assert_eq!(risk(&shell(high)).0, High);
+    let decide = |origin: RiskLevel, scope: GrantScope, command: &str| {
+        let mut grants = GrantStore::new();
+        grants.add_from(&grant("git", 900, scope), &context(), &origin).unwrap();
+        name(&policy.evaluate_with_grants(&shell(command), &context(), &grants))
+    };
+    for scope in [GrantScope::Session, GrantScope::Repository, GrantScope::Worktree] {
+        // Given for a low-risk action, it does not let a medium one run.
+        assert_eq!(decide(Low, scope, low), "allow");
+        assert_eq!(decide(Low, scope, medium), "ask");
+        assert_eq!(decide(Low, scope, high), "ask");
+        // Given for a medium one, it covers medium and not high.
+        assert_eq!(decide(Medium, scope, medium), "allow");
+        assert_eq!(decide(Medium, scope, high), "ask");
+        // Given for a high or critical one, or one of a level this version
+        // does not know, it still covers no more than medium.
+        for origin in [High, Critical, RiskLevel::Unknown("SEVERE".into())] {
+            assert_eq!(decide(origin.clone(), scope, medium), "allow", "{origin:?}");
+            assert_eq!(decide(origin.clone(), scope, high), "ask", "{origin:?}");
+        }
+    }
+    // `add` alone covers low and medium, as before.
+    let mut grants = GrantStore::new();
+    let stored = grants.add(&grant("git", 900, GrantScope::Session), &context()).unwrap();
+    assert_eq!(stored.max_risk(), &Medium);
+}
+
+#[test]
+fn a_worktree_grant_stays_in_its_working_tree() {
+    let policy = Policy::default();
+    let mut grants = GrantStore::new();
+    grants.add(&grant("npm install", 60, GrantScope::Worktree), &context()).unwrap();
+    let decide = |context: &Context| name(&policy.evaluate_with_grants(&shell("npm install"), context, &grants));
+    let other_session = Context { session_id: "ses_2".into(), ..context() };
+    let other_tree =
+        Context { repository_root: Some("/work/b".into()), working_directory: Some("/work/b".into()), ..context() };
+    assert_eq!(decide(&context()), "allow");
+    assert_eq!(decide(&other_session), "allow");
+    assert_eq!(decide(&other_tree), "ask");
+    assert_eq!(decide(&Context { repository_root: None, ..context() }), "ask");
+    let nowhere = Context { repository_root: None, ..context() };
+    let mut none = GrantStore::new();
+    assert_eq!(none.add(&grant("ls", 1, GrantScope::Worktree), &nowhere), Err(GrantError::NoRepository));
+}
+
+#[test]
 fn bad_grants_are_refused() {
     let mut grants = GrantStore::new();
     let context = context();

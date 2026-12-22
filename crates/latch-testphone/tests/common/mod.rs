@@ -12,7 +12,7 @@ use latch_crypto::decision::DecisionError;
 use latch_crypto::keys::{verify_signature, SigningIdentity};
 use latch_crypto::pairing::PairingOffer;
 use latch_crypto::session::Session;
-use latch_proto::decision::SignedDecision;
+use latch_proto::decision::{GrantScope, PatternGrant, SignedDecision};
 use latch_proto::encoding::b64_decode;
 use latch_proto::event::*;
 use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX};
@@ -326,6 +326,12 @@ pub fn event(event_type: EventType, command: &str, risk: RiskLevel) -> Event {
         risk_reasons: vec![],
         redacted: false,
     });
+    // What a workstation suggests for a command: the command itself.
+    let suggested_grants = if event_type == EventType::ApprovalRequest {
+        vec![PatternGrant { pattern: command.into(), ttl_seconds: 900, scope: GrantScope::Session }]
+    } else {
+        Vec::new()
+    };
     Event {
         schema_version: latch_proto::SCHEMA_VERSION.into(),
         event_id: new_id(EVENT_PREFIX),
@@ -343,6 +349,8 @@ pub fn event(event_type: EventType, command: &str, risk: RiskLevel) -> Event {
         loop_info: None,
         run_summary: None,
         resolves_event_id: None,
+        // What a workstation suggests for a command: the command itself.
+        suggested_grants,
         capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true },
         attention: None,
         redacted: false,

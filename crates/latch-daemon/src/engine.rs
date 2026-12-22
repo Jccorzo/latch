@@ -80,6 +80,7 @@ use crate::pairing::Slot;
 use crate::presence::{AwayState, Presence, Whereabouts};
 use crate::relay::{Link, LinkEvent, SendError, Welcome, MAX_FRAME_BYTES};
 use crate::store::{DaemonState, DeviceRecord, GrantRecord, Identity, Store, StoreError};
+use crate::suggest::suggest_grants;
 
 /// Most devices one workstation pairs with. The relay takes at most this
 /// many deliveries in one `event.send`.
@@ -283,7 +284,7 @@ impl State {
             let context = grant_context(&record);
             // A grant that was stored once is valid; one that no longer
             // parses, or that has run out, is dropped.
-            if let Ok(active) = grants.add(&record.grant, &context) {
+            if let Ok(active) = grants.add_from(&record.grant, &context, &record.origin_risk) {
                 if active.is_live(now_unix_ms) {
                     kept.push(record);
                 }
@@ -400,6 +401,8 @@ struct Prepared {
     context: Context,
     general: General,
     shown: Result<Shown, display::ShowError>,
+    /// The pattern grants to suggest, when the request asks the phone.
+    suggested: Vec<PatternGrant>,
     diff: Option<DiffSummary>,
     /// The repository's settings that were not applied, and whether the
     /// policy files could not be read.
@@ -731,8 +734,8 @@ impl Engine {
             if let Some(directive) = directive {
                 state.keep_directive(directive, now);
             }
-            if let Some((grant, context)) = grant {
-                match self.add_grant(&mut state, &grant, context, now) {
+            if let Some((grant, context, origin_risk)) = grant {
+                match self.add_grant(&mut state, &grant, context, origin_risk, now) {
                     Ok(records) => changed = Some(records),
                     Err(e) => bad_grant = Some(e),
                 }
@@ -774,10 +777,11 @@ impl Engine {
         state: &mut State,
         grant: &PatternGrant,
         context: Context,
+        origin_risk: RiskLevel,
         now: u64,
     ) -> Result<Vec<GrantRecord>, String> {
         let context = Context { now_unix_ms: now, ..context };
-        state.grants.add(grant, &context).map_err(|e| e.to_string())?;
+        state.grants.add_from(grant, &context, &origin_risk).map_err(|e| e.to_string())?;
         let max_ttl_ms = u64::from(latch_policy::MAX_TTL_SECONDS) * 1000;
         state.grant_records.retain(|r| {
             let ttl_ms = (u64::from(r.grant.ttl_seconds) * 1000).min(max_ttl_ms);
@@ -789,6 +793,7 @@ impl Engine {
             session_id: context.session_id,
             repository_root: context.repository_root,
             created_at_unix_ms: now,
+            origin_risk,
         });
         Ok(state.grant_records.clone())
     }
@@ -1004,6 +1009,7 @@ impl Engine {
         let home = self.settings.home.clone();
         let scrub = self.scrub.clone();
         let grants = self.state().grants.clone();
+        let grant_ttl_seconds = self.settings.grant_ttl_seconds;
         let (agent, action, diff) = (agent.clone(), action.clone(), diff.cloned());
         let task = tokio::task::spawn_blocking(move || {
             let start = action.cwd.as_deref().or(agent.worktree.as_deref()).map(Path::new);
@@ -1042,8 +1048,25 @@ impl Engine {
                     redactions: 0,
                 }),
             };
+            let suggested = match (&decision, &shown) {
+                (PolicyDecision::Ask { risk_level, .. }, Ok(shown)) => {
+                    suggest_grants(&policy, &action, &context, risk_level, !shown.altered, grant_ttl_seconds)
+                }
+                _ => Vec::new(),
+            };
             let diff = diff.as_ref().map(|d| display::show_diff(d, options));
-            Prepared { decision, policy, context, general, shown, diff, ignored_settings, locked_down, repo_file }
+            Prepared {
+                decision,
+                policy,
+                context,
+                general,
+                shown,
+                suggested,
+                diff,
+                ignored_settings,
+                locked_down,
+                repo_file,
+            }
         });
         match tokio::time::timeout(limit, task).await {
             Ok(Ok(prepared)) => Some(prepared),
@@ -1214,6 +1237,8 @@ impl Engine {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
+            // A notice takes no grant: nothing waits for the answer.
+            suggested_grants: if notice_only { Vec::new() } else { prepared.suggested },
             // Arguments edited on the phone would be built from what the
             // phone was shown. When that is not the real action, editing is
             // not offered.
@@ -1438,6 +1463,7 @@ impl Engine {
             loop_info,
             run_summary,
             resolves_event_id: None,
+            suggested_grants: Vec::new(),
             capabilities: notice_capabilities,
             integrity: Integrity {
                 action_sha256: None,
@@ -2110,6 +2136,7 @@ mod tests {
             session_id: "s1".into(),
             repository_root: None,
             created_at_unix_ms: created,
+            origin_risk: RiskLevel::Low,
         };
         let records = vec![record("npm test", 2_000, 60), record("cargo test", 1_000, 1), record("", 1_500, 60)];
         let state = State::new(Vec::new(), &DaemonState::default(), records, 10_000);
@@ -2123,6 +2150,8 @@ mod tests {
         };
         let live: Vec<_> = state.grants.active(&context).map(|g| g.pattern().as_str().to_owned()).collect();
         assert_eq!(live, ["npm test"]);
+        // The risk it was given for comes back with it.
+        assert_eq!(state.grants.active(&context).next().unwrap().max_risk(), &RiskLevel::Low);
         let other_session = Context { session_id: "s2".into(), ..context };
         assert_eq!(state.grants.active(&other_session).count(), 0);
     }

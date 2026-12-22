@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use latch_crypto::decision::DecisionError;
 use latch_policy::{Context, TimeoutAction};
 use latch_proto::decision::{DecisionKind, PatternGrant, SignedDecision};
-use latch_proto::event::{Event, EventType};
+use latch_proto::event::{Event, EventType, RiskLevel};
 use latch_proto::local::{ActionInput, DecidedBy, GateOutcome, PendingSummary, Verdict};
 use latch_proto::phone::RefusalReason;
 use serde_json::Value;
@@ -181,8 +181,9 @@ pub struct Resolution {
     pub ending: Ending,
     /// A hook was waiting for this answer.
     pub had_waiter: bool,
-    /// A temporary allow rule to store, with the context it belongs to.
-    pub grant: Option<(PatternGrant, Context)>,
+    /// A temporary allow rule to store, with the context it belongs to
+    /// and the risk of the action it was given for: it never covers more.
+    pub grant: Option<(PatternGrant, Context, RiskLevel)>,
     /// Something to do at the session's next request.
     pub directive: Option<Directive>,
 }
@@ -353,7 +354,8 @@ impl Core {
         let outcome = match decision.decision {
             DecisionKind::Approve | DecisionKind::Continue => phone(Verdict::Allow, None),
             DecisionKind::ApprovePattern => {
-                grant = decision.pattern_grant.clone().map(|g| (g, pending.context.clone()));
+                grant =
+                    decision.pattern_grant.clone().map(|g| (g, pending.context.clone(), pending.event.risk_level()));
                 phone(Verdict::Allow, None)
             }
             DecisionKind::Deny => phone(Verdict::Deny, None),
@@ -537,7 +539,7 @@ impl Core {
 mod tests {
     use latch_crypto::decision::SoftwareDecisionKey;
     use latch_proto::decision::{Decision, GrantScope, UserPresence};
-    use latch_proto::event::{Action, AgentInfo, Capabilities, EventType, Integrity, RiskLevel, WorkstationRef};
+    use latch_proto::event::{Action, AgentInfo, Capabilities, EventType, Integrity, WorkstationRef};
     use latch_proto::json_text::JsonText;
     use serde_json::json;
 
@@ -626,6 +628,7 @@ mod tests {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
+            suggested_grants: Vec::new(),
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false },
             integrity: Integrity {
                 action_sha256: Some(action_digest(&action)),
@@ -800,29 +803,66 @@ mod tests {
     #[test]
     fn approve_with_a_pattern_allows_and_hands_back_the_grant() {
         let phone = Phone::new("dev_a");
-        let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
-        let grant = PatternGrant { pattern: "npm run *".into(), ttl_seconds: 900, scope: GrantScope::Session };
-        let mut decision = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
-        decision.pattern_grant = Some(grant.clone());
-        let done = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap();
+        let grant = PatternGrant { pattern: "npm run build".into(), ttl_seconds: 900, scope: GrantScope::Session };
+        let suggesting = |event_id: &str| {
+            let mut pending = pending(event_id, RiskLevel::Medium, &["dev_a"], false);
+            pending.event.suggested_grants = vec![grant.clone()];
+            pending
+        };
+        let try_grant = |core: &mut Core, event: &Event, kind: DecisionKind, grant: PatternGrant| {
+            let mut decision = phone.decision(event, kind, UserPresence::DeviceUnlocked);
+            decision.pattern_grant = Some(grant);
+            core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied)
+        };
+        // What the phone may not do, first. A grant it made up, and the
+        // suggestion with its pattern widened, its life lengthened or its
+        // scope changed: each is refused, nothing runs, nothing is stored.
+        let (mut core, event) = core_with(suggesting("evt_1"));
+        let invented = [
+            PatternGrant { pattern: "*".into(), ..grant.clone() },
+            PatternGrant { pattern: "npm run *".into(), ..grant.clone() },
+            PatternGrant { pattern: "npm run".into(), ..grant.clone() },
+            PatternGrant { ttl_seconds: 901, ..grant.clone() },
+            PatternGrant { ttl_seconds: 28_800, ..grant.clone() },
+            PatternGrant { ttl_seconds: 86_400, ..grant.clone() },
+            PatternGrant { ttl_seconds: 0, ..grant.clone() },
+            PatternGrant { scope: GrantScope::Repository, ..grant.clone() },
+            PatternGrant { scope: GrantScope::Worktree, ..grant.clone() },
+        ];
+        for other in invented {
+            let refused = try_grant(&mut core, &event, DecisionKind::ApprovePattern, other.clone()).unwrap_err();
+            assert_eq!(refused, Refusal::Check(DecisionError::InvalidGrant), "{other:?}");
+            assert_eq!(refused.reason(), Some(RefusalReason::InvalidGrant));
+            assert!(core.is_pending("evt_1"));
+        }
+        // The suggestion as it was given.
+        let done = try_grant(&mut core, &event, DecisionKind::ApprovePattern, grant.clone()).unwrap();
         assert_eq!(done.outcome.verdict, Verdict::Allow);
-        let (stored, context) = done.grant.unwrap();
+        let (stored, context, origin_risk) = done.grant.unwrap();
         assert_eq!(stored, grant);
         assert_eq!(context.session_id, "s1");
+        // The grant is kept with the risk of the action it came from.
+        assert_eq!(origin_risk, RiskLevel::Medium);
 
         // A grant on a plain APPROVE is not a field of that kind.
-        let (mut core, event) = core_with(pending("evt_2", RiskLevel::Medium, &["dev_a"], false));
-        let mut decision = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
-        decision.pattern_grant = Some(grant);
-        let refused = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap_err();
+        let (mut core, event) = core_with(suggesting("evt_2"));
+        let refused = try_grant(&mut core, &event, DecisionKind::Approve, grant.clone()).unwrap_err();
         assert_eq!(refused, Refusal::Check(DecisionError::UnexpectedField));
-        // So is a grant that would last longer than the protocol allows.
-        let long = PatternGrant { pattern: "npm run *".into(), ttl_seconds: 86_400, scope: GrantScope::Session };
-        let mut decision = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
-        decision.pattern_grant = Some(long);
-        let refused = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap_err();
-        assert_eq!(refused, Refusal::Check(DecisionError::InvalidGrant));
         assert!(core.is_pending("evt_2"));
+
+        // An event that suggests nothing takes no grant at all.
+        let (mut core, event) = core_with(pending("evt_3", RiskLevel::Medium, &["dev_a"], false));
+        let refused = try_grant(&mut core, &event, DecisionKind::ApprovePattern, grant.clone()).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::NotAccepted));
+        // Nor does a critical one, even if it listed one.
+        let mut critical = pending("evt_4", RiskLevel::Critical, &["dev_a"], false);
+        critical.event.suggested_grants = vec![grant.clone()];
+        let (mut core, event) = core_with(critical);
+        let mut decision = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::Biometric);
+        decision.pattern_grant = Some(grant.clone());
+        let refused = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::NotAccepted));
+        assert!(core.is_pending("evt_4"));
     }
 
     #[test]
@@ -999,7 +1039,10 @@ mod tests {
             );
         }
         // Fields that the kind needs must be there.
-        let (mut core, event) = core_with(pending("evt_2", RiskLevel::Medium, &["dev_a"], false));
+        let mut suggesting = pending("evt_2", RiskLevel::Medium, &["dev_a"], false);
+        suggesting.event.suggested_grants =
+            vec![PatternGrant { pattern: "npm test".into(), ttl_seconds: 900, scope: GrantScope::Session }];
+        let (mut core, event) = core_with(suggesting);
         let empty_steer = phone.decision(&event, DecisionKind::Steer, UserPresence::DeviceUnlocked);
         let no_grant = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
         for decision in [empty_steer, no_grant] {

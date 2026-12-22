@@ -328,6 +328,8 @@ pub fn fit_event(event: &mut Event, max_bytes: usize) -> Option<Vec<u8>> {
     }
     event.capabilities.can_edit_args = false;
     event.redacted = true;
+    // A grant is suggested only for a command the phone sees whole.
+    event.suggested_grants.clear();
     if let Some(diff) = event.diff_summary.as_mut() {
         if diff.inline_hunks.take().is_some() {
             diff.patch_omitted = true;
@@ -605,6 +607,7 @@ mod tests {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
+            suggested_grants: Vec::new(),
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false },
             integrity: Integrity {
                 action_sha256: Some([7; 32]),

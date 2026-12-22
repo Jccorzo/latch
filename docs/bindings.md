@@ -481,7 +481,8 @@ http.send(signRequest(keys.authKey, deviceId, relayUrl, sealed.request))
   nothing run.
 - `prepareDecision` refuses what the workstation would refuse, before the
   user is asked for a fingerprint or face: a decision the event does not take,
-  a missing field, a field the kind does not take, a grant outside its limits,
+  a missing field, a field the kind does not take, a grant the event did not
+  suggest,
   a user presence that is too weak, an expired event. It runs the protocol's own
   check without the signature (`latch_crypto::decision::check_unsigned`), not
   a copy of the rules.
@@ -555,10 +556,21 @@ comments"). The workstation gives them to the agent after `steerText`.
     levels or that holds a number too large for a double is
     `InvalidArgument`. Two parsers can disagree on which of two equal keys
     counts, so such text is never signed.
-- A `PatternGrant` needs a pattern that is not blank and a lifetime from 1
-  second to `maxGrantTtlSeconds()`, which is eight hours. Anything else is
-  `InvalidGrant`. The workstation does not shorten a grant; it refuses the
-  decision. Do not offer the user a longer lifetime.
+- A `PatternGrant` comes from the workstation. The app never builds one.
+  `summary.suggestedGrants` lists the grants the user may give for this
+  event, narrowest first: show each with its pattern, its lifetime and its
+  scope (`session`, `worktree` or `repository`), and pass the chosen one
+  back unchanged in `DecisionOptions.patternGrant`.
+  - A grant with anything changed is `InvalidGrant`: another pattern, a
+    longer or a shorter lifetime, another scope. Do not offer the user a
+    way to edit one.
+  - When `suggestedGrants` is empty, `acceptedDecisions` has no
+    `approvePattern`: show no "allow similar" button. Sending the kind
+    anyway is `DecisionNotAccepted`.
+  - `maxGrantTtlSeconds()` is the longest lifetime any grant can have. It
+    is not something to offer: the lifetime to show is the one in the
+    suggestion, 900 seconds or less unless the workstation's owner
+    configured more.
 
 #### When the relay does not take a decision
 
@@ -780,7 +792,7 @@ the current one.
 | `DecisionNotAccepted` | The event does not take this kind of decision | Offer only `acceptedDecisions` |
 | `DecisionIncomplete` | `steer` and `requestChanges` need text that is not blank, `approvePattern` needs a grant, `editArgs` needs arguments | Ask the user for the missing part |
 | `DecisionUnexpectedField` | The decision carries steer text, a grant or edited arguments, and its kind does not take that field. An empty text counts | A bug in the app: leave the field out |
-| `InvalidGrant` | The pattern grant has a blank pattern, or a lifetime of zero or of more than `maxGrantTtlSeconds()` | Ask the user for a pattern, or a shorter time |
+| `InvalidGrant` | The pattern grant is not one of `summary.suggestedGrants`, unchanged | A bug in the app: pass a suggested grant back as it is |
 | `InvalidComments` | A line comment names a path that is not in `commentPaths`, has line 0, has a text that is blank, too long or holds a control character, or the comments are over a limit of `commentLimits()` | Fix the comment the user wrote, or remove it |
 | `PresenceRequired` | The decision's user presence is too weak: `notVerified` for any decision, or less than `biometric` for one of `biometricDecisions` | Unlock, or ask for biometrics, then prepare again |
 | `InvalidSignature` | The signature is not in the stated encoding, or was not made by the decision key given at pairing over `signingInput` | Check the key and the encoding. If the hardware key was replaced, pair again |

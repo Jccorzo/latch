@@ -54,6 +54,7 @@ pub mod relay;
 #[cfg(unix)]
 mod server;
 pub mod store;
+pub mod suggest;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

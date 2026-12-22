@@ -11,7 +11,7 @@ use latch_crypto::decision::DecisionError;
 use latch_crypto::keys::SigningIdentity;
 use latch_crypto::session::EnvelopeHeader;
 use latch_crypto::CryptoError;
-use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence};
+use latch_proto::decision::{DecisionKind, UserPresence};
 use latch_proto::encoding::b64_decode;
 use latch_proto::event::{BlobRef, Event, EventType, RiskLevel};
 use latch_proto::phone::RefusalReason;
@@ -173,11 +173,8 @@ fn every_decision_kind_passes_the_workstation_check() {
             let options = DecideOptions {
                 presence: latch_proto::event::required_presence(&event, kind),
                 steer_text: text.clone().filter(|_| matches!(kind, Steer | RequestChanges)),
-                pattern_grant: (kind == ApprovePattern).then(|| PatternGrant {
-                    pattern: "npm test*".into(),
-                    ttl_seconds: 900,
-                    scope: GrantScope::Session,
-                }),
+                // The grant the event suggests, and no other.
+                pattern_grant: (kind == ApprovePattern).then(|| event.suggested_grants[0].clone()),
                 edited_args: (kind == EditArgs)
                     .then(|| latch_proto::json_text::JsonText::new("{ \"timeout\": 5.0 }").unwrap()),
                 comments: Vec::new(),

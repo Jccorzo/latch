@@ -290,10 +290,9 @@ fn raw_signatures_and_x509_public_keys_are_accepted() {
     let event = workstation.event(ProtoRiskLevel::Critical);
     let (summary, json) = phone.open_event(&workstation.seal_event(&event));
     assert_eq!(summary.risk_level, RiskLevel::Critical);
-    assert_eq!(
-        summary.biometric_decisions,
-        vec![DecisionKind::Approve, DecisionKind::ApprovePattern, DecisionKind::EditArgs]
-    );
+    // No grant comes from a critical action, whatever the event lists.
+    assert!(summary.suggested_grants.is_empty());
+    assert_eq!(summary.biometric_decisions, vec![DecisionKind::Approve, DecisionKind::EditArgs]);
     let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::Biometric)).unwrap();
 
     // The workstation's session has opened nothing from the phone yet, so a

@@ -33,6 +33,7 @@ use latch_crypto::keys::SigningIdentity;
 use latch_crypto::session::Session;
 use latch_proto::decision::PatternGrant;
 use latch_proto::encoding::b64;
+use latch_proto::event::RiskLevel;
 use latch_proto::ids::{new_id, unix_ms, WORKSTATION_PREFIX};
 use latch_proto::local::{AwayMode, DeviceSummary};
 use latch_proto::pairing::DevicePlatform;
@@ -219,6 +220,15 @@ pub struct GrantRecord {
     pub repository_root: Option<String>,
     /// When the grant started.
     pub created_at_unix_ms: u64,
+    /// Risk of the action the grant was given for. The grant covers
+    /// nothing above it. A record written before this field existed
+    /// counts as low.
+    #[serde(default = "lowest_risk")]
+    pub origin_risk: RiskLevel,
+}
+
+fn lowest_risk() -> RiskLevel {
+    RiskLevel::Low
 }
 
 #[derive(Serialize, Deserialize)]
@@ -774,9 +784,15 @@ mod tests {
             session_id: "s1".into(),
             repository_root: None,
             created_at_unix_ms: 5,
+            origin_risk: RiskLevel::Medium,
         };
         store.save_grants(std::slice::from_ref(&grant)).unwrap();
-        assert_eq!(store.load_grants().unwrap(), vec![grant]);
+        assert_eq!(store.load_grants().unwrap(), vec![grant.clone()]);
+        // A record from before grants kept the risk they came from covers
+        // low risk only.
+        let mut old = serde_json::to_value(&grant).unwrap();
+        old.as_object_mut().unwrap().remove("origin_risk");
+        assert_eq!(serde_json::from_value::<GrantRecord>(old).unwrap().origin_risk, RiskLevel::Low);
 
         let state = DaemonState {
             away_mode: AwayMode::On,

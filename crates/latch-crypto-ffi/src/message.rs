@@ -12,6 +12,7 @@ use latch_proto::event::{Event, EventType as ProtoEventType, RiskLevel as ProtoR
 use latch_proto::phone::{RefusalReason as ProtoRefusalReason, WorkstationMessage};
 use zeroize::Zeroizing;
 
+use crate::decision::{GrantScope, PatternGrant};
 use crate::error::{guard, LatchError};
 use crate::relay::{path_segment, RelayRequest};
 use crate::state::PhoneState;
@@ -169,6 +170,12 @@ pub struct EventSummary {
     pub resolves_event_id: Option<String>,
     /// The event's diff, when it is too large to travel inside the event.
     pub blob: Option<BlobSummary>,
+    /// The grants the user may give with `ApprovePattern`, narrowest
+    /// first. Pass the chosen one back unchanged in
+    /// `DecisionOptions.pattern_grant`. Empty when the workstation offers
+    /// none; `accepted_decisions` then has no `ApprovePattern`, and the app
+    /// shows no "allow similar" button.
+    pub suggested_grants: Vec<PatternGrant>,
     /// Those of `accepted_decisions` that may carry line comments. Empty
     /// when the event has no path to comment on.
     pub comment_decisions: Vec<DecisionKind>,
@@ -210,7 +217,17 @@ pub(crate) fn summarize(event: &Event) -> Result<EventSummary, &'static str> {
         .filter(|kind| kind.takes_comments() && !comment_paths.is_empty())
         .map(|kind| DecisionKind::from_proto(*kind))
         .collect();
+    let suggested_grants = event
+        .grant_suggestions()
+        .into_iter()
+        .map(|grant| PatternGrant {
+            pattern: grant.pattern.clone(),
+            ttl_seconds: grant.ttl_seconds,
+            scope: GrantScope::from_proto(grant.scope),
+        })
+        .collect();
     Ok(EventSummary {
+        suggested_grants,
         comment_decisions,
         comment_paths,
         event_id: event.event_id.clone(),
@@ -281,7 +298,8 @@ pub enum RefusalReason {
     Incomplete,
     /// The decision carries a field its kind does not take.
     UnexpectedField,
-    /// The pattern grant is not within the limits.
+    /// The pattern grant is not one the event suggested, or is outside
+    /// the limits.
     InvalidGrant,
     /// A line comment is not about the event's diff, or the comments are
     /// over a limit.

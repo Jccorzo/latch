@@ -85,9 +85,9 @@ pub enum LatchError {
     /// carried. Leave the field out.
     #[error("the decision carries a field its kind does not take")]
     DecisionUnexpectedField,
-    /// The pattern grant has a blank pattern, or a lifetime of zero or of
-    /// more than `max_grant_ttl_seconds()`.
-    #[error("the pattern grant is blank or its lifetime is out of range")]
+    /// The pattern grant is not one of `EventSummary.suggested_grants`,
+    /// unchanged. An app never builds a grant itself.
+    #[error("the pattern grant is not one the event suggested")]
     InvalidGrant,
     /// A line comment names a path that is not in
     /// `EventSummary.comment_paths`, has line 0, has a text that is blank,

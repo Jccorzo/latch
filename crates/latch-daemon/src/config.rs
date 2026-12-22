@@ -82,6 +82,7 @@ struct File {
     away_override_min: Option<u64>,
     relay_accept_wait_ms: Option<u64>,
     relay_ca_file: Option<PathBuf>,
+    grant_ttl_seconds: Option<u32>,
 }
 
 /// Everything the daemon needs to know to run. Tests build one directly and
@@ -135,6 +136,12 @@ pub struct Settings {
     pub log_to_stderr: bool,
     /// The log file is rotated before it grows past this size.
     pub log_max_bytes: u64,
+    /// The lifetime of the pattern grants this workstation suggests, in
+    /// seconds: 900 unless `daemon.toml` says otherwise, and at most
+    /// `latch_proto::decision::MAX_GRANT_TTL_SECONDS`. Zero: no grants are
+    /// suggested, so no phone can give one. Only this file sets it; a
+    /// repository's `.latch.toml` cannot.
+    pub grant_ttl_seconds: u32,
 }
 
 impl Settings {
@@ -161,6 +168,7 @@ impl Settings {
             log_level: Level::Info,
             log_to_stderr: false,
             log_max_bytes: 5 * 1024 * 1024,
+            grant_ttl_seconds: latch_proto::decision::DEFAULT_GRANT_TTL_SECONDS,
         }
     }
 
@@ -212,6 +220,13 @@ impl Settings {
                 return Err(invalid("`relay_accept_wait_ms` must be between 100 and 60000".into()));
             }
             settings.relay_accept_wait = Duration::from_millis(ms);
+        }
+        if let Some(seconds) = file.grant_ttl_seconds {
+            let max = latch_proto::decision::MAX_GRANT_TTL_SECONDS;
+            if seconds > max {
+                return Err(invalid(format!("`grant_ttl_seconds` must be at most {max}; 0 turns grants off")));
+            }
+            settings.grant_ttl_seconds = seconds;
         }
         Ok(settings)
     }
@@ -412,6 +427,16 @@ mod tests {
         assert_eq!(settings.presence, FixedPresence::Present);
         assert_eq!(settings.away_override, Duration::from_secs(300));
         assert_eq!(settings.relay_accept_wait, Duration::from_millis(250));
+
+        // How long a suggested grant lasts: fifteen minutes unless the
+        // file says otherwise, never more than the protocol's eight hours.
+        let grant_ttl = |text: &str| Settings::from_text(home, Some(text), &path).map(|s| s.grant_ttl_seconds);
+        assert_eq!(grant_ttl("").unwrap(), 900);
+        assert_eq!(grant_ttl("grant_ttl_seconds = 0").unwrap(), 0);
+        assert_eq!(grant_ttl("grant_ttl_seconds = 60").unwrap(), 60);
+        assert_eq!(grant_ttl("grant_ttl_seconds = 28800").unwrap(), 28_800);
+        assert!(grant_ttl("grant_ttl_seconds = 28801").is_err());
+        assert!(grant_ttl("grant_ttl_seconds = -1").is_err());
 
         let defaults = Settings::from_text(home, None, &path).unwrap();
         assert!(defaults.relay.is_none());

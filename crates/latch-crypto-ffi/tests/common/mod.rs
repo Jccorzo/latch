@@ -176,6 +176,12 @@ impl Workstation {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
+            // The grant that `grant("npm test*", 900)` builds.
+            suggested_grants: vec![latch_proto::decision::PatternGrant {
+                pattern: "npm test*".into(),
+                ttl_seconds: 900,
+                scope: latch_proto::decision::GrantScope::Session,
+            }],
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true },
             attention: None,
             redacted: false,
