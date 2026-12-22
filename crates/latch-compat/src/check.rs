@@ -99,7 +99,7 @@ impl Lab {
                     pending.push(path);
                     continue;
                 }
-                let shown = path.strip_prefix(dir).unwrap_or(&path).display().to_string();
+                let shown = path.strip_prefix(dir).unwrap_or(&path).display().to_string().replace('\\', "/");
                 let text = fs::read(&path).unwrap_or_default();
                 for (line, phrase) in private_text::find(&String::from_utf8_lossy(&text)) {
                     self.problems.push(format!("{shown} line {line}: `{phrase}` belongs to private planning"));
