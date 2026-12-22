@@ -1,0 +1,55 @@
+{
+  "jsonrpc": "2.0",
+  "id": "perm-7",
+  "method": "session/request_permission",
+  "params": {
+    "sessionId": "sess_abc123def456",
+    "toolCall": {
+      "toolCallId": "call_003",
+      "title": "Edit config.json",
+      "kind": "edit",
+      "status": "pending",
+      "locations": [
+        {
+          "path": "/work/project/config.json",
+          "line": 2
+        }
+      ],
+      "content": [
+        {
+          "type": "diff",
+          "path": "/work/project/config.json",
+          "oldText": "{\n  \"debug\": false\n}\n",
+          "newText": "{\n  \"debug\": true\n}\n"
+        }
+      ],
+      "rawInput": {
+        "path": "/work/project/config.json",
+        "old_string": "\"debug\": false",
+        "new_string": "\"debug\": true"
+      }
+    },
+    "options": [
+      {
+        "optionId": "allow-always",
+        "name": "Always allow",
+        "kind": "allow_always"
+      },
+      {
+        "optionId": "allow-once",
+        "name": "Allow",
+        "kind": "allow_once"
+      },
+      {
+        "optionId": "reject-once",
+        "name": "Reject",
+        "kind": "reject_once"
+      },
+      {
+        "optionId": "reject-always",
+        "name": "Never allow",
+        "kind": "reject_always"
+      }
+    ]
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "jsonrpc": "2.0",
+  "id": "call-9",
+  "method": "tools/call",
+  "params": {
+    "name": "delete_file",
+    "arguments": {
+      "path": "/work/project/notes.txt"
+    },
+    "_meta": {
+      "progressToken": "p-9"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "tools": [
+      {
+        "name": "send_email",
+        "description": "Send an email",
+        "inputSchema": {
+          "type": "object"
+        },
+        "annotations": {
+          "openWorldHint": true
+        }
+      }
+    ]
+  }
+}

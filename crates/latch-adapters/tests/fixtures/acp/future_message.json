@@ -1,0 +1,18 @@
+{
+  "jsonrpc": "2.0",
+  "id": "f-1",
+  "method": "session/somethingNobodyKnowsYet",
+  "params": {
+    "sessionId": "sess_abc123def456",
+    "nested": {
+      "list": [
+        1,
+        2,
+        {
+          "deep": null
+        }
+      ]
+    }
+  },
+  "extraTopLevelField": true
+}
