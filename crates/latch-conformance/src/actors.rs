@@ -53,12 +53,18 @@ pub struct HelloAck {
     pub devices: Vec<RelayDevice>,
 }
 
-/// Opens a WebSocket and reads the `challenge`, which must come first.
-pub async fn open_socket(net: &Net, relay: &Url) -> Result<(Socket, Challenge), String> {
-    let mut socket = net.websocket(relay).await?;
+/// Opens a WebSocket for a workstation and reads the `challenge`, which
+/// must come first.
+pub async fn open_socket(net: &Net, relay: &Url, workstation_id: &str) -> Result<(Socket, Challenge), String> {
+    let mut socket = net.websocket(relay, workstation_id).await?;
+    read_challenge(&mut socket).await.map(|challenge| (socket, challenge))
+}
+
+/// Reads the `challenge`, which must be the first frame on a socket.
+pub async fn read_challenge(socket: &mut Socket) -> Result<Challenge, String> {
     match socket.recv().await? {
         Received::Frame(RelayFrame::Challenge { nonce, protocol_versions }) => {
-            Ok((socket, Challenge { nonce, protocol_versions }))
+            Ok(Challenge { nonce, protocol_versions })
         }
         Received::Frame(other) => Err(format!("the first frame was not challenge: {other:?}")),
         Received::Closed => Err("the relay closed the socket before sending challenge".to_owned()),
@@ -426,7 +432,7 @@ impl Workstation {
 
 /// Signs and sends `hello`, and reads `hello_ack`.
 async fn login(net: &Net, relay: &Url, id: &str, identity: &SigningIdentity) -> Result<(Socket, HelloAck), String> {
-    let (mut socket, challenge) = open_socket(net, relay).await?;
+    let (mut socket, challenge) = open_socket(net, relay, id).await?;
     if !challenge.protocol_versions.contains(&PROTOCOL_VERSION) {
         return Err(format!(
             "the relay accepts protocol versions {:?}, not {PROTOCOL_VERSION}",

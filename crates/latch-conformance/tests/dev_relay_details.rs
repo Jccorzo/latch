@@ -237,7 +237,7 @@ async fn slots_and_unanswered_devices_expire() {
 async fn a_silent_connection_is_closed() {
     let config = Config { hello_timeout: Duration::from_millis(200), ..Config::default() };
     let (relay, net, url) = start(config).await;
-    let (mut socket, _) = open_socket(&net, &url).await.unwrap();
+    let (mut socket, _) = open_socket(&net, &url, &new_id(WORKSTATION_PREFIX)).await.unwrap();
     match socket.recv().await.unwrap() {
         Received::Frame(RelayFrame::Error { code: ErrorCode::Unauthorized, .. }) => {}
         other => panic!("expected an error frame, got {other:?}"),
@@ -254,7 +254,7 @@ async fn public_url_names_the_host_and_the_upload_prefix() {
     // Signing the address actually dialled is refused...
     let identity = SigningIdentity::generate();
     let id = new_id(WORKSTATION_PREFIX);
-    let (mut socket, challenge) = open_socket(&net, &url).await.unwrap();
+    let (mut socket, challenge) = open_socket(&net, &url, &id).await.unwrap();
     socket.send(&hello_frame(&challenge.nonce, &url.authority(), &id, &identity)).await.unwrap();
     assert!(matches!(
         socket.recv().await.unwrap(),
@@ -262,7 +262,7 @@ async fn public_url_names_the_host_and_the_upload_prefix() {
     ));
 
     // ...and signing the public host is accepted.
-    let (mut socket, challenge) = open_socket(&net, &url).await.unwrap();
+    let (mut socket, challenge) = open_socket(&net, &url, &id).await.unwrap();
     socket.send(&hello_frame(&challenge.nonce, "relay.test:8443", &id, &identity)).await.unwrap();
     assert!(matches!(socket.recv().await.unwrap(), Received::Frame(RelayFrame::HelloAck { .. })));
 
@@ -324,7 +324,7 @@ async fn shutdown_closes_sockets_and_the_listener() {
     let mut workstation = Workstation::connect(&net, &url).await.unwrap();
     tokio::time::timeout(Duration::from_secs(8), relay.shutdown()).await.expect("shutdown finishes");
     assert!(matches!(workstation.recv().await, Ok(Received::Closed)));
-    assert!(open_socket(&net, &url).await.is_err(), "the relay still accepts connections");
+    assert!(open_socket(&net, &url, &new_id(WORKSTATION_PREFIX)).await.is_err(), "the relay still accepts connections");
 }
 
 #[test]

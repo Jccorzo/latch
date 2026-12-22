@@ -317,7 +317,9 @@ fn ws_url(base_url: &str) -> String {
 }
 
 impl RelayHandle {
-    /// The workstation WebSocket URL: `ws://<address>:<port>/v1/ws`.
+    /// The workstation WebSocket URL without its query:
+    /// `ws://<address>:<port>/v1/ws`. A workstation opens it with
+    /// `?workstation_id=<id>` added (`latch_proto::relay::websocket_path`).
     pub fn ws_url(&self) -> String {
         ws_url(&self.base_url)
     }
@@ -358,7 +360,9 @@ pub struct BackgroundRelay {
 }
 
 impl BackgroundRelay {
-    /// The workstation WebSocket URL: `ws://<address>:<port>/v1/ws`.
+    /// The workstation WebSocket URL without its query:
+    /// `ws://<address>:<port>/v1/ws`. A workstation opens it with
+    /// `?workstation_id=<id>` added (`latch_proto::relay::websocket_path`).
     pub fn ws_url(&self) -> String {
         ws_url(&self.base_url)
     }

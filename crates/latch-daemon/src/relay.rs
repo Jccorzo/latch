@@ -340,7 +340,12 @@ impl Task {
         let mut ws = WebSocketConfig::default();
         ws.max_message_size = Some(MAX_READ_BYTES);
         ws.max_frame_size = Some(MAX_READ_BYTES);
-        let handshake = tokio_tungstenite::client_async_with_config(url.websocket_url(), stream, Some(ws));
+        // The address names the workstation; the signed hello names it
+        // again, and the relay refuses a login in which the two differ.
+        let address = url
+            .websocket_url(&self.config.workstation_id)
+            .ok_or_else(|| "the workstation identifier cannot be written into the relay address".to_owned())?;
+        let handshake = tokio_tungstenite::client_async_with_config(address, stream, Some(ws));
         let (socket, _response) = tokio::time::timeout(limit, handshake)
             .await
             .map_err(|_| "timed out in the WebSocket handshake".to_owned())?

@@ -101,6 +101,21 @@ pub(crate) const CASES: &[Case] = &[
     ),
     case!("ws.hello_required_first", "Frames before hello are refused", hello_required_first),
     case!(
+        "ws.address_names_the_workstation",
+        "The WebSocket is opened at /v1/ws?workstation_id=<id>, and a workstation logs in there",
+        address_names_the_workstation
+    ),
+    case!(
+        "ws.address_without_workstation",
+        "An address that does not name exactly one workstation is refused with 400 and no WebSocket",
+        address_without_workstation
+    ),
+    case!(
+        "ws.address_mismatch",
+        "A hello for another workstation than the address is refused: bad_request, close code 4001",
+        address_mismatch
+    ),
+    case!(
         "ws.unknown_frame_type",
         "A frame of an unknown type is answered with bad_request and the connection stays",
         unknown_frame_type
@@ -253,19 +268,19 @@ async fn is_paired(phone: &Phone) -> Result<bool, String> {
 // ----- workstation login -----
 
 async fn challenge_and_hello(context: Context) -> CaseResult {
-    let (mut socket, challenge) = open_socket(&context.net, &context.relay).await?;
+    let identity = SigningIdentity::generate();
+    let id = new_id(WORKSTATION_PREFIX);
+    let (mut socket, challenge) = open_socket(&context.net, &context.relay, &id).await?;
     ensure!(challenge.nonce.len() >= 16, "the challenge nonce is only {} bytes", challenge.nonce.len());
     ensure!(
         challenge.protocol_versions.contains(&PROTOCOL_VERSION),
         "the relay does not list protocol version {PROTOCOL_VERSION}: {:?}",
         challenge.protocol_versions
     );
-    let (other, second) = open_socket(&context.net, &context.relay).await?;
+    let (other, second) = open_socket(&context.net, &context.relay, &id).await?;
     other.close().await;
     ensure!(second.nonce != challenge.nonce, "two connections were given the same nonce");
 
-    let identity = SigningIdentity::generate();
-    let id = new_id(WORKSTATION_PREFIX);
     socket.send(&hello_frame(&challenge.nonce, &context.relay.authority(), &id, &identity)).await?;
     let (quota, server_time, devices) = match socket.recv().await? {
         Received::Frame(RelayFrame::HelloAck { quota, server_time_unix_ms, devices, .. }) => {
@@ -343,9 +358,9 @@ async fn unknown_frame_type(context: Context) -> CaseResult {
 async fn hello_bad_signature(context: Context) -> CaseResult {
     let host = context.relay.authority();
     for variant in ["signed over another nonce", "signed by another key", "signature of zeros"] {
-        let (mut socket, challenge) = open_socket(&context.net, &context.relay).await?;
         let identity = SigningIdentity::generate();
         let id = new_id(WORKSTATION_PREFIX);
+        let (mut socket, challenge) = open_socket(&context.net, &context.relay, &id).await?;
         let mut frame = hello_frame(&challenge.nonce, &host, &id, &identity);
         let WorkstationFrame::Hello { signature, .. } = &mut frame else { unreachable!("hello_frame builds a hello") };
         *signature = match variant {
@@ -375,9 +390,9 @@ async fn hello_bad_signature(context: Context) -> CaseResult {
 }
 
 async fn hello_binds_relay_host(context: Context) -> CaseResult {
-    let (mut socket, challenge) = open_socket(&context.net, &context.relay).await?;
     let identity = SigningIdentity::generate();
     let id = new_id(WORKSTATION_PREFIX);
+    let (mut socket, challenge) = open_socket(&context.net, &context.relay, &id).await?;
     socket.send(&hello_frame(&challenge.nonce, "another-relay.invalid", &id, &identity)).await?;
     expect_hello_refused(&mut socket, ErrorCode::Unauthorized, "hello signed for another host").await?;
     socket.close().await;
@@ -392,7 +407,7 @@ async fn hello_identity_key_mismatch(context: Context) -> CaseResult {
     workstation.disconnect().await;
 
     // Same identifier, a different key, correctly signed with that key.
-    let (mut socket, challenge) = open_socket(&context.net, &context.relay).await?;
+    let (mut socket, challenge) = open_socket(&context.net, &context.relay, &id).await?;
     let intruder = SigningIdentity::generate();
     socket.send(&hello_frame(&challenge.nonce, &context.relay.authority(), &id, &intruder)).await?;
     expect_hello_refused(&mut socket, ErrorCode::Unauthorized, "hello with a new key for a known workstation").await?;
@@ -406,10 +421,10 @@ async fn hello_identity_key_mismatch(context: Context) -> CaseResult {
 }
 
 async fn hello_unsupported_version(context: Context) -> CaseResult {
-    let (mut socket, challenge) = open_socket(&context.net, &context.relay).await?;
-    let version = (0..=u32::MAX).rev().find(|v| !challenge.protocol_versions.contains(v)).expect("some version");
     let identity = SigningIdentity::generate();
     let id = new_id(WORKSTATION_PREFIX);
+    let (mut socket, challenge) = open_socket(&context.net, &context.relay, &id).await?;
+    let version = (0..=u32::MAX).rev().find(|v| !challenge.protocol_versions.contains(v)).expect("some version");
     let mut frame = hello_frame(&challenge.nonce, &context.relay.authority(), &id, &identity);
     let WorkstationFrame::Hello { protocol_version, .. } = &mut frame else {
         unreachable!("hello_frame builds a hello")
@@ -421,8 +436,128 @@ async fn hello_unsupported_version(context: Context) -> CaseResult {
     Ok(format!("version {version} refused with unsupported_version"))
 }
 
+async fn address_names_the_workstation(context: Context) -> CaseResult {
+    let identity = SigningIdentity::generate();
+    let id = new_id(WORKSTATION_PREFIX);
+    let host = context.relay.authority();
+    // The address as a workstation writes it, and the same with a parameter
+    // the relay does not know, which it ignores.
+    let plain = latch_proto::relay::websocket_path(&id).map_err(|e| e.to_string())?;
+    for path in [plain.clone(), format!("{plain}&x-unknown=1"), format!("/v1/ws?x-unknown=1&workstation_id={id}")] {
+        let mut socket = match context.net.websocket_at(&context.relay, &path).await? {
+            Ok(socket) => socket,
+            Err(status) => return Err(format!("{path}: the relay answered {status} and opened no WebSocket").into()),
+        };
+        let challenge = crate::actors::read_challenge(&mut socket).await?;
+        socket.send(&hello_frame(&challenge.nonce, &host, &id, &identity)).await?;
+        match socket.recv().await? {
+            Received::Frame(RelayFrame::HelloAck { .. }) => {}
+            other => return Err(format!("{path}: expected hello_ack, got {other:?}").into()),
+        }
+        socket.close().await;
+    }
+    Ok("a workstation logs in at the address that names it; unknown parameters are ignored".to_owned())
+}
+
+async fn address_without_workstation(context: Context) -> CaseResult {
+    let id = new_id(WORKSTATION_PREFIX);
+    let long = "a".repeat(65);
+    let bad = [
+        "/v1/ws".to_owned(),
+        "/v1/ws?".to_owned(),
+        "/v1/ws?x=1".to_owned(),
+        "/v1/ws?workstation_id".to_owned(),
+        "/v1/ws?workstation_id=".to_owned(),
+        format!("/v1/ws?Workstation_Id={id}"),
+        format!("/v1/ws?workstation_id={id}&workstation_id={id}"),
+        format!("/v1/ws?workstation_id={id}&workstation_id=wks_other"),
+        format!("/v1/ws?workstation_id={}", id.replace('_', "%5F")),
+        format!("/v1/ws?workstation_id={id}/x"),
+        format!("/v1/ws?workstation_id={id}+x"),
+        "/v1/ws?workstation_id=.".to_owned(),
+        "/v1/ws?workstation_id=..".to_owned(),
+        format!("/v1/ws?workstation_id={long}"),
+    ];
+    for path in &bad {
+        match context.net.websocket_at(&context.relay, path).await {
+            Ok(Err(400)) => {}
+            Ok(Err(status)) => return Err(format!("{path}: refused with status {status}; the status is 400").into()),
+            Ok(Ok(socket)) => {
+                socket.close().await;
+                return Err(
+                    format!("{path}: the relay opened a WebSocket for an address that names no workstation").into()
+                );
+            }
+            Err(e) => return Err(format!("{path}: {e}").into()),
+        }
+    }
+    Ok(format!("{} addresses refused with 400 before any WebSocket", bad.len()))
+}
+
+async fn address_mismatch(context: Context) -> CaseResult {
+    let host = context.relay.authority();
+    // Two workstations that are logged in, each at its own address.
+    let mut named = Workstation::connect(&context.net, &context.relay).await?;
+    let mut signer = Workstation::connect(&context.net, &context.relay).await?;
+
+    // A third socket at the first one's address. Opening it, and leaving it
+    // without a hello, does nothing to the connection that is logged in.
+    let (mut socket, challenge) = open_socket(&context.net, &context.relay, &named.id).await?;
+    named.frames_until_pong().await.map_err(|e| {
+        format!("a socket that has sent no hello disturbed the connection of the workstation it names: {e}")
+    })?;
+
+    // Its hello names the second workstation and is signed with that
+    // workstation's own key: a login that would be accepted at the right
+    // address. Here it is refused, with the error and the close code the
+    // protocol gives.
+    socket.send(&hello_frame(&challenge.nonce, &host, &signer.id, &signer.identity)).await?;
+    match socket.recv().await? {
+        Received::Frame(RelayFrame::Error { code: ErrorCode::BadRequest, .. }) => {}
+        Received::Frame(RelayFrame::HelloAck { .. }) => {
+            return Err("the relay accepted a hello that names another workstation than the address".to_owned().into());
+        }
+        other => return Err(format!("expected an error frame with bad_request, got {other:?}").into()),
+    }
+    loop {
+        match socket.recv().await {
+            Ok(Received::Closed) => break,
+            Ok(Received::Frame(_)) => {}
+            Err(e) => return Err(format!("the relay did not close the WebSocket after the mismatch: {e}").into()),
+        }
+    }
+    ensure!(
+        socket.close_code() == Some(latch_proto::relay::CLOSE_WORKSTATION_MISMATCH),
+        "the relay closed with code {:?}; the close code for a mismatch is {}",
+        socket.close_code(),
+        latch_proto::relay::CLOSE_WORKSTATION_MISMATCH
+    );
+
+    // Neither workstation lost its connection to the refused socket.
+    for (workstation, which) in [(&mut named, "the address named"), (&mut signer, "the hello named")] {
+        workstation
+            .frames_until_pong()
+            .await
+            .map_err(|e| format!("the refused login disturbed the connection of the workstation {which}: {e}"))?;
+    }
+
+    // The same with a key nobody knows: the answer is the same, so it tells
+    // nothing about which workstations exist.
+    let (mut socket, challenge) = open_socket(&context.net, &context.relay, &named.id).await?;
+    let stranger = SigningIdentity::generate();
+    socket.send(&hello_frame(&challenge.nonce, &host, &new_id(WORKSTATION_PREFIX), &stranger)).await?;
+    match socket.recv().await? {
+        Received::Frame(RelayFrame::Error { code: ErrorCode::BadRequest, .. }) => {}
+        other => return Err(format!("a hello for an unknown workstation: expected bad_request, got {other:?}").into()),
+    }
+    socket.close().await;
+    named.disconnect().await;
+    signer.disconnect().await;
+    Ok("bad_request, then close code 4001; the live connections stay".to_owned())
+}
+
 async fn hello_required_first(context: Context) -> CaseResult {
-    let (mut socket, _) = open_socket(&context.net, &context.relay).await?;
+    let (mut socket, _) = open_socket(&context.net, &context.relay, &new_id(WORKSTATION_PREFIX)).await?;
     expect_not_logged_in(&mut socket, "pair.init before hello").await?;
     socket.close().await;
     Ok("pair.init before hello gets no slot".to_owned())

@@ -20,7 +20,7 @@ use latch_proto::phone::{
     http_status, DecisionRequest, ErrorBody, PairCompleteRequest, PushRegistration, SessionBrokenRequest,
     HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
 };
-use latch_proto::relay::{signing_host, ErrorCode};
+use latch_proto::relay::{signing_host, workstation_id_from_query, ErrorCode};
 use serde::Deserialize;
 
 use crate::auth::{self, SignedHeaders};
@@ -139,13 +139,20 @@ async fn ws_upgrade(
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     check_rate(&shared, peer)?;
+    // The address names the workstation. Without that there is no
+    // WebSocket: the answer is an ordinary refused request. What it names is
+    // a claim, and nothing is done with it here but to compare it with the
+    // signed `hello` later.
+    let named = workstation_id_from_query(uri.query())
+        .map_err(|e| refuse(ErrorCode::BadRequest, &format!("the WebSocket address must name the workstation: {e}")))?
+        .to_owned();
     let (host, upload_base) =
         public_names(&shared, &headers, &uri).ok_or_else(|| refuse(ErrorCode::BadRequest, "no usable Host header"))?;
     let max = shared.limits.max_frame_bytes;
     Ok(upgrade
         .max_message_size(max)
         .max_frame_size(max)
-        .on_upgrade(move |socket| ws::serve(socket, shared, host, upload_base)))
+        .on_upgrade(move |socket| ws::serve(socket, shared, named, host, upload_base)))
 }
 
 fn check_rate(shared: &Shared, peer: SocketAddr) -> Result<(), ApiError> {

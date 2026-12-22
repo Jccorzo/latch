@@ -330,9 +330,13 @@ impl RelayUrl {
         format!("{}://{}", if self.tls { "https" } else { "http" }, self.signing_host())
     }
 
-    /// The WebSocket address: `wss://host[:port]/v1/ws`.
-    pub fn websocket_url(&self) -> String {
-        format!("{}://{}/v1/ws", if self.tls { "wss" } else { "ws" }, self.signing_host())
+    /// The WebSocket address a workstation opens:
+    /// `wss://host[:port]/v1/ws?workstation_id=<id>`. The relay refuses an
+    /// address that does not name the workstation, and a login that names
+    /// another one. `None` when `workstation_id` is not an identifier.
+    pub fn websocket_url(&self, workstation_id: &str) -> Option<String> {
+        let path = latch_proto::relay::websocket_path(workstation_id).ok()?;
+        Some(format!("{}://{}{path}", if self.tls { "wss" } else { "ws" }, self.signing_host()))
     }
 }
 
@@ -360,7 +364,11 @@ mod tests {
         let url = parse("https://Relay.Example/").unwrap();
         assert_eq!(url.signing_host(), "relay.example");
         assert_eq!(url.base_url(), "https://relay.example");
-        assert_eq!(url.websocket_url(), "wss://relay.example/v1/ws");
+        assert_eq!(url.websocket_url("wks_1").unwrap(), "wss://relay.example/v1/ws?workstation_id=wks_1");
+        // A name that could change the address is no address at all.
+        for id in ["", "wks 1", "wks_1&workstation_id=wks_2", "wks/1", "wks%201", "wks_1#x", ".."] {
+            assert_eq!(url.websocket_url(id), None, "{id:?}");
+        }
         assert_eq!((url.host(), url.port(), url.tls()), ("relay.example", 443, true));
 
         // A default port that is written out is left out again.
@@ -370,7 +378,7 @@ mod tests {
 
         let local = parse("http://127.0.0.1:8787").unwrap();
         assert_eq!(local.signing_host(), "127.0.0.1:8787");
-        assert_eq!(local.websocket_url(), "ws://127.0.0.1:8787/v1/ws");
+        assert_eq!(local.websocket_url("wks_1").unwrap(), "ws://127.0.0.1:8787/v1/ws?workstation_id=wks_1");
 
         let v6 = parse("http://[::1]:8787").unwrap();
         assert_eq!(v6.host(), "::1");
