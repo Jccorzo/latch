@@ -1,0 +1,10 @@
+code                 status
+bad_request          400
+unauthorized         401
+unsupported_version  400
+not_found            404
+expired              410
+quota_exceeded       429
+rate_limited         429
+too_large            413
+internal             500

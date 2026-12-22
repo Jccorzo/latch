@@ -58,3 +58,10 @@ uniffi = { version = "0.33", default-features = false, features = ["macro-scaffo
 p256 = { workspace = true, features = ["pkcs8"] }
 hex.workspace = true
 http = "1"
+# One test sends the requests this library builds to the reference relay, with
+# the conformance suite's workstation on the other side. `default-features =
+# false` leaves out the suite's TLS support: the relay in the test is on
+# `http://127.0.0.1`.
+latch-dev-relay = { path = "../latch-dev-relay" }
+latch-conformance = { path = "../latch-conformance", default-features = false }
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros"] }

@@ -1,0 +1,34 @@
+# EXAMPLE ONLY. This is made up. Nobody ran this test, and the tool does not exist.
+# Copy this file to results/<id>/<date>-<os>.toml and replace every value.
+
+schema_version = 1
+ade_id = "example"
+date = "2026-01-31"
+os = "linux"
+os_version = "Ubuntu 26.04"
+status = "works_with_limits"
+tester = "octocat"
+evidence = ["https://example.com/recording"]
+
+adapter = "A1"
+latch_version = "0.0.0-example"
+ade_version = "0.0.0-example"
+phone = "latch-testphone 0.0.0-example"
+
+limits = ["Text sent from the phone does not reach the model; the action is only denied."]
+notes = "Started from the desktop icon and from a terminal. Both gave the same outcomes."
+
+# Leave this table out when the tool is itself the agent.
+[harness]
+name = "Example Agent"
+version = "0.0.0-example"
+
+[scenarios]
+approve-runs = { outcome = "pass" }
+deny-blocks = { outcome = "pass" }
+timeout-falls-back = { outcome = "pass" }
+daemon-stopped = { outcome = "pass" }
+steer-reaches-model = { outcome = "fail", note = "The model was told that the action was denied, without the text." }
+bypass-mode = { outcome = "not_applicable", note = "The agent has no way to turn its checks off." }
+diff-review = { outcome = "pass" }
+loop-alert = { outcome = "not_run", note = "Could not make the agent repeat itself." }

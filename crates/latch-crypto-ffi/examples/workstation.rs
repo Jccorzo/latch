@@ -12,6 +12,7 @@
 //! | `accept <handshake>` | `code <six digits> <device id> <decision key>` |
 //! | `paired` | `envelope <bytes>`: the pairing confirmation |
 //! | `event <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request |
+//! | `notice <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request whose agent cannot be held back |
 //! | `decision <request body>` | `accepted <kind> <presence>` or `refused <why>` |
 //!
 //! Anything that goes wrong is answered with `error <why>`.
@@ -22,10 +23,13 @@ use latch_crypto::keys::SigningIdentity;
 use latch_crypto::pairing::{AcceptedPairing, PairingOffer};
 use latch_proto::event::{Action, Capabilities, Event, EventType, Integrity, RiskLevel, WorkstationRef};
 use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
+use latch_proto::pairing::PairingLink;
 use latch_proto::phone::{DecisionRequest, PhoneMessage, WorkstationMessage};
 
 struct Workstation {
-    offer: PairingOffer,
+    link: PairingLink,
+    /// Answers one handshake, then it is used up.
+    offer: Option<PairingOffer>,
     pairing: Option<AcceptedPairing>,
     event: Option<Event>,
 }
@@ -38,7 +42,7 @@ impl Workstation {
         Ok(format!("envelope {}", hex::encode(envelope)))
     }
 
-    fn event(&self, risk: RiskLevel) -> Event {
+    fn event(&self, risk: RiskLevel, can_block: bool) -> Event {
         let action = Action {
             tool: "bash".into(),
             command: Some("rm -rf build".into()),
@@ -52,7 +56,7 @@ impl Workstation {
             schema_version: latch_proto::SCHEMA_VERSION.into(),
             event_id: new_id(EVENT_PREFIX),
             event_type: EventType::ApprovalRequest,
-            workstation: WorkstationRef { id: self.offer.link().workstation_id.clone(), label: "Smoke test".into() },
+            workstation: WorkstationRef { id: self.link.workstation_id.clone(), label: "Smoke test".into() },
             agent: None,
             integrity: Integrity {
                 action_sha256: Some(action.digest()),
@@ -65,7 +69,7 @@ impl Workstation {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
-            capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: false, can_cancel: true },
+            capabilities: Capabilities { can_block, can_steer: true, can_edit_args: false, can_cancel: true },
         }
     }
 
@@ -74,7 +78,8 @@ impl Workstation {
         match command {
             "accept" => {
                 let handshake = hex::decode(argument).map_err(|e| e.to_string())?;
-                let accepted = self.offer.accept(&handshake).map_err(|e| e.to_string())?;
+                let offer = self.offer.take().ok_or("the offer was already used")?;
+                let accepted = offer.accept(&handshake).map_err(|e| e.to_string())?;
                 let answer = format!(
                     "code {} {} {}",
                     accepted.code,
@@ -85,17 +90,16 @@ impl Workstation {
                 Ok(answer)
             }
             "paired" => {
-                let link = self.offer.link();
                 let message = WorkstationMessage::Paired {
-                    workstation_id: link.workstation_id.clone(),
-                    workstation_label: link.workstation_label.clone(),
+                    workstation_id: self.link.workstation_id.clone(),
+                    workstation_label: self.link.workstation_label.clone(),
                 };
                 self.seal(&message)
             }
-            "event" => {
+            "event" | "notice" => {
                 let risk = serde_json::from_value(serde_json::Value::String(argument.to_owned()))
                     .map_err(|_| "the risk is LOW, MEDIUM, HIGH or CRITICAL")?;
-                let event = self.event(risk);
+                let event = self.event(risk, command == "event");
                 self.event = Some(event.clone());
                 self.seal(&WorkstationMessage::Event { event: Box::new(event) })
             }
@@ -138,9 +142,10 @@ fn main() {
         None,
     );
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "link {}", offer.link().to_app_url());
+    let link = offer.link().clone();
+    let _ = writeln!(out, "link {}", link.to_app_url());
     let _ = out.flush();
-    let mut workstation = Workstation { offer, pairing: None, event: None };
+    let mut workstation = Workstation { link, offer: Some(offer), pairing: None, event: None };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let answer = workstation.answer(line.trim()).unwrap_or_else(|why| format!("error {why}"));

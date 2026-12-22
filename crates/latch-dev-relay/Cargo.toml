@@ -1,0 +1,24 @@
+[package]
+name = "latch-dev-relay"
+description = "In-memory reference relay for Latch development and tests"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "latch-dev-relay"
+path = "src/main.rs"
+
+[dependencies]
+latch-proto.workspace = true
+# Only `latch_crypto::keys::verify_signature` is used. See the crate docs.
+latch-crypto.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+getrandom.workspace = true
+tokio = { version = "1.44", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+http-body-util = "0.1"

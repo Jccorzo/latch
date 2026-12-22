@@ -13,10 +13,10 @@ use latch_proto::event::{BlobRef, DiffSummary, Event, RiskLevel as ProtoRiskLeve
 use latch_proto::ids::unix_ms;
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
-    request_signing_input, DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage,
-    PushService as ProtoPushService, QueuedEvent, WorkstationMessage,
+    http_status, parse_timestamp, request_signing_input, DecisionRequest, DeviceEventsResponse, ErrorBody,
+    PairCompleteRequest, PhoneMessage, PushService as ProtoPushService, QueuedEvent, WorkstationMessage,
 };
-use latch_proto::relay::DeliveryKind as ProtoDeliveryKind;
+use latch_proto::relay::{DeliveryKind as ProtoDeliveryKind, ErrorCode};
 use p256::ecdsa::Signature;
 
 fn header<'a>(request: &'a HttpRequest, name: &str) -> &'a str {
@@ -29,7 +29,8 @@ fn header<'a>(request: &'a HttpRequest, name: &str) -> &'a str {
 /// Checks a signed request the way a relay does.
 fn assert_signed(request: &HttpRequest, path_and_query: &str, auth_public: &[u8], device_id: &str) {
     assert_eq!(header(request, "latch-device"), device_id);
-    let timestamp: u64 = header(request, "latch-timestamp").parse().unwrap();
+    let timestamp =
+        parse_timestamp(header(request, "latch-timestamp")).expect("the relay would refuse this timestamp text");
     assert!(unix_ms().abs_diff(timestamp) < 60_000, "the timestamp is not the current time in milliseconds");
     let signature = b64_decode(header(request, "latch-signature")).unwrap();
     let input = request_signing_input(&request.method, path_and_query, timestamp, device_id, &request.body);
@@ -44,18 +45,19 @@ fn pair_receive_and_approve() {
 
     // The workstation shows a link.
     let offer = offer("https://relay.example/base/");
-    let link_text = offer.link().to_app_url();
+    let link = offer.link().clone();
+    let link_text = link.to_app_url();
 
     // The phone reads it.
     let info = parse_pairing_link(link_text.clone()).unwrap();
     assert_eq!(info.relay_url, "https://relay.example/base/");
-    assert_eq!(info.slot_id, offer.link().slot_id);
-    assert_eq!(info.workstation_id, offer.link().workstation_id);
+    assert_eq!(info.slot_id, link.slot_id);
+    assert_eq!(info.workstation_id, link.workstation_id);
     assert_eq!(info.workstation_label, "Test laptop");
-    assert_eq!(info.workstation_identity_key, offer.link().identity_key);
+    assert_eq!(info.workstation_identity_key, link.identity_key);
     assert_eq!(info.referrer, None);
     // The web form of the link reads the same.
-    assert_eq!(parse_pairing_link(offer.link().to_web_url("https://latch.example")).unwrap(), info);
+    assert_eq!(parse_pairing_link(link.to_web_url("https://latch.example")).unwrap(), info);
 
     // The phone makes its keys and answers.
     let keystore = Keystore::new();
@@ -71,7 +73,7 @@ fn pair_receive_and_approve() {
         environment: Some(PushEnvironment::Sandbox),
     };
     let response = respond_to_pairing(link_text, keys, keystore.public_sec1(), device_info(), Some(push)).unwrap();
-    assert_eq!(response.workstation_id, offer.link().workstation_id);
+    assert_eq!(response.workstation_id, link.workstation_id);
     assert_eq!(response.workstation_label, "Test laptop");
     assert_eq!(response.relay_url, "https://relay.example/base/");
     assert!(response.device_id.starts_with("dev_"));
@@ -81,7 +83,7 @@ fn pair_receive_and_approve() {
     // The request for the relay: not signed, the body the protocol defines.
     let request = &response.request;
     assert_eq!(request.method, "POST");
-    assert_eq!(request.url, format!("https://relay.example/base/v1/pair/{}/complete", offer.link().slot_id));
+    assert_eq!(request.url, format!("https://relay.example/base/v1/pair/{}/complete", link.slot_id));
     assert_eq!(header(request, "content-type"), "application/json");
     assert_eq!(request.headers.len(), 1, "a pairing request carries no signature");
     let complete: PairCompleteRequest = serde_json::from_slice(&request.body).unwrap();
@@ -93,6 +95,7 @@ fn pair_receive_and_approve() {
     assert_eq!(sent_push.token.as_deref(), Some("push-token"));
 
     // The workstation accepts, and learns exactly the phone's public keys.
+    // Accepting checks the identifier and both keys, and uses the offer up.
     let accepted = offer.accept(&complete.handshake).unwrap();
     assert_eq!(accepted.code, response.code);
     assert_eq!(accepted.device.device_id, response.device_id);
@@ -106,7 +109,7 @@ fn pair_receive_and_approve() {
         session: accepted.session,
         device: accepted.device,
         device_agreement_key: accepted.device_agreement_key,
-        workstation_id: offer.link().workstation_id.clone(),
+        workstation_id: link.workstation_id.clone(),
     };
     let mut phone = Phone {
         keystore,
@@ -170,6 +173,7 @@ fn pair_receive_and_approve() {
         ]
     );
     assert_eq!(summary.biometric_decisions, vec![]);
+    assert!(!summary.acknowledge_only);
     assert_eq!(summary.issued_at_unix_ms, event.integrity.issued_at_unix_ms);
     assert_eq!(summary.expires_at_unix_ms, event.integrity.expires_at_unix_ms);
     assert_eq!(summary.resolves_event_id, None);
@@ -549,4 +553,240 @@ fn a_blob_is_checked_and_opened() {
     let mut short_key = event.clone();
     short_key.diff_summary.as_mut().unwrap().external_blob.as_mut().unwrap().key = vec![9; 16];
     assert_eq!(open_blob(event_json(&short_key), sealed.ciphertext).err(), Some(LatchError::InvalidKey));
+}
+
+#[test]
+fn an_event_that_cannot_be_held_back_is_only_acknowledged() {
+    let (mut workstation, mut phone) = pair();
+    let mut notice = workstation.event(ProtoRiskLevel::Medium);
+    notice.capabilities.can_block = false;
+    let (summary, json) = phone.open_event(&workstation.seal_event(&notice));
+    assert!(summary.acknowledge_only);
+    assert_eq!(summary.accepted_decisions, vec![DecisionKind::Approve]);
+    assert_eq!(summary.biometric_decisions, vec![]);
+    assert_eq!(event_summary(json.clone()).unwrap(), summary);
+
+    // Nothing but the acknowledgement is prepared.
+    for kind in [DecisionKind::Deny, DecisionKind::Steer, DecisionKind::EditArgs, DecisionKind::ApprovePattern] {
+        assert_eq!(
+            phone.prepare(&json, kind, options_for(kind, UserPresence::Biometric)).err(),
+            Some(LatchError::DecisionNotAccepted),
+            "{kind:?}"
+        );
+    }
+    let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::NotVerified)).unwrap();
+    let sealed = phone.sign_and_finish(&prepared).unwrap();
+    let decision = workstation.open_decision(&sealed.request.body);
+    assert_eq!(workstation.check(&notice, &decision), Ok(()));
+
+    // The biometric rule does not look at what `Approve` means here: at high
+    // risk the acknowledgement needs it too, on the phone as on the
+    // workstation.
+    let mut risky = workstation.event(ProtoRiskLevel::High);
+    risky.capabilities.can_block = false;
+    let (summary, json) = phone.open_event(&workstation.seal_event(&risky));
+    assert!(summary.acknowledge_only);
+    assert_eq!(summary.biometric_decisions, vec![DecisionKind::Approve]);
+    assert_eq!(
+        phone.prepare(&json, DecisionKind::Approve, options(UserPresence::DeviceUnlocked)).err(),
+        Some(LatchError::BiometricRequired)
+    );
+
+    // Only an approval request can be a notice.
+    let mut review = workstation.event(ProtoRiskLevel::Low);
+    review.event_type = latch_proto::event::EventType::DiffReview;
+    review.capabilities.can_block = false;
+    let (summary, _) = phone.open_event(&workstation.seal_event(&review));
+    assert!(!summary.acknowledge_only);
+    assert_eq!(
+        summary.accepted_decisions,
+        vec![DecisionKind::Approve, DecisionKind::RequestChanges, DecisionKind::Revert]
+    );
+}
+
+#[test]
+fn a_refused_answer_is_read_into_a_code() {
+    use RelayErrorCode::*;
+    use SealedEnvelopeRule::{SendAgain, TakeBack};
+
+    // Every code of the protocol, as the relay writes it, with the rule of
+    // `03-envelope.md` for an envelope sealed for the refused request: five
+    // codes mean the envelope is dead, `rate_limited` means later, and the
+    // specification names no rule for the other three.
+    let table = [
+        (ErrorCode::BadRequest, BadRequest, TakeBack),
+        (ErrorCode::Unauthorized, Unauthorized, SendAgain),
+        (ErrorCode::UnsupportedVersion, UnsupportedVersion, SendAgain),
+        (ErrorCode::NotFound, NotFound, TakeBack),
+        (ErrorCode::Expired, Expired, TakeBack),
+        (ErrorCode::QuotaExceeded, QuotaExceeded, TakeBack),
+        (ErrorCode::RateLimited, RateLimited, SendAgain),
+        (ErrorCode::TooLarge, TooLarge, TakeBack),
+        (ErrorCode::Internal, Internal, SendAgain),
+    ];
+    assert_eq!(table.map(|row| row.0), ErrorCode::ALL, "the table has every code");
+    for (proto, code, rule) in table {
+        let body = serde_json::to_vec(&ErrorBody { code: proto, message: "for the log".into() }).unwrap();
+        let refusal = parse_error_response(http_status(proto), body.clone()).unwrap();
+        assert_eq!(
+            refusal,
+            RelayRefusal { code, message: Some("for the log".into()), sealed_envelope: rule },
+            "{proto:?}"
+        );
+        // The body decides, whatever the status says.
+        assert_eq!(parse_error_response(200, body.clone()).unwrap(), refusal, "{proto:?}");
+        assert_eq!(parse_error_response(503, body).unwrap(), refusal, "{proto:?}");
+    }
+
+    // The specification's own example.
+    let refusal = parse_error_response(404, protocol_file("examples/phone/error.json")).unwrap();
+    assert_eq!(refusal.code, NotFound);
+    assert_eq!(refusal.message.as_deref(), Some("no pending event with this id for this device"));
+
+    // No body this library reads, as from a proxy: the status decides.
+    for body in [&b""[..], b"<html>Bad gateway</html>", b"{}", br#"{"code":"teapot","message":"x"}"#, b"null"] {
+        for (status, code, rule) in [
+            (400, BadRequest, TakeBack),
+            (401, Unauthorized, SendAgain),
+            (403, Unauthorized, SendAgain),
+            (404, NotFound, TakeBack),
+            (410, Expired, TakeBack),
+            (413, TooLarge, TakeBack),
+            (429, RateLimited, SendAgain),
+            (500, Internal, SendAgain),
+            (502, Internal, SendAgain),
+            // Not answers of the protocol: a redirect, a success the request
+            // does not expect, a status with no code.
+            (302, Unrecognized, SendAgain),
+            (200, Unrecognized, SendAgain),
+            (409, Unrecognized, SendAgain),
+        ] {
+            assert_eq!(
+                parse_error_response(status, body.to_vec()).unwrap(),
+                RelayRefusal { code, message: None, sealed_envelope: rule },
+                "{status} {:?}",
+                String::from_utf8_lossy(body)
+            );
+        }
+    }
+
+    // A long text from the relay is cut, on a character boundary.
+    let long = ErrorBody { code: ErrorCode::Internal, message: "\u{e9}".repeat(5_000) };
+    let refusal = parse_error_response(500, serde_json::to_vec(&long).unwrap()).unwrap();
+    assert_eq!(refusal.message, Some("\u{e9}".repeat(256)));
+}
+
+/// The rule of the guide for a decision the relay definitely refused: put the
+/// state from before the seal back, but only if nothing happened since.
+#[test]
+fn a_seal_is_taken_back_only_when_nothing_was_opened_since() {
+    let (mut workstation, mut phone) = pair();
+    let event = workstation.event(ProtoRiskLevel::Low);
+    let (_, json) = phone.open_event(&workstation.seal_event(&event));
+    let prepared = phone.prepare(&json, DecisionKind::Deny, options(UserPresence::NotVerified)).unwrap();
+
+    // Sealed, stored, sent, and refused for good by the relay.
+    let before = phone.state.clone();
+    let dead = phone.sign_and_finish(&prepared).unwrap();
+    assert_eq!(EnvelopeHeader::parse(&dead.envelope).unwrap().seq, 0);
+    // The stored state is still the one of that seal: go back.
+    assert_eq!(phone.state, dead.new_state);
+    phone.state = before.clone();
+    // The number was not used up: the next decision has it, and the
+    // workstation, which never saw the dead envelope, takes it.
+    let sealed = phone.sign_and_finish(&prepared).unwrap();
+    assert_eq!(EnvelopeHeader::parse(&sealed.envelope).unwrap().seq, 0);
+    let decision = workstation.open_decision(&sealed.request.body);
+    assert_eq!(workstation.check(&event, &decision), Ok(()));
+
+    // Why the condition: going back after an envelope was opened would undo
+    // that opening as well, and the same envelope would open a second time.
+    let before = phone.state.clone();
+    let dead = phone.sign_and_finish(&prepared).unwrap();
+    let arrived = workstation.seal_paired();
+    assert!(phone.open(&arrived).is_ok());
+    assert_ne!(phone.state, dead.new_state, "the stored state moved on: the seal must not be taken back");
+    assert_eq!(open_envelope(phone.state.clone(), arrived.clone()).err(), Some(LatchError::Replay));
+    assert!(open_envelope(before, arrived).is_ok(), "the earlier state has forgotten that the envelope was opened");
+    // Keeping the current state costs one sequence number and nothing else.
+    let sealed = phone.sign_and_finish(&prepared).unwrap();
+    assert_eq!(EnvelopeHeader::parse(&sealed.envelope).unwrap().seq, 2);
+    assert!(workstation.session.open(&sealed.envelope).is_ok());
+}
+
+/// The links and identifiers the specification lists, read through the
+/// binding.
+#[test]
+fn the_specifications_vectors_are_read_the_same_way() {
+    let vectors: serde_json::Value = serde_json::from_slice(&protocol_file("vectors/pairing.json")).unwrap();
+    let accepted = vectors["link_acceptances"].as_array().unwrap();
+    let refused = vectors["link_rejections"].as_array().unwrap();
+    assert!(accepted.len() >= 10 && refused.len() >= 40, "{} and {}", accepted.len(), refused.len());
+    for vector in accepted {
+        let name = vector["name"].as_str().unwrap();
+        let parsed = &vector["parsed"];
+        let info = parse_pairing_link(vector["url"].as_str().unwrap().to_owned())
+            .unwrap_or_else(|e| panic!("{name} was refused: {e}"));
+        assert_eq!(info.relay_url, parsed["relay"].as_str().unwrap(), "{name}");
+        assert_eq!(info.slot_id, parsed["slot_id"].as_str().unwrap(), "{name}");
+        assert_eq!(info.workstation_id, parsed["workstation_id"].as_str().unwrap(), "{name}");
+        assert_eq!(info.workstation_label, parsed["workstation_label"].as_str().unwrap(), "{name}");
+        assert_eq!(hex::encode(&info.workstation_identity_key), parsed["identity_key_hex"].as_str().unwrap());
+        assert_eq!(info.referrer.as_deref(), parsed["referrer"].as_str(), "{name}");
+        // A link that reads is one the phone can answer, with a request on
+        // the relay the link names.
+        let keys = create_device_keys().unwrap();
+        let response = respond_to_pairing(
+            vector["url"].as_str().unwrap().to_owned(),
+            keys,
+            Keystore::new().public_sec1(),
+            device_info(),
+            None,
+        )
+        .unwrap_or_else(|e| panic!("{name} could not be answered: {e}"));
+        let base = info.relay_url.trim_end_matches('/');
+        assert_eq!(response.request.url, format!("{base}/v1/pair/{}/complete", info.slot_id), "{name}");
+    }
+    for vector in refused {
+        let name = vector["name"].as_str().unwrap();
+        let url = vector["url"].as_str().unwrap().to_owned();
+        assert_eq!(parse_pairing_link(url.clone()).err(), Some(LatchError::InvalidPairingLink), "{name}");
+        let keys = create_device_keys().unwrap();
+        assert_eq!(
+            respond_to_pairing(url, keys, Keystore::new().public_sec1(), device_info(), None).err(),
+            Some(LatchError::InvalidPairingLink),
+            "{name}"
+        );
+    }
+
+    // Identifiers: what may be one segment of a request path.
+    let vectors: serde_json::Value = serde_json::from_slice(&protocol_file("vectors/identifiers.json")).unwrap();
+    let texts = |list: &str| -> Vec<String> {
+        vectors[list].as_array().unwrap().iter().map(|v| v["text"].as_str().unwrap().to_owned()).collect()
+    };
+    let (accepted, refused) = (texts("accepted"), texts("refused"));
+    assert!(accepted.len() >= 7 && refused.len() >= 17);
+    let none =
+        || PushRegistration { service: PushService::NoPush, token: None, live_activity_token: None, environment: None };
+    for id in accepted {
+        assert_eq!(events_request(id.clone(), 7).unwrap().path, format!("/v1/devices/{id}/events?after=7"));
+        assert!(push_token_request(id.clone(), none()).is_ok(), "{id:?}");
+        let request = events_request(id.clone(), 0).unwrap();
+        assert!(sign_request(vec![1; 32], id.clone(), RELAY.into(), request).is_ok(), "{id:?}");
+    }
+    for id in refused {
+        assert!(matches!(events_request(id.clone(), 0), Err(LatchError::InvalidArgument(_))), "{id:?}");
+        assert!(matches!(push_token_request(id.clone(), none()), Err(LatchError::InvalidArgument(_))), "{id:?}");
+        let request = events_request("dev_1".into(), 0).unwrap();
+        assert!(
+            matches!(sign_request(vec![1; 32], id.clone(), RELAY.into(), request), Err(LatchError::InvalidArgument(_))),
+            "{id:?}"
+        );
+    }
+}
+
+#[test]
+fn the_longest_grant_is_the_protocols() {
+    assert_eq!(max_grant_ttl_seconds(), latch_proto::decision::MAX_GRANT_TTL_SECONDS);
+    assert_eq!(max_grant_ttl_seconds(), 8 * 60 * 60);
 }

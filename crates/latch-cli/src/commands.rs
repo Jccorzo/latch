@@ -1,0 +1,161 @@
+//! `latch status`, `latch devices`, `latch approve` and `latch deny`.
+
+use latch_adapters::hooklog::format_utc;
+use latch_proto::event::RiskLevel;
+use latch_proto::local::{AwayMode, DeviceSummary, Operation, Outcome, PendingSummary};
+use serde_json::json;
+
+use crate::daemon::{unexpected, until, Daemon, LOCAL_WAIT, RELAY_WAIT};
+use crate::duration;
+use crate::ui::{safe, safe_short, wire_name, Failure, Tone, Ui};
+
+/// Longest command shown in a list, in characters.
+const COMMAND_CHARS: usize = 200;
+
+pub fn status(ui: &Ui, json: bool) -> Result<(), Failure> {
+    let status = Daemon::connect()?.status()?;
+    if json {
+        ui.json(&status);
+        return Ok(());
+    }
+    let row = |name: &str, value: String| ui.line(format!("{name:<12} {value}"));
+    row("Daemon", format!("{}, version {}", ui.paint(Tone::Good, "running"), safe(&status.daemon_version)));
+    row("Workstation", safe(&status.workstation_id));
+    let connection =
+        if status.relay_connected { ui.paint(Tone::Good, "connected") } else { ui.paint(Tone::Bad, "not connected") };
+    row("Relay", format!("{} ({connection})", safe(&status.relay)));
+    let presence = match (status.away, status.away_mode) {
+        (true, _) => "requests go to the phone",
+        (false, AwayMode::Off) => "nothing goes to the phone",
+        (false, _) => "you are at the keyboard",
+    };
+    row("Away mode", format!("{} ({presence})", wire_name(&status.away_mode)));
+    if status.devices.is_empty() {
+        row("Devices", "none paired; run `latch pair`".into());
+    } else {
+        row("Devices", format!("{} paired", status.devices.len()));
+        for device in &status.devices {
+            ui.line(format!("  {}", device_line(device)));
+        }
+    }
+    if status.pending.is_empty() {
+        row("Pending", "nothing".into());
+    } else {
+        row("Pending", format!("{} waiting for a decision", status.pending.len()));
+        for event in &status.pending {
+            ui.line(format!("  {}", pending_line(ui, event)));
+        }
+        ui.line("Decide with `latch approve <event>` or `latch deny <event>`.");
+    }
+    row("Quota", "not reported by the daemon yet".into());
+    Ok(())
+}
+
+pub fn devices_list(ui: &Ui, json: bool) -> Result<(), Failure> {
+    let devices = match Daemon::connect()?.call(Operation::DevicesList, LOCAL_WAIT)? {
+        Outcome::Devices { devices } => devices,
+        _ => return Err(unexpected("the list of devices")),
+    };
+    if json {
+        ui.json(&json!({ "devices": devices }));
+    } else if devices.is_empty() {
+        ui.line("No devices are paired. Run `latch pair`.");
+    } else {
+        for device in &devices {
+            ui.line(device_line(device));
+        }
+    }
+    Ok(())
+}
+
+pub fn devices_revoke(ui: &Ui, json: bool, device_id: String) -> Result<(), Failure> {
+    let operation = Operation::DevicesRevoke { device_id: device_id.clone() };
+    Daemon::connect()?.call_ok(operation, RELAY_WAIT).map_err(|failure| match failure.code.as_str() {
+        "not_found" => Failure::new("not_found", format!("no paired device has the id {}", safe(&device_id)))
+            .hint("List them with `latch devices`."),
+        "daemon_timeout" => failure.hint("Check with `latch devices` whether the device is still there."),
+        _ => failure,
+    })?;
+    if json {
+        ui.json(&json!({ "revoked": device_id }));
+    } else {
+        ui.line(format!("Revoked {}. It can no longer read or decide anything here.", safe(&device_id)));
+    }
+    Ok(())
+}
+
+/// Decides a pending event. Without an id, the only one there is. With
+/// several pending the user must name one: "the oldest" could be another
+/// event than the one the user has in mind.
+pub fn resolve(ui: &Ui, event_id: Option<String>, allow: bool, reason: Option<String>) -> Result<(), Failure> {
+    let mut daemon = Daemon::connect()?;
+    let verb = if allow { "approve" } else { "deny" };
+    let (event_id, what) = match event_id {
+        Some(id) => (id, None),
+        None => {
+            let mut pending = daemon.status()?.pending;
+            match pending.len() {
+                0 => return Err(Failure::new("nothing_pending", "nothing is waiting for a decision")),
+                1 => {
+                    let event = pending.remove(0);
+                    let what = action(&event, usize::MAX);
+                    (event.event_id, Some(what))
+                }
+                count => {
+                    let list: Vec<String> = pending.iter().map(|e| format!("  {}", pending_line(ui, e))).collect();
+                    return Err(Failure::new("several_pending", format!("{count} events are waiting; say which one"))
+                        .hint(format!("{}\nRun `latch {verb} <event>`.", list.join("\n"))));
+                }
+            }
+        }
+    };
+    let operation = Operation::Resolve { event_id: Some(event_id.clone()), allow, reason };
+    let shown = safe(&event_id);
+    daemon.call_ok(operation, LOCAL_WAIT).map_err(|failure| match failure.code.as_str() {
+        "not_found" => Failure::new("not_found", format!("no pending event has the id {shown}"))
+            .hint("It may be decided already. See `latch status`."),
+        "expired" => Failure::new("expired", format!("{shown} has expired; the decision came too late")),
+        _ => failure,
+    })?;
+    let done = if allow { "Approved" } else { "Denied" };
+    match what {
+        Some(what) => ui.line(format!("{done} {shown}: {what}")),
+        None => ui.line(format!("{done} {shown}.")),
+    }
+    Ok(())
+}
+
+fn device_line(device: &DeviceSummary) -> String {
+    let paired = format_utc(device.paired_at_unix_ms);
+    format!(
+        "{}  {}  {}  paired {}",
+        safe(&device.device_id),
+        safe_short(&device.label, 80),
+        wire_name(&device.platform),
+        paired.split('T').next().unwrap_or(&paired)
+    )
+}
+
+fn pending_line(ui: &Ui, event: &PendingSummary) -> String {
+    let risk = wire_name(&event.risk_level);
+    let risk = match event.risk_level {
+        RiskLevel::Low => risk,
+        RiskLevel::Medium => ui.paint(Tone::Warn, &risk),
+        RiskLevel::High | RiskLevel::Critical => ui.paint(Tone::Bad, &risk),
+    };
+    format!(
+        "{}  {risk}  {}  {}  (expires in {})",
+        safe(&event.event_id),
+        safe_short(&event.harness, 40),
+        action(event, COMMAND_CHARS),
+        duration::format(until(event.expires_at_unix_ms))
+    )
+}
+
+fn action(event: &PendingSummary, max: usize) -> String {
+    let tool = safe_short(&event.tool, 60);
+    match &event.command {
+        Some(command) => format!("{tool}: {}", safe_short(command, max)),
+        None => tool,
+    }
+}

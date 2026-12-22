@@ -25,6 +25,7 @@
 //!   JSON settings file safely.
 
 pub mod claude;
+pub mod codex;
 pub mod failopen;
 pub mod hooklog;
 pub mod ordered_json;

@@ -1,0 +1,1 @@
+{"id":"4","op":"notify","agent":{"adapter":"A1","harness":"example-harness","version":"1.2.3","session_id":"ses_example","repo_name":"billing-service","worktree":"feat/webhook-retry","bypass_mode":false},"notice":{"kind":"loop_detected","info":{"kind":"hang","detail":"No output for 10 minutes."}}}

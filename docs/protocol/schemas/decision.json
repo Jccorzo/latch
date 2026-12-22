@@ -1,0 +1,162 @@
+{
+  "$defs": {
+    "DecisionKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "APPROVE",
+            "DENY",
+            "REQUEST_CHANGES",
+            "REVERT",
+            "PAUSE",
+            "KILL",
+            "CONTINUE"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "APPROVE_PATTERN",
+          "description": "Approve, and allow matching actions without asking for a limited time.",
+          "type": "string"
+        },
+        {
+          "const": "STEER",
+          "description": "Deny, and return text to the agent as feedback.",
+          "type": "string"
+        },
+        {
+          "const": "EDIT_ARGS",
+          "description": "Approve with changed tool arguments.",
+          "type": "string"
+        }
+      ]
+    },
+    "GrantScope": {
+      "enum": [
+        "session",
+        "repository"
+      ],
+      "type": "string"
+    },
+    "PatternGrant": {
+      "description": "A temporary rule created by `APPROVE_PATTERN`.",
+      "properties": {
+        "pattern": {
+          "description": "Command pattern, in the syntax of `.latch.toml` allow rules. Not\nblank.",
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/GrantScope"
+        },
+        "ttl_seconds": {
+          "description": "How long the rule lasts: 1 to [`MAX_GRANT_TTL_SECONDS`].",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pattern",
+        "ttl_seconds",
+        "scope"
+      ],
+      "type": "object"
+    },
+    "UserPresence": {
+      "description": "How the phone established that its owner made the decision.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Decided from a notification action without unlocking.",
+          "type": "string"
+        },
+        {
+          "const": "device_unlocked",
+          "description": "The device was unlocked.",
+          "type": "string"
+        },
+        {
+          "const": "biometric",
+          "description": "Face, fingerprint or device passcode was checked for this decision.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A decision before it is signed.",
+  "properties": {
+    "action_sha256": {
+      "default": null,
+      "description": "Copied from the event's `integrity` block.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "decided_at_unix_ms": {
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "decision": {
+      "$ref": "#/$defs/DecisionKind"
+    },
+    "device_id": {
+      "type": "string"
+    },
+    "edited_args": {
+      "description": "Replacement tool arguments. Required for `EDIT_ARGS`, and refused on\nevery other kind."
+    },
+    "event_id": {
+      "type": "string"
+    },
+    "nonce": {
+      "description": "At least 16 random bytes, base64url.",
+      "type": "string"
+    },
+    "pattern_grant": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PatternGrant"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Required for `APPROVE_PATTERN`, and refused on every other kind."
+    },
+    "pre_image_tree_sha256": {
+      "default": null,
+      "description": "Copied from the event's `integrity` block.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "steer_text": {
+      "description": "Text for the agent. Required for `STEER` and `REQUEST_CHANGES`, and\nrefused on every other kind.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "user_presence": {
+      "$ref": "#/$defs/UserPresence"
+    },
+    "workstation_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "event_id",
+    "workstation_id",
+    "device_id",
+    "decision",
+    "decided_at_unix_ms",
+    "nonce",
+    "user_presence"
+  ],
+  "title": "Decision",
+  "type": "object"
+}

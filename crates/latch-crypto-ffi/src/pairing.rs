@@ -11,7 +11,7 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::error::{guard, LatchError};
 use crate::keys::{auth_identity, secret32, DeviceKeys};
-use crate::relay::{http_request, path_segment, HttpRequest, RelayRequest};
+use crate::relay::{http_request, HttpRequest, RelayRequest};
 use crate::state::PhoneState;
 
 /// What a pairing link says, for showing to the user before pairing.
@@ -20,8 +20,9 @@ use crate::state::PhoneState;
 /// [`respond_to_pairing`].
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PairingLinkInfo {
-    /// Base URL of the relay. It may be `http://` for a development relay;
-    /// an app for end users should refuse that.
+    /// Base URL of the relay. It is `https://`, or `http://` only when the
+    /// host is the phone itself (`localhost`, `127.x.x.x`, `[::1]`), which
+    /// is for a development relay.
     pub relay_url: String,
     /// The pairing slot on the relay. Single use.
     pub slot_id: String,
@@ -35,19 +36,21 @@ pub struct PairingLinkInfo {
     pub referrer: Option<String>,
 }
 
-/// Parses a link and checks the parts this library builds requests from.
-/// The caller wipes the secret when done.
+/// Parses a link. `PairingLink::parse` applies every rule of the protocol
+/// to it: the relay URL, the two identifiers, the three keys. Nothing is
+/// added or forgiven here, white space around the text included, so that
+/// this library and the workstation agree on what a link is. The caller
+/// wipes the secret when done.
 fn parse_link(text: &str) -> Result<PairingLink, LatchError> {
-    let mut link = PairingLink::parse(text.trim()).map_err(|_| LatchError::InvalidPairingLink)?;
-    let request = RelayRequest { method: "POST".into(), path: "/".into(), body: Vec::new() };
-    if path_segment(&link.slot_id).is_none() || http_request(&link.relay, &request, None).is_err() {
-        link.pairing_secret.zeroize();
-        return Err(LatchError::InvalidPairingLink);
-    }
-    Ok(link)
+    PairingLink::parse(text).map_err(|_| LatchError::InvalidPairingLink)
 }
 
 /// Reads a pairing link: `latch://pair?...` or `https://<host>/pair#...`.
+///
+/// A link is untrusted input: anyone can print a QR code. A link that is
+/// refused must not be used for anything, and its relay must not be
+/// contacted. The text is read as it is: white space before or after it is
+/// not removed, and makes the link invalid.
 ///
 /// Errors: `InvalidPairingLink`.
 #[uniffi::export]
@@ -164,7 +167,8 @@ pub struct PairingResponse {
     /// The handshake message on its own. `request` already holds it.
     pub handshake: Vec<u8>,
     /// `POST /v1/pair/{slot}/complete`, ready to send. It is not signed: the
-    /// slot is what authorises it.
+    /// slot is what authorises it. The relay answers 204 once; after that the
+    /// slot is used up, so do not send this again once it was answered.
     pub request: HttpRequest,
 }
 
@@ -220,10 +224,9 @@ pub fn respond_to_pairing(
             handshake: response.handshake.clone(),
             push: push.map(PushRegistration::into_proto),
         };
-        let slot = path_segment(&link.slot_id).ok_or(LatchError::InvalidPairingLink)?;
         let request = RelayRequest {
             method: "POST".into(),
-            path: format!("/v1/pair/{slot}/complete"),
+            path: format!("/v1/pair/{}/complete", link.slot_id),
             body: serde_json::to_vec(&complete).map_err(|_| LatchError::Internal)?,
         };
         Ok(PairingResponse {

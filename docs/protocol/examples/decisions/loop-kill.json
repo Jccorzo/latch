@@ -1,0 +1,15 @@
+{
+  "event_id": "evt_00000000000000000000000008",
+  "workstation_id": "wks_00000000000000000000000001",
+  "device_id": "dev_00000000000000000000000002",
+  "decision": "KILL",
+  "action_sha256": null,
+  "pre_image_tree_sha256": null,
+  "decided_at_unix_ms": 1800000031000,
+  "nonce": "oKGio6SlpqeoqaqrrK2urw",
+  "user_presence": "device_unlocked",
+  "signature": {
+    "alg": "ES256",
+    "sig": "MEUCIGFZZ0sw10nrQR0_DrjKA8Ott-iRNBxOkKuIXBkxcD50AiEAgv5Sv6-gS4iOs_Qt6pviErqxmMaoLT7R8Trraxyh0f4"
+  }
+}

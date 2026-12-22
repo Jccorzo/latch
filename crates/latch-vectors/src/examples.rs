@@ -1,0 +1,691 @@
+//! Example messages for the documentation, built from the real types.
+//!
+//! Every JSON example is a value of a `latch-proto` type, serialised by that
+//! type. An example therefore cannot show a field the type does not have.
+
+use latch_crypto::session::Role;
+use latch_proto::decision::{DecisionKind, SignedDecision, MAX_GRANT_TTL_SECONDS};
+use latch_proto::event::{Capabilities, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary};
+use latch_proto::local::{
+    ActionInput, AwayMode, DaemonStatus, DecidedBy, DeviceSummary, GateOutcome, LocalErrorCode, Notice, Operation,
+    Outcome, PendingSummary, Request, Response, Verdict, LOCAL_PROTOCOL_VERSION,
+};
+use latch_proto::pairing::DevicePlatform;
+use latch_proto::phone::{
+    http_status, DecisionRequest, DeviceEventsResponse, ErrorBody, PairCompleteRequest, PhoneMessage, PushEnvironment,
+    PushRegistration, PushService, QueuedEvent, WorkstationMessage,
+};
+use latch_proto::relay::{
+    Delivery, DeliveryKind, ErrorCode, LiveActivityState, LiveActivityStatus, Quota, RelayDevice, RelayFrame, Urgency,
+    WorkstationFrame,
+};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
+
+use crate::fixtures;
+use crate::json::{line, pretty, sorted_pretty};
+use crate::parts::{render, unhex, Part, Parts};
+use crate::vectors::blob;
+use crate::vectors::decision::DecisionFile;
+use crate::vectors::digest::DigestFile;
+use crate::vectors::envelope::{self, EnvelopeFile};
+use crate::vectors::pairing::PairingFile;
+use crate::vectors::signing::{PhoneRequestFile, RelayHelloFile};
+
+/// The vector files the examples take their bytes from, so that an example
+/// and a vector never disagree.
+pub struct Sources<'a> {
+    /// `vectors/pairing.json`.
+    pub pairing: &'a PairingFile,
+    /// `vectors/envelope.json`.
+    pub envelope: &'a EnvelopeFile,
+    /// `vectors/decision.json`.
+    pub decision: &'a DecisionFile,
+    /// `vectors/action-digest.json`.
+    pub digest: &'a DigestFile,
+    /// `vectors/relay-hello.json`.
+    pub relay_hello: &'a RelayHelloFile,
+    /// `vectors/phone-request.json`.
+    pub phone_request: &'a PhoneRequestFile,
+}
+
+/// The body of the example `POST /v1/events/{event_id}/decision`: the phone's
+/// decision envelope from the pairing vector, as compact JSON.
+pub fn decision_request_body(pairing: &PairingFile) -> String {
+    let envelope = &pairing.vectors[0].expected.envelopes[2];
+    assert_eq!(envelope.sender, "phone");
+    let request = DecisionRequest { ciphertext: unhex(&envelope.envelope_hex).expect("vector hex") };
+    serde_json::to_string(&request).expect("request serialises")
+}
+
+/// A table of envelope sizes: for each number of padding blocks, the
+/// largest payload, the envelope length and its base64url length; then the
+/// same for the example messages of the pairing vector.
+fn envelope_sizes(pairing: &PairingFile) -> String {
+    let base64_len = |bytes: usize| (bytes * 4).div_ceil(3);
+    let envelope_len = |blocks: usize| 15 + 24 + blocks * crate::manual::PAD_BLOCK + 16;
+    let mut out = String::from("blocks  largest payload  envelope bytes  base64url characters\n");
+    for blocks in 1..=8 {
+        let envelope = envelope_len(blocks);
+        out.push_str(&format!(
+            "{blocks:>6}  {:>15}  {envelope:>14}  {:>20}\n",
+            blocks * crate::manual::PAD_BLOCK - 5,
+            base64_len(envelope)
+        ));
+    }
+    out.push_str("\nexample message                         payload bytes  blocks  base64url characters\n");
+    let names = ["paired", "event (the approval request example)", "decision (the approve example)"];
+    for (name, envelope) in names.iter().zip(&pairing.vectors[0].expected.envelopes) {
+        let blocks = (5 + envelope.payload.len()).div_ceil(crate::manual::PAD_BLOCK);
+        assert_eq!(envelope.envelope_hex.len() / 2, envelope_len(blocks));
+        out.push_str(&format!(
+            "{name:<38}  {:>13}  {blocks:>6}  {:>20}\n",
+            envelope.payload.len(),
+            base64_len(envelope_len(blocks))
+        ));
+    }
+    out
+}
+
+/// The wire name of an enumeration value: its JSON text without the quotes.
+fn wire_name<T: Serialize>(value: &T) -> String {
+    serde_json::to_string(value).expect("enumeration serialises").trim_matches('"').to_owned()
+}
+
+/// Which optional field each decision kind carries, from the functions
+/// `decision::check` uses.
+fn decision_fields() -> String {
+    let cell = |taken: bool| if taken { "required" } else { "refused" };
+    let mut out = String::from("decision         steer_text  pattern_grant  edited_args\n");
+    for kind in DecisionKind::ALL {
+        out.push_str(&format!(
+            "{:<15}  {:<10}  {:<13}  {}\n",
+            kind.as_wire(),
+            cell(kind.takes_steer_text()),
+            cell(kind.takes_pattern_grant()),
+            cell(kind.takes_edited_args())
+        ));
+    }
+    out.push_str(&format!("\nlongest pattern grant: {MAX_GRANT_TTL_SECONDS} seconds\n"));
+    out
+}
+
+/// The decisions each event type accepts, for the capability sets that
+/// change the answer.
+fn accepted_decisions() -> String {
+    let event_of = |event_type: EventType| match event_type {
+        EventType::ApprovalRequest => fixtures::approval_event(RiskLevel::Medium),
+        EventType::DiffReview => fixtures::diff_event_inline(),
+        EventType::LoopDetected => fixtures::loop_event(),
+        EventType::RunComplete => fixtures::run_complete_event(),
+        EventType::EventResolved => fixtures::event_resolved_event(),
+    };
+    let none = Capabilities::default();
+    let rows: [(EventType, &str, Capabilities); 11] = [
+        (EventType::ApprovalRequest, "none", none),
+        (
+            EventType::ApprovalRequest,
+            "all but can_block",
+            Capabilities { can_block: false, ..fixtures::all_capabilities() },
+        ),
+        (EventType::ApprovalRequest, "can_block", Capabilities { can_block: true, ..none }),
+        (EventType::ApprovalRequest, "can_block, can_steer", Capabilities { can_block: true, can_steer: true, ..none }),
+        (EventType::ApprovalRequest, "all", fixtures::all_capabilities()),
+        (EventType::DiffReview, "none", none),
+        (EventType::LoopDetected, "none", none),
+        (EventType::LoopDetected, "can_steer", Capabilities { can_steer: true, ..none }),
+        (EventType::LoopDetected, "all", fixtures::all_capabilities()),
+        (EventType::RunComplete, "all", fixtures::all_capabilities()),
+        (EventType::EventResolved, "all", fixtures::all_capabilities()),
+    ];
+    let mut out = String::from("event type        capabilities          accepted decisions\n");
+    for (event_type, label, capabilities) in rows {
+        let mut event = event_of(event_type);
+        assert_eq!(event.event_type, event_type);
+        event.capabilities = capabilities;
+        let kinds: Vec<&str> = event.accepted_decisions().iter().map(|kind| kind.as_wire()).collect();
+        let kinds = if kinds.is_empty() { "(none)".to_owned() } else { kinds.join(", ") };
+        out.push_str(&format!("{:<16}  {label:<20}  {kinds}\n", wire_name(&event_type)));
+    }
+    out
+}
+
+/// The HTTP status of each error code, from `phone::http_status`.
+fn error_statuses() -> String {
+    let mut out = String::from("code                 status\n");
+    for code in ErrorCode::ALL {
+        out.push_str(&format!("{:<19}  {}\n", wire_name(&code), http_status(code)));
+    }
+    out
+}
+
+/// Relay URLs and the `relay_host` each gives, from the vector file.
+fn signing_hosts(hello: &RelayHelloFile) -> String {
+    let width = hello.signing_hosts.iter().map(|h| h.url.len()).max().unwrap_or(0).max(3);
+    let mut out = format!("{:<width$}  relay_host\n", "URL");
+    for host in &hello.signing_hosts {
+        out.push_str(&format!("{:<width$}  {}\n", host.url, host.relay_host));
+    }
+    out
+}
+
+struct Out(Vec<(String, String)>);
+
+impl Out {
+    /// A pretty-printed JSON example. Panics if the value does not read back
+    /// as the same value, which would mean the example misleads.
+    fn json<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(&mut self, path: &str, value: &T) {
+        let text = pretty(value);
+        let back: T = serde_json::from_str(&text).expect("example parses as its own type");
+        assert_eq!(&back, value, "{path} does not round-trip");
+        self.0.push((format!("examples/{path}"), text));
+    }
+
+    /// A one-line JSON example, for the line-delimited local protocol.
+    fn line<T: Serialize + DeserializeOwned + PartialEq + std::fmt::Debug>(&mut self, path: &str, value: &T) {
+        let text = line(value);
+        let back: T = serde_json::from_str(&text).expect("example parses as its own type");
+        assert_eq!(&back, value, "{path} does not round-trip");
+        self.0.push((format!("examples/{path}"), text));
+    }
+
+    fn text(&mut self, path: &str, text: String) {
+        self.0.push((format!("examples/{path}"), text));
+    }
+
+    fn table(&mut self, path: &str, parts: &[Part]) {
+        self.text(path, render(parts));
+    }
+}
+
+fn quota() -> Quota {
+    Quota { pushes_used: 41, pushes_limit: Some(200), period_ends_unix_ms: 1_801_440_000_000 }
+}
+
+fn relay_device() -> RelayDevice {
+    RelayDevice { device_id: fixtures::device_id(), auth_key: fixtures::phone_auth().public().to_vec() }
+}
+
+fn device_summary() -> DeviceSummary {
+    DeviceSummary {
+        device_id: fixtures::device_id(),
+        label: fixtures::DEVICE_LABEL.into(),
+        platform: DevicePlatform::Ios,
+        paired_at_unix_ms: fixtures::ISSUED_AT - 86_400_000,
+    }
+}
+
+fn request(id: &str, operation: Operation) -> Request {
+    Request { id: id.into(), operation }
+}
+
+fn response(id: &str, outcome: Outcome) -> Response {
+    Response { id: id.into(), outcome }
+}
+
+/// Builds every example: path under `docs/protocol/`, and contents.
+pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
+    let mut out = Out(Vec::new());
+    let pairing = &src.pairing.vectors[0];
+    let envelopes = &pairing.expected.envelopes;
+    let envelope_bytes = |index: usize| unhex(&envelopes[index].envelope_hex).expect("vector hex");
+    let handshake = unhex(&pairing.expected.handshake_hex).expect("vector hex");
+    let blob_ciphertext = blob::sample_ciphertext();
+    let blob_sha256: [u8; 32] = {
+        use sha2::Digest;
+        sha2::Sha256::digest(&blob_ciphertext).into()
+    };
+    let approval = fixtures::approval_event(RiskLevel::High);
+    let decision = |name: &str| -> SignedDecision {
+        src.decision.vectors.iter().find(|v| v.name == name).expect("decision vector exists").signed.clone()
+    };
+
+    // Pairing.
+    out.text("pairing/link.txt", format!("{}\n{}\n", pairing.expected.app_url, pairing.expected.web_url));
+    out.table("pairing/prologue.txt", &pairing.expected.prologue_parts);
+    out.table("pairing/handshake.txt", &pairing.expected.handshake_parts);
+    out.json("pairing/device-description.json", &pairing.inputs.device);
+
+    // Relay frames sent by the workstation.
+    let hello = &src.relay_hello.vectors[0];
+    out.table("relay/hello-signing-input.txt", &hello.signing_input_parts);
+    out.text("relay/signing-hosts.txt", signing_hosts(src.relay_hello));
+    out.json("relay/challenge.json", &hello.challenge);
+    out.json("relay/hello.json", &hello.hello);
+    out.json("relay/pair.init.json", &WorkstationFrame::PairInit { request_id: "req_1".into() });
+    out.json(
+        "relay/pair.accept.json",
+        &WorkstationFrame::PairAccept { slot_id: fixtures::slot_id(), device: relay_device() },
+    );
+    out.json("relay/pair.reject.json", &WorkstationFrame::PairReject { slot_id: fixtures::slot_id() });
+    out.json(
+        "relay/event.send.json",
+        &WorkstationFrame::EventSend {
+            event_id: fixtures::event_id(),
+            kind: DeliveryKind::Alert,
+            urgency: Urgency::High,
+            expires_at_unix_ms: fixtures::EXPIRES_AT,
+            deliveries: vec![Delivery { device_id: fixtures::device_id(), ciphertext: envelope_bytes(1) }],
+            live_activity: Some(LiveActivityState {
+                status: LiveActivityStatus::WaitingForYou,
+                pending_count: 1,
+                running_count: 2,
+                oldest_expires_at_unix_ms: Some(fixtures::EXPIRES_AT),
+            }),
+        },
+    );
+    out.json(
+        "phone/live-activity-state.json",
+        &LiveActivityState {
+            status: LiveActivityStatus::WaitingForYou,
+            pending_count: 1,
+            running_count: 2,
+            oldest_expires_at_unix_ms: Some(fixtures::EXPIRES_AT),
+        },
+    );
+    out.json("relay/event.resolved.json", &WorkstationFrame::EventResolved { event_id: fixtures::event_id() });
+    out.json(
+        "relay/blob.request.json",
+        &WorkstationFrame::BlobRequest {
+            request_id: "req_2".into(),
+            size: blob_ciphertext.len() as u64,
+            ciphertext_sha256: blob_sha256,
+        },
+    );
+    out.json("relay/device.revoke.json", &WorkstationFrame::DeviceRevoke { device_id: fixtures::device_id() });
+    out.json("relay/ping.json", &WorkstationFrame::Ping { t: fixtures::ISSUED_AT });
+
+    // Relay frames sent by the relay.
+    out.json(
+        "relay/hello_ack.json",
+        &RelayFrame::HelloAck {
+            account_id: "acct_example".into(),
+            tier: "example-tier".into(),
+            quota: quota(),
+            features: vec!["example_feature".into()],
+            server_time_unix_ms: fixtures::ISSUED_AT,
+            devices: vec![relay_device()],
+        },
+    );
+    out.json(
+        "relay/pair.slot.json",
+        &RelayFrame::PairSlot {
+            request_id: "req_1".into(),
+            slot_id: fixtures::slot_id(),
+            expires_at_unix_ms: fixtures::ISSUED_AT + 300_000,
+        },
+    );
+    out.json(
+        "relay/pair.completed.json",
+        &RelayFrame::PairCompleted {
+            slot_id: fixtures::slot_id(),
+            device: relay_device(),
+            handshake: handshake.clone(),
+        },
+    );
+    out.json(
+        "relay/event.accepted.json",
+        &RelayFrame::EventAccepted { event_id: fixtures::event_id(), quota: quota() },
+    );
+    out.json(
+        "relay/decision.json",
+        &RelayFrame::Decision {
+            event_id: fixtures::event_id(),
+            device_id: fixtures::device_id(),
+            ciphertext: envelope_bytes(2),
+        },
+    );
+    out.json(
+        "relay/blob.ticket.json",
+        &RelayFrame::BlobTicket {
+            request_id: "req_2".into(),
+            blob_id: fixtures::blob_id(),
+            upload_url: format!("{}/v1/blobs/{}", fixtures::RELAY_URL, fixtures::blob_id()),
+            expires_at_unix_ms: fixtures::ISSUED_AT + 600_000,
+        },
+    );
+    out.json(
+        "relay/quota.update.json",
+        &RelayFrame::QuotaUpdate {
+            tier: "example-tier".into(),
+            quota: Quota { pushes_used: 200, ..quota() },
+            features: vec!["example_feature".into()],
+        },
+    );
+    out.json("relay/device.revoked.json", &RelayFrame::DeviceRevoked { device_id: fixtures::device_id() });
+    out.json(
+        "relay/error.json",
+        &RelayFrame::Error {
+            code: ErrorCode::QuotaExceeded,
+            message: "push quota for this period is used up".into(),
+            reference: Some(fixtures::event_id()),
+        },
+    );
+    out.json("relay/pong.json", &RelayFrame::Pong { t: fixtures::ISSUED_AT });
+
+    // Envelopes.
+    let seal = &src.envelope.seal[0];
+    let sealed = unhex(&seal.envelope_hex).expect("vector hex");
+    let mut layout = Parts::new();
+    for part in &seal.header_parts {
+        layout = layout.raw(&part.field, &unhex(&part.hex).expect("vector hex"));
+    }
+    let layout = layout
+        .raw("nonce", &sealed[15..39])
+        .raw("ciphertext", &sealed[39..sealed.len() - 16])
+        .raw("tag", &sealed[sealed.len() - 16..]);
+    out.table("envelope/layout.txt", &layout.into_vec());
+    out.table("envelope/associated-data.txt", &seal.associated_data_parts);
+    let framed = crate::manual::frame(&unhex(&seal.payload_hex).expect("vector hex"));
+    let payload_len = unhex(&seal.payload_hex).expect("vector hex").len();
+    out.table(
+        "envelope/framed-plaintext.txt",
+        &Parts::new()
+            .raw("compression", &framed[..1])
+            .raw("payload length", &framed[1..5])
+            .raw("payload", &framed[5..5 + payload_len])
+            .raw("zero padding", &framed[5 + payload_len..])
+            .into_vec(),
+    );
+    // A stored session, after the receiver took message 2 before 0 and 1.
+    let mut phone = envelope::session(
+        Role::Phone,
+        &fixtures::workstation_id(),
+        &fixtures::device_id(),
+        &fixtures::CHAIN_WORKSTATION_TO_PHONE,
+        &fixtures::CHAIN_PHONE_TO_WORKSTATION,
+    );
+    phone.open(&unhex(&src.envelope.seal[2].envelope_hex).expect("vector hex")).expect("vector envelope opens");
+    phone.open(&unhex(&src.envelope.seal[0].envelope_hex).expect("vector hex")).expect("vector envelope opens");
+    let state: serde_json::Value = serde_json::from_slice(&phone.to_bytes()).expect("state is JSON");
+    out.text("envelope/session-state.json", sorted_pretty(&state));
+
+    // Events.
+    out.json("events/approval-request.json", &approval);
+    out.json("events/diff-review-inline.json", &fixtures::diff_event_inline());
+    out.json(
+        "events/diff-review-blob.json",
+        &fixtures::diff_event_blob(blob::KEY, blob_sha256, blob_ciphertext.len() as u64),
+    );
+    out.json("events/loop-detected.json", &fixtures::loop_event());
+    out.json("events/run-complete.json", &fixtures::run_complete_event());
+    out.json("events/event-resolved.json", &fixtures::event_resolved_event());
+    let full = src.digest.actions.iter().find(|a| a.name == "full").expect("digest vector exists");
+    out.table("events/action-digest-input.txt", &full.digest_input_parts);
+
+    // Decisions.
+    for name in ["approve", "steer", "approve_pattern", "edit_args", "loop_kill"] {
+        out.json(&format!("decisions/{}.json", name.replace('_', "-")), &decision(name));
+    }
+    let steer = src.decision.vectors.iter().find(|v| v.name == "steer").expect("decision vector exists");
+    out.table("decisions/steer-signing-input.txt", &steer.signing_input_parts);
+    let pattern = src.decision.vectors.iter().find(|v| v.name == "approve_pattern").expect("decision vector exists");
+    out.table("decisions/approve-pattern-signing-input.txt", &pattern.signing_input_parts);
+    out.text("decisions/fields-by-kind.txt", decision_fields());
+    out.text("events/accepted-decisions.txt", accepted_decisions());
+
+    // Phone API.
+    out.json(
+        "phone/pair-complete-request.json",
+        &PairCompleteRequest {
+            device: relay_device(),
+            handshake,
+            push: Some(PushRegistration {
+                service: PushService::Apns,
+                token: Some("00".repeat(32)),
+                live_activity_token: Some("11".repeat(32)),
+                environment: Some(PushEnvironment::Production),
+            }),
+        },
+    );
+    out.json(
+        "phone/push-registration.json",
+        &PushRegistration {
+            service: PushService::Fcm,
+            token: Some("example-fcm-registration-token".into()),
+            live_activity_token: None,
+            environment: None,
+        },
+    );
+    out.json(
+        "phone/device-events-response.json",
+        &DeviceEventsResponse {
+            events: vec![QueuedEvent {
+                seq: 4,
+                event_id: fixtures::event_id(),
+                kind: DeliveryKind::Alert,
+                expires_at_unix_ms: fixtures::EXPIRES_AT,
+                ciphertext: envelope_bytes(1),
+            }],
+            resolved: vec![fixtures::id(latch_proto::ids::EVENT_PREFIX, 12)],
+            paired: true,
+        },
+    );
+    out.json(
+        "phone/decision-request.json",
+        &serde_json::from_str::<DecisionRequest>(&decision_request_body(src.pairing)).expect("body parses"),
+    );
+    let post = src.phone_request.vectors.iter().find(|v| v.name == "post_decision").expect("request vector exists");
+    out.table("phone/request-signing-input.txt", &post.signing_input_parts);
+    let mut headers = format!("{} {} HTTP/1.1\n", post.method, post.path_and_query);
+    headers.push_str("content-type: application/json\n");
+    for header in &post.headers {
+        headers.push_str(&format!("{}: {}\n", header.name, header.value));
+    }
+    out.text("phone/request-headers.txt", headers);
+    out.text("phone/envelope-sizes.txt", envelope_sizes(src.pairing));
+    out.json(
+        "phone/error.json",
+        &ErrorBody { code: ErrorCode::NotFound, message: "no pending event with this id for this device".into() },
+    );
+    out.text("phone/error-statuses.txt", error_statuses());
+    out.json(
+        "phone/workstation-message-paired.json",
+        &serde_json::from_str::<WorkstationMessage>(&envelopes[0].payload).expect("vector payload parses"),
+    );
+    out.json(
+        "phone/workstation-message-event.json",
+        &serde_json::from_str::<WorkstationMessage>(&envelopes[1].payload).expect("vector payload parses"),
+    );
+    out.json(
+        "phone/phone-message-decision.json",
+        &serde_json::from_str::<PhoneMessage>(&envelopes[2].payload).expect("vector payload parses"),
+    );
+
+    // Local socket protocol: one line per message.
+    let agent = fixtures::agent();
+    let action = fixtures::action(RiskLevel::High);
+    let action_input = ActionInput {
+        tool: action.tool.clone(),
+        command: action.command.clone(),
+        args: action.args.clone(),
+        cwd: action.cwd.clone(),
+    };
+    out.line(
+        "local/request-hello.json",
+        &request(
+            "1",
+            Operation::Hello { client: "latch-hook/0.0.1".into(), local_protocol_version: LOCAL_PROTOCOL_VERSION },
+        ),
+    );
+    out.line(
+        "local/request-gate.json",
+        &request(
+            "2",
+            Operation::Gate {
+                agent: agent.clone(),
+                action: action_input,
+                capabilities: Capabilities {
+                    can_block: true,
+                    can_steer: true,
+                    can_edit_args: false,
+                    can_cancel: false,
+                },
+                diff: None,
+                max_wait_ms: Some(55_000),
+            },
+        ),
+    );
+    out.line(
+        "local/request-notify-run-complete.json",
+        &request(
+            "3",
+            Operation::Notify {
+                agent: agent.clone(),
+                notice: Notice::RunComplete {
+                    summary: RunSummary { outcome: "completed".into(), message: None, duration_ms: Some(184_000) },
+                },
+            },
+        ),
+    );
+    out.line(
+        "local/request-notify-loop-detected.json",
+        &request(
+            "4",
+            Operation::Notify {
+                agent: agent.clone(),
+                notice: Notice::LoopDetected {
+                    info: LoopInfo {
+                        kind: LoopKind::Hang,
+                        detail: "No output for 10 minutes.".into(),
+                        repeat_count: None,
+                    },
+                },
+            },
+        ),
+    );
+    out.line(
+        "local/request-notify-attention.json",
+        &request("5", Operation::Notify { agent, notice: Notice::Attention { message: "Waiting for input.".into() } }),
+    );
+    out.line("local/request-status.json", &request("6", Operation::Status));
+    out.line("local/request-away.json", &request("7", Operation::Away { mode: AwayMode::Auto }));
+    out.line(
+        "local/request-resolve.json",
+        &request(
+            "8",
+            Operation::Resolve { event_id: Some(fixtures::event_id()), allow: false, reason: Some("Not now.".into()) },
+        ),
+    );
+    out.line("local/request-pair-start.json", &request("9", Operation::PairStart { referrer: None }));
+    out.line("local/request-pair-wait.json", &request("10", Operation::PairWait { slot_id: fixtures::slot_id() }));
+    out.line(
+        "local/request-pair-confirm.json",
+        &request("11", Operation::PairConfirm { slot_id: fixtures::slot_id(), accept: true }),
+    );
+    out.line("local/request-devices-list.json", &request("12", Operation::DevicesList));
+    out.line(
+        "local/request-devices-revoke.json",
+        &request("13", Operation::DevicesRevoke { device_id: fixtures::device_id() }),
+    );
+    out.line("local/request-shutdown.json", &request("14", Operation::Shutdown));
+
+    out.line(
+        "local/response-hello.json",
+        &response(
+            "1",
+            Outcome::Hello { daemon_version: "0.0.1".into(), local_protocol_version: LOCAL_PROTOCOL_VERSION },
+        ),
+    );
+    out.line(
+        "local/response-gate-allow.json",
+        &response(
+            "2",
+            Outcome::Gate {
+                outcome: GateOutcome {
+                    verdict: Verdict::Allow,
+                    decided_by: DecidedBy::Phone,
+                    reason: None,
+                    edited_args: None,
+                    event_id: Some(fixtures::event_id()),
+                },
+            },
+        ),
+    );
+    out.line(
+        "local/response-gate-deny.json",
+        &response(
+            "2",
+            Outcome::Gate {
+                outcome: GateOutcome {
+                    verdict: Verdict::Deny,
+                    decided_by: DecidedBy::Phone,
+                    reason: Some("Make the column nullable and add a backfill script.".into()),
+                    edited_args: None,
+                    event_id: Some(fixtures::event_id()),
+                },
+            },
+        ),
+    );
+    out.line(
+        "local/response-gate-ask.json",
+        &response(
+            "2",
+            Outcome::Gate {
+                outcome: GateOutcome {
+                    verdict: Verdict::Ask,
+                    decided_by: DecidedBy::Timeout,
+                    reason: None,
+                    edited_args: None,
+                    event_id: Some(fixtures::event_id()),
+                },
+            },
+        ),
+    );
+    out.line("local/response-ok.json", &response("7", Outcome::Ok));
+    out.line(
+        "local/response-status.json",
+        &response(
+            "6",
+            Outcome::Status {
+                status: Box::new(DaemonStatus {
+                    daemon_version: "0.0.1".into(),
+                    workstation_id: fixtures::workstation_id(),
+                    relay: fixtures::RELAY_URL.into(),
+                    relay_connected: true,
+                    away_mode: AwayMode::Auto,
+                    away: true,
+                    devices: vec![device_summary()],
+                    pending: vec![PendingSummary {
+                        event_id: fixtures::event_id(),
+                        harness: "example-harness".into(),
+                        tool: action.tool.clone(),
+                        command: action.command.clone(),
+                        risk_level: RiskLevel::High,
+                        expires_at_unix_ms: fixtures::EXPIRES_AT,
+                    }],
+                }),
+            },
+        ),
+    );
+    out.line(
+        "local/response-pair-started.json",
+        &response(
+            "9",
+            Outcome::PairStarted {
+                slot_id: fixtures::slot_id(),
+                app_url: pairing.expected.app_url.clone(),
+                expires_at_unix_ms: fixtures::ISSUED_AT + 300_000,
+            },
+        ),
+    );
+    out.line(
+        "local/response-pair-code.json",
+        &response(
+            "10",
+            Outcome::PairCode {
+                slot_id: fixtures::slot_id(),
+                code: pairing.expected.code.clone(),
+                device_label: fixtures::DEVICE_LABEL.into(),
+            },
+        ),
+    );
+    out.line("local/response-pair-done.json", &response("11", Outcome::PairDone { device: device_summary() }));
+    out.line("local/response-devices.json", &response("12", Outcome::Devices { devices: vec![device_summary()] }));
+    out.line(
+        "local/response-error.json",
+        &response("13", Outcome::Error { code: LocalErrorCode::NotFound, message: "no such device".into() }),
+    );
+
+    out.0
+}

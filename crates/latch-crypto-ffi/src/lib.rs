@@ -36,8 +36,8 @@ mod state;
 
 pub use blob::open_blob;
 pub use decision::{
-    finish_decision, prepare_decision, DecisionOptions, GrantScope, PatternGrant, PreparedDecision, SealedDecision,
-    SignatureEncoding, UserPresence,
+    finish_decision, max_grant_ttl_seconds, prepare_decision, DecisionOptions, GrantScope, PatternGrant,
+    PreparedDecision, SealedDecision, SignatureEncoding, UserPresence,
 };
 pub use error::LatchError;
 pub use keys::{create_device_keys, DeviceKeys};
@@ -50,8 +50,9 @@ pub use pairing::{
     PushRegistration, PushService,
 };
 pub use relay::{
-    decode_base64url, events_request, parse_events_response, push_token_request, sign_request, DeliveryKind,
-    EventsResponse, HttpHeader, HttpRequest, QueuedEnvelope, RelayRequest,
+    decode_base64url, events_request, parse_error_response, parse_events_response, push_token_request, sign_request,
+    DeliveryKind, EventsResponse, HttpHeader, HttpRequest, QueuedEnvelope, RelayErrorCode, RelayRefusal, RelayRequest,
+    SealedEnvelopeRule,
 };
 pub use state::{session_info, SessionInfo};
 

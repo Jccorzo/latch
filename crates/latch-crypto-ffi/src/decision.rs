@@ -8,8 +8,8 @@
 use latch_crypto::decision::DecisionError;
 use latch_crypto::keys::random_bytes;
 use latch_proto::decision::{
-    Decision, DecisionKind as ProtoDecisionKind, DecisionSignature, GrantScope as ProtoGrantScope,
-    PatternGrant as ProtoPatternGrant, SignatureAlg, SignedDecision, UserPresence as ProtoUserPresence,
+    Decision, DecisionSignature, GrantScope as ProtoGrantScope, PatternGrant as ProtoPatternGrant, SignatureAlg,
+    SignedDecision, UserPresence as ProtoUserPresence, MAX_GRANT_TTL_SECONDS,
 };
 use latch_proto::event::Event;
 use latch_proto::ids::unix_ms;
@@ -50,28 +50,43 @@ pub enum GrantScope {
 /// A temporary rule made by `ApprovePattern`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PatternGrant {
-    /// Command pattern, in the syntax of the workstation's allow rules.
+    /// Command pattern, in the syntax of the workstation's allow rules. Not
+    /// blank.
     pub pattern: String,
-    /// How long the rule lasts.
+    /// How long the rule lasts, in seconds: from 1 to
+    /// [`max_grant_ttl_seconds`]. The workstation does not shorten a longer
+    /// one; it refuses the decision.
     pub ttl_seconds: u32,
     /// How far the rule reaches.
     pub scope: GrantScope,
 }
 
 /// The parts of a decision besides its kind.
+///
+/// Each of the three optional fields belongs to the kinds named on it. A
+/// kind needs the field it takes, and every other kind must leave it out: a
+/// field that is present on the wrong kind is refused, even an empty text.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DecisionOptions {
     /// What the app checked before this decision.
     pub user_presence: UserPresence,
-    /// Text for the agent. Needed for `Steer` and `RequestChanges`.
+    /// Text for the agent, not blank. For `Steer` and `RequestChanges` only.
     #[uniffi(default = None)]
     pub steer_text: Option<String>,
-    /// Needed for `ApprovePattern`.
+    /// For `ApprovePattern` only.
     #[uniffi(default = None)]
     pub pattern_grant: Option<PatternGrant>,
-    /// Replacement tool arguments as JSON text. Needed for `EditArgs`.
+    /// Replacement tool arguments as JSON text: any JSON value except
+    /// `null`, which counts as left out. For `EditArgs` only.
     #[uniffi(default = None)]
     pub edited_args_json: Option<String>,
+}
+
+/// The longest lifetime of a pattern grant, in seconds: eight hours. Do not
+/// offer the user more.
+#[uniffi::export]
+pub fn max_grant_ttl_seconds() -> u32 {
+    MAX_GRANT_TTL_SECONDS
 }
 
 /// A decision that waits for its signature.
@@ -107,8 +122,10 @@ pub struct SealedDecision {
     /// The envelope on its own. `request` already holds it.
     pub envelope: Vec<u8>,
     /// `POST /v1/events/{event_id}/decision`. Sign it with `sign_request`
-    /// and send it. If no answer comes, send this same request again with a
-    /// fresh signature; do not seal the decision a second time.
+    /// and send it; the relay answers 204. If no answer comes, send this
+    /// same request again with a fresh signature; do not seal the decision a
+    /// second time. If the relay refuses it, `parse_error_response` says
+    /// whether to send it again or to take the seal back.
     pub request: RelayRequest,
 }
 
@@ -136,16 +153,22 @@ fn precheck(event: &Event, decision: &Decision, now_unix_ms: u64) -> Result<(), 
     {
         return Err(LatchError::BiometricRequired);
     }
-    let complete = match decision.decision {
-        ProtoDecisionKind::Steer | ProtoDecisionKind::RequestChanges => {
-            decision.steer_text.as_deref().is_some_and(|t| !t.trim().is_empty())
-        }
-        ProtoDecisionKind::ApprovePattern => decision.pattern_grant.is_some(),
-        ProtoDecisionKind::EditArgs => decision.edited_args.is_some(),
-        _ => true,
-    };
+    let kind = decision.decision;
+    let complete = decision.nonce.len() >= 16
+        && (!kind.takes_steer_text() || decision.steer_text.as_deref().is_some_and(|t| !t.trim().is_empty()))
+        && (!kind.takes_pattern_grant() || decision.pattern_grant.is_some())
+        && (!kind.takes_edited_args() || decision.edited_args.is_some());
     if !complete {
         return Err(LatchError::DecisionIncomplete);
+    }
+    let unexpected = (decision.steer_text.is_some() && !kind.takes_steer_text())
+        || (decision.pattern_grant.is_some() && !kind.takes_pattern_grant())
+        || (decision.edited_args.is_some() && !kind.takes_edited_args());
+    if unexpected {
+        return Err(LatchError::DecisionUnexpectedField);
+    }
+    if decision.pattern_grant.as_ref().is_some_and(|grant| !grant.is_within_limits()) {
+        return Err(LatchError::InvalidGrant);
     }
     Ok(())
 }
@@ -161,7 +184,7 @@ fn precheck(event: &Event, decision: &Decision, now_unix_ms: u64) -> Result<(), 
 /// Errors: `InvalidState`, `InvalidArgument` (the event or the edited
 /// arguments are not valid JSON), `WrongSession` (the event is from another
 /// workstation), `EventExpired`, `DecisionNotAccepted`, `BiometricRequired`,
-/// `DecisionIncomplete`.
+/// `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`.
 #[uniffi::export]
 pub fn prepare_decision(
     state: Vec<u8>,
@@ -180,10 +203,12 @@ pub fn prepare_decision(
         }
         let edited_args = match options.edited_args_json {
             None => None,
+            // In the decision's JSON a `null` is the same as no field at all.
             Some(text) => Some(
                 serde_json::from_str::<serde_json::Value>(&text)
                     .map_err(|_| LatchError::InvalidArgument("the edited arguments are not JSON"))?,
-            ),
+            )
+            .filter(|value| !value.is_null()),
         };
         let decision = Decision {
             event_id: event.event_id.clone(),
@@ -248,7 +273,8 @@ fn signature_to_der(signature: &[u8], encoding: SignatureEncoding) -> Result<Vec
 /// Errors: `InvalidState`, `InvalidArgument` (`prepared` is damaged),
 /// `InvalidSignature`, `WrongSession` (`state` is another session's),
 /// `EventExpired`, `DecisionNotAccepted`, `BiometricRequired`,
-/// `DecisionIncomplete`, `TooLarge`.
+/// `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`,
+/// `TooLarge`.
 #[uniffi::export]
 pub fn finish_decision(
     state: Vec<u8>,
@@ -288,6 +314,8 @@ pub fn finish_decision(
             DecisionError::NotAccepted => LatchError::DecisionNotAccepted,
             DecisionError::PresenceRequired => LatchError::BiometricRequired,
             DecisionError::Incomplete => LatchError::DecisionIncomplete,
+            DecisionError::UnexpectedField => LatchError::DecisionUnexpectedField,
+            DecisionError::InvalidGrant => LatchError::InvalidGrant,
         })?;
 
         let message = PhoneMessage::Decision { decision: Box::new(signed) };

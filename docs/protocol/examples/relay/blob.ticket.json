@@ -1,0 +1,7 @@
+{
+  "type": "blob.ticket",
+  "request_id": "req_2",
+  "blob_id": "blob_00000000000000000000000005",
+  "upload_url": "https://relay.example/v1/blobs/blob_00000000000000000000000005",
+  "expires_at_unix_ms": 1800000600000
+}

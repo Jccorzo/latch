@@ -56,11 +56,20 @@ pub enum LatchError {
     /// The event does not take this kind of decision.
     #[error("the event does not accept this decision")]
     DecisionNotAccepted,
-    /// The decision lacks a field its kind needs: text for `Steer` and
-    /// `RequestChanges`, a grant for `ApprovePattern`, arguments for
-    /// `EditArgs`.
+    /// The decision lacks the field its kind takes: text that is not blank
+    /// for `Steer` and `RequestChanges`, a grant for `ApprovePattern`,
+    /// arguments for `EditArgs`.
     #[error("the decision is missing a field its kind needs")]
     DecisionIncomplete,
+    /// The decision carries steer text, a pattern grant or edited arguments
+    /// and its kind does not take that field. An empty text counts as
+    /// carried. Leave the field out.
+    #[error("the decision carries a field its kind does not take")]
+    DecisionUnexpectedField,
+    /// The pattern grant has a blank pattern, or a lifetime of zero or of
+    /// more than `max_grant_ttl_seconds()`.
+    #[error("the pattern grant is blank or its lifetime is out of range")]
+    InvalidGrant,
     /// The event is high or critical risk and the decision would let the
     /// action run, so it must carry `UserPresence.Biometric`.
     #[error("this decision needs biometric confirmation")]
@@ -88,7 +97,9 @@ impl From<CryptoError> for LatchError {
             CryptoError::Replay(_) => LatchError::Replay,
             CryptoError::TooFarAhead => LatchError::TooFarAhead,
             CryptoError::TooLarge => LatchError::TooLarge,
-            CryptoError::Key => LatchError::InvalidKey,
+            // `DeviceKey` is the workstation's refusal of a phone's key at
+            // pairing. A phone refuses the same keys before it sends them.
+            CryptoError::Key | CryptoError::DeviceKey(_) => LatchError::InvalidKey,
             CryptoError::Signature => LatchError::InvalidSignature,
             CryptoError::State => LatchError::InvalidState,
         }
@@ -126,6 +137,8 @@ mod tests {
             (TooFarAhead, LatchError::TooFarAhead),
             (TooLarge, LatchError::TooLarge),
             (Key, LatchError::InvalidKey),
+            (DeviceKey("decision_key"), LatchError::InvalidKey),
+            (DeviceKey("auth_key"), LatchError::InvalidKey),
             (Signature, LatchError::InvalidSignature),
             (State, LatchError::InvalidState),
         ];

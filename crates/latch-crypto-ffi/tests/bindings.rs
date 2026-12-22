@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use uniffi::{GenerateOptions, TargetLanguage};
 
 /// Every exported function, as Swift and Kotlin spell it.
-const FUNCTIONS: [&str; 15] = [
+const FUNCTIONS: [&str; 17] = [
     "versions",
     "createDeviceKeys",
     "parsePairingLink",
@@ -20,17 +20,19 @@ const FUNCTIONS: [&str; 15] = [
     "eventsRequest",
     "pushTokenRequest",
     "parseEventsResponse",
+    "parseErrorResponse",
     "decodeBase64url",
     "openEnvelope",
     "eventSummary",
     "prepareDecision",
+    "maxGrantTtlSeconds",
     "finishDecision",
     "openBlob",
     "sessionInfo",
 ];
 
 /// Every case of `LatchError`.
-const ERRORS: [&str; 18] = [
+const ERRORS: [&str; 20] = [
     "InvalidPairingLink",
     "InvalidKey",
     "InvalidState",
@@ -45,6 +47,8 @@ const ERRORS: [&str; 18] = [
     "EventExpired",
     "DecisionNotAccepted",
     "DecisionIncomplete",
+    "DecisionUnexpectedField",
+    "InvalidGrant",
     "BiometricRequired",
     "InvalidSignature",
     "BlobMismatch",
@@ -104,6 +108,29 @@ fn swift_and_kotlin_sources_are_generated_with_the_whole_surface() {
         assert!(swift.contains(&format!("case {error}(message: String)")), "Swift lacks LatchError.{error}");
         assert!(kotlin.contains(&format!("class {error}(message: String)")), "Kotlin lacks LatchException.{error}");
     }
+
+    // The two lists above are the whole surface: a function or an error that
+    // is exported and not listed here, and so not required in the guide,
+    // fails this test.
+    let mut exported: Vec<&str> = swift
+        .lines()
+        .filter_map(|line| line.strip_prefix("public func "))
+        .filter_map(|rest| rest.split('(').next())
+        .filter(|name| !name.starts_with("FfiConverter") && !name.starts_with("uniffi"))
+        .collect();
+    exported.sort_unstable();
+    let mut listed = FUNCTIONS.to_vec();
+    listed.sort_unstable();
+    assert_eq!(exported, listed, "the exported functions are not the listed ones");
+    let mut cases: Vec<&str> = swift
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("case "))
+        .filter_map(|rest| rest.strip_suffix("(message: String)"))
+        .collect();
+    cases.sort_unstable();
+    let mut listed = ERRORS.to_vec();
+    listed.sort_unstable();
+    assert_eq!(cases, listed, "the cases of LatchError are not the listed ones");
 
     // The surface is functions and values only: nothing with a lifetime the
     // app would have to manage.

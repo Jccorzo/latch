@@ -1,0 +1,1194 @@
+//! The cases. Each one sets up its own workstation and phone with new
+//! identifiers, so cases do not depend on each other or on earlier runs.
+//!
+//! Where the protocol types say what a refusal looks like, a case checks for
+//! exactly that: `error` frames carry a specific code, and requests that fail
+//! authentication get 401 or 403. Elsewhere a case accepts any 4xx status,
+//! and says so.
+
+use std::future::Future;
+use std::pin::Pin;
+use std::time::Duration;
+
+use latch_crypto::keys::SigningIdentity;
+use latch_proto::decision::{DecisionKind, UserPresence};
+use latch_proto::event::RiskLevel;
+use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX, EVENT_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
+use latch_proto::phone::{PushEnvironment, PushRegistration, PushService, WorkstationMessage, MAX_CLOCK_SKEW_MS};
+use latch_proto::relay::{Delivery, DeliveryKind, ErrorCode, RelayFrame, WorkstationFrame};
+use latch_proto::PROTOCOL_VERSION;
+use sha2::{Digest, Sha256};
+
+use crate::actors::{hello_frame, open_socket, Phone, SendOutcome, Tamper, Workstation};
+use crate::net::{HttpResponse, Net, Received, Socket, Url};
+
+/// Longest one case may take.
+pub(crate) const CASE_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// Size used for "far too large" bodies and frames. No message in the
+/// protocol comes near it: an envelope carries at most 64 KiB.
+const OVERSIZE_BYTES: usize = 4 * 1024 * 1024;
+
+/// Most pushes the quota case is willing to send to reach a limit.
+const MAX_QUOTA_SENDS: u32 = 32;
+
+/// What every case is given.
+#[derive(Clone)]
+pub(crate) struct Context {
+    pub net: Net,
+    pub relay: Url,
+}
+
+/// Why a case stopped early.
+pub(crate) enum Stop {
+    Fail(String),
+    Skip(String),
+}
+
+impl From<String> for Stop {
+    fn from(reason: String) -> Self {
+        Stop::Fail(reason)
+    }
+}
+
+impl From<&str> for Stop {
+    fn from(reason: &str) -> Self {
+        Stop::Fail(reason.to_owned())
+    }
+}
+
+type CaseResult = Result<String, Stop>;
+type CaseFuture = Pin<Box<dyn Future<Output = CaseResult> + Send>>;
+
+pub(crate) struct Case {
+    pub name: &'static str,
+    pub summary: &'static str,
+    pub run: fn(Context) -> CaseFuture,
+}
+
+macro_rules! case {
+    ($name:literal, $summary:literal, $function:ident) => {
+        Case { name: $name, summary: $summary, run: |context| Box::pin($function(context)) }
+    };
+}
+
+macro_rules! ensure {
+    ($condition:expr, $($message:tt)*) => {
+        if !$condition {
+            return Err(Stop::Fail(format!($($message)*)));
+        }
+    };
+}
+
+pub(crate) const CASES: &[Case] = &[
+    case!("ws.challenge_and_hello", "The relay sends challenge first and answers a signed hello", challenge_and_hello),
+    case!("ws.hello_bad_signature", "A hello whose signature does not verify is refused", hello_bad_signature),
+    case!("ws.hello_binds_relay_host", "A hello signed for another relay host is refused", hello_binds_relay_host),
+    case!(
+        "ws.hello_identity_key_mismatch",
+        "A known workstation_id with a different identity key is refused",
+        hello_identity_key_mismatch
+    ),
+    case!(
+        "ws.hello_unsupported_version",
+        "An unsupported protocol_version gets an error frame",
+        hello_unsupported_version
+    ),
+    case!("ws.hello_required_first", "Frames before hello are refused", hello_required_first),
+    case!("pair.slot_lifecycle", "A slot lasts five minutes and is answered once", slot_lifecycle),
+    case!("pair.pending_then_paired", "A device is pending until pair.accept", pending_then_paired),
+    case!("pair.reject", "A rejected device is not paired", pair_reject),
+    case!(
+        "pair.accept_names_the_device",
+        "pair.accept for a different key does not pair the device that answered",
+        accept_names_the_device
+    ),
+    case!("events.delivery_and_order", "Events reach the device unchanged and in order", delivery_and_order),
+    case!("events.after_paging", "after={seq} returns only later events", after_paging),
+    case!("events.resolve", "event.resolved clears the event and lists it", resolve),
+    case!("events.expiry", "Expired events are dropped", expiry),
+    case!(
+        "events.only_for_paired_devices",
+        "Events go only to paired devices, and a device sees only its own",
+        only_for_paired_devices
+    ),
+    case!(
+        "decision.round_trip",
+        "A signed decision reaches the workstation and passes its checks",
+        decision_round_trip
+    ),
+    case!(
+        "decision.held_while_offline",
+        "A decision made while the workstation is away arrives on reconnect",
+        decision_held_while_offline
+    ),
+    case!("decision.unknown_event", "A decision for an unknown event is refused", decision_unknown_event),
+    case!("phone.unsigned_refused", "Requests without the Latch-* headers are refused", phone_unsigned),
+    case!("phone.bad_signature_refused", "Requests with a wrong signature are refused", phone_bad_signature),
+    case!("phone.stale_timestamp_refused", "A timestamp more than five minutes off is refused", phone_stale_timestamp),
+    case!("phone.push_token", "A device can register its push token", push_token),
+    case!("blob.round_trip", "A blob is uploaded, downloaded and decrypted", blob_round_trip),
+    case!("blob.refusals", "Uploads must match the ticket; downloads must be signed", blob_refusals),
+    case!("device.revoke", "A revoked device is refused and the workstation is told", device_revoke),
+    case!("quota.limit", "event.send is refused with quota_exceeded at the limit", quota_limit),
+    case!(
+        "limits.oversize_http_body",
+        "Far too large request bodies are refused without side effects",
+        oversize_http_body
+    ),
+    case!("limits.oversize_ws_frame", "A far too large frame is refused", oversize_ws_frame),
+];
+
+// ----- helpers -----
+
+/// A workstation and a phone, paired.
+async fn paired(context: &Context) -> Result<(Workstation, Phone), String> {
+    let mut workstation = Workstation::connect(&context.net, &context.relay).await?;
+    let mut phone = Phone::new(&context.net, &context.relay);
+    workstation.pair(&mut phone).await?;
+    Ok((workstation, phone))
+}
+
+/// True for the two statuses that mean "you are not who you say you are".
+fn auth_refused(response: &HttpResponse) -> bool {
+    response.status == 401 || response.status == 403
+}
+
+/// Reads the relay's answer to a bad hello: it must be an `error` frame with
+/// the wanted code, and the connection must not be usable afterwards.
+async fn expect_hello_refused(socket: &mut Socket, wanted: ErrorCode, what: &str) -> Result<(), String> {
+    match socket.recv().await? {
+        Received::Frame(RelayFrame::Error { code, .. }) if code == wanted => {}
+        Received::Frame(RelayFrame::Error { code, message, .. }) => {
+            return Err(format!("{what}: expected error code {wanted:?}, got {code:?} ({message})"));
+        }
+        Received::Frame(RelayFrame::HelloAck { .. }) => return Err(format!("{what}: the relay accepted the hello")),
+        Received::Frame(other) => return Err(format!("{what}: expected an error frame, got {other:?}")),
+        Received::Closed => {
+            return Err(format!("{what}: the relay closed the socket without an error frame"));
+        }
+    }
+    expect_not_logged_in(socket, what).await
+}
+
+/// Shows that a connection is not authenticated: `pair.init` gets no slot.
+async fn expect_not_logged_in(socket: &mut Socket, what: &str) -> Result<(), String> {
+    if socket.send(&WorkstationFrame::PairInit { request_id: "after-refusal".to_owned() }).await.is_err() {
+        return Ok(());
+    }
+    loop {
+        match socket.recv().await {
+            Ok(Received::Frame(RelayFrame::PairSlot { .. })) => {
+                return Err(format!("{what}: the connection still works after the refusal"));
+            }
+            Ok(Received::Frame(RelayFrame::Error { .. })) | Ok(Received::Closed) => return Ok(()),
+            Ok(Received::Frame(_)) => {}
+            // No answer at all is also not a slot.
+            Err(_) => return Ok(()),
+        }
+    }
+}
+
+/// Bytes that are not an envelope. The relay cannot tell.
+fn opaque(len: usize) -> Vec<u8> {
+    (0..len).map(|i| (i * 31 % 251) as u8).collect()
+}
+
+fn errors(frames: &[RelayFrame]) -> Vec<String> {
+    frames
+        .iter()
+        .filter_map(|f| match f {
+            RelayFrame::Error { code, message, .. } => Some(format!("{code:?}: {message}")),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Whether the relay treats this phone as paired. A refused request counts
+/// as "no".
+async fn is_paired(phone: &Phone) -> Result<bool, String> {
+    let response = phone.signed("GET", &phone.events_path(0), Vec::new()).await?;
+    if auth_refused(&response) {
+        return Ok(false);
+    }
+    if !response.ok() {
+        return Err(format!("unexpected answer to the events request: {}", response.describe()));
+    }
+    let events: latch_proto::phone::DeviceEventsResponse =
+        serde_json::from_slice(&response.body).map_err(|e| format!("unreadable events response: {e}"))?;
+    Ok(events.paired)
+}
+
+// ----- workstation login -----
+
+async fn challenge_and_hello(context: Context) -> CaseResult {
+    let (mut socket, challenge) = open_socket(&context.net, &context.relay).await?;
+    ensure!(challenge.nonce.len() >= 16, "the challenge nonce is only {} bytes", challenge.nonce.len());
+    ensure!(
+        challenge.protocol_versions.contains(&PROTOCOL_VERSION),
+        "the relay does not list protocol version {PROTOCOL_VERSION}: {:?}",
+        challenge.protocol_versions
+    );
+    let (other, second) = open_socket(&context.net, &context.relay).await?;
+    other.close().await;
+    ensure!(second.nonce != challenge.nonce, "two connections were given the same nonce");
+
+    let identity = SigningIdentity::generate();
+    let id = new_id(WORKSTATION_PREFIX);
+    socket.send(&hello_frame(&challenge.nonce, &context.relay.authority(), &id, &identity)).await?;
+    let (quota, server_time, devices) = match socket.recv().await? {
+        Received::Frame(RelayFrame::HelloAck { quota, server_time_unix_ms, devices, .. }) => {
+            (quota, server_time_unix_ms, devices)
+        }
+        other => return Err(format!("expected hello_ack, got {other:?}").into()),
+    };
+    ensure!(
+        server_time.abs_diff(unix_ms()) <= MAX_CLOCK_SKEW_MS,
+        "the relay's clock ({server_time}) is more than five minutes from this machine's"
+    );
+    ensure!(devices.is_empty(), "a new workstation already has devices: {devices:?}");
+    ensure!(
+        quota.pushes_limit.is_none_or(|limit| quota.pushes_used <= limit),
+        "the quota says more is used than allowed: {quota:?}"
+    );
+
+    socket.send(&WorkstationFrame::Ping { t: 4242 }).await?;
+    loop {
+        match socket.recv().await? {
+            Received::Frame(RelayFrame::Pong { t }) => {
+                ensure!(t == 4242, "pong echoed {t}, not 4242");
+                break;
+            }
+            Received::Frame(RelayFrame::QuotaUpdate { .. }) => {}
+            other => return Err(format!("expected pong, got {other:?}").into()),
+        }
+    }
+    // A second hello on a logged-in connection must not be accepted again.
+    socket.send(&hello_frame(&challenge.nonce, &context.relay.authority(), &id, &identity)).await?;
+    match socket.recv().await? {
+        Received::Frame(RelayFrame::HelloAck { .. }) => return Err("a second hello was accepted".into()),
+        Received::Frame(RelayFrame::Error { .. }) | Received::Closed => {}
+        Received::Frame(other) => return Err(format!("unexpected answer to a second hello: {other:?}").into()),
+    }
+    socket.close().await;
+    Ok(format!("challenge of {} bytes, hello_ack, pong", challenge.nonce.len()))
+}
+
+async fn hello_bad_signature(context: Context) -> CaseResult {
+    let host = context.relay.authority();
+    for variant in ["signed over another nonce", "signed by another key", "signature of zeros"] {
+        let (mut socket, challenge) = open_socket(&context.net, &context.relay).await?;
+        let identity = SigningIdentity::generate();
+        let id = new_id(WORKSTATION_PREFIX);
+        let mut frame = hello_frame(&challenge.nonce, &host, &id, &identity);
+        let WorkstationFrame::Hello { signature, .. } = &mut frame else { unreachable!("hello_frame builds a hello") };
+        *signature = match variant {
+            "signed over another nonce" => {
+                let mut other = challenge.nonce.clone();
+                other[0] ^= 1;
+                let WorkstationFrame::Hello { signature, .. } = hello_frame(&other, &host, &id, &identity) else {
+                    unreachable!("hello_frame builds a hello")
+                };
+                signature
+            }
+            "signed by another key" => {
+                let WorkstationFrame::Hello { signature, .. } =
+                    hello_frame(&challenge.nonce, &host, &id, &SigningIdentity::generate())
+                else {
+                    unreachable!("hello_frame builds a hello")
+                };
+                signature
+            }
+            _ => vec![0; 64],
+        };
+        socket.send(&frame).await?;
+        expect_hello_refused(&mut socket, ErrorCode::Unauthorized, variant).await?;
+        socket.close().await;
+    }
+    Ok("three bad signatures refused with unauthorized".to_owned())
+}
+
+async fn hello_binds_relay_host(context: Context) -> CaseResult {
+    let (mut socket, challenge) = open_socket(&context.net, &context.relay).await?;
+    let identity = SigningIdentity::generate();
+    let id = new_id(WORKSTATION_PREFIX);
+    socket.send(&hello_frame(&challenge.nonce, "another-relay.invalid", &id, &identity)).await?;
+    expect_hello_refused(&mut socket, ErrorCode::Unauthorized, "hello signed for another host").await?;
+    socket.close().await;
+    Ok(format!("only a signature naming {} is accepted", context.relay.authority()))
+}
+
+async fn hello_identity_key_mismatch(context: Context) -> CaseResult {
+    let id = new_id(WORKSTATION_PREFIX);
+    let first_key = SigningIdentity::generate();
+    let secret = first_key.to_bytes();
+    let mut workstation = Workstation::connect_as(&context.net, &context.relay, id.clone(), first_key).await?;
+    workstation.disconnect().await;
+
+    // Same identifier, a different key, correctly signed with that key.
+    let (mut socket, challenge) = open_socket(&context.net, &context.relay).await?;
+    let intruder = SigningIdentity::generate();
+    socket.send(&hello_frame(&challenge.nonce, &context.relay.authority(), &id, &intruder)).await?;
+    expect_hello_refused(&mut socket, ErrorCode::Unauthorized, "hello with a new key for a known workstation").await?;
+    socket.close().await;
+
+    // The first key still works.
+    let again = Workstation::connect_as(&context.net, &context.relay, id, SigningIdentity::from_bytes(&secret)).await;
+    let mut again = again.map_err(|e| format!("the original key was refused after the attempt: {e}"))?;
+    again.disconnect().await;
+    Ok("the first key seen for a workstation_id stays the only one accepted".to_owned())
+}
+
+async fn hello_unsupported_version(context: Context) -> CaseResult {
+    let (mut socket, challenge) = open_socket(&context.net, &context.relay).await?;
+    let version = (0..=u32::MAX).rev().find(|v| !challenge.protocol_versions.contains(v)).expect("some version");
+    let identity = SigningIdentity::generate();
+    let id = new_id(WORKSTATION_PREFIX);
+    let mut frame = hello_frame(&challenge.nonce, &context.relay.authority(), &id, &identity);
+    let WorkstationFrame::Hello { protocol_version, .. } = &mut frame else {
+        unreachable!("hello_frame builds a hello")
+    };
+    *protocol_version = version;
+    socket.send(&frame).await?;
+    expect_hello_refused(&mut socket, ErrorCode::UnsupportedVersion, "hello with an unknown version").await?;
+    socket.close().await;
+    Ok(format!("version {version} refused with unsupported_version"))
+}
+
+async fn hello_required_first(context: Context) -> CaseResult {
+    let (mut socket, _) = open_socket(&context.net, &context.relay).await?;
+    expect_not_logged_in(&mut socket, "pair.init before hello").await?;
+    socket.close().await;
+    Ok("pair.init before hello gets no slot".to_owned())
+}
+
+// ----- pairing -----
+
+async fn slot_lifecycle(context: Context) -> CaseResult {
+    let mut workstation = Workstation::connect(&context.net, &context.relay).await?;
+    let (slot_id, expires) = workstation.open_slot().await?;
+    let now = workstation.relay_now();
+    ensure!(expires > now, "the slot is already expired when it is handed out");
+    ensure!(
+        expires <= now + 5 * 60 * 1000 + 10_000,
+        "the slot lasts {} s; a slot lasts five minutes",
+        (expires - now) / 1000
+    );
+    let (other_slot, _) = workstation.open_slot().await?;
+    ensure!(other_slot != slot_id, "two pair.init requests were given the same slot");
+
+    let offer = workstation.offer(&slot_id);
+    let link = offer.link().to_app_url();
+    let mut phone = Phone::new(&context.net, &context.relay);
+    let (_, request, phone_code) = phone.prepare_answer(&link)?;
+
+    let wrong_slot = new_id(SLOT_PREFIX);
+    let response = phone.complete(&wrong_slot, &request).await?;
+    ensure!(response.refused(), "an answer to a slot that does not exist was not refused: {}", response.describe());
+
+    let response = phone.complete(&slot_id, &request).await?;
+    ensure!(response.ok(), "the answer to the slot was refused: {}", response.describe());
+    let (device, handshake) = workstation.wait_completed(&slot_id).await?;
+    ensure!(device == phone.relay_device(), "pair.completed carries a different device than the phone sent");
+    ensure!(handshake == request.handshake, "pair.completed carries a different handshake than the phone sent");
+    let accepted = offer.accept(&handshake).map_err(|e| format!("the handshake did not verify: {e}"))?;
+    ensure!(accepted.code == phone_code, "the two sides computed different confirmation codes");
+
+    // Single use: neither a second phone nor the first one can answer again.
+    let mut second = Phone::new(&context.net, &context.relay);
+    let (_, second_request, _) = second.prepare_answer(&link)?;
+    let response = second.complete(&slot_id, &second_request).await?;
+    ensure!(response.refused(), "a second phone could answer a used slot: {}", response.describe());
+    let response = phone.complete(&slot_id, &request).await?;
+    ensure!(response.refused(), "a used slot could be answered again: {}", response.describe());
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        !seen.iter().any(|f| matches!(f, RelayFrame::PairCompleted { .. })),
+        "the workstation was sent pair.completed more than once for one slot"
+    );
+    Ok(format!("slot open for {} s, answered once, handshake intact", (expires - now) / 1000))
+}
+
+async fn pending_then_paired(context: Context) -> CaseResult {
+    let mut workstation = Workstation::connect(&context.net, &context.relay).await?;
+    let mut phone = Phone::new(&context.net, &context.relay);
+    let (slot_id, _) = workstation.open_slot().await?;
+    let offer = workstation.offer(&slot_id);
+    phone.answer(&offer.link().to_app_url()).await?;
+    let (device, _) = workstation.wait_completed(&slot_id).await?;
+
+    let pending = phone.events(0).await?;
+    ensure!(!pending.paired, "the device is reported as paired before pair.accept");
+    ensure!(pending.events.is_empty(), "a pending device already has events");
+
+    let event_id = new_id(EVENT_PREFIX);
+    let delivery = Delivery { device_id: phone.device_id.clone(), ciphertext: opaque(64) };
+    let expires = workstation.relay_now() + 60_000;
+    let outcome = workstation.send_deliveries(&event_id, DeliveryKind::Alert, expires, vec![delivery]).await?;
+    ensure!(
+        matches!(outcome, SendOutcome::Refused { .. }),
+        "an event for a device that is not yet accepted was taken: {outcome:?}"
+    );
+
+    workstation.send(&WorkstationFrame::PairAccept { slot_id, device: device.clone() }).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(errors(&seen).is_empty(), "pair.accept was refused: {:?}", errors(&seen));
+    let paired = phone.events(0).await?;
+    ensure!(paired.paired, "the device is still not paired after pair.accept");
+    ensure!(paired.events.is_empty(), "the refused event was queued anyway");
+
+    workstation.reconnect().await?;
+    ensure!(
+        workstation.hello.devices.contains(&device),
+        "hello_ack does not list the paired device: {:?}",
+        workstation.hello.devices
+    );
+    Ok("paired:false before pair.accept, paired:true after, listed in hello_ack".to_owned())
+}
+
+async fn pair_reject(context: Context) -> CaseResult {
+    let mut workstation = Workstation::connect(&context.net, &context.relay).await?;
+    let mut phone = Phone::new(&context.net, &context.relay);
+    let (slot_id, _) = workstation.open_slot().await?;
+    phone.answer(&workstation.offer(&slot_id).link().to_app_url()).await?;
+    let (device, _) = workstation.wait_completed(&slot_id).await?;
+
+    workstation.send(&WorkstationFrame::PairReject { slot_id: slot_id.clone() }).await?;
+    workstation.frames_until_pong().await?;
+    ensure!(!is_paired(&phone).await?, "the device is paired after pair.reject");
+
+    // The slot is gone: accepting it now must not pair the device.
+    workstation.send(&WorkstationFrame::PairAccept { slot_id, device }).await?;
+    workstation.frames_until_pong().await?;
+    ensure!(!is_paired(&phone).await?, "pair.accept after pair.reject paired the device");
+    workstation.reconnect().await?;
+    ensure!(workstation.hello.devices.is_empty(), "hello_ack lists a rejected device");
+    Ok("a rejected device is not paired, and the slot cannot be accepted afterwards".to_owned())
+}
+
+async fn accept_names_the_device(context: Context) -> CaseResult {
+    let mut workstation = Workstation::connect(&context.net, &context.relay).await?;
+    let mut phone = Phone::new(&context.net, &context.relay);
+    let (slot_id, _) = workstation.open_slot().await?;
+    phone.answer(&workstation.offer(&slot_id).link().to_app_url()).await?;
+    let (mut device, _) = workstation.wait_completed(&slot_id).await?;
+
+    // The workstation accepts a key other than the one the phone holds, as
+    // it would if the handshake had named a different key than the relay
+    // was given.
+    device.auth_key = SigningIdentity::generate().public().to_vec();
+    workstation.send(&WorkstationFrame::PairAccept { slot_id, device }).await?;
+    workstation.frames_until_pong().await?;
+    ensure!(!is_paired(&phone).await?, "the phone is paired although the workstation accepted a different key");
+    Ok("the device that answered is not paired by an accept that names another key".to_owned())
+}
+
+// ----- events -----
+
+async fn delivery_and_order(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    let first = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    let third = workstation.approval_event(Duration::from_secs(180), RiskLevel::Medium);
+
+    let mut sent: Vec<(String, DeliveryKind, u64, Vec<u8>)> = Vec::new();
+    let mut used = Vec::new();
+    // An alert, a background message, another alert.
+    let envelope = workstation.seal(&phone.device_id, &WorkstationMessage::Event { event: Box::new(first.clone()) })?;
+    sent.push((first.event_id.clone(), DeliveryKind::Alert, first.integrity.expires_at_unix_ms, envelope));
+    let hello = WorkstationMessage::Paired {
+        workstation_id: workstation.id.clone(),
+        workstation_label: workstation.label.clone(),
+    };
+    let envelope = workstation.seal(&phone.device_id, &hello)?;
+    sent.push((new_id(EVENT_PREFIX), DeliveryKind::Background, workstation.relay_now() + 90_000, envelope));
+    let envelope = workstation.seal(&phone.device_id, &WorkstationMessage::Event { event: Box::new(third.clone()) })?;
+    sent.push((third.event_id.clone(), DeliveryKind::Alert, third.integrity.expires_at_unix_ms, envelope));
+
+    for (event_id, kind, expires, ciphertext) in &sent {
+        let delivery = Delivery { device_id: phone.device_id.clone(), ciphertext: ciphertext.clone() };
+        match workstation.send_deliveries(event_id, *kind, *expires, vec![delivery]).await? {
+            SendOutcome::Accepted(quota) => used.push(quota.pushes_used),
+            SendOutcome::Refused { code, message } => {
+                return Err(format!("event.send was refused: {code:?} {message}").into());
+            }
+        }
+    }
+    ensure!(used.windows(2).all(|w| w[0] <= w[1]), "pushes_used went down: {used:?}");
+
+    let queue = phone.events(0).await?;
+    ensure!(queue.paired, "the device is not reported as paired");
+    ensure!(
+        queue.events.len() == sent.len(),
+        "sent {} events, the device was given {}",
+        sent.len(),
+        queue.events.len()
+    );
+    ensure!(queue.events[0].seq == 1, "the first event has seq {}, not 1", queue.events[0].seq);
+    ensure!(
+        queue.events.windows(2).all(|w| w[0].seq < w[1].seq),
+        "seq does not increase: {:?}",
+        queue.events.iter().map(|e| e.seq).collect::<Vec<_>>()
+    );
+    for (queued, (event_id, kind, expires, ciphertext)) in queue.events.iter().zip(&sent) {
+        ensure!(&queued.event_id == event_id, "events are out of order: {} where {event_id} was sent", queued.event_id);
+        ensure!(queued.kind == *kind, "{event_id}: kind changed to {:?}", queued.kind);
+        ensure!(queued.expires_at_unix_ms == *expires, "{event_id}: expires_at_unix_ms changed");
+        ensure!(&queued.ciphertext == ciphertext, "{event_id}: the ciphertext was changed in transit");
+    }
+    // The phone opens them with its own session, in order.
+    let opened: Vec<WorkstationMessage> =
+        queue.events.iter().map(|e| phone.open(&e.ciphertext)).collect::<Result<_, _>>()?;
+    ensure!(
+        opened[0] == WorkstationMessage::Event { event: Box::new(first) },
+        "the first envelope did not open to the event that was sent"
+    );
+    ensure!(opened[1] == hello, "the second envelope did not open to the message that was sent");
+    ensure!(
+        opened[2] == WorkstationMessage::Event { event: Box::new(third) },
+        "the third envelope did not open to the event that was sent"
+    );
+    Ok("3 events delivered in order with seq 1.., ciphertext unchanged, all opened by the phone".to_owned())
+}
+
+async fn after_paging(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+        workstation.deliver(&phone.device_id, &event).await?;
+        ids.push(event.event_id);
+    }
+    let all = phone.events(0).await?.events;
+    ensure!(all.len() == 3, "expected 3 events, got {}", all.len());
+
+    let later = phone.events(all[0].seq).await?.events;
+    ensure!(
+        later.iter().map(|e| e.event_id.as_str()).collect::<Vec<_>>() == [ids[1].as_str(), ids[2].as_str()],
+        "after={} did not return exactly the two later events",
+        all[0].seq
+    );
+    ensure!(later.iter().all(|e| e.seq > all[0].seq), "after={} returned an event that is not later", all[0].seq);
+    let last = phone.events(all[1].seq).await?.events;
+    ensure!(last.len() == 1 && last[0].event_id == ids[2], "after={} did not return only the last event", all[1].seq);
+    ensure!(phone.events(all[2].seq).await?.events.is_empty(), "after the last seq there are still events");
+    ensure!(phone.events(all[2].seq + 1000).await?.events.is_empty(), "a seq from the future returned events");
+    // Asking again gives the same answer: reading does not consume.
+    ensure!(phone.events(0).await?.events == all, "a second read of the queue differs from the first");
+    Ok("after=N returns exactly the events with seq > N, and reading does not consume them".to_owned())
+}
+
+async fn resolve(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    let decided = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    let waiting = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    workstation.deliver(&phone.device_id, &decided).await?;
+    workstation.deliver(&phone.device_id, &waiting).await?;
+    let before = phone.events(0).await?;
+    ensure!(before.resolved.is_empty(), "resolved is not empty before anything was resolved");
+    let seen_up_to = before.events.last().map(|e| e.seq).ok_or("no events were queued")?;
+
+    workstation.send(&WorkstationFrame::EventResolved { event_id: decided.event_id.clone() }).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(errors(&seen).is_empty(), "event.resolved was refused: {:?}", errors(&seen));
+
+    let fresh = phone.events(0).await?;
+    ensure!(fresh.events.iter().all(|e| e.event_id != decided.event_id), "a resolved event is still in the queue");
+    ensure!(fresh.events.iter().any(|e| e.event_id == waiting.event_id), "resolving one event removed another");
+    ensure!(fresh.resolved.contains(&decided.event_id), "resolved does not list the event (after=0)");
+    // A phone that had already fetched both events must still be told.
+    let caught_up = phone.events(seen_up_to).await?;
+    ensure!(
+        caught_up.resolved.contains(&decided.event_id),
+        "a phone that had already seen the event (after={seen_up_to}) is not told it was resolved"
+    );
+    ensure!(!caught_up.resolved.contains(&waiting.event_id), "an unresolved event is listed as resolved");
+    Ok("the resolved event left the queue and is listed in resolved".to_owned())
+}
+
+async fn expiry(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    let short = workstation.approval_event(Duration::from_millis(2000), RiskLevel::Low);
+    let long = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    workstation.deliver(&phone.device_id, &short).await?;
+    workstation.deliver(&phone.device_id, &long).await?;
+    ensure!(phone.events(0).await?.events.len() == 2, "the two events were not both queued");
+
+    // Wait until the relay's clock is well past the short event's expiry.
+    let wait = (short.integrity.expires_at_unix_ms + 700).saturating_sub(workstation.relay_now());
+    tokio::time::sleep(Duration::from_millis(wait)).await;
+    let later = phone.events(0).await?.events;
+    ensure!(later.iter().all(|e| e.event_id != short.event_id), "an event is still served after it expired");
+    ensure!(later.iter().any(|e| e.event_id == long.event_id), "an event that has not expired was dropped");
+
+    // An event that is already expired when it is sent must not be served.
+    let mut stale = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    stale.integrity.expires_at_unix_ms = workstation.relay_now().saturating_sub(60_000);
+    let outcome = workstation.send_event(&phone.device_id, &stale).await?;
+    ensure!(
+        phone.events(0).await?.events.iter().all(|e| e.event_id != stale.event_id),
+        "an event sent after its expiry was queued ({outcome:?})"
+    );
+    Ok("an event is dropped once expires_at_unix_ms passes".to_owned())
+}
+
+async fn only_for_paired_devices(context: Context) -> CaseResult {
+    let (mut workstation, phone_a) = paired(&context).await?;
+    let mut phone_b = Phone::new(&context.net, &context.relay);
+    workstation.pair(&mut phone_b).await?;
+
+    // A device the relay has never heard of.
+    let unknown = Delivery { device_id: new_id(DEVICE_PREFIX), ciphertext: opaque(64) };
+    let expires = workstation.relay_now() + 60_000;
+    let outcome =
+        workstation.send_deliveries(&new_id(EVENT_PREFIX), DeliveryKind::Alert, expires, vec![unknown]).await?;
+    ensure!(matches!(outcome, SendOutcome::Refused { .. }), "an event for an unknown device was taken: {outcome:?}");
+
+    // A device paired with another workstation.
+    let (_other_workstation, stranger) = paired(&context).await?;
+    let foreign = Delivery { device_id: stranger.device_id.clone(), ciphertext: opaque(64) };
+    let foreign_event = new_id(EVENT_PREFIX);
+    let outcome = workstation.send_deliveries(&foreign_event, DeliveryKind::Alert, expires, vec![foreign]).await?;
+    ensure!(
+        matches!(outcome, SendOutcome::Refused { .. }),
+        "a workstation could send to a device it is not paired with: {outcome:?}"
+    );
+    ensure!(
+        stranger.events(0).await?.events.iter().all(|e| e.event_id != foreign_event),
+        "the other workstation's device was given the event"
+    );
+
+    // An event for A only.
+    let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    workstation.deliver(&phone_a.device_id, &event).await?;
+    ensure!(phone_a.events(0).await?.events.len() == 1, "the event did not reach its device");
+    ensure!(phone_b.events(0).await?.events.is_empty(), "a device was given an event addressed to another");
+
+    // B cannot answer it.
+    let response = phone_b.post_decision(&event.event_id, opaque(128)).await?;
+    ensure!(response.refused(), "a device could post a decision for an event it was not sent: {}", response.describe());
+    // B cannot read A's queue, signing as itself.
+    let response = phone_b.signed("GET", &phone_a.events_path(0), Vec::new()).await?;
+    ensure!(response.refused(), "a device could read another device's queue: {}", response.describe());
+    // And naming A while signing with B's key fails authentication.
+    let mut impostor = Phone::new(&context.net, &context.relay);
+    impostor.device_id = phone_a.device_id.clone();
+    let response = impostor.signed("GET", &phone_a.events_path(0), Vec::new()).await?;
+    ensure!(
+        auth_refused(&response),
+        "a request naming a device but signed with another key was not refused with 401 or 403: {}",
+        response.describe()
+    );
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        !seen.iter().any(|f| matches!(f, RelayFrame::Decision { .. })),
+        "the refused decision was passed to the workstation"
+    );
+    Ok("unknown and foreign devices refused; a device reads and answers only its own events".to_owned())
+}
+
+// ----- decisions -----
+
+async fn decision_round_trip(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+
+    // First message of the session, as the daemon sends it.
+    let hello = WorkstationMessage::Paired {
+        workstation_id: workstation.id.clone(),
+        workstation_label: workstation.label.clone(),
+    };
+    let envelope = workstation.seal(&phone.device_id, &hello)?;
+    let delivery = Delivery { device_id: phone.device_id.clone(), ciphertext: envelope };
+    let expires = workstation.relay_now() + 120_000;
+    let outcome =
+        workstation.send_deliveries(&new_id(EVENT_PREFIX), DeliveryKind::Background, expires, vec![delivery]).await?;
+    ensure!(matches!(outcome, SendOutcome::Accepted(_)), "the first message was refused: {outcome:?}");
+
+    // A high-risk approval request.
+    let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::High);
+    workstation.deliver(&phone.device_id, &event).await?;
+
+    let queue = phone.events(0).await?.events;
+    ensure!(queue.len() == 2, "expected 2 queued messages, got {}", queue.len());
+    ensure!(phone.open(&queue[0].ciphertext)? == hello, "the first message did not open correctly");
+    let WorkstationMessage::Event { event: received } = phone.open(&queue[1].ciphertext)? else {
+        return Err("the second message is not an event".into());
+    };
+    ensure!(*received == event, "the phone opened a different event than the workstation sent");
+
+    let (signed, ciphertext) = phone.seal_decision(&received, DecisionKind::Approve, UserPresence::Biometric)?;
+    let response = phone.post_decision(&event.event_id, ciphertext.clone()).await?;
+    ensure!(response.ok(), "the decision was refused: {}", response.describe());
+
+    let (device_id, forwarded) = workstation.wait_decision(&event.event_id).await?;
+    ensure!(device_id == phone.device_id, "the decision frame names device {device_id}, not the one that sent it");
+    ensure!(forwarded == ciphertext, "the decision ciphertext was changed in transit");
+    let opened = workstation.open_decision(&device_id, &forwarded)?;
+    ensure!(opened == signed, "the workstation opened a different decision than the phone signed");
+    let decision_key = workstation.devices[&device_id].decision_key.clone();
+    latch_crypto::decision::check(&event, &opened, &device_id, &decision_key, workstation.relay_now())
+        .map_err(|e| format!("latch_crypto::decision::check refused the decision: {e}"))?;
+
+    workstation.send(&WorkstationFrame::EventResolved { event_id: event.event_id.clone() }).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        !seen.iter().any(|f| matches!(f, RelayFrame::Decision { .. })),
+        "the decision was delivered to the workstation twice"
+    );
+    Ok("pairing, event, signed APPROVE and latch_crypto::decision::check all passed end to end".to_owned())
+}
+
+async fn decision_held_while_offline(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Medium);
+    workstation.deliver(&phone.device_id, &event).await?;
+    let queue = phone.events(0).await?.events;
+    let WorkstationMessage::Event { event: received } =
+        phone.open(&queue.first().ok_or("the event was not queued")?.ciphertext)?
+    else {
+        return Err("the queued message is not an event".into());
+    };
+
+    workstation.disconnect().await;
+    let (signed, ciphertext) = phone.seal_decision(&received, DecisionKind::Deny, UserPresence::DeviceUnlocked)?;
+    let response = phone.post_decision(&event.event_id, ciphertext).await?;
+    ensure!(response.ok(), "a decision made while the workstation is away was refused: {}", response.describe());
+
+    workstation.reconnect().await?;
+    let (device_id, forwarded) = workstation.wait_decision(&event.event_id).await?;
+    let opened = workstation.open_decision(&device_id, &forwarded)?;
+    ensure!(opened == signed, "the held decision is not the one the phone signed");
+    let decision_key = workstation.devices[&device_id].decision_key.clone();
+    latch_crypto::decision::check(&event, &opened, &device_id, &decision_key, workstation.relay_now())
+        .map_err(|e| format!("latch_crypto::decision::check refused the held decision: {e}"))?;
+    Ok("a DENY posted while the workstation was disconnected arrived after it reconnected".to_owned())
+}
+
+async fn decision_unknown_event(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    // A real, correctly signed decision, for an event the relay never saw.
+    let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    let (_, ciphertext) = phone.seal_decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked)?;
+    let response = phone.post_decision(&event.event_id, ciphertext).await?;
+    ensure!(response.refused(), "a decision for an unknown event was not refused: {}", response.describe());
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        !seen.iter().any(|f| matches!(f, RelayFrame::Decision { .. })),
+        "a decision for an unknown event was passed to the workstation"
+    );
+    Ok(format!("refused with status {}", response.status))
+}
+
+// ----- signed phone requests -----
+
+fn push_body() -> Vec<u8> {
+    let registration =
+        PushRegistration { service: PushService::None, token: None, live_activity_token: None, environment: None };
+    serde_json::to_vec(&registration).expect("registrations serialise")
+}
+
+async fn phone_unsigned(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    workstation.deliver(&phone.device_id, &event).await?;
+
+    let requests: [(&str, String, Vec<u8>); 4] = [
+        ("GET", phone.events_path(0), Vec::new()),
+        ("PUT", format!("/v1/devices/{}/push-token", phone.device_id), push_body()),
+        ("POST", format!("/v1/events/{}/decision", event.event_id), br#"{"ciphertext":"AAAA"}"#.to_vec()),
+        ("GET", "/v1/blobs/blob_00000000000000000000000000".to_owned(), Vec::new()),
+    ];
+    for (method, path, body) in requests {
+        let response = phone.signed_with(method, &path, body, Tamper::NoHeaders).await?;
+        ensure!(
+            auth_refused(&response),
+            "{method} {path} without Latch-* headers was not refused with 401 or 403: {}",
+            response.describe()
+        );
+    }
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        !seen.iter().any(|f| matches!(f, RelayFrame::Decision { .. })),
+        "an unsigned decision was passed to the workstation"
+    );
+    Ok("4 unsigned requests refused".to_owned())
+}
+
+async fn phone_bad_signature(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    workstation.deliver(&phone.device_id, &event).await?;
+    let push_path = format!("/v1/devices/{}/push-token", phone.device_id);
+
+    for (what, tamper) in
+        [("another key", Tamper::WrongKey), ("another path", Tamper::WrongPath), ("another body", Tamper::WrongBody)]
+    {
+        let response = phone.signed_with("PUT", &push_path, push_body(), tamper).await?;
+        ensure!(
+            auth_refused(&response),
+            "a push-token request signed over {what} was not refused with 401 or 403: {}",
+            response.describe()
+        );
+    }
+    let response = phone.signed_with("GET", &phone.events_path(0), Vec::new(), Tamper::WrongKey).await?;
+    ensure!(auth_refused(&response), "an events request signed with another key was not refused");
+    // The query is signed too: a signature for after=0 does not cover after=1.
+    let response = phone.signed_with("GET", &phone.events_path(1), Vec::new(), Tamper::WrongPath).await?;
+    ensure!(auth_refused(&response), "an events request signed over another path was not refused");
+
+    // A decision whose body was swapped after signing.
+    let (_, ciphertext) = phone.seal_decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked)?;
+    let response = phone.post_decision_with(&event.event_id, ciphertext, Tamper::WrongBody).await?;
+    ensure!(
+        auth_refused(&response),
+        "a decision whose signature does not cover its body was not refused: {}",
+        response.describe()
+    );
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        !seen.iter().any(|f| matches!(f, RelayFrame::Decision { .. })),
+        "a badly signed decision was passed to the workstation"
+    );
+
+    // A device the relay has never seen, signing correctly with its own key.
+    let stranger = Phone::new(&context.net, &context.relay);
+    let response = stranger.signed("GET", &stranger.events_path(0), Vec::new()).await?;
+    ensure!(auth_refused(&response), "an unknown device was not refused with 401 or 403: {}", response.describe());
+
+    // The same requests, signed properly, work.
+    let response = phone.signed("PUT", &push_path, push_body()).await?;
+    ensure!(response.ok(), "a correctly signed push-token request was refused: {}", response.describe());
+    phone.events(0).await?;
+    Ok("wrong key, wrong path, wrong body and unknown device all refused".to_owned())
+}
+
+async fn phone_stale_timestamp(context: Context) -> CaseResult {
+    let (_workstation, phone) = paired(&context).await?;
+    let path = phone.events_path(0);
+    let past_limit = MAX_CLOCK_SKEW_MS as i64 + 60_000;
+    for offset in [-past_limit, past_limit] {
+        let response = phone.signed_with("GET", &path, Vec::new(), Tamper::ClockOffsetMs(offset)).await?;
+        ensure!(
+            auth_refused(&response),
+            "a correctly signed request with a timestamp {} s off was not refused with 401 or 403: {}",
+            offset / 1000,
+            response.describe()
+        );
+    }
+    // Well inside the limit is fine: phones' clocks are not exact.
+    let response = phone.signed_with("GET", &path, Vec::new(), Tamper::ClockOffsetMs(-120_000)).await?;
+    ensure!(response.ok(), "a timestamp two minutes old was refused: {}", response.describe());
+    Ok("six minutes off refused in both directions, two minutes off accepted".to_owned())
+}
+
+async fn push_token(context: Context) -> CaseResult {
+    let (_workstation, phone) = paired(&context).await?;
+    // Not a real token: built here so that nothing token-shaped is stored in
+    // the repository.
+    let token: String = std::iter::repeat_n("c0ffee", 10).collect::<Vec<_>>().concat();
+    let registration = PushRegistration {
+        service: PushService::Apns,
+        token: Some(token.clone()),
+        live_activity_token: Some(token),
+        environment: Some(PushEnvironment::Sandbox),
+    };
+    let body = serde_json::to_vec(&registration).expect("registrations serialise");
+    let path = format!("/v1/devices/{}/push-token", phone.device_id);
+    let response = phone.signed("PUT", &path, body.clone()).await?;
+    ensure!(response.ok(), "the push token was refused: {}", response.describe());
+    // Rotating it works the same way.
+    let response = phone.signed("PUT", &path, body.clone()).await?;
+    ensure!(response.ok(), "registering a token a second time was refused: {}", response.describe());
+
+    // A device cannot set another device's token.
+    let (_other_workstation, other) = paired(&context).await?;
+    let response = phone.signed("PUT", &format!("/v1/devices/{}/push-token", other.device_id), body).await?;
+    ensure!(response.refused(), "a device could set another device's push token: {}", response.describe());
+    Ok("token registered and rotated; another device's token cannot be set".to_owned())
+}
+
+// ----- blobs -----
+
+struct Ticket {
+    blob_id: String,
+    upload_url: Url,
+}
+
+async fn request_blob(
+    workstation: &mut Workstation,
+    size: u64,
+    hash: [u8; 32],
+) -> Result<Result<Ticket, ErrorCode>, String> {
+    let request = new_id("req_");
+    workstation
+        .send(&WorkstationFrame::BlobRequest { request_id: request.clone(), size, ciphertext_sha256: hash })
+        .await?;
+    let now = workstation.relay_now();
+    workstation
+        .wait_for("blob.ticket", |frame| match frame {
+            RelayFrame::BlobTicket { request_id, blob_id, upload_url, expires_at_unix_ms }
+                if *request_id == request =>
+            {
+                Some(if *expires_at_unix_ms <= now {
+                    Err("the blob ticket is already expired".to_owned())
+                } else {
+                    Url::parse(upload_url)
+                        .map(|upload_url| Ok(Ticket { blob_id: blob_id.clone(), upload_url }))
+                        .map_err(|e| format!("upload_url is not usable: {e}"))
+                })
+            }
+            RelayFrame::Error { code, reference, .. } if reference.as_deref() == Some(request.as_str()) => {
+                Some(Ok(Err(*code)))
+            }
+            _ => None,
+        })
+        .await?
+}
+
+async fn blob_round_trip(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    let plaintext: Vec<u8> = (0..20_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+    let sealed = latch_crypto::blob::seal(&plaintext);
+    let ticket = request_blob(&mut workstation, sealed.ciphertext.len() as u64, sealed.ciphertext_sha256)
+        .await?
+        .map_err(|code| format!("blob.request was refused: {code:?}"))?;
+
+    let path = format!("/v1/blobs/{}", ticket.blob_id);
+    let early = phone.signed("GET", &path, Vec::new()).await?;
+    ensure!(!early.ok(), "a blob could be downloaded before it was uploaded");
+
+    let response = context.net.request("PUT", &ticket.upload_url, &[], sealed.ciphertext.clone()).await?;
+    ensure!(response.ok(), "the upload was refused: {}", response.describe());
+
+    let response = phone.signed("GET", &path, Vec::new()).await?;
+    ensure!(response.ok(), "the download was refused: {}", response.describe());
+    let hash: [u8; 32] = Sha256::digest(&response.body).into();
+    ensure!(hash == sealed.ciphertext_sha256, "the downloaded bytes do not have the hash that was announced");
+    let opened = latch_crypto::blob::open(&sealed.key, &response.body)
+        .map_err(|e| format!("the downloaded blob does not decrypt: {e}"))?;
+    ensure!(opened == plaintext, "the decrypted blob differs from what was sealed");
+    Ok(format!("{} bytes uploaded, downloaded, hash checked and decrypted", sealed.ciphertext.len()))
+}
+
+async fn blob_refusals(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    let sealed = latch_crypto::blob::seal(&opaque(4096));
+    let size = sealed.ciphertext.len() as u64;
+    let ticket = request_blob(&mut workstation, size, sealed.ciphertext_sha256)
+        .await?
+        .map_err(|code| format!("blob.request was refused: {code:?}"))?;
+    let path = format!("/v1/blobs/{}", ticket.blob_id);
+
+    // Same size, different bytes.
+    let mut wrong = sealed.ciphertext.clone();
+    wrong[100] ^= 1;
+    let response = context.net.request("PUT", &ticket.upload_url, &[], wrong).await?;
+    ensure!(response.refused(), "an upload with the wrong hash was not refused: {}", response.describe());
+    // Wrong size.
+    let short = sealed.ciphertext[..sealed.ciphertext.len() - 1].to_vec();
+    let response = context.net.request("PUT", &ticket.upload_url, &[], short).await?;
+    ensure!(response.refused(), "an upload with the wrong size was not refused: {}", response.describe());
+    let mut long = sealed.ciphertext.clone();
+    long.push(0);
+    let response = context.net.request("PUT", &ticket.upload_url, &[], long).await?;
+    ensure!(response.refused(), "an upload longer than announced was not refused: {}", response.describe());
+    let response = phone.signed("GET", &path, Vec::new()).await?;
+    ensure!(!response.ok(), "a refused upload can be downloaded");
+
+    // The right bytes are still accepted after the refusals.
+    let response = context.net.request("PUT", &ticket.upload_url, &[], sealed.ciphertext.clone()).await?;
+    ensure!(response.ok(), "the correct upload was refused after wrong ones: {}", response.describe());
+
+    let response = phone.signed_with("GET", &path, Vec::new(), Tamper::NoHeaders).await?;
+    ensure!(auth_refused(&response), "an unsigned download was not refused with 401 or 403: {}", response.describe());
+    let (_other_workstation, stranger) = paired(&context).await?;
+    let response = stranger.signed("GET", &path, Vec::new()).await?;
+    ensure!(response.refused(), "a device of another workstation could download the blob: {}", response.describe());
+    let response = phone.signed("GET", &path, Vec::new()).await?;
+    ensure!(response.ok() && response.body == sealed.ciphertext, "the paired device could not download the blob");
+
+    // A blob no relay should agree to store.
+    let huge = request_blob(&mut workstation, 1 << 40, sealed.ciphertext_sha256).await?;
+    ensure!(huge.is_err(), "the relay gave a ticket for a blob of one tebibyte");
+    Ok("wrong hash, wrong size, unsigned and foreign downloads refused; a 1 TiB request refused".to_owned())
+}
+
+// ----- revocation, quota, limits -----
+
+async fn device_revoke(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    workstation.deliver(&phone.device_id, &event).await?;
+    ensure!(phone.events(0).await?.events.len() == 1, "the event was not queued");
+
+    workstation.send(&WorkstationFrame::DeviceRevoke { device_id: phone.device_id.clone() }).await?;
+    let wanted = phone.device_id.clone();
+    workstation
+        .wait_for("device.revoked", |frame| match frame {
+            RelayFrame::DeviceRevoked { device_id } if *device_id == wanted => Some(()),
+            _ => None,
+        })
+        .await?;
+
+    let response = phone.signed("GET", &phone.events_path(0), Vec::new()).await?;
+    ensure!(response.refused(), "a revoked device can still read its queue: {}", response.describe());
+    let (_, ciphertext) = phone.seal_decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked)?;
+    let response = phone.post_decision(&event.event_id, ciphertext).await?;
+    ensure!(response.refused(), "a revoked device can still post a decision: {}", response.describe());
+
+    let next = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    let outcome = workstation.send_event(&phone.device_id, &next).await?;
+    ensure!(matches!(outcome, SendOutcome::Refused { .. }), "an event for a revoked device was taken: {outcome:?}");
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        !seen.iter().any(|f| matches!(f, RelayFrame::Decision { .. })),
+        "a revoked device's decision was passed to the workstation"
+    );
+    workstation.reconnect().await?;
+    ensure!(
+        workstation.hello.devices.iter().all(|d| d.device_id != phone.device_id),
+        "hello_ack still lists the revoked device"
+    );
+    Ok("device.revoked sent; the device's requests and events for it are refused".to_owned())
+}
+
+async fn quota_limit(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    let Some(limit) = workstation.hello.quota.pushes_limit else {
+        return Err(Stop::Skip("the relay advertises no push limit".to_owned()));
+    };
+    let mut used = workstation.hello.quota.pushes_used;
+    ensure!(used <= limit, "hello_ack says {used} of {limit} pushes are used");
+    if limit - used > MAX_QUOTA_SENDS {
+        return Err(Stop::Skip(format!(
+            "the limit is {} pushes away; the suite sends at most {MAX_QUOTA_SENDS}",
+            limit - used
+        )));
+    }
+    let mut sent = 0;
+    while used < limit {
+        let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+        match workstation.send_event(&phone.device_id, &event).await? {
+            SendOutcome::Accepted(quota) => {
+                ensure!(quota.pushes_limit == Some(limit), "the limit changed during the case: {quota:?}");
+                ensure!(quota.pushes_used > used, "an accepted alert did not raise pushes_used ({quota:?})");
+                ensure!(quota.pushes_used <= limit, "pushes_used passed the limit: {quota:?}");
+                used = quota.pushes_used;
+                sent += 1;
+            }
+            SendOutcome::Refused { code, message } => {
+                return Err(format!("refused at {used} of {limit} pushes: {code:?} {message}").into());
+            }
+        }
+    }
+    let over = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    match workstation.send_event(&phone.device_id, &over).await? {
+        SendOutcome::Refused { code: ErrorCode::QuotaExceeded, .. } => {}
+        other => return Err(format!("at the limit, event.send must get quota_exceeded; got {other:?}").into()),
+    }
+    ensure!(
+        phone.events(0).await?.events.iter().all(|e| e.event_id != over.event_id),
+        "the event refused for quota was queued anyway"
+    );
+    Ok(format!("limit {limit}: {sent} event(s) accepted, the next refused with quota_exceeded"))
+}
+
+async fn oversize_http_body(context: Context) -> CaseResult {
+    let mut workstation = Workstation::connect(&context.net, &context.relay).await?;
+    let mut phone = Phone::new(&context.net, &context.relay);
+    let (slot_id, _) = workstation.open_slot().await?;
+    let offer = workstation.offer(&slot_id);
+    let (_, request, _) = phone.prepare_answer(&offer.link().to_app_url())?;
+
+    // A pairing answer with a 4 MiB handshake.
+    let mut huge = request.clone();
+    huge.handshake = opaque(OVERSIZE_BYTES);
+    let mut how = Vec::new();
+    match phone.complete(&slot_id, &huge).await {
+        Ok(response) => {
+            ensure!(response.refused(), "a 4 MiB pairing answer was not refused: {}", response.describe());
+            how.push(format!("status {}", response.status));
+        }
+        // Cutting the connection is also a refusal.
+        Err(_) => how.push("connection closed".to_owned()),
+    }
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        !seen.iter().any(|f| matches!(f, RelayFrame::PairCompleted { .. })),
+        "the oversized pairing answer was passed to the workstation"
+    );
+    // The refusal did not use the slot up.
+    let response = phone.complete(&slot_id, &request).await?;
+    ensure!(response.ok(), "after an oversized attempt the slot no longer works: {}", response.describe());
+    let (device, handshake) = workstation.wait_completed(&slot_id).await?;
+    let accepted = offer.accept(&handshake).map_err(|e| format!("the handshake did not verify: {e}"))?;
+    workstation.send(&WorkstationFrame::PairAccept { slot_id, device: device.clone() }).await?;
+    workstation.frames_until_pong().await?;
+    workstation.devices.insert(
+        device.device_id,
+        crate::actors::PairedDevice { session: accepted.session, decision_key: accepted.device.decision_key },
+    );
+
+    // A correctly signed decision with a 4 MiB ciphertext.
+    let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    workstation.deliver(&phone.device_id, &event).await?;
+    match phone.post_decision(&event.event_id, opaque(OVERSIZE_BYTES)).await {
+        Ok(response) => {
+            ensure!(response.refused(), "a 4 MiB decision was not refused: {}", response.describe());
+            how.push(format!("status {}", response.status));
+        }
+        Err(_) => how.push("connection closed".to_owned()),
+    }
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        !seen.iter().any(|f| matches!(f, RelayFrame::Decision { .. })),
+        "the oversized decision was passed to the workstation"
+    );
+    // The relay still serves this device.
+    phone.events(0).await?;
+    Ok(format!("4 MiB pairing answer and decision refused ({})", how.join(", ")))
+}
+
+async fn oversize_ws_frame(context: Context) -> CaseResult {
+    let mut workstation = Workstation::connect(&context.net, &context.relay).await?;
+    // A ping with 4 MiB of padding. Unknown fields are ignored by a lenient
+    // parser, so only a size cap stops this from being answered.
+    let padding = "a".repeat(OVERSIZE_BYTES);
+    let text = format!(r#"{{"type":"ping","t":77,"padding":"{padding}"}}"#);
+    let how = if workstation.send_text(text).await.is_err() {
+        "connection closed while sending"
+    } else {
+        loop {
+            match workstation.recv().await {
+                Ok(Received::Frame(RelayFrame::Pong { t: 77 })) => {
+                    return Err("a 4 MiB frame was accepted and answered".into());
+                }
+                Ok(Received::Frame(RelayFrame::Error { .. })) => break "error frame",
+                Ok(Received::Closed) => break "connection closed",
+                Ok(Received::Frame(_)) => {}
+                Err(e) => return Err(format!("no answer to a 4 MiB frame: {e}").into()),
+            }
+        }
+    };
+    // The relay is still there for the same workstation.
+    workstation.reconnect().await?;
+    workstation.frames_until_pong().await?;
+    Ok(format!("4 MiB frame refused ({how})"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn case_names_are_unique_and_grouped() {
+        let mut names: Vec<&str> = CASES.iter().map(|c| c.name).collect();
+        assert!(names
+            .iter()
+            .all(|n| n.split_once('.').is_some_and(|(group, rest)| !group.is_empty() && !rest.is_empty())));
+        assert!(CASES.iter().all(|c| !c.summary.is_empty()));
+        let total = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), total, "two cases share a name");
+    }
+}

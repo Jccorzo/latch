@@ -1,0 +1,35 @@
+{
+  "schema_version": "1.0",
+  "event_id": "evt_00000000000000000000000010",
+  "event_type": "RUN_COMPLETE",
+  "workstation": {
+    "id": "wks_00000000000000000000000001",
+    "label": "Test laptop & café"
+  },
+  "agent": {
+    "adapter": "A1",
+    "harness": "example-harness",
+    "version": "1.2.3",
+    "session_id": "ses_example",
+    "repo_name": "billing-service",
+    "worktree": "feat/webhook-retry",
+    "bypass_mode": false
+  },
+  "run_summary": {
+    "outcome": "completed",
+    "message": "All tests pass.",
+    "duration_ms": 184000
+  },
+  "capabilities": {
+    "can_block": false,
+    "can_steer": false,
+    "can_edit_args": false,
+    "can_cancel": false
+  },
+  "integrity": {
+    "action_sha256": null,
+    "pre_image_tree_sha256": null,
+    "issued_at_unix_ms": 1800000000000,
+    "expires_at_unix_ms": 1800001800000
+  }
+}

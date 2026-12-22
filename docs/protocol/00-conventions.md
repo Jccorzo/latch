@@ -1,0 +1,188 @@
+# 0. Conventions
+
+Rules that every other file relies on.
+
+## JSON
+
+- Text is UTF-8.
+- Field names and enumeration values are exactly as shown, case included.
+- **Unknown fields.** A receiver MUST ignore object fields it does not know.
+  The reference types do.
+- **Unknown enumeration values and message types.** A receiver refuses a
+  message that holds an enumeration value or a `type`, `op` or `result` it
+  does not know. The whole message fails to parse. A new value is therefore
+  an incompatible change and needs a new protocol version; the rule is in
+  [README.md](README.md#versioning), and a proposal to relax it is in
+  [open-items.md](open-items.md#r-7-unknown-enumeration-values).
+- **Optional fields.** On input, an optional field that is missing and one that
+  is `null` mean the same. On output, the reference implementation leaves an
+  absent optional field out, with two exceptions that it writes as `null`:
+  `action_sha256` and `pre_image_tree_sha256`, in `integrity` and in a
+  decision.
+- **Fields with a default.** Boolean flags and lists marked "default" in the
+  field tables may be missing on input and then take the stated default.
+- **Integers** are JSON numbers without a fraction or exponent. `1.0` and `"1"`
+  are refused where an integer is expected. Times are Unix time in
+  milliseconds, in fields whose name ends in `_unix_ms`. They are 64-bit
+  unsigned values; a JSON parser that reads numbers as 64-bit floats is exact
+  up to 2^53, which is far beyond any real time.
+
+## Byte strings
+
+| Kind | Encoding |
+|:--|:--|
+| Hashes (`*_sha256`) | 64 hexadecimal characters. Writers MUST use lowercase. The reference reader also accepts uppercase. |
+| Everything else (keys, nonces, signatures, ciphertext, handshake messages) | base64url without padding (RFC 4648 section 5, alphabet `A-Z a-z 0-9 - _`) |
+
+The base64url reader is strict. It refuses padding (`=`), the characters `+`
+and `/`, white space, and a final character with unused bits set.
+
+## Length-prefixed fields
+
+Hash inputs and signing inputs are built by joining fields so that no two
+different sets of values give the same bytes.
+
+```text
+field(x)      = length of x as 4 bytes, big-endian  ||  x
+opt_field(x)  = field(x)        when x is present
+              = ff ff ff ff     when x is absent
+```
+
+A present value can never have length `0xffffffff`, so an absent field differs
+from an empty one. Text is encoded as UTF-8 with no terminator. Fixed-size
+integers inside an input are big-endian and have no length prefix; each input
+says where they are.
+
+## Domain separation
+
+Every hash input, signing input and key derivation starts with, or uses, a
+label that no other use shares.
+
+| Label (ASCII) | Zero byte after it | Used for |
+|:--|:--|:--|
+| `latch/v0/action` | yes | Action digest ([07-events.md](07-events.md)) |
+| `latch/v0/decision` | yes | Decision signing input ([04-decisions.md](04-decisions.md)) |
+| `latch/v0/relay-hello` | yes | Workstation login signature ([02-relay.md](02-relay.md)) |
+| `latch/v0/device-request` | yes | Phone request signature ([05-phone-api.md](05-phone-api.md)) |
+| `latch/v0/pair` | yes | Noise prologue ([01-pairing.md](01-pairing.md)) |
+| `latch/v0/session` | no | HKDF info for the two chain keys |
+| `latch/v0/sas` | no | HKDF info for the six-digit code |
+| `latch/v0/blob` | no | Associated data of a blob ([03-envelope.md](03-envelope.md)) |
+
+"Zero byte after it: yes" means the label is followed by one byte `0x00`
+before the first field.
+
+## Canonical JSON
+
+Two places hash or sign a JSON value: the `args` of an action and the
+`edited_args` of a decision. Both first turn the value into canonical bytes:
+
+1. No white space between tokens.
+2. Object members sorted by key. Keys are compared as their UTF-8 bytes. This
+   is the same as ordering by Unicode code point. It is **not** the default
+   string order of languages that compare UTF-16 code units, which differs for
+   characters above U+FFFF.
+3. If the input had the same key twice in one object, the last value is used.
+4. Array order is kept.
+5. Strings: `"` and `\` are escaped as `\"` and `\\`. The control characters
+   U+0008, U+0009, U+000A, U+000C and U+000D are written `\b`, `\t`, `\n`,
+   `\f`, `\r`. Other characters below U+0020 are written `\u00xx` with
+   lowercase hex digits. Every other character, `/` and all non-ASCII
+   characters included, is written as itself in UTF-8.
+6. `true`, `false` and `null` are written so.
+7. A number written without fraction and exponent that fits a signed or
+   unsigned 64-bit integer is written in decimal, with a leading `-` when
+   negative.
+8. Any other number is read as an IEEE 754 double and written in the shortest
+   decimal form that reads back as the same double. This is the form the Rust
+   `ryu` library produces through `serde_json`: `1.0` stays `1.0`, `1e2`
+   becomes `100.0`, `1e21` becomes `1e+21`.
+
+Rule 8 depends on one library's float formatting and is the weakest part of
+this definition. An implementation that signs or hashes through the published
+bindings is not affected. One that reimplements canonical JSON MUST pass every
+case in `vectors/action-digest.json`, and SHOULD keep fractions and exponents
+out of tool arguments. See
+[open-items.md](open-items.md#r-3-canonical-json-depends-on-float-formatting).
+
+Note that `args: null` is read as "no arguments", not as a JSON null value:
+there is no way to hash a top-level `null`.
+
+## Identifiers
+
+Identifiers are text. They name events, workstations, devices, pairing slots
+and blobs.
+
+**One rule for every identifier.** An identifier is 1 to 64 characters from
+`A-Z a-z 0-9 _ - .`, and is not `.` or `..`. Reference code:
+`latch_proto::ids::is_valid_id`; the limit is `latch_proto::ids::MAX_ID_LEN`.
+
+Every implementation MUST apply this rule to an identifier it receives from
+somewhere else, and refuse the message, link or request that carries a text
+that fails it:
+
+- a phone, to the slot and the workstation identifier of a pairing link
+  ([01-pairing.md](01-pairing.md)), and to an identifier before it puts it in a
+  URL path;
+- a workstation, to the device identifier in a handshake
+  ([01-pairing.md](01-pairing.md));
+- a relay, to the identifiers in frames and in URL paths.
+
+The rule exists because identifiers are used as one segment of a URL path, as
+fields of signing inputs and in log lines. A slash, a space, a percent sign or
+a character outside ASCII in any of those places has been the start of real
+attacks. The two dot-only names are refused because URL libraries read them as
+"this directory" and "the parent directory".
+
+Beyond that rule an identifier is opaque: nothing parses it. Identifiers are
+compared byte for byte, so `Dev_1` and `dev_1` are different.
+
+The reference implementation creates identifiers as a prefix followed by 26
+characters:
+
+| Prefix | Names |
+|:--|:--|
+| `evt_` | An event |
+| `wks_` | A workstation |
+| `dev_` | A device (a phone) |
+| `slot_` | A pairing slot |
+| `blob_` | A stored blob |
+
+The 26 characters are Crockford base32 (alphabet
+`0123456789ABCDEFGHJKMNPQRSTVWXYZ`) of a 130-bit number, most significant
+character first: two zero bits, 48 bits of Unix time in milliseconds, then 80
+random bits. Identifiers made this way sort by creation time. A receiver MUST
+NOT require this layout or a known prefix: a phone may name itself in another
+way, as long as the name passes the rule above.
+
+Identifiers appear inside length-prefixed fields in signing inputs and in the
+envelope's associated data, as their bytes.
+
+`vectors/identifiers.json` holds identifiers built from a stated time and
+stated random bytes, texts that MUST be accepted, and texts that MUST be
+refused.
+
+## Version numbers
+
+| Name | Value | Where it appears | What it covers |
+|:--|:--|:--|:--|
+| `PROTOCOL_VERSION` | `0` | `hello.protocol_version`, `challenge.protocol_versions` | Relay frames, envelopes, signing inputs |
+| `SCHEMA_VERSION` | `"1.0"` | `event.schema_version` | Event and decision JSON bodies. Written by the workstation; no code checks it on receipt |
+| `PAIRING_LINK_VERSION` | `0` | Link parameter `v` | The pairing link. Any other value is refused |
+| Envelope version | `1` | Envelope byte 0 | Envelope layout. Any other value is refused |
+| Suite | `1` | Envelope byte 1 | The set of algorithms: Noise `Xpsk1` over X25519 for pairing, HMAC-SHA-256 ratchet, XChaCha20-Poly1305 envelopes. Any other value is refused |
+| `LOCAL_PROTOCOL_VERSION` | `0` | Local `hello` | The local socket protocol |
+| Session state version | `1` | `state_version` in a stored session | The stored form of a session |
+| `v0` in labels | — | The labels above | Changes together with any signing input or derivation |
+
+## Algorithms
+
+| Purpose | Algorithm |
+|:--|:--|
+| Pairing handshake | `Noise_Xpsk1_25519_ChaChaPoly_SHA256` (Noise Protocol Framework, revision 34) |
+| Key derivation after pairing | HKDF-SHA-256 (RFC 5869) |
+| Ratchet | HMAC-SHA-256 (RFC 2104) |
+| Envelopes and blobs | XChaCha20-Poly1305, 24-byte nonce, 16-byte tag |
+| Decision signatures | ES256: ECDSA over P-256 with SHA-256, ASN.1 DER encoding |
+| Workstation login and phone request signatures | Ed25519 (RFC 8032) |
+| Hashes | SHA-256 |

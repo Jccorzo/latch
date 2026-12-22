@@ -82,6 +82,8 @@ pub struct RelayDevice {
     pub auth_key: Vec<u8>,
 }
 
+/// Why the relay refused something. Used in the `error` frame and in the
+/// body of a refused phone request ([`crate::phone::ErrorBody`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -94,6 +96,21 @@ pub enum ErrorCode {
     RateLimited,
     TooLarge,
     Internal,
+}
+
+impl ErrorCode {
+    /// Every code, in the order of the specification's table.
+    pub const ALL: [ErrorCode; 9] = [
+        ErrorCode::BadRequest,
+        ErrorCode::Unauthorized,
+        ErrorCode::UnsupportedVersion,
+        ErrorCode::NotFound,
+        ErrorCode::Expired,
+        ErrorCode::QuotaExceeded,
+        ErrorCode::RateLimited,
+        ErrorCode::TooLarge,
+        ErrorCode::Internal,
+    ];
 }
 
 /// Frames the workstation sends.
@@ -218,6 +235,9 @@ pub enum RelayFrame {
 }
 
 /// Bytes a workstation signs to answer a `challenge`.
+///
+/// `relay_host` is the text [`signing_host`] gives for the URL the
+/// workstation dials. The relay verifies with the same text for its own name.
 pub fn hello_signing_input(nonce: &[u8], relay_host: &str, workstation_id: &str) -> Vec<u8> {
     use crate::encoding::put_field;
     let mut out = Vec::new();
@@ -226,6 +246,49 @@ pub fn hello_signing_input(nonce: &[u8], relay_host: &str, workstation_id: &str)
     put_field(&mut out, relay_host.as_bytes());
     put_field(&mut out, workstation_id.as_bytes());
     out
+}
+
+/// The `relay_host` of [`hello_signing_input`] for a relay URL.
+///
+/// It is the host of the URL in lower case, followed by `:` and the port only
+/// when the URL names a port that is not the default of its scheme (443 for
+/// `https` and `wss`, 80 for `http` and `ws`). An IPv6 address keeps its
+/// square brackets. The path, query and fragment are ignored.
+///
+/// | URL | `relay_host` |
+/// |:--|:--|
+/// | `https://Relay.Example` | `relay.example` |
+/// | `wss://relay.example:443/v1/ws` | `relay.example` |
+/// | `https://relay.example:8443` | `relay.example:8443` |
+/// | `http://127.0.0.1:8787` | `127.0.0.1:8787` |
+/// | `ws://[::1]:80/v1/ws` | `[::1]` |
+///
+/// The workstation calls this with the relay's base URL, or with the
+/// WebSocket URL it dials: both give the same text. A relay calls it with its
+/// configured public URL, or builds a URL from its own scheme and the `Host`
+/// header it received (`format!("{scheme}://{host_header}")`), so that a
+/// default port a client wrote out, or upper-case letters, do not matter.
+///
+/// The scheme must be `https`, `wss`, `http` or `ws` in lower case, and the
+/// URL must not hold a user name or password.
+pub fn signing_host(url: &str) -> Result<String, crate::ProtoError> {
+    use crate::url::UrlError;
+    let parsed = crate::url::parse(url, &["https", "wss", "http", "ws"]).map_err(|e| {
+        crate::ProtoError::RelayUrl(
+            match e {
+                UrlError::Scheme => "the scheme must be https, wss, http or ws",
+                UrlError::Characters => "a character a URL may not hold",
+                UrlError::UserInfo => "a user name or password is not allowed",
+                UrlError::Host => "no usable host",
+                UrlError::Port => "bad port",
+            }
+            .to_owned(),
+        )
+    })?;
+    Ok(match parsed.port {
+        Some(port) if port != parsed.default_port() => format!("{}:{port}", parsed.host),
+        _ => parsed.host,
+    })
 }
 
 #[cfg(test)]
@@ -251,5 +314,55 @@ mod tests {
         assert_ne!(a, hello_signing_input(b"nonce", "evil.example", "wks_1"));
         assert_ne!(a, hello_signing_input(b"nonce", "relay.example", "wks_2"));
         assert_ne!(a, hello_signing_input(b"nonc", "erelay.example", "wks_1"));
+    }
+
+    #[test]
+    fn signing_host_is_lower_case_host_and_non_default_port() {
+        for (url, host) in [
+            ("https://relay.example", "relay.example"),
+            ("https://Relay.Example/", "relay.example"),
+            ("wss://relay.example/v1/ws", "relay.example"),
+            ("https://relay.example:443", "relay.example"),
+            ("wss://relay.example:443/v1/ws", "relay.example"),
+            ("https://relay.example:8443", "relay.example:8443"),
+            ("https://relay.example:80", "relay.example:80"),
+            ("http://relay.example:80", "relay.example"),
+            ("http://relay.example:443", "relay.example:443"),
+            ("ws://127.0.0.1:8787/v1/ws", "127.0.0.1:8787"),
+            ("http://127.0.0.1:08787", "127.0.0.1:8787"),
+            ("http://LOCALHOST:8787", "localhost:8787"),
+            ("ws://[::1]:8787/v1/ws", "[::1]:8787"),
+            ("http://[::1]:80", "[::1]"),
+            ("https://[2001:DB8::1]", "[2001:db8::1]"),
+            ("https://xn--bcher-kva.example", "xn--bcher-kva.example"),
+            ("https://relay.example/base?x=1#frag", "relay.example"),
+        ] {
+            assert_eq!(signing_host(url).unwrap(), host, "{url}");
+        }
+    }
+
+    #[test]
+    fn base_url_and_dialled_url_give_the_same_host() {
+        for base in ["https://relay.example", "https://relay.example:8443", "http://127.0.0.1:8787"] {
+            let dialled = format!("{}/v1/ws", base.replacen("http", "ws", 1));
+            assert_eq!(signing_host(base).unwrap(), signing_host(&dialled).unwrap());
+        }
+    }
+
+    #[test]
+    fn signing_host_refuses_what_is_not_a_relay_url() {
+        for bad in [
+            "relay.example",
+            "ftp://relay.example",
+            "HTTPS://relay.example",
+            "https://",
+            "https://user@relay.example",
+            "https://relay.example:0",
+            "https://relay.example:port",
+            "https://b\u{fc}cher.example",
+            "https://relay example",
+        ] {
+            assert!(matches!(signing_host(bad), Err(crate::ProtoError::RelayUrl(_))), "{bad}");
+        }
     }
 }

@@ -100,6 +100,7 @@ fun main(args: Array<String>) {
     val high = first.message as IncomingMessage.Event
     check(high.summary.riskLevel == RiskLevel.HIGH)
     check(high.summary.eventType == EventType.APPROVAL_REQUEST)
+    check(!high.summary.acknowledgeOnly)
     check(DecisionKind.APPROVE in high.summary.biometricDecisions)
     check(DecisionKind.EDIT_ARGS !in high.summary.acceptedDecisions)
     check(eventSummary(high.eventJson) == high.summary)
@@ -128,12 +129,55 @@ fun main(args: Array<String>) {
             DecisionKind.STEER,
             DecisionOptions(UserPresence.DEVICE_UNLOCKED, steerText = "Use a transaction."),
         )
+    // A field on a kind that does not take it, and a grant outside its limits,
+    // are refused before anything is signed.
+    expectError<LatchException.DecisionUnexpectedField>("an approval with steer text") {
+        prepareDecision(
+            state, medium.eventJson, DecisionKind.APPROVE, DecisionOptions(UserPresence.DEVICE_UNLOCKED, steerText = ""))
+    }
+    check(maxGrantTtlSeconds() == 28800u)
+    val tooLong = PatternGrant("npm test*", maxGrantTtlSeconds() + 1u, GrantScope.SESSION)
+    expectError<LatchException.InvalidGrant>("a grant for more than eight hours") {
+        prepareDecision(
+            state,
+            medium.eventJson,
+            DecisionKind.APPROVE_PATTERN,
+            DecisionOptions(UserPresence.DEVICE_UNLOCKED, patternGrant = tooLong),
+        )
+    }
     val raw = sign("SHA256withECDSAinP1363Format", decisionKey, steer.signingInput)
     check(raw.size == 64)
     val sealedSteer = finishDecision(state, steer.prepared, raw, SignatureEncoding.RAW)
     state = sealedSteer.newState
     check(workstation.ask("decision ${hex(sealedSteer.request.body)}", "accepted") == "STEER device_unlocked")
     check(sessionInfo(state).generation == 5uL) { "generation is ${sessionInfo(state).generation}" }
+
+    // An approval request whose agent cannot be held back: a notice. It takes
+    // one decision, which means "seen".
+    val third = openEnvelope(state, unhex(workstation.ask("notice LOW", "envelope")))
+    state = third.newState
+    val notice = third.message as IncomingMessage.Event
+    check(notice.summary.acknowledgeOnly)
+    check(notice.summary.acceptedDecisions == listOf(DecisionKind.APPROVE))
+    expectError<LatchException.DecisionNotAccepted>("a denial of a notice") {
+        prepareDecision(state, notice.eventJson, DecisionKind.DENY, DecisionOptions(UserPresence.DEVICE_UNLOCKED))
+    }
+    val seen = prepareDecision(state, notice.eventJson, DecisionKind.APPROVE, DecisionOptions(UserPresence.NOT_VERIFIED))
+    val sealedSeen =
+        finishDecision(state, seen.prepared, sign("SHA256withECDSA", decisionKey, seen.signingInput), SignatureEncoding.DER)
+    state = sealedSeen.newState
+    check(workstation.ask("decision ${hex(sealedSeen.request.body)}", "accepted") == "APPROVE none")
+    check(sessionInfo(state).generation == 7uL) { "generation is ${sessionInfo(state).generation}" }
+
+    // A refusal from the relay, read from its body, and from the status alone.
+    val body = """{"code":"not_found","message":"no such event"}""".toByteArray()
+    val refusal = parseErrorResponse(404u.toUShort(), body)
+    check(refusal.code == RelayErrorCode.NOT_FOUND && refusal.message == "no such event")
+    check(refusal.sealedEnvelope == SealedEnvelopeRule.TAKE_BACK)
+    val fromProxy = parseErrorResponse(403u.toUShort(), "<html>".toByteArray())
+    check(fromProxy.code == RelayErrorCode.UNAUTHORIZED && fromProxy.message == null)
+    check(fromProxy.sealedEnvelope == SealedEnvelopeRule.SEND_AGAIN)
+    check(parseErrorResponse(302u.toUShort(), ByteArray(0)).code == RelayErrorCode.UNRECOGNIZED)
 
     // A signed request for the relay.
     val request = signRequest(keys.authKey, pairing.deviceId, pairing.relayUrl, sealedSteer.request)

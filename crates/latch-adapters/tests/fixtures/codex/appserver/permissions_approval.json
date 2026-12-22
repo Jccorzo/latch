@@ -1,0 +1,14 @@
+{
+  "id": 44,
+  "method": "item/permissions/requestApproval",
+  "params": {
+    "threadId": "019b6f2e-7a41-7c20-9d53-2f6f1c0a4e11",
+    "turnId": "019b6f2e-9c05-7b12-8a40-5d1e7f3b2c90",
+    "itemId": "call_Pm2",
+    "environmentId": null,
+    "startedAtMs": 1797803523000,
+    "cwd": "/home/dev/src/orders-api",
+    "reason": "Needs to write to the cache directory",
+    "permissions": { "network": { "enabled": true } }
+  }
+}

@@ -4,8 +4,8 @@
 //! phone's hardware keystore and never comes here; only its public half
 //! does. The other two are made here and handed to the app to store.
 
+use latch_crypto::decision::validate_decision_key;
 use latch_crypto::keys::{AgreementKeypair, SigningIdentity};
-use p256::ecdsa::VerifyingKey;
 use zeroize::Zeroizing;
 
 use crate::error::{guard, LatchError};
@@ -70,16 +70,14 @@ pub(crate) fn auth_identity(bytes: &[u8]) -> Result<SigningIdentity, LatchError>
 /// - 65 bytes: the uncompressed SEC1 point, `04 || X || Y`.
 /// - 91 bytes: the X.509 `SubjectPublicKeyInfo` of a P-256 key.
 ///
-/// The point must be on the curve.
+/// The point goes through `latch_crypto::decision::validate_decision_key`,
+/// the check the workstation applies at pairing, so a key the workstation
+/// would refuse is refused here first.
 pub(crate) fn decision_public_key(bytes: &[u8]) -> Result<Vec<u8>, LatchError> {
     let point = match bytes.len() {
-        DECISION_PUBLIC_KEY_LEN => bytes,
         91 if bytes[..P256_SPKI_PREFIX.len()] == P256_SPKI_PREFIX => &bytes[P256_SPKI_PREFIX.len()..],
-        _ => return Err(LatchError::InvalidKey),
+        _ => bytes,
     };
-    if point[0] != 0x04 {
-        return Err(LatchError::InvalidKey);
-    }
-    VerifyingKey::from_sec1_bytes(point).map_err(|_| LatchError::InvalidKey)?;
+    validate_decision_key(point)?;
     Ok(point.to_vec())
 }

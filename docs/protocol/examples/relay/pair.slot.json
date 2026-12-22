@@ -1,0 +1,6 @@
+{
+  "type": "pair.slot",
+  "request_id": "req_1",
+  "slot_id": "slot_00000000000000000000000003",
+  "expires_at_unix_ms": 1800000300000
+}

@@ -1,0 +1,357 @@
+{
+  "$defs": {
+    "ErrorCode": {
+      "description": "Why the relay refused something. Used in the `error` frame and in the\nbody of a refused phone request ([`crate::phone::ErrorBody`]).",
+      "enum": [
+        "bad_request",
+        "unauthorized",
+        "unsupported_version",
+        "not_found",
+        "expired",
+        "quota_exceeded",
+        "rate_limited",
+        "too_large",
+        "internal"
+      ],
+      "type": "string"
+    },
+    "Quota": {
+      "properties": {
+        "period_ends_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pushes_limit": {
+          "description": "Absent means unlimited.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pushes_used": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "pushes_used",
+        "period_ends_unix_ms"
+      ],
+      "type": "object"
+    },
+    "RelayDevice": {
+      "description": "A paired device as the relay knows it.",
+      "properties": {
+        "auth_key": {
+          "description": "Ed25519 public key that signs the device's requests, base64url.",
+          "type": "string"
+        },
+        "device_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "device_id",
+        "auth_key"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Frames the relay sends.",
+  "oneOf": [
+    {
+      "description": "First frame on every connection.",
+      "properties": {
+        "nonce": {
+          "type": "string"
+        },
+        "protocol_versions": {
+          "description": "Versions this relay accepts.",
+          "items": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "challenge",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "nonce",
+        "protocol_versions"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "account_id": {
+          "type": "string"
+        },
+        "devices": {
+          "items": {
+            "$ref": "#/$defs/RelayDevice"
+          },
+          "type": "array"
+        },
+        "features": {
+          "description": "Entitlement names. Unknown names are ignored.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "quota": {
+          "$ref": "#/$defs/Quota"
+        },
+        "server_time_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tier": {
+          "type": "string"
+        },
+        "type": {
+          "const": "hello_ack",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "account_id",
+        "tier",
+        "quota",
+        "features",
+        "server_time_unix_ms",
+        "devices"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "expires_at_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "slot_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "pair.slot",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "slot_id",
+        "expires_at_unix_ms"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A phone answered a pairing slot.",
+      "properties": {
+        "device": {
+          "$ref": "#/$defs/RelayDevice"
+        },
+        "handshake": {
+          "description": "The Noise handshake message, base64url.",
+          "type": "string"
+        },
+        "slot_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "pair.completed",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "slot_id",
+        "device",
+        "handshake"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The relay accepted an event for delivery.",
+      "properties": {
+        "event_id": {
+          "type": "string"
+        },
+        "quota": {
+          "$ref": "#/$defs/Quota"
+        },
+        "type": {
+          "const": "event.accepted",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "event_id",
+        "quota"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "ciphertext": {
+          "description": "An envelope, base64url.",
+          "type": "string"
+        },
+        "device_id": {
+          "type": "string"
+        },
+        "event_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "decision",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "event_id",
+        "device_id",
+        "ciphertext"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "blob_id": {
+          "type": "string"
+        },
+        "expires_at_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "blob.ticket",
+          "type": "string"
+        },
+        "upload_url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "request_id",
+        "blob_id",
+        "upload_url",
+        "expires_at_unix_ms"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "features": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "quota": {
+          "$ref": "#/$defs/Quota"
+        },
+        "tier": {
+          "type": "string"
+        },
+        "type": {
+          "const": "quota.update",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "tier",
+        "quota",
+        "features"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "device.revoked",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "device_id"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "type": "string"
+        },
+        "reference": {
+          "description": "The `request_id`, `event_id` or `slot_id` the error is about.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "type": {
+          "const": "error",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "t": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": {
+          "const": "pong",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "t"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "RelayFrame"
+}

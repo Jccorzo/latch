@@ -16,7 +16,7 @@ use latch_proto::decision::SignedDecision;
 use latch_proto::encoding::b64_decode;
 use latch_proto::event::*;
 use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX};
-use latch_proto::pairing::DeviceDescription;
+use latch_proto::pairing::{DeviceDescription, PairingLink};
 use latch_proto::phone::*;
 use latch_proto::relay::DeliveryKind;
 
@@ -198,7 +198,10 @@ impl Inner {
 /// session.
 pub struct Workstation {
     pub relay: Relay,
-    pub offer: PairingOffer,
+    /// The link to show to the phone.
+    pub link: PairingLink,
+    /// The offer behind the link. It answers one handshake and is then gone.
+    offer: Option<PairingOffer>,
     slot: String,
     pub peer: Option<Peer>,
 }
@@ -218,13 +221,14 @@ impl Workstation {
         relay.inner().slots.insert(slot.clone(), None);
         let identity = SigningIdentity::generate();
         let offer = PairingOffer::new(&relay.url, &slot, WORKSTATION, "laptop", identity.public(), None);
-        Workstation { relay, offer, slot, peer: None }
+        Workstation { relay, link: offer.link().clone(), offer: Some(offer), slot, peer: None }
     }
 
     /// Reads the phone's handshake. The user has not confirmed the code yet.
     pub fn read_handshake(&mut self) {
         let answer = self.relay.inner().slots[&self.slot].clone().expect("no phone answered the slot");
-        let accepted = self.offer.accept(&answer.handshake).unwrap();
+        let offer = self.offer.take().expect("the offer was already used: an offer answers one handshake");
+        let accepted = offer.accept(&answer.handshake).unwrap();
         assert_eq!(accepted.device.device_id, answer.device.device_id);
         assert_eq!(accepted.device.auth_key, answer.device.auth_key);
         assert_eq!(answer.push.unwrap().service, PushService::None);

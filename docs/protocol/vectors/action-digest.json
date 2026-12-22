@@ -1,0 +1,493 @@
+{
+  "description": "Canonical JSON and the action digest (docs/protocol/07-events.md).",
+  "notes": [
+    "The digest is SHA-256 over the concatenation of digest_input_parts.",
+    "A field written as `name: length` is the four-byte big-endian length of the field that follows. A field written as `name: absent` is the four bytes ff ff ff ff that stand for a missing optional field.",
+    "The canonical JSON cases record what the reference implementation does. Numbers with a fraction or an exponent depend on float formatting; see docs/protocol/open-items.md."
+  ],
+  "canonical_json": [
+    {
+      "name": "sorted_keys",
+      "description": "Object keys are sorted. Whitespace between tokens is removed. Array order is kept.",
+      "input": "{ \"b\": 1, \"a\": { \"d\": [3, 1, 2], \"c\": \"x\" } }",
+      "canonical": "{\"a\":{\"c\":\"x\",\"d\":[3,1,2]},\"b\":1}"
+    },
+    {
+      "name": "key_order_is_by_utf8_bytes",
+      "description": "Keys are compared as UTF-8 byte strings: upper case before lower case, a prefix before a longer key, and U+FFFF before U+1F600 (the opposite of an ordering by UTF-16 code units).",
+      "input": "{\"😀\":7,\"￿\":6,\"é\":5,\"b\":4,\"aa\":3,\"a\":2,\"B\":1}",
+      "canonical": "{\"B\":1,\"a\":2,\"aa\":3,\"b\":4,\"é\":5,\"￿\":6,\"😀\":7}"
+    },
+    {
+      "name": "string_escapes",
+      "description": "Only the quotation mark, the backslash and control characters below U+0020 are escaped. \\b \\t \\n \\f \\r use the short form; other control characters use \\u00xx with lowercase hex. A slash and non-ASCII characters are written as they are, whatever escape the input used.",
+      "input": "[\"quote \\\" backslash \\\\ slash \\/\", \"tab \\t newline \\n cr \\r bs \\b ff \\f\", \"\\u0001 \\u001f\", \"\\u00e9 \\u2028 \\ud83d\\ude00\"]",
+      "canonical": "[\"quote \\\" backslash \\\\ slash /\",\"tab \\t newline \\n cr \\r bs \\b ff \\f\",\"\\u0001 \\u001f\",\"é   😀\"]"
+    },
+    {
+      "name": "integers",
+      "description": "Integers that fit in 64 bits are written in decimal with no exponent and no leading zeros.",
+      "input": "[0, -1, 60, 18446744073709551615, -9223372036854775808]",
+      "canonical": "[0,-1,60,18446744073709551615,-9223372036854775808]"
+    },
+    {
+      "name": "numbers_with_a_fraction_or_exponent",
+      "description": "A number written with a fraction or an exponent is read as a 64-bit float and written in the shortest form that reads back as the same float, always with a fraction or an exponent. 1.0 stays 1.0 and does not become 1; 1e2 becomes 100.0. Avoid such numbers in tool arguments where possible.",
+      "input": "[1.0, 1e2, 0.1, 2.50, -0.0, 1.5e-7, 1e21, 123456789012345680000]",
+      "canonical": "[1.0,100.0,0.1,2.5,-0.0,1.5e-7,1e+21,1.2345678901234567e+20]"
+    },
+    {
+      "name": "literals_and_empty_containers",
+      "description": "true, false, null, the empty object, the empty array and the empty string.",
+      "input": "{\"t\": true, \"f\": false, \"n\": null, \"o\": {}, \"a\": [], \"s\": \"\"}",
+      "canonical": "{\"a\":[],\"f\":false,\"n\":null,\"o\":{},\"s\":\"\",\"t\":true}"
+    },
+    {
+      "name": "duplicate_keys",
+      "description": "When a key appears twice, the last value is kept.",
+      "input": "{\"a\": 1, \"a\": 2}",
+      "canonical": "{\"a\":2}"
+    }
+  ],
+  "actions": [
+    {
+      "name": "full",
+      "description": "Every hashed field present.",
+      "action_json": "{\"tool\":\"bash\",\"command\":\"pnpm prisma migrate deploy\",\"args\":{\"background\":false,\"timeout\":60},\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\",\"risk_reasons\":[\"database_migration\"]}",
+      "canonical_args": "{\"background\":false,\"timeout\":60}",
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "tool",
+          "hex": "62617368"
+        },
+        {
+          "field": "command: length",
+          "hex": "0000001a"
+        },
+        {
+          "field": "command",
+          "hex": "706e706d20707269736d61206d696772617465206465706c6f79"
+        },
+        {
+          "field": "args (canonical JSON): length",
+          "hex": "00000021"
+        },
+        {
+          "field": "args (canonical JSON)",
+          "hex": "7b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d"
+        },
+        {
+          "field": "cwd: length",
+          "hex": "00000014"
+        },
+        {
+          "field": "cwd",
+          "hex": "2f7372632f62696c6c696e672d73657276696365"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76302f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000217b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d000000142f7372632f62696c6c696e672d73657276696365",
+      "sha256_hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+    },
+    {
+      "name": "full_other_key_order",
+      "description": "The same action with its argument keys in another order and extra whitespace.",
+      "action_json": "{\"tool\":\"bash\",\"command\":\"pnpm prisma migrate deploy\",\"args\":{ \"timeout\": 60, \"background\": false },\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\",\"risk_reasons\":[\"database_migration\"]}",
+      "canonical_args": "{\"background\":false,\"timeout\":60}",
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "tool",
+          "hex": "62617368"
+        },
+        {
+          "field": "command: length",
+          "hex": "0000001a"
+        },
+        {
+          "field": "command",
+          "hex": "706e706d20707269736d61206d696772617465206465706c6f79"
+        },
+        {
+          "field": "args (canonical JSON): length",
+          "hex": "00000021"
+        },
+        {
+          "field": "args (canonical JSON)",
+          "hex": "7b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d"
+        },
+        {
+          "field": "cwd: length",
+          "hex": "00000014"
+        },
+        {
+          "field": "cwd",
+          "hex": "2f7372632f62696c6c696e672d73657276696365"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76302f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000217b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d000000142f7372632f62696c6c696e672d73657276696365",
+      "sha256_hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+    },
+    {
+      "name": "full_other_risk",
+      "description": "The same action with different risk fields. Risk fields are not hashed.",
+      "action_json": "{\"tool\":\"bash\",\"command\":\"pnpm prisma migrate deploy\",\"args\":{\"background\":false,\"timeout\":60},\"cwd\":\"/src/billing-service\",\"risk_level\":\"LOW\"}",
+      "canonical_args": "{\"background\":false,\"timeout\":60}",
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "tool",
+          "hex": "62617368"
+        },
+        {
+          "field": "command: length",
+          "hex": "0000001a"
+        },
+        {
+          "field": "command",
+          "hex": "706e706d20707269736d61206d696772617465206465706c6f79"
+        },
+        {
+          "field": "args (canonical JSON): length",
+          "hex": "00000021"
+        },
+        {
+          "field": "args (canonical JSON)",
+          "hex": "7b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d"
+        },
+        {
+          "field": "cwd: length",
+          "hex": "00000014"
+        },
+        {
+          "field": "cwd",
+          "hex": "2f7372632f62696c6c696e672d73657276696365"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76302f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000217b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d000000142f7372632f62696c6c696e672d73657276696365",
+      "sha256_hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+    },
+    {
+      "name": "other_command",
+      "description": "One character of the command differs.",
+      "action_json": "{\"tool\":\"bash\",\"command\":\"pnpm prisma migrate deploy \",\"args\":{\"background\":false,\"timeout\":60},\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\"}",
+      "canonical_args": "{\"background\":false,\"timeout\":60}",
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "tool",
+          "hex": "62617368"
+        },
+        {
+          "field": "command: length",
+          "hex": "0000001b"
+        },
+        {
+          "field": "command",
+          "hex": "706e706d20707269736d61206d696772617465206465706c6f7920"
+        },
+        {
+          "field": "args (canonical JSON): length",
+          "hex": "00000021"
+        },
+        {
+          "field": "args (canonical JSON)",
+          "hex": "7b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d"
+        },
+        {
+          "field": "cwd: length",
+          "hex": "00000014"
+        },
+        {
+          "field": "cwd",
+          "hex": "2f7372632f62696c6c696e672d73657276696365"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76302f616374696f6e0000000004626173680000001b706e706d20707269736d61206d696772617465206465706c6f7920000000217b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d000000142f7372632f62696c6c696e672d73657276696365",
+      "sha256_hex": "01cb7113608a5d79e8aa80e3e5acfc51ef3c42621615fd8a2d3cfe8ca2966715"
+    },
+    {
+      "name": "other_args",
+      "description": "One argument value differs.",
+      "action_json": "{\"tool\":\"bash\",\"command\":\"pnpm prisma migrate deploy\",\"args\":{\"background\":false,\"timeout\":61},\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\"}",
+      "canonical_args": "{\"background\":false,\"timeout\":61}",
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "tool",
+          "hex": "62617368"
+        },
+        {
+          "field": "command: length",
+          "hex": "0000001a"
+        },
+        {
+          "field": "command",
+          "hex": "706e706d20707269736d61206d696772617465206465706c6f79"
+        },
+        {
+          "field": "args (canonical JSON): length",
+          "hex": "00000021"
+        },
+        {
+          "field": "args (canonical JSON)",
+          "hex": "7b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36317d"
+        },
+        {
+          "field": "cwd: length",
+          "hex": "00000014"
+        },
+        {
+          "field": "cwd",
+          "hex": "2f7372632f62696c6c696e672d73657276696365"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76302f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000217b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36317d000000142f7372632f62696c6c696e672d73657276696365",
+      "sha256_hex": "151a672c920ac4900904624864bad79336f4898843a6eaeb0b985bed4f362402"
+    },
+    {
+      "name": "tool_only",
+      "description": "Only the tool name. Command, arguments and working directory are absent.",
+      "action_json": "{\"tool\":\"read_file\",\"risk_level\":\"LOW\"}",
+      "canonical_args": null,
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "tool",
+          "hex": "726561645f66696c65"
+        },
+        {
+          "field": "command: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "args (canonical JSON): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "cwd: absent",
+          "hex": "ffffffff"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76302f616374696f6e0000000009726561645f66696c65ffffffffffffffffffffffff",
+      "sha256_hex": "5b086304f9594af1935ece4bb866bf187cb29fe2863ba179db5a0f56bd4b9695"
+    },
+    {
+      "name": "empty_command",
+      "description": "An empty command is not the same as an absent one.",
+      "action_json": "{\"tool\":\"read_file\",\"command\":\"\",\"risk_level\":\"LOW\"}",
+      "canonical_args": null,
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "tool",
+          "hex": "726561645f66696c65"
+        },
+        {
+          "field": "command: length",
+          "hex": "00000000"
+        },
+        {
+          "field": "command",
+          "hex": ""
+        },
+        {
+          "field": "args (canonical JSON): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "cwd: absent",
+          "hex": "ffffffff"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76302f616374696f6e0000000009726561645f66696c6500000000ffffffffffffffff",
+      "sha256_hex": "ded69491ce7d3f728e8554ddc4da118e2eb574b577526f72ad36cfc1b95377f3"
+    },
+    {
+      "name": "null_args",
+      "description": "A JSON null for `args` is read as absent, so this equals `tool_only`.",
+      "action_json": "{\"tool\":\"read_file\",\"command\":null,\"args\":null,\"cwd\":null,\"risk_level\":\"LOW\"}",
+      "canonical_args": null,
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "tool",
+          "hex": "726561645f66696c65"
+        },
+        {
+          "field": "command: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "args (canonical JSON): absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "cwd: absent",
+          "hex": "ffffffff"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76302f616374696f6e0000000009726561645f66696c65ffffffffffffffffffffffff",
+      "sha256_hex": "5b086304f9594af1935ece4bb866bf187cb29fe2863ba179db5a0f56bd4b9695"
+    },
+    {
+      "name": "empty_object_args",
+      "description": "An empty object for `args` is present and differs from absent.",
+      "action_json": "{\"tool\":\"read_file\",\"args\":{},\"risk_level\":\"LOW\"}",
+      "canonical_args": "{}",
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "tool",
+          "hex": "726561645f66696c65"
+        },
+        {
+          "field": "command: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "args (canonical JSON): length",
+          "hex": "00000002"
+        },
+        {
+          "field": "args (canonical JSON)",
+          "hex": "7b7d"
+        },
+        {
+          "field": "cwd: absent",
+          "hex": "ffffffff"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76302f616374696f6e0000000009726561645f66696c65ffffffff000000027b7dffffffff",
+      "sha256_hex": "4c17eba527be4f6335a490193780b4d9788709029c2e3e418b9e55bc011259bc"
+    },
+    {
+      "name": "structured_args",
+      "description": "Nested arguments with non-ASCII text.",
+      "action_json": "{\"tool\":\"write_file\",\"args\":{\"path\":\"docs/café.md\",\"options\":{\"mode\":420,\"create\":true},\"lines\":[\"one\",\"two\"]},\"cwd\":\"/src/site\",\"risk_level\":\"MEDIUM\"}",
+      "canonical_args": "{\"lines\":[\"one\",\"two\"],\"options\":{\"create\":true,\"mode\":420},\"path\":\"docs/café.md\"}",
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76302f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "0000000a"
+        },
+        {
+          "field": "tool",
+          "hex": "77726974655f66696c65"
+        },
+        {
+          "field": "command: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "args (canonical JSON): length",
+          "hex": "00000053"
+        },
+        {
+          "field": "args (canonical JSON)",
+          "hex": "7b226c696e6573223a5b226f6e65222c2274776f225d2c226f7074696f6e73223a7b22637265617465223a747275652c226d6f6465223a3432307d2c2270617468223a22646f63732f636166c3a92e6d64227d"
+        },
+        {
+          "field": "cwd: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "cwd",
+          "hex": "2f7372632f73697465"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76302f616374696f6e000000000a77726974655f66696c65ffffffff000000537b226c696e6573223a5b226f6e65222c2274776f225d2c226f7074696f6e73223a7b22637265617465223a747275652c226d6f6465223a3432307d2c2270617468223a22646f63732f636166c3a92e6d64227d000000092f7372632f73697465",
+      "sha256_hex": "88be61b7784e1a898dbdd2dc8c7dd4ca581668b91a341bb842b2a498d55532a6"
+    }
+  ],
+  "equal_digests": [
+    [
+      "full",
+      "full_other_key_order",
+      "full_other_risk"
+    ],
+    [
+      "tool_only",
+      "null_args"
+    ]
+  ],
+  "different_digests": [
+    [
+      "full",
+      "other_command",
+      "other_args"
+    ],
+    [
+      "tool_only",
+      "empty_command",
+      "empty_object_args"
+    ]
+  ]
+}

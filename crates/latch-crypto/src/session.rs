@@ -216,7 +216,7 @@ fn frame(payload: &[u8]) -> Vec<u8> {
 }
 
 fn unframe(mut framed: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
-    if framed.len() < 5 || framed.len() % PAD_BLOCK != 0 {
+    if framed.len() < 5 || !framed.len().is_multiple_of(PAD_BLOCK) {
         return Err(CryptoError::Envelope("bad plaintext framing"));
     }
     if framed[0] != COMPRESSION_NONE {
@@ -257,6 +257,21 @@ impl Session {
             recv: Chain { key: StoredKey(recv), next_seq: 0 },
             skipped: BTreeMap::new(),
         }
+    }
+
+    /// Builds a session from chosen chain keys, at sequence number 0 in both
+    /// directions. For test vectors only: a real session comes from a
+    /// pairing handshake ([`crate::pairing`]) or from stored state
+    /// ([`Session::from_bytes`]).
+    #[doc(hidden)]
+    pub fn from_chain_keys(
+        role: Role,
+        workstation_id: &str,
+        device_id: &str,
+        workstation_to_phone: [u8; 32],
+        phone_to_workstation: [u8; 32],
+    ) -> Self {
+        Session::new(role, workstation_id.to_owned(), device_id.to_owned(), workstation_to_phone, phone_to_workstation)
     }
 
     pub fn role(&self) -> Role {

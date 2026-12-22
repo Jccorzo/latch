@@ -10,10 +10,11 @@ use latch_crypto::decision::{DecisionError, SoftwareDecisionKey};
 use latch_crypto_ffi::*;
 use latch_proto::decision::{
     Decision, DecisionKind as ProtoDecisionKind, GrantScope as ProtoGrantScope, PatternGrant as ProtoPatternGrant,
-    UserPresence as ProtoUserPresence,
+    UserPresence as ProtoUserPresence, MAX_GRANT_TTL_SECONDS,
 };
 use latch_proto::event::{Capabilities, Event, EventType as ProtoEventType, RiskLevel as ProtoRiskLevel};
 use latch_proto::ids::unix_ms;
+use latch_proto::phone::DecisionRequest;
 
 fn is_invalid_argument<T>(result: Result<T, LatchError>) -> bool {
     matches!(result, Err(LatchError::InvalidArgument(_)))
@@ -35,7 +36,20 @@ fn invalid_pairing_link() {
         // A relay URL that requests could not be built on.
         good.replace("https%3A%2F%2Frelay.example", "https%3A%2F%2Fuser%40relay.example"),
         good.replace("https%3A%2F%2Frelay.example", "https%3A%2F%2Frelay.example%2F%3Fa%3D1"),
+        // Plain http to another machine.
+        good.replace("https%3A%2F%2Frelay.example", "http%3A%2F%2Frelay.example"),
+        good.replace("https%3A%2F%2Frelay.example", "http%3A%2F%2F192.168.1.20%3A8787"),
+        // The text is read as it is.
+        format!(" {good}"),
+        format!("{good}\n"),
     ];
+    assert!(bad.iter().all(|link| *link != good), "a replacement did not apply");
+    // Plain http is for a relay on the phone itself.
+    let local = offer("http://127.0.0.1:8787").link().to_app_url();
+    assert_eq!(parse_pairing_link(local.clone()).unwrap().relay_url, "http://127.0.0.1:8787");
+    let keys = create_device_keys().unwrap();
+    let response = respond_to_pairing(local, keys, Keystore::new().public_sec1(), device_info(), None).unwrap();
+    assert!(response.request.url.starts_with("http://127.0.0.1:8787/v1/pair/"));
     // A slot that would point the pairing request somewhere else.
     let slot = offer(RELAY).link().slot_id.clone();
     let mut other = offer(RELAY).link().clone();
@@ -119,6 +133,9 @@ fn invalid_argument() {
     assert!(is_invalid_argument(sign("dev 1", RELAY, &request)));
     assert!(is_invalid_argument(sign("dev_1", "relay.example", &request)));
     assert!(is_invalid_argument(sign("dev_1", "https://relay.example/#x", &request)));
+    // Plain http is for a relay on the phone itself.
+    assert!(is_invalid_argument(sign("dev_1", "http://relay.example", &request)));
+    assert!(sign("dev_1", "http://localhost:8787", &request).is_ok());
     let mut odd = request.clone();
     odd.path = "v1/no-leading-slash".into();
     assert!(is_invalid_argument(sign("dev_1", RELAY, &odd)));
@@ -338,6 +355,37 @@ fn refused_decisions() {
         Some(LatchError::DecisionIncomplete)
     );
 
+    // DecisionUnexpectedField: a field on a kind that does not take it, even
+    // an empty text. A denial with a message is a `Steer`.
+    assert_eq!(prepare(DecisionKind::Deny, steer("Not like this.")), Some(LatchError::DecisionUnexpectedField));
+    assert_eq!(prepare(DecisionKind::Deny, steer("")), Some(LatchError::DecisionUnexpectedField));
+    let with_grant = DecisionOptions {
+        pattern_grant: Some(grant("npm test*", 900)),
+        ..options_for(DecisionKind::Steer, UserPresence::DeviceUnlocked)
+    };
+    assert_eq!(prepare(DecisionKind::Steer, with_grant), Some(LatchError::DecisionUnexpectedField));
+    let with_arguments = DecisionOptions { edited_args_json: Some("{}".into()), ..options(UserPresence::Biometric) };
+    assert_eq!(prepare(DecisionKind::Approve, with_arguments), Some(LatchError::DecisionUnexpectedField));
+    // Edited arguments that are `null` count as left out.
+    let with_null = DecisionOptions { edited_args_json: Some(" null ".into()), ..options(UserPresence::Biometric) };
+    assert_eq!(prepare(DecisionKind::Approve, with_null), None);
+
+    // InvalidGrant: a blank pattern, or a lifetime outside 1 second to eight
+    // hours.
+    let approve_pattern = |pattern: &str, ttl_seconds: u32| {
+        let options =
+            DecisionOptions { pattern_grant: Some(grant(pattern, ttl_seconds)), ..options(UserPresence::Biometric) };
+        prepare(DecisionKind::ApprovePattern, options)
+    };
+    assert_eq!(max_grant_ttl_seconds(), MAX_GRANT_TTL_SECONDS);
+    assert_eq!(approve_pattern("npm test*", 1), None);
+    assert_eq!(approve_pattern("npm test*", max_grant_ttl_seconds()), None);
+    assert_eq!(approve_pattern("npm test*", max_grant_ttl_seconds() + 1), Some(LatchError::InvalidGrant));
+    assert_eq!(approve_pattern("npm test*", u32::MAX), Some(LatchError::InvalidGrant));
+    assert_eq!(approve_pattern("npm test*", 0), Some(LatchError::InvalidGrant));
+    assert_eq!(approve_pattern("", 900), Some(LatchError::InvalidGrant));
+    assert_eq!(approve_pattern(" \t", 900), Some(LatchError::InvalidGrant));
+
     // An event that only informs takes no decision at all.
     let mut done = workstation.event(ProtoRiskLevel::Low);
     done.event_type = ProtoEventType::RunComplete;
@@ -347,6 +395,67 @@ fn refused_decisions() {
         phone.prepare(&json, DecisionKind::Approve, options(UserPresence::Biometric)).err(),
         Some(LatchError::DecisionNotAccepted)
     );
+}
+
+/// `finish_decision` does not rely on `prepare_decision` having checked: it
+/// runs the workstation's whole check on what it is given.
+#[test]
+fn finish_checks_fields_and_grants_itself() {
+    let (mut workstation, mut phone) = pair();
+    let event = workstation.event(ProtoRiskLevel::Low);
+    let (_, json) = phone.open_event(&workstation.seal_event(&event));
+
+    // A prepared decision changed after `prepare_decision`, and signed as
+    // changed by the real key: only the field rules can refuse it.
+    let finish_changed = |phone: &Phone, kind: DecisionKind, change: &dyn Fn(&mut serde_json::Value)| {
+        let prepared = phone.prepare(&json, kind, options_for(kind, UserPresence::DeviceUnlocked)).unwrap();
+        let mut value: serde_json::Value = serde_json::from_slice(&prepared.prepared).unwrap();
+        change(&mut value["decision"]);
+        let decision: Decision = serde_json::from_value(value["decision"].clone()).unwrap();
+        let signature = phone.keystore.sign_der(&decision.signing_input());
+        finish_decision(phone.state.clone(), serde_json::to_vec(&value).unwrap(), signature, SignatureEncoding::Der)
+    };
+    let unchanged = finish_changed(&phone, DecisionKind::Approve, &|_| {});
+    assert!(unchanged.is_ok());
+    assert_eq!(
+        finish_changed(&phone, DecisionKind::Approve, &|d| d["steer_text"] = "".into()).err(),
+        Some(LatchError::DecisionUnexpectedField)
+    );
+    assert_eq!(
+        finish_changed(&phone, DecisionKind::Deny, &|d| d["edited_args"] = serde_json::json!({})).err(),
+        Some(LatchError::DecisionUnexpectedField)
+    );
+    assert_eq!(
+        finish_changed(&phone, DecisionKind::ApprovePattern, &|d| d["pattern_grant"]["ttl_seconds"] = 28_801.into())
+            .err(),
+        Some(LatchError::InvalidGrant)
+    );
+    assert_eq!(
+        finish_changed(&phone, DecisionKind::ApprovePattern, &|d| d["pattern_grant"]["pattern"] = " ".into()).err(),
+        Some(LatchError::InvalidGrant)
+    );
+    assert_eq!(
+        finish_changed(&phone, DecisionKind::Steer, &|d| d["steer_text"] = serde_json::Value::Null).err(),
+        Some(LatchError::DecisionIncomplete)
+    );
+
+    // Each kind with its own field is sealed, and what the workstation reads
+    // from the wire passes its check.
+    for kind in [DecisionKind::ApprovePattern, DecisionKind::Steer, DecisionKind::EditArgs, DecisionKind::Deny] {
+        let prepared = phone.prepare(&json, kind, options_for(kind, UserPresence::DeviceUnlocked)).unwrap();
+        let sealed = phone.sign_and_finish(&prepared).unwrap();
+        let request: DecisionRequest = serde_json::from_slice(&sealed.request.body).unwrap();
+        assert_eq!(request.ciphertext, sealed.envelope);
+        let decision = workstation.open_decision(&sealed.request.body);
+        assert_eq!(workstation.check(&event, &decision), Ok(()), "{kind:?}");
+    }
+    // Edited arguments given as `null` leave no trace on the wire.
+    let with_null = DecisionOptions { edited_args_json: Some("null".into()), ..options(UserPresence::DeviceUnlocked) };
+    let prepared = phone.prepare(&json, DecisionKind::Approve, with_null).unwrap();
+    let sealed = phone.sign_and_finish(&prepared).unwrap();
+    let decision = workstation.open_decision(&sealed.request.body);
+    assert_eq!(decision.decision.edited_args, None);
+    assert_eq!(workstation.check(&event, &decision), Ok(()));
 }
 
 #[test]
@@ -372,6 +481,67 @@ fn every_error_has_a_message_without_arguments_in_it() {
     }
 }
 
+/// The optional fields of one decision, as given to both sides.
+#[derive(Clone, Copy, Debug)]
+struct Fields {
+    steer_text: Option<&'static str>,
+    grant: Option<(&'static str, u32)>,
+    edited_args: Option<&'static str>,
+}
+
+const NO_FIELDS: Fields = Fields { steer_text: None, grant: None, edited_args: None };
+
+/// The field `kind` takes, filled in validly, and no other.
+fn own_field(kind: ProtoDecisionKind) -> Fields {
+    Fields {
+        steer_text: kind.takes_steer_text().then_some("Do it another way."),
+        grant: kind.takes_pattern_grant().then_some(("npm test*", 900)),
+        edited_args: kind.takes_edited_args().then_some("{\"timeout\":5}"),
+    }
+}
+
+/// The binding's name for a kind of the protocol.
+fn binding_kind(kind: ProtoDecisionKind) -> DecisionKind {
+    match kind {
+        ProtoDecisionKind::Approve => DecisionKind::Approve,
+        ProtoDecisionKind::ApprovePattern => DecisionKind::ApprovePattern,
+        ProtoDecisionKind::Deny => DecisionKind::Deny,
+        ProtoDecisionKind::Steer => DecisionKind::Steer,
+        ProtoDecisionKind::EditArgs => DecisionKind::EditArgs,
+        ProtoDecisionKind::RequestChanges => DecisionKind::RequestChanges,
+        ProtoDecisionKind::Revert => DecisionKind::Revert,
+        ProtoDecisionKind::Pause => DecisionKind::Pause,
+        ProtoDecisionKind::Kill => DecisionKind::Kill,
+        ProtoDecisionKind::Continue => DecisionKind::Continue,
+    }
+}
+
+/// Every shape of the three fields that some rule tells apart.
+fn field_shapes() -> Vec<Fields> {
+    let text = Some("Do it another way.");
+    let good_grant = Some(("npm test*", 900));
+    let arguments = Some("{\"timeout\":5}");
+    vec![
+        NO_FIELDS,
+        Fields { steer_text: text, ..NO_FIELDS },
+        Fields { steer_text: Some("  \n"), ..NO_FIELDS },
+        Fields { steer_text: Some(""), ..NO_FIELDS },
+        Fields { grant: good_grant, ..NO_FIELDS },
+        Fields { grant: Some(("npm test*", 1)), ..NO_FIELDS },
+        Fields { grant: Some(("npm test*", MAX_GRANT_TTL_SECONDS)), ..NO_FIELDS },
+        Fields { grant: Some(("npm test*", MAX_GRANT_TTL_SECONDS + 1)), ..NO_FIELDS },
+        Fields { grant: Some(("npm test*", 0)), ..NO_FIELDS },
+        Fields { grant: Some((" ", 900)), ..NO_FIELDS },
+        Fields { edited_args: arguments, ..NO_FIELDS },
+        Fields { edited_args: Some("{}"), ..NO_FIELDS },
+        Fields { edited_args: Some("false"), ..NO_FIELDS },
+        Fields { steer_text: text, grant: good_grant, ..NO_FIELDS },
+        Fields { steer_text: Some(""), edited_args: arguments, ..NO_FIELDS },
+        Fields { grant: Some(("", 0)), edited_args: arguments, ..NO_FIELDS },
+        Fields { steer_text: text, grant: good_grant, edited_args: arguments },
+    ]
+}
+
 /// What the binding answers for a decision, next to what the workstation's
 /// own check answers for the same decision signed by a software key.
 #[test]
@@ -380,127 +550,135 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
     let software_key = SoftwareDecisionKey::generate();
     let now = unix_ms();
 
-    let kinds = [
-        (DecisionKind::Approve, ProtoDecisionKind::Approve),
-        (DecisionKind::ApprovePattern, ProtoDecisionKind::ApprovePattern),
-        (DecisionKind::Deny, ProtoDecisionKind::Deny),
-        (DecisionKind::Steer, ProtoDecisionKind::Steer),
-        (DecisionKind::EditArgs, ProtoDecisionKind::EditArgs),
-        (DecisionKind::RequestChanges, ProtoDecisionKind::RequestChanges),
-        (DecisionKind::Revert, ProtoDecisionKind::Revert),
-        (DecisionKind::Pause, ProtoDecisionKind::Pause),
-        (DecisionKind::Kill, ProtoDecisionKind::Kill),
-        (DecisionKind::Continue, ProtoDecisionKind::Continue),
-    ];
     let presences = [
         (UserPresence::NotVerified, ProtoUserPresence::None),
         (UserPresence::DeviceUnlocked, ProtoUserPresence::DeviceUnlocked),
         (UserPresence::Biometric, ProtoUserPresence::Biometric),
     ];
-    let event_types = [
-        ProtoEventType::ApprovalRequest,
-        ProtoEventType::DiffReview,
-        ProtoEventType::LoopDetected,
-        ProtoEventType::RunComplete,
-        ProtoEventType::EventResolved,
-    ];
-    // The two levels on each side of the line where biometrics start. The
-    // table is kept this small because each row costs a signature.
+    // The two levels on each side of the line where biometrics start.
     let risks = [ProtoRiskLevel::Medium, ProtoRiskLevel::High];
-    let capabilities = [
-        Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true },
-        Capabilities { can_block: true, can_steer: false, can_edit_args: false, can_cancel: false },
-    ];
-    // Whether the fields a kind may need are given.
-    let filled = [false, true];
+    let all = Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true };
 
-    let (mut compared, mut accepted, mut refused) = (0, 0, std::collections::HashSet::new());
-    for event_type in event_types {
+    // Counted in cells, so that the totals can be read between the two loops.
+    let (compared, accepted) = (std::cell::Cell::new(0), std::cell::Cell::new(0));
+    let refused = std::cell::RefCell::new(std::collections::HashSet::new());
+    let compare = |event: &Event, proto_kind: ProtoDecisionKind, presence: usize, fields: Fields| {
+        let (presence, proto_presence) = presences[presence];
+        let json = event_json(event);
+        let ours = phone
+            .prepare(
+                &json,
+                binding_kind(proto_kind),
+                DecisionOptions {
+                    user_presence: presence,
+                    steer_text: fields.steer_text.map(str::to_owned),
+                    pattern_grant: fields.grant.map(|(pattern, ttl_seconds)| grant(pattern, ttl_seconds)),
+                    edited_args_json: fields.edited_args.map(str::to_owned),
+                },
+            )
+            .map(|_| ());
+        let theirs = latch_crypto::decision::check(
+            event,
+            &software_key.sign(Decision {
+                event_id: event.event_id.clone(),
+                workstation_id: event.workstation.id.clone(),
+                device_id: phone.device_id.clone(),
+                decision: proto_kind,
+                steer_text: fields.steer_text.map(str::to_owned),
+                pattern_grant: fields.grant.map(|(pattern, ttl_seconds)| ProtoPatternGrant {
+                    pattern: pattern.into(),
+                    ttl_seconds,
+                    scope: ProtoGrantScope::Session,
+                }),
+                edited_args: fields.edited_args.map(|text| serde_json::from_str(text).unwrap()),
+                action_sha256: event.integrity.action_sha256,
+                pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
+                decided_at_unix_ms: now,
+                nonce: vec![1; 16],
+                user_presence: proto_presence,
+            }),
+            &phone.device_id,
+            &software_key.public_sec1(),
+            now,
+        )
+        .map_err(|error| match error {
+            DecisionError::Expired => LatchError::EventExpired,
+            DecisionError::NotAccepted => LatchError::DecisionNotAccepted,
+            DecisionError::PresenceRequired => LatchError::BiometricRequired,
+            DecisionError::Incomplete => LatchError::DecisionIncomplete,
+            DecisionError::UnexpectedField => LatchError::DecisionUnexpectedField,
+            DecisionError::InvalidGrant => LatchError::InvalidGrant,
+            other => panic!("the workstation's check answered {other:?}"),
+        });
+        assert_eq!(
+            ours,
+            theirs,
+            "{:?} {:?} {:?} expires {} {proto_kind:?} {presence:?} {fields:?}",
+            event.event_type,
+            event.risk_level(),
+            event.capabilities,
+            event.integrity.expires_at_unix_ms
+        );
+        compared.set(compared.get() + 1);
+        match ours {
+            Ok(()) => accepted.set(accepted.get() + 1),
+            Err(error) => {
+                refused.borrow_mut().insert(error.to_string());
+            }
+        }
+    };
+
+    // Who may decide what: every event type and kind, with no fields and with
+    // the kind's own field. Each row costs a signature, so the parts that do
+    // not interact are not multiplied with each other.
+    let capabilities = [
+        all,
+        Capabilities { can_block: true, can_steer: false, can_edit_args: false, can_cancel: false },
+        // An approval request like this one can only be acknowledged.
+        Capabilities { can_block: false, ..all },
+    ];
+    for event_type in ProtoEventType::ALL {
         for risk in risks {
-            for caps in capabilities {
-                // An expired event is refused whatever else holds, so that
-                // case is tried with one set of capabilities only.
-                for is_expired in [false, true] {
-                    if is_expired && !caps.can_steer {
-                        continue;
-                    }
-                    let mut event: Event = workstation.event(risk);
-                    event.event_type = event_type;
-                    event.capabilities = caps;
-                    if is_expired {
-                        event.integrity.expires_at_unix_ms = now - 1_000;
-                    }
-                    let json = event_json(&event);
-                    for (kind, proto_kind) in kinds {
-                        for (presence, proto_presence) in presences {
-                            for is_filled in filled {
-                                let ours = phone
-                                    .prepare(
-                                        &json,
-                                        kind,
-                                        DecisionOptions {
-                                            user_presence: presence,
-                                            steer_text: is_filled.then(|| "Do it another way.".to_owned()),
-                                            pattern_grant: is_filled.then(|| PatternGrant {
-                                                pattern: "npm test*".into(),
-                                                ttl_seconds: 900,
-                                                scope: GrantScope::Session,
-                                            }),
-                                            edited_args_json: is_filled.then(|| "{\"timeout\":5}".to_owned()),
-                                        },
-                                    )
-                                    .map(|_| ());
-                                let theirs = latch_crypto::decision::check(
-                                    &event,
-                                    &software_key.sign(Decision {
-                                        event_id: event.event_id.clone(),
-                                        workstation_id: event.workstation.id.clone(),
-                                        device_id: phone.device_id.clone(),
-                                        decision: proto_kind,
-                                        steer_text: is_filled.then(|| "Do it another way.".to_owned()),
-                                        pattern_grant: is_filled.then(|| ProtoPatternGrant {
-                                            pattern: "npm test*".into(),
-                                            ttl_seconds: 900,
-                                            scope: ProtoGrantScope::Session,
-                                        }),
-                                        edited_args: is_filled.then(|| serde_json::json!({"timeout": 5})),
-                                        action_sha256: event.integrity.action_sha256,
-                                        pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
-                                        decided_at_unix_ms: now,
-                                        nonce: vec![1; 16],
-                                        user_presence: proto_presence,
-                                    }),
-                                    &phone.device_id,
-                                    &software_key.public_sec1(),
-                                    now,
-                                )
-                                .map_err(|error| match error {
-                                    DecisionError::Expired => LatchError::EventExpired,
-                                    DecisionError::NotAccepted => LatchError::DecisionNotAccepted,
-                                    DecisionError::PresenceRequired => LatchError::BiometricRequired,
-                                    DecisionError::Incomplete => LatchError::DecisionIncomplete,
-                                    other => panic!("the workstation's check answered {other:?}"),
-                                });
-                                assert_eq!(
-                                    ours, theirs,
-                                    "{event_type:?} {risk:?} {caps:?} expired={is_expired} {kind:?} {presence:?} filled={is_filled}"
-                                );
-                                compared += 1;
-                                match ours {
-                                    Ok(()) => accepted += 1,
-                                    Err(error) => {
-                                        refused.insert(error.to_string());
-                                    }
-                                }
-                            }
-                        }
+            // An expired event is refused whatever else holds, so that case
+            // is tried with one set of capabilities only.
+            for (caps, is_expired) in
+                [(all, true), (capabilities[0], false), (capabilities[1], false), (capabilities[2], false)]
+            {
+                let mut event: Event = workstation.event(risk);
+                event.event_type = event_type;
+                event.capabilities = caps;
+                if is_expired {
+                    event.integrity.expires_at_unix_ms = now - 1_000;
+                }
+                for kind in ProtoDecisionKind::ALL {
+                    for presence in [0, 2] {
+                        compare(&event, kind, presence, NO_FIELDS);
+                        compare(&event, kind, presence, own_field(kind));
                     }
                 }
             }
         }
     }
-    // The table really covered both answers and all four refusals.
-    assert_eq!(compared, 5 * 2 * 3 * 10 * 3 * 2);
-    assert!(accepted > 100, "{accepted}");
-    assert_eq!(refused.len(), 4, "{refused:?}");
+    let who = compared.get();
+    assert_eq!(who, 5 * 2 * 4 * 10 * 2 * 2);
+
+    // Which fields a kind takes: every kind with every shape of the fields,
+    // on events that accept the kind. At high risk without biometrics the
+    // presence rule answers first for the kinds that let the action run.
+    for event_type in [ProtoEventType::ApprovalRequest, ProtoEventType::DiffReview, ProtoEventType::LoopDetected] {
+        for (risk, presence) in [(ProtoRiskLevel::Medium, 1), (ProtoRiskLevel::High, 0)] {
+            let mut event: Event = workstation.event(risk);
+            event.event_type = event_type;
+            for kind in ProtoDecisionKind::ALL {
+                for fields in field_shapes() {
+                    compare(&event, kind, presence, fields);
+                }
+            }
+        }
+    }
+    assert_eq!(compared.get() - who, 3 * 2 * 10 * 17);
+
+    // The table really covered both answers and all six refusals.
+    assert!(accepted.get() > 100, "{}", accepted.get());
+    assert_eq!(refused.borrow().len(), 6, "{refused:?}");
 }

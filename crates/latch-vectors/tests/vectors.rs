@@ -1,0 +1,303 @@
+//! Loads the committed vector files and checks every vector against
+//! `latch-proto` and `latch-crypto`, including that each negative vector
+//! fails for the stated reason.
+
+use latch_crypto::session::Role;
+use latch_crypto::CryptoError;
+use latch_vectors::parts::unhex;
+use latch_vectors::vectors::{blob, decision, digest, envelope, identifiers, pairing, signing};
+use latch_vectors::{docs_dir, fixtures, manual, Vectors};
+
+fn committed() -> Vectors {
+    Vectors::load(&docs_dir()).expect("vector files are present and well formed")
+}
+
+#[test]
+fn pairing_vectors_hold() {
+    let file = committed().pairing;
+    pairing::verify(&file).unwrap();
+    assert!(file.vectors.len() >= 2 && file.handshake_rejections.len() >= 10 && file.link_rejections.len() >= 10);
+    assert_eq!(file.vectors[0].expected.envelopes.len(), 3);
+    assert_eq!(file.vectors[0].expected.code.len(), 6);
+    assert!(file.vectors[0].expected.code.bytes().all(|b| b.is_ascii_digit()));
+    // Both public keys of the device description have vectors that must be
+    // refused, and so does the device identifier.
+    let errors: std::collections::BTreeSet<&str> =
+        file.handshake_rejections.iter().map(|r| r.expected_error.as_str()).collect();
+    for required in ["handshake", "pairing_payload", "device_key: decision_key", "device_key: auth_key"] {
+        assert!(errors.contains(required), "no handshake rejection with {required}");
+    }
+    // The link rules each have a refused link.
+    let names: Vec<&str> = file.link_rejections.iter().map(|r| r.name.as_str()).collect();
+    for required in [
+        "relay_http_not_loopback",
+        "relay_with_user_info",
+        "relay_with_query",
+        "relay_with_fragment",
+        "relay_without_host",
+        "empty_slot",
+        "empty_workstation",
+        "slot_with_slash",
+        "web_form_without_host",
+    ] {
+        assert!(names.contains(&required), "no link rejection named {required}");
+    }
+}
+
+#[test]
+fn envelope_vectors_hold() {
+    let file = committed().envelope;
+    envelope::verify(&file).unwrap();
+    // The file must cover both directions, late delivery, and the named
+    // kinds of failure.
+    assert!(file.seal.iter().any(|v| v.sender == "workstation") && file.seal.iter().any(|v| v.sender == "phone"));
+    let names: Vec<&str> = file.rejections.iter().map(|r| r.name.as_str()).collect();
+    for required in
+        ["header_sequence_number", "ciphertext_altered", "receiver_has_another_device_id", "replay", "too_far_ahead"]
+    {
+        assert!(names.contains(&required), "no rejection named {required}");
+    }
+}
+
+#[test]
+fn decision_vectors_hold() {
+    let file = committed().decision;
+    decision::verify(&file).unwrap();
+    let errors: std::collections::BTreeSet<&str> = file.rejections.iter().map(|r| r.expected_error.as_str()).collect();
+    // Every way a decision can be refused has at least one vector.
+    for required in [
+        "wrong_target",
+        "bad_signature",
+        "action_changed",
+        "files_changed",
+        "expired",
+        "not_accepted",
+        "presence_required",
+        "incomplete",
+        "unexpected_field",
+        "invalid_grant",
+    ] {
+        assert!(errors.contains(required), "no rejection with {required}");
+    }
+}
+
+#[test]
+fn digest_vectors_hold() {
+    digest::verify(&committed().digest).unwrap();
+}
+
+#[test]
+fn relay_hello_vectors_hold() {
+    let file = committed().relay_hello;
+    signing::verify_relay_hello(&file).unwrap();
+    assert!(file.signing_hosts.len() >= 10 && file.signing_host_rejections.len() >= 10);
+    // Some URL keeps its port and some URL drops it.
+    assert!(file.signing_hosts.iter().any(|h| h.relay_host.ends_with(":8443")));
+    assert!(file.signing_hosts.iter().any(|h| h.url.contains(":443") && !h.relay_host.contains(':')));
+}
+
+#[test]
+fn identifier_vectors_hold() {
+    let file = committed().identifiers;
+    identifiers::verify(&file).unwrap();
+    assert!(file.generated.len() >= 5 && file.accepted.len() >= 5 && file.refused.len() >= 10);
+    // Every identifier in every other example passes the rule too.
+    for id in [
+        fixtures::workstation_id(),
+        fixtures::device_id(),
+        fixtures::other_device_id(),
+        fixtures::slot_id(),
+        fixtures::event_id(),
+        fixtures::blob_id(),
+    ] {
+        assert!(latch_proto::ids::is_valid_id(&id), "{id}");
+    }
+}
+
+#[test]
+fn phone_request_vectors_hold() {
+    let file = committed().phone_request;
+    signing::verify_phone_request(&file).unwrap();
+    // The lower-case method case must really be the same signature.
+    assert_eq!(file.vectors[0].signature_hex, file.vectors[1].signature_hex);
+    assert_ne!(file.vectors[0].method, file.vectors[1].method);
+    assert!(file.timestamps.len() >= 3 && file.timestamp_rejections.len() >= 10);
+    // What the lenient standard parser would take and the header rule does
+    // not: these are the cases that tell the two apart.
+    let lenient: Vec<&str> =
+        file.timestamp_rejections.iter().map(|r| r.text.as_str()).filter(|text| text.parse::<u64>().is_ok()).collect();
+    assert!(lenient.len() >= 3, "only {lenient:?} separate the rule from a plain integer parse");
+}
+
+#[test]
+fn blob_vectors_hold() {
+    blob::verify(&committed().blob).unwrap();
+}
+
+#[test]
+fn verification_notices_a_wrong_vector() {
+    // The checks above would be worthless if `verify` accepted anything.
+    // Change one value in each file and expect a complaint.
+    let mut v = committed();
+    v.pairing.vectors[0].expected.code = "000000".into();
+    assert!(pairing::verify(&v.pairing).unwrap_err().contains("code differs"));
+
+    let mut v = committed();
+    v.pairing.handshake_rejections[0].handshake_hex = v.pairing.vectors[0].expected.handshake_hex.clone();
+    assert!(pairing::verify(&v.pairing).unwrap_err().contains("must be refused"));
+
+    let mut v = committed();
+    v.envelope.seal[0].message_key_hex = "00".repeat(32);
+    assert!(envelope::verify(&v.envelope).unwrap_err().contains("key derivation"));
+
+    let mut v = committed();
+    v.envelope.rejections[0].expected_error = "authentication".into();
+    assert!(envelope::verify(&v.envelope).unwrap_err().contains("expected authentication"));
+
+    let mut v = committed();
+    v.envelope.sequences[0].steps[0].skipped_after.clear();
+    assert!(envelope::verify(&v.envelope).unwrap_err().contains("receiver state"));
+
+    let mut v = committed();
+    v.decision.rejections[0].signed = v.decision.vectors[0].signed.clone();
+    assert!(decision::verify(&v.decision).unwrap_err().contains("must be refused"));
+
+    let mut v = committed();
+    v.decision.vectors[0].signed.decision.decided_at_unix_ms += 1;
+    assert!(decision::verify(&v.decision).is_err());
+
+    let mut v = committed();
+    v.digest.actions[0].sha256_hex = "00".repeat(32);
+    assert!(digest::verify(&v.digest).unwrap_err().contains("digest differs"));
+
+    let mut v = committed();
+    v.relay_hello.vectors[0].relay_host = "other.example".into();
+    assert!(signing::verify_relay_hello(&v.relay_hello).is_err());
+
+    let mut v = committed();
+    v.phone_request.rejections[0].method = "POST".into();
+    assert!(signing::verify_phone_request(&v.phone_request).unwrap_err().contains("must fail"));
+
+    let mut v = committed();
+    v.blob.rejections[0].ciphertext_hex = v.blob.vectors[0].ciphertext_hex.clone();
+    assert!(blob::verify(&v.blob).unwrap_err().contains("must be refused"));
+
+    let mut v = committed();
+    v.pairing.link_rejections[0].url = v.pairing.vectors[0].expected.app_url.clone();
+    assert!(pairing::verify(&v.pairing).unwrap_err().contains("must be refused"));
+
+    let mut v = committed();
+    v.relay_hello.signing_hosts[0].relay_host.push_str(":443");
+    assert!(signing::verify_relay_hello(&v.relay_hello).unwrap_err().contains("gives the host"));
+
+    let mut v = committed();
+    v.relay_hello.signing_host_rejections[0].text = "https://relay.example".into();
+    assert!(signing::verify_relay_hello(&v.relay_hello).unwrap_err().contains("must be refused"));
+
+    let mut v = committed();
+    v.phone_request.timestamp_rejections[0].text = "17".into();
+    assert!(signing::verify_phone_request(&v.phone_request).unwrap_err().contains("must be refused"));
+
+    let mut v = committed();
+    v.phone_request.timestamps[0].text.insert(0, '0');
+    assert!(signing::verify_phone_request(&v.phone_request).unwrap_err().contains("refused"));
+
+    let mut v = committed();
+    v.identifiers.generated[0].unix_ms += 1;
+    assert!(identifiers::verify(&v.identifiers).unwrap_err().contains("another identifier"));
+
+    let mut v = committed();
+    v.identifiers.refused[0].text = "dev_1".into();
+    assert!(identifiers::verify(&v.identifiers).unwrap_err().contains("must be refused"));
+}
+
+#[test]
+fn committed_vectors_equal_generated_vectors() {
+    // `tests/current.rs` compares file text. This compares parsed values, so
+    // a failure names the file that changed.
+    let committed = committed();
+    let generated = Vectors::generate();
+    assert_eq!(committed.pairing, generated.pairing, "pairing.json");
+    assert_eq!(committed.envelope, generated.envelope, "envelope.json");
+    assert_eq!(committed.decision, generated.decision, "decision.json");
+    assert_eq!(committed.digest, generated.digest, "action-digest.json");
+    assert_eq!(committed.relay_hello, generated.relay_hello, "relay-hello.json");
+    assert_eq!(committed.phone_request, generated.phone_request, "phone-request.json");
+    assert_eq!(committed.blob, generated.blob, "blob.json");
+    assert_eq!(committed.identifiers, generated.identifiers, "identifiers.json");
+}
+
+/// A phone-side session at position 0 with the envelope file's chain keys.
+fn phone() -> latch_crypto::session::Session {
+    envelope::session(
+        Role::Phone,
+        &fixtures::workstation_id(),
+        &fixtures::device_id(),
+        &fixtures::CHAIN_WORKSTATION_TO_PHONE,
+        &fixtures::CHAIN_PHONE_TO_WORKSTATION,
+    )
+}
+
+#[test]
+fn size_limits_are_as_documented() {
+    // These cases are too large to publish as vectors, so they are built
+    // here. The specification states: a payload of up to 65536 bytes is
+    // accepted, and a body of more than 65536 + 512 + 16 bytes is refused
+    // before any key is derived.
+    let workstation_id = fixtures::workstation_id();
+    let device_id = fixtures::device_id();
+    let key = manual::message_key(&fixtures::CHAIN_WORKSTATION_TO_PHONE);
+    let header = manual::header(0, 0, 0);
+    let aad = manual::associated_data(&header, &workstation_id, &device_id);
+    let nonce = [0u8; 24];
+
+    let largest = vec![7u8; 65_536];
+    let envelope = manual::seal_framed(&key, &header, &nonce, &aad, &manual::frame(&largest));
+    assert_eq!(envelope.len(), 15 + 24 + 65_536 + 512 + 16);
+    assert_eq!(phone().open(&envelope).unwrap(), largest);
+
+    // The receiver's limit is on the body, not the payload. A payload that
+    // still frames to 65536 + 512 bytes opens, although no sender built on
+    // the library would seal it.
+    let widest = vec![7u8; 65_536 + 507];
+    let same_size = manual::seal_framed(&key, &header, &nonce, &aad, &manual::frame(&widest));
+    assert_eq!(same_size.len(), envelope.len());
+    assert_eq!(phone().open(&same_size).unwrap(), widest);
+
+    // One more block of authentic, correctly framed plaintext is refused.
+    let too_big = manual::seal_framed(&key, &header, &nonce, &aad, &manual::frame(&vec![7u8; 65_536 + 508]));
+    assert_eq!(too_big.len(), envelope.len() + 512);
+    let mut receiver = phone();
+    let before = receiver.to_bytes();
+    assert_eq!(receiver.open(&too_big), Err(CryptoError::TooLarge));
+    assert_eq!(receiver.to_bytes(), before);
+
+    // The sender refuses a payload of 65537 bytes.
+    let mut sender = envelope::session(
+        Role::Workstation,
+        &workstation_id,
+        &device_id,
+        &fixtures::CHAIN_WORKSTATION_TO_PHONE,
+        &fixtures::CHAIN_PHONE_TO_WORKSTATION,
+    );
+    assert_eq!(sender.seal(&vec![0u8; 65_537]), Err(CryptoError::TooLarge));
+}
+
+#[test]
+fn a_random_nonce_gives_the_same_plaintext() {
+    // The vectors fix the nonce. A real sender does not; the receiver must
+    // not care.
+    let file = committed().envelope;
+    let mut sender = envelope::session(
+        Role::Workstation,
+        &file.workstation_id,
+        &file.device_id,
+        &fixtures::CHAIN_WORKSTATION_TO_PHONE,
+        &fixtures::CHAIN_PHONE_TO_WORKSTATION,
+    );
+    let payload = unhex(&file.seal[0].payload_hex).unwrap();
+    let sealed = sender.seal(&payload).unwrap();
+    assert_ne!(hex::encode(&sealed), file.seal[0].envelope_hex);
+    assert_eq!(sealed.len() * 2, file.seal[0].envelope_hex.len());
+    assert_eq!(phone().open(&sealed).unwrap(), payload);
+}

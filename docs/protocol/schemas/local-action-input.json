@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The action an adapter wants a decision on. The daemon adds the risk level.",
+  "properties": {
+    "args": true,
+    "command": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "cwd": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "tool": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "tool"
+  ],
+  "title": "ActionInput",
+  "type": "object"
+}

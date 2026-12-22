@@ -1,0 +1,461 @@
+{
+  "$defs": {
+    "Action": {
+      "properties": {
+        "args": {
+          "description": "Structured tool arguments, when the harness provides them."
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "risk_level": {
+          "$ref": "#/$defs/RiskLevel"
+        },
+        "risk_reasons": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tool": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "risk_level"
+      ],
+      "type": "object"
+    },
+    "AgentInfo": {
+      "properties": {
+        "adapter": {
+          "description": "Adapter that produced the event: `A1` to `A7`, or `embed`.",
+          "type": "string"
+        },
+        "bypass_mode": {
+          "default": false,
+          "description": "True when the harness runs with its own permission prompts disabled.",
+          "type": "boolean"
+        },
+        "harness": {
+          "type": "string"
+        },
+        "launched_by": {
+          "description": "The ADE or wrapper that launched the harness, when known.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "repo_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worktree": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "adapter",
+        "harness",
+        "session_id"
+      ],
+      "type": "object"
+    },
+    "BlobRef": {
+      "description": "A diff too large for a push payload, stored encrypted on the relay.",
+      "properties": {
+        "blob_id": {
+          "type": "string"
+        },
+        "ciphertext_sha256": {
+          "description": "SHA-256 of the ciphertext as stored.",
+          "type": "string"
+        },
+        "key": {
+          "description": "Random 32-byte key for this blob only, base64url. It travels inside the\nenvelope, so the relay never sees it.",
+          "type": "string"
+        },
+        "size": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "blob_id",
+        "key",
+        "ciphertext_sha256",
+        "size"
+      ],
+      "type": "object"
+    },
+    "Capabilities": {
+      "description": "What the adapter that raised the event can carry out. The phone shows only\nactions the adapter supports.",
+      "properties": {
+        "can_block": {
+          "default": false,
+          "description": "The adapter can hold the action until a decision arrives, and stop it.\nWithout this an `APPROVAL_REQUEST` is a notice that can only be\nacknowledged; see [`Event::is_acknowledge_only`].",
+          "type": "boolean"
+        },
+        "can_cancel": {
+          "default": false,
+          "type": "boolean"
+        },
+        "can_edit_args": {
+          "default": false,
+          "type": "boolean"
+        },
+        "can_steer": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "type": "object"
+    },
+    "DiffSummary": {
+      "properties": {
+        "deletions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "external_blob": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BlobRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files_changed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "inline_hunks": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InlineHunks"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "insertions": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "files_changed",
+        "insertions",
+        "deletions"
+      ],
+      "type": "object"
+    },
+    "EventType": {
+      "oneOf": [
+        {
+          "const": "APPROVAL_REQUEST",
+          "description": "A tool call needs a human decision.",
+          "type": "string"
+        },
+        {
+          "const": "DIFF_REVIEW",
+          "description": "A diff is ready for review.",
+          "type": "string"
+        },
+        {
+          "const": "LOOP_DETECTED",
+          "description": "The loop, hang or burn detector fired.",
+          "type": "string"
+        },
+        {
+          "const": "RUN_COMPLETE",
+          "description": "The agent stopped. Informational.",
+          "type": "string"
+        },
+        {
+          "const": "EVENT_RESOLVED",
+          "description": "An earlier event was decided elsewhere. Clears it on other devices.",
+          "type": "string"
+        }
+      ]
+    },
+    "HunkEncoding": {
+      "oneOf": [
+        {
+          "const": "plain",
+          "description": "UTF-8 unified diff.",
+          "type": "string"
+        }
+      ]
+    },
+    "InlineHunks": {
+      "properties": {
+        "data": {
+          "description": "Hunk bytes, base64url without padding.",
+          "type": "string"
+        },
+        "encoding": {
+          "$ref": "#/$defs/HunkEncoding"
+        }
+      },
+      "required": [
+        "encoding",
+        "data"
+      ],
+      "type": "object"
+    },
+    "Integrity": {
+      "properties": {
+        "action_sha256": {
+          "default": null,
+          "description": "[`Action::digest`] of the pending action, when the event has one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "expires_at_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "issued_at_unix_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pre_image_tree_sha256": {
+          "default": null,
+          "description": "Hash of the files the action or diff applies to, as they were when the\nevent was issued.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "issued_at_unix_ms",
+        "expires_at_unix_ms"
+      ],
+      "type": "object"
+    },
+    "LoopInfo": {
+      "properties": {
+        "detail": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/LoopKind"
+        },
+        "repeat_count": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "detail"
+      ],
+      "type": "object"
+    },
+    "LoopKind": {
+      "oneOf": [
+        {
+          "const": "repeat",
+          "description": "The same tool call repeated without progress.",
+          "type": "string"
+        },
+        {
+          "const": "hang",
+          "description": "No output for longer than the configured limit.",
+          "type": "string"
+        },
+        {
+          "const": "burn",
+          "description": "Token or cost budget exceeded.",
+          "type": "string"
+        }
+      ]
+    },
+    "RiskLevel": {
+      "enum": [
+        "LOW",
+        "MEDIUM",
+        "HIGH",
+        "CRITICAL"
+      ],
+      "type": "string"
+    },
+    "RunSummary": {
+      "properties": {
+        "duration_ms": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "outcome": {
+          "description": "`completed`, `failed` or `cancelled`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "WorkstationRef": {
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "action": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Action"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "agent": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/AgentInfo"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "capabilities": {
+      "$ref": "#/$defs/Capabilities",
+      "default": {
+        "can_block": false,
+        "can_cancel": false,
+        "can_edit_args": false,
+        "can_steer": false
+      }
+    },
+    "diff_summary": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/DiffSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "event_id": {
+      "type": "string"
+    },
+    "event_type": {
+      "$ref": "#/$defs/EventType"
+    },
+    "integrity": {
+      "$ref": "#/$defs/Integrity"
+    },
+    "loop_info": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LoopInfo"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "resolves_event_id": {
+      "description": "For `EVENT_RESOLVED`: the event that was decided elsewhere.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "run_summary": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RunSummary"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "schema_version": {
+      "type": "string"
+    },
+    "workstation": {
+      "$ref": "#/$defs/WorkstationRef"
+    }
+  },
+  "required": [
+    "schema_version",
+    "event_id",
+    "event_type",
+    "workstation",
+    "integrity"
+  ],
+  "title": "Event",
+  "type": "object"
+}

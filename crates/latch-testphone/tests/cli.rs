@@ -29,7 +29,7 @@ fn pair_list_decide_and_auto() {
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("phone");
     let mut wks = Workstation::start();
-    let link = wks.offer.link().to_app_url();
+    let link = wks.link.to_app_url();
 
     let mut pairing = command(&state, &["pair", &link, "--timeout", "30"]).stdout(Stdio::piped()).spawn().unwrap();
     let mut lines = BufReader::new(pairing.stdout.take().unwrap()).lines();
@@ -86,7 +86,7 @@ fn pair_list_decide_and_auto() {
 fn pair_reports_a_slot_nobody_accepts() {
     let dir = tempfile::tempdir().unwrap();
     let wks = Workstation::start();
-    let link = wks.offer.link().to_app_url();
+    let link = wks.link.to_app_url();
     let out = command(dir.path(), &["pair", &link, "--timeout", "1"]).output().unwrap();
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("did not accept the pairing in time"));

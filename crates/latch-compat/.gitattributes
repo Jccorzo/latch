@@ -1,0 +1,2 @@
+# Templates are included in the binary and their output is compared byte for byte.
+* text eol=lf

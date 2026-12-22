@@ -1,0 +1,43 @@
+{
+  "schema_version": "1.0",
+  "event_id": "evt_00000000000000000000000004",
+  "event_type": "APPROVAL_REQUEST",
+  "workstation": {
+    "id": "wks_00000000000000000000000001",
+    "label": "Test laptop & café"
+  },
+  "agent": {
+    "adapter": "A1",
+    "harness": "example-harness",
+    "version": "1.2.3",
+    "session_id": "ses_example",
+    "repo_name": "billing-service",
+    "worktree": "feat/webhook-retry",
+    "bypass_mode": false
+  },
+  "action": {
+    "tool": "bash",
+    "command": "pnpm prisma migrate deploy",
+    "args": {
+      "background": false,
+      "timeout": 60
+    },
+    "cwd": "/src/billing-service",
+    "risk_level": "HIGH",
+    "risk_reasons": [
+      "database_migration"
+    ]
+  },
+  "capabilities": {
+    "can_block": true,
+    "can_steer": true,
+    "can_edit_args": true,
+    "can_cancel": true
+  },
+  "integrity": {
+    "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+    "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+    "issued_at_unix_ms": 1800000000000,
+    "expires_at_unix_ms": 1800001800000
+  }
+}

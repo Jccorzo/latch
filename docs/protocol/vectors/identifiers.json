@@ -1,0 +1,173 @@
+{
+  "description": "Identifiers (docs/protocol/00-conventions.md).",
+  "notes": [
+    "A generated identifier is a prefix and 26 Crockford base32 characters (alphabet 0123456789ABCDEFGHJKMNPQRSTVWXYZ). The characters hold one 128-bit number, most significant bit first: 48 bits of Unix milliseconds, then 80 random bits.",
+    "A received identifier does not have to be laid out like that. It has to be 1 to 64 characters from A-Z a-z 0-9 _ - . and not `.` or `..`. Every implementation applies this one rule to an identifier it receives, and refuses the message otherwise.",
+    "Identifiers are compared byte for byte. Letter case matters."
+  ],
+  "generated": [
+    {
+      "description": "An event identifier.",
+      "prefix": "evt_",
+      "unix_ms": 1800000000000,
+      "random_hex": "10111213141516171819",
+      "id": "evt_01MCC5RM00208H44RM2MB1E60S"
+    },
+    {
+      "description": "The same time and random bytes under each other prefix.",
+      "prefix": "wks_",
+      "unix_ms": 1800000000000,
+      "random_hex": "10111213141516171819",
+      "id": "wks_01MCC5RM00208H44RM2MB1E60S"
+    },
+    {
+      "description": "A device identifier.",
+      "prefix": "dev_",
+      "unix_ms": 1800000000000,
+      "random_hex": "10111213141516171819",
+      "id": "dev_01MCC5RM00208H44RM2MB1E60S"
+    },
+    {
+      "description": "A slot identifier.",
+      "prefix": "slot_",
+      "unix_ms": 1800000000000,
+      "random_hex": "10111213141516171819",
+      "id": "slot_01MCC5RM00208H44RM2MB1E60S"
+    },
+    {
+      "description": "A blob identifier.",
+      "prefix": "blob_",
+      "unix_ms": 1800000000000,
+      "random_hex": "10111213141516171819",
+      "id": "blob_01MCC5RM00208H44RM2MB1E60S"
+    },
+    {
+      "description": "Time zero and zero random bytes: 26 zeros.",
+      "prefix": "evt_",
+      "unix_ms": 0,
+      "random_hex": "00000000000000000000",
+      "id": "evt_00000000000000000000000000"
+    },
+    {
+      "description": "The largest time and all random bits set. The first character is 7, because 26 characters hold 130 bits and the value has 128.",
+      "prefix": "evt_",
+      "unix_ms": 281474976710655,
+      "random_hex": "ffffffffffffffffffff",
+      "id": "evt_7ZZZZZZZZZZZZZZZZZZZZZZZZZ"
+    },
+    {
+      "description": "A time over 48 bits: the bits above the 48th are dropped.",
+      "prefix": "evt_",
+      "unix_ms": 283274976710656,
+      "random_hex": "10111213141516171819",
+      "id": "evt_01MCC5RM00208H44RM2MB1E60S"
+    },
+    {
+      "description": "One millisecond later. Identifiers sort by time.",
+      "prefix": "evt_",
+      "unix_ms": 1800000000001,
+      "random_hex": "00000000000000000000",
+      "id": "evt_01MCC5RM010000000000000000"
+    }
+  ],
+  "accepted": [
+    {
+      "description": "A generated identifier.",
+      "text": "wks_00000000000000000000000001"
+    },
+    {
+      "description": "One character.",
+      "text": "a"
+    },
+    {
+      "description": "Sixty-four characters, the longest.",
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "description": "Every kind of character: letters in both cases, digits, underscore, hyphen, dot.",
+      "text": "Wks_01-a.b"
+    },
+    {
+      "description": "An identifier need not have a known prefix.",
+      "text": "phone-7"
+    },
+    {
+      "description": "Dots are allowed when the text is not only one or two of them.",
+      "text": "..."
+    },
+    {
+      "description": "A leading dot.",
+      "text": ".hidden"
+    }
+  ],
+  "refused": [
+    {
+      "description": "Empty.",
+      "text": ""
+    },
+    {
+      "description": "Sixty-five characters.",
+      "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    },
+    {
+      "description": "A single dot: a URL library reads it as this directory.",
+      "text": "."
+    },
+    {
+      "description": "Two dots: a URL library reads them as the parent directory.",
+      "text": ".."
+    },
+    {
+      "description": "A slash.",
+      "text": "dev_1/dev_2"
+    },
+    {
+      "description": "A backslash.",
+      "text": "dev_1\\dev_2"
+    },
+    {
+      "description": "A space.",
+      "text": "dev 1"
+    },
+    {
+      "description": "A percent escape.",
+      "text": "dev%2F1"
+    },
+    {
+      "description": "A question mark.",
+      "text": "dev_1?x"
+    },
+    {
+      "description": "A number sign.",
+      "text": "dev_1#x"
+    },
+    {
+      "description": "A colon.",
+      "text": "dev:1"
+    },
+    {
+      "description": "An at sign.",
+      "text": "dev@1"
+    },
+    {
+      "description": "A plus sign.",
+      "text": "dev+1"
+    },
+    {
+      "description": "A line feed at the end.",
+      "text": "dev_1\n"
+    },
+    {
+      "description": "A zero byte.",
+      "text": "dev_1\u0000"
+    },
+    {
+      "description": "A letter outside ASCII.",
+      "text": "dev_café"
+    },
+    {
+      "description": "A full-width digit.",
+      "text": "dev_１"
+    }
+  ]
+}

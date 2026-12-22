@@ -1,0 +1,113 @@
+# Choices this relay makes where the protocol types leave behaviour open
+
+One line per choice, so each can be accepted, changed or dropped when the
+written specification is finished. "Suite" means `latch-conformance`; a line
+marked **[suite]** is also checked there, so it already binds every relay that
+must pass it.
+
+## Workstation login
+
+- The relay host in the hello signature follows the specification (`docs/protocol/02-relay.md`, "The relay host") through `latch_proto::relay::signing_host`: the `Host` header of the WebSocket request, lower-cased, with the port dropped when it is 80, the default of the plain HTTP this relay serves. `public_url` replaces the header behind a proxy and goes through the same rule, so `https://relay.example:443` gives `relay.example`. **[suite]** checks that a signature naming another host is refused.
+- A client signs `signing_host` of the URL it dials. A default port written out in the URL (`ws://host:80/`) no longer matters: client and relay both leave it out of the signed host.
+- A `Host` header that is not `host[:port]` gets 400 `bad_request` on the WebSocket request.
+- The challenge nonce is 32 random bytes, new for every connection. **[suite]** checks at least 16 bytes and that two connections differ.
+- `protocol_versions` in `challenge` is `[0]`. A hello with any other version gets `error` with `unsupported_version`, then the socket is closed. **[suite]**
+- A hello whose signature does not verify, or whose identity key differs from the one first seen for that `workstation_id`, gets `error` with `unauthorized`, then the socket is closed. **[suite]**
+- The first hello for an unknown `workstation_id` registers its key (trust on first use). There is no way to change or remove a registered key.
+- A first frame that is not `hello` gets `error` with `unauthorized` and the socket is closed. **[suite]** checks that it gets no service.
+- A connection that sends no hello within ten seconds gets `error` with `unauthorized` and is closed.
+- A second `hello` on an authenticated connection gets `error` with `bad_request`; the connection stays open. **[suite]** checks only that it is not accepted again.
+- A second connection for the same workstation replaces the first, which is closed without a frame.
+- `hello_ack`: `account_id` is `dev_<workstation_id>` (every workstation is its own account), `tier` is `dev`, `features` is whatever `--feature` listed (empty by default), `devices` lists paired devices only, not pending ones. **[suite]** checks `devices`.
+- `quota.update` is never sent.
+- An authenticated connection has no idle timeout. The relay does not send pings of its own.
+- Text that is not a known frame, and any binary message, gets `error` with `bad_request`; the connection stays open.
+- `error.reference` is the `request_id`, `event_id` or `slot_id` of the frame that was refused, and absent for errors about the connection itself.
+- Identifiers (`workstation_id`, `device_id`, `event_id`, `blob_id`) must pass the shared rule `latch_proto::ids::is_valid_id`: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, and not `.` or `..`.
+
+## Pairing
+
+- A slot identifier is `slot_` plus 26 characters from `latch_proto::ids::new_id` (80 random bits). It is the only capability needed to answer a slot.
+- A slot can be answered for five minutes, and once. **[suite]** A wrong or expired slot is 404 `not_found`; a slot that was already answered is 410 `expired`. **[suite]** checks only that both are 4xx.
+- An answer that is refused (bad body, too large) does not use the slot up. **[suite]**
+- After a phone answers, the workstation has a further five minutes to send `pair.accept` or `pair.reject`. After that the slot and the pending device are forgotten.
+- `pair.complete` validates: `auth_key` is 32 bytes, `handshake` is 1 to 4096 bytes, `device_id` is a valid identifier.
+- `pair.completed` is held, like a decision, when the workstation is not connected.
+- A successful `pair.complete` answers 204 with no body. The phone learns the outcome by polling `events` (`paired`).
+- `pair.accept` and `pair.reject` have no answer frame on success.
+- `pair.accept` must name exactly the `device` (identifier and key) that answered the slot; otherwise `error` with `bad_request` and the device stays pending. **[suite]** checks that the device that answered is not paired. The workstation should itself compare `pair.completed.device` with the description inside the handshake, which the relay cannot alter.
+- `pair.accept` for an unknown, expired or foreign slot gets `error` with `not_found`; for a slot nobody answered, `bad_request`.
+- `pair.reject` for an unknown slot is ignored. For a known slot it removes the slot and forgets a device that was only pending on it; the phone's next request gets 401.
+- A device that is pending can call `events` (it gets `paired: false` and nothing else) and `push-token`.
+- A `device_id` that is already registered can answer another slot only with the same `auth_key`; a different key is 401. This is how one phone pairs with a second workstation, or pairs again with the same one.
+- One device may be paired with several workstations. It has one queue and one `seq` counter; `paired` is true when at least one workstation has accepted it. Open question for the specification: whether a phone uses one `device_id` for all its workstations.
+- At most 16 slots are open per workstation; more gets `error` with `rate_limited`.
+
+## Events
+
+- `seq` is per device, starts at 1 and rises by one for each event queued and each event resolved for that device, so `seq` values of events can have gaps. **[suite]** checks that the first event has `seq` 1 and that `seq` strictly increases.
+- `events?after=N` returns events with `seq` greater than N, oldest first, at most 50 per response; a phone pages by asking again with the last `seq` it received. `after` defaults to 0. Reading does not remove anything. **[suite]**
+- An event leaves the queue only when it is resolved, when it expires, or when the device is revoked. There is no acknowledgement from the phone.
+- `event.send` is all or nothing: if any named device is not paired with this workstation, nothing is queued and the answer is `error` with `not_found`. **[suite]** checks refusal for unknown, pending, foreign and revoked devices.
+- `event.send` needs 1 to 16 deliveries, each device named once, each ciphertext 1 byte to 96 KiB; otherwise `bad_request` or `too_large`.
+- An `event.send` whose `expires_at_unix_ms` has already passed gets `error` with `expired`. **[suite]** checks only that it is never served.
+- A repeated `event.send` with an `event_id` this workstation already sent, and that is still live, is answered with `event.accepted` again and is not queued or counted twice. An `event_id` in use by another workstation is `bad_request`.
+- An event is expired when the relay's clock is past `expires_at_unix_ms`. Expired events are dropped from queues, and decisions for them are refused. **[suite]**
+- `event.resolved` removes the event from every device's queue and lists its identifier in `resolved`. **[suite]** It has no answer frame; an unknown, expired or foreign event is ignored.
+- `resolved` lists events resolved at a `seq` greater than `after`. A phone cannot learn that `seq`, so it may be told of the same resolution again until a later event moves its `after` forward; clearing must be idempotent. A resolution is forgotten when the event would have expired, and at most 256 are kept per device.
+- `urgency` and `live_activity` are only logged. Every `kind` is queued the same way.
+- A device's queue holds at most 1000 events; `event.send` is refused with `rate_limited` beyond that.
+
+## Decisions
+
+- A decision is forwarded as a `decision` frame at once when the workstation is connected. Otherwise it is held and sent right after `hello_ack` on the next connection, oldest first. **[suite]**
+- At most 256 frames are held per workstation. When the hold queue is full a new decision is refused with 429 `rate_limited`, so the phone knows it was not taken. A held decision is dropped when its event expires.
+- A decision is refused with 404 `not_found` when the event is unknown, resolved, expired, or was not delivered to the device that signed the request. The same answer is given in each case, so a device learns nothing about other devices' events. **[suite]** checks 4xx and that nothing reaches the workstation.
+- There is no acknowledgement from the workstation. A `decision` frame written to a socket that breaks before the workstation reads it is lost, and the phone was already told 204. Open question for the specification.
+- The relay does not limit a device to one decision per event. Each one is forwarded; the workstation enforces single use.
+- A successful decision request answers 204 with no body, whether it was forwarded or held.
+
+## Signed phone requests
+
+- The signed path is the request target exactly as sent: path and query, such as `/v1/devices/dev_1/events?after=3`. **[suite]** checks that a signature over another path or query is refused.
+- Missing headers, an unknown device, a bad timestamp, a timestamp more than five minutes from the relay's clock, and a signature that does not verify are all 401 `unauthorized`. **[suite]** accepts 401 or 403. Exactly five minutes off is accepted.
+- `Latch-Timestamp` must be plain decimal digits (`latch_proto::phone::parse_timestamp`): a sign, a leading zero, white space or a fraction is 401, even when the signature would verify for the number.
+- For `/v1/devices/{device_id}/...` the `Latch-Device` header must equal the path's device; otherwise 401. **[suite]** checks 4xx.
+- The relay does not remember signatures, so a captured request can be replayed until its timestamp is five minutes old. Open question for the specification.
+- `push-token` replaces the whole registration and answers 204. The dev relay stores it only to name the push service in its log; tokens are never logged.
+- Every refused HTTP request has a JSON body `{"code": <ErrorCode>, "message": <text>}`. The type is `latch_proto::phone::ErrorBody` (`latch_dev_relay::ErrorBody` is the same type, re-exported), and the status for each code is `latch_proto::phone::http_status`: `bad_request` and `unsupported_version` 400, `unauthorized` 401, `not_found` 404, `expired` 410, `too_large` 413, `rate_limited` and `quota_exceeded` 429, `internal` 500. This is now in the specification (`docs/protocol/05-phone-api.md`, "Answers").
+
+## Blobs
+
+- `upload_url` is `<relay>/v1/blobs/{blob_id}`: the same path the phone downloads from, with `PUT`. The upload is not signed; the blob identifier (80 random bits) is the capability.
+- An upload is stored only if its length and SHA-256 equal the `size` and `ciphertext_sha256` of the `blob.request`. Anything else is 400 (413 when longer than announced) and stores nothing. **[suite]** checks 4xx and that nothing can be downloaded.
+- A correct upload may be repeated; it answers 204 each time.
+- `expires_at_unix_ms` in `blob.ticket` is when the relay deletes the blob, uploaded or not: one hour after the ticket. Open question: whether it should instead be the upload deadline.
+- A blob can be downloaded by any device paired with the workstation that requested it. Anyone else, and a blob not yet uploaded, gets 404. **[suite]**
+- A blob is at most 8 MiB and not empty; a workstation has at most 16 at a time. Otherwise `too_large`, `bad_request` or `rate_limited`, with the `request_id` as reference. **[suite]** checks that a request for 1 TiB is refused.
+
+## Revocation
+
+- `device.revoke` ends the relation between the device and this workstation: its queued events from this workstation and its place in their records go. A device with no workstation left is forgotten with its push registration, and its requests get 401. **[suite]** checks 4xx.
+- `device.revoked` is always sent in answer, even for a device the relay did not know, because the state the workstation asked for holds either way. **[suite]** checks it for a known device.
+- A pending device can be revoked the same way.
+
+## Quota
+
+- With `--pushes-limit N`, each delivery in an accepted `event.send` counts as one push, whatever its `kind`. A send that would pass N is refused whole with `error` `quota_exceeded`. **[suite]** runs when `hello_ack` reports a limit it can reach in 32 sends.
+- The count is per workstation and never resets; `period_ends_unix_ms` is 30 days after the relay started.
+- `event.resolved` and held frames are not counted.
+- The suite needs room for three pushes per new workstation, so a relay that limits a new workstation to fewer cannot pass.
+
+## Size and rate limits
+
+- A WebSocket message over 1 MiB closes the connection; the relay tries to send `error` `too_large` first. **[suite]** sends 4 MiB and accepts an error frame or a closed socket.
+- Body caps: `pair/complete` 16 KiB, `push-token` 4 KiB, `decision` 128 KiB, `GET` requests no body, blob upload exactly the announced size. Larger is 413. **[suite]** sends 4 MiB and accepts any 4xx or a closed connection.
+- An oversized body is read and thrown away (up to 32 MiB) before the 413 is sent, so the client can read the answer.
+- Each WebSocket may send 100 frames a second with a burst of 200. A frame over the limit is dropped and answered with `error` `rate_limited`; the connection stays open.
+- Each HTTP connection may make 100 requests a second with a burst of 200; over that is 429. The limit is per TCP connection, so it does not slow a client that opens many connections.
+- At most 1024 workstations and 4096 devices are registered; beyond that, new ones get `rate_limited`.
+
+## Not implemented
+
+- Push delivery (logged instead), accounts, persistence, TLS, metrics.

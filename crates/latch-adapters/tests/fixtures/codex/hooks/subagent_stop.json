@@ -1,0 +1,14 @@
+{
+  "session_id": "019b6f2e-7a41-7c20-9d53-2f6f1c0a4e11",
+  "turn_id": "019b6f2e-9c05-7b12-8a40-5d1e7f3b2c90",
+  "agent_id": "agent-7",
+  "agent_type": "reviewer",
+  "agent_transcript_path": null,
+  "transcript_path": null,
+  "cwd": "/home/dev/src/orders-api",
+  "hook_event_name": "SubagentStop",
+  "model": "gpt-5.1-codex",
+  "permission_mode": "default",
+  "stop_hook_active": false,
+  "last_assistant_message": "No blocking findings."
+}

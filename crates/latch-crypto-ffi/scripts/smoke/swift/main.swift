@@ -118,6 +118,7 @@ guard case let .event(highSummary, highJson) = first.message else {
 }
 check(highSummary.riskLevel == .high)
 check(highSummary.eventType == .approvalRequest)
+check(!highSummary.acknowledgeOnly)
 check(highSummary.biometricDecisions.contains(.approve))
 check(!highSummary.acceptedDecisions.contains(.editArgs))
 check(try eventSummary(eventJson: highJson) == highSummary)
@@ -156,12 +157,62 @@ guard case let .event(mediumSummary, mediumJson) = second.message else {
 let steer = try prepareDecision(
     state: state, eventJson: mediumJson, kind: .steer,
     options: DecisionOptions(userPresence: .deviceUnlocked, steerText: "Use a transaction."))
+// A field on a kind that does not take it, and a grant outside its limits,
+// are refused before anything is signed.
+do {
+    _ = try prepareDecision(
+        state: state, eventJson: mediumJson, kind: .approve,
+        options: DecisionOptions(userPresence: .deviceUnlocked, steerText: ""))
+    check(false, "an approval with steer text was prepared")
+} catch LatchError.DecisionUnexpectedField {
+} catch {
+    check(false, "expected DecisionUnexpectedField, got \(error)")
+}
+check(maxGrantTtlSeconds() == 28800)
+do {
+    let tooLong = PatternGrant(pattern: "npm test*", ttlSeconds: maxGrantTtlSeconds() + 1, scope: .session)
+    _ = try prepareDecision(
+        state: state, eventJson: mediumJson, kind: .approvePattern,
+        options: DecisionOptions(userPresence: .deviceUnlocked, patternGrant: tooLong))
+    check(false, "a grant for more than eight hours was prepared")
+} catch LatchError.InvalidGrant {
+} catch {
+    check(false, "expected InvalidGrant, got \(error)")
+}
 let raw = try decisionKey.signature(for: steer.signingInput).rawRepresentation
 check(raw.count == 64)
 let sealedSteer = try finishDecision(state: state, prepared: steer.prepared, signature: raw, encoding: .raw)
 state = sealedSteer.newState
 check(workstation.ask("decision \(hex(sealedSteer.request.body))", "accepted") == "STEER device_unlocked")
 check(try sessionInfo(state: state).generation == 5)
+
+// An approval request whose agent cannot be held back: a notice. It takes one
+// decision, which means "seen".
+let third = try openEnvelope(state: state, envelope: unhex(workstation.ask("notice LOW", "envelope")))
+state = third.newState
+guard case let .event(noticeSummary, noticeJson) = third.message else {
+    check(false, "expected an event")
+    exit(1)
+}
+check(noticeSummary.acknowledgeOnly)
+check(noticeSummary.acceptedDecisions == [.approve])
+let seen = try prepareDecision(
+    state: state, eventJson: noticeJson, kind: .approve, options: DecisionOptions(userPresence: .notVerified))
+let seenSignature = try decisionKey.signature(for: seen.signingInput).derRepresentation
+let sealedSeen = try finishDecision(state: state, prepared: seen.prepared, signature: seenSignature, encoding: .der)
+state = sealedSeen.newState
+check(workstation.ask("decision \(hex(sealedSeen.request.body))", "accepted") == "APPROVE none")
+check(try sessionInfo(state: state).generation == 7)
+
+// A refusal from the relay, read from its body, and from the status alone.
+let refusal = try parseErrorResponse(
+    status: 404, body: Data("{\"code\":\"not_found\",\"message\":\"no such event\"}".utf8))
+check(refusal.code == .notFound && refusal.message == "no such event")
+check(refusal.sealedEnvelope == .takeBack)
+let fromProxy = try parseErrorResponse(status: 403, body: Data("<html>".utf8))
+check(fromProxy.code == .unauthorized && fromProxy.message == nil)
+check(fromProxy.sealedEnvelope == .sendAgain)
+check(try parseErrorResponse(status: 302, body: Data()).code == .unrecognized)
 
 // A signed request for the relay.
 let request = try signRequest(

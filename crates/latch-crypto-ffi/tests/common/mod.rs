@@ -102,13 +102,16 @@ pub fn pair_with(keystore: Keystore, public_key: impl Fn(&Keystore) -> Vec<u8>) 
     let response =
         respond_to_pairing(offer.link().to_app_url(), keys, public_key(&keystore), device_info(), None).unwrap();
     let complete: PairCompleteRequest = serde_json::from_slice(&response.request.body).unwrap();
+    let workstation_id = offer.link().workstation_id.clone();
+    // Accepting uses the offer up. The workstation checks the phone's
+    // identifier and both public keys here.
     let accepted = offer.accept(&complete.handshake).unwrap();
     assert_eq!(accepted.code, response.code);
     let workstation = Workstation {
         session: accepted.session,
         device: accepted.device,
         device_agreement_key: accepted.device_agreement_key,
-        workstation_id: offer.link().workstation_id.clone(),
+        workstation_id,
     };
     let phone = Phone {
         keystore,
@@ -220,6 +223,29 @@ impl Phone {
 
 pub fn options(presence: UserPresence) -> DecisionOptions {
     DecisionOptions { user_presence: presence, steer_text: None, pattern_grant: None, edited_args_json: None }
+}
+
+pub fn grant(pattern: &str, ttl_seconds: u32) -> PatternGrant {
+    PatternGrant { pattern: pattern.into(), ttl_seconds, scope: GrantScope::Session }
+}
+
+/// Options with exactly the field `kind` takes, and no other.
+pub fn options_for(kind: DecisionKind, presence: UserPresence) -> DecisionOptions {
+    let mut options = options(presence);
+    match kind {
+        DecisionKind::Steer | DecisionKind::RequestChanges => options.steer_text = Some("Do it another way.".into()),
+        DecisionKind::ApprovePattern => options.pattern_grant = Some(grant("npm test*", 900)),
+        DecisionKind::EditArgs => options.edited_args_json = Some("{\"timeout\":5}".into()),
+        _ => {}
+    }
+    options
+}
+
+/// A file of the protocol specification, which lives next to this crate in
+/// the repository.
+pub fn protocol_file(name: &str) -> Vec<u8> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/protocol").join(name);
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
 pub fn event_json(event: &Event) -> String {

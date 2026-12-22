@@ -47,12 +47,14 @@ pub enum RiskLevel {
 /// What the user can answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
 pub enum DecisionKind {
-    /// Let the action run, or accept the diff.
+    /// Let the action run, or accept the diff. On an event that is
+    /// `acknowledge_only` it means "seen".
     Approve,
     /// Approve, and allow matching actions for a limited time. Needs a
     /// pattern grant.
     ApprovePattern,
-    /// Block the action.
+    /// Block the action. Carries no text; a denial with a message for the
+    /// agent is `Steer`.
     Deny,
     /// Deny, and return text to the agent. Needs steer text.
     Steer,
@@ -130,6 +132,12 @@ pub struct EventSummary {
     /// The decisions the workstation will take for this event. Offer only
     /// these. Empty for an event that only informs.
     pub accepted_decisions: Vec<DecisionKind>,
+    /// True for an approval request whose agent cannot be held back: the
+    /// action does not wait for an answer. The event is a notice. The one
+    /// decision it accepts is `Approve`, which then means "seen" and lets
+    /// nothing run. Show it as something to acknowledge, not as something
+    /// to approve or deny.
+    pub acknowledge_only: bool,
     /// Those of `accepted_decisions` that must carry
     /// `UserPresence.Biometric`: the ones that let a high or critical action
     /// run. Empty at lower risk.
@@ -185,6 +193,7 @@ pub(crate) fn summarize(event: &Event) -> Result<EventSummary, &'static str> {
             ProtoRiskLevel::Critical => RiskLevel::Critical,
         },
         accepted_decisions: accepted.into_iter().map(DecisionKind::from_proto).collect(),
+        acknowledge_only: event.is_acknowledge_only(),
         biometric_decisions: biometric,
         issued_at_unix_ms: event.integrity.issued_at_unix_ms,
         expires_at_unix_ms: event.integrity.expires_at_unix_ms,

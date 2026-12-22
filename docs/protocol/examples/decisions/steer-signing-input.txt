@@ -1,0 +1,33 @@
+offset  length  field                                 bytes
+     0      18  tag                                   6c 61 74 63 68 2f 76 30 2f 64 65 63 69 73 69 6f
+                                                      6e 00
+    18       4  event_id: length                      00 00 00 1e
+    22      30  event_id                              65 76 74 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                                      30 30 30 30 30 30 30 30 30 30 30 30 30 34
+    52       4  workstation_id: length                00 00 00 1e
+    56      30  workstation_id                        77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                                      30 30 30 30 30 30 30 30 30 30 30 30 30 31
+    86       4  device_id: length                     00 00 00 1e
+    90      30  device_id                             64 65 76 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                                      30 30 30 30 30 30 30 30 30 30 30 30 30 32
+   120       4  decision: length                      00 00 00 05
+   124       5  decision                              53 54 45 45 52
+   129       4  steer_text: length                    00 00 00 33
+   133      51  steer_text                            4d 61 6b 65 20 74 68 65 20 63 6f 6c 75 6d 6e 20
+                                                      6e 75 6c 6c 61 62 6c 65 20 61 6e 64 20 61 64 64
+                                                      20 61 20 62 61 63 6b 66 69 6c 6c 20 73 63 72 69
+                                                      70 74 2e
+   184       4  pattern_grant: absent                 ff ff ff ff
+   188       4  edited_args (canonical JSON): absent  ff ff ff ff
+   192       4  action_sha256: length                 00 00 00 20
+   196      32  action_sha256                         82 ea 9c 97 8c ec 5c 9e a0 ff 99 a9 18 b6 af eb
+                                                      a0 b6 27 81 20 ce 40 a5 7e 9b e9 6e 2b 96 cf 50
+   228       4  pre_image_tree_sha256: length         00 00 00 20
+   232      32  pre_image_tree_sha256                 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
+                                                      2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c 2c
+   264       8  decided_at_unix_ms                    00 00 01 a3 18 5c c9 18
+   272       4  nonce: length                         00 00 00 10
+   276      16  nonce                                 a0 a1 a2 a3 a4 a5 a6 a7 a8 a9 aa ab ac ad ae af
+   292       4  user_presence: length                 00 00 00 0f
+   296      15  user_presence                         64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
+   311          (end)
