@@ -514,8 +514,24 @@ kind, each of them is either needed or refused; none is merely allowed
 - A refused field that is present is `DecisionUnexpectedField`, an empty
   string and an empty object included. Leave the field out; do not send a
   placeholder. A denial with a message for the agent is a `steer`.
-- `editedArgsJson` is any JSON value except `null`. The text `null` counts as
-  left out.
+- `editedArgsJson` is any JSON value except `null`, as text. The text `null`
+  counts as left out.
+- **Arguments are JSON carried as text, and the text is what is hashed and
+  signed** (`docs/protocol/00-conventions.md`, "JSON text").
+  - In the event's JSON, `action.args` is a **string** that holds JSON text,
+    not an object. Parse that string to show the arguments. For a number the
+    platform's parser cannot hold exactly (an integer of more than 15
+    digits), show the text itself, not the parsed value.
+  - `editedArgsJson` is sent and signed exactly as the app passes it. Write
+    it once, with any JSON encoder, and do not expect the workstation to see
+    anything but those bytes. If the user edited one field, show them the
+    final text, or a view of it parsed again, before they confirm: what they
+    confirm is that text.
+  - Text that is not JSON, that has the same key twice in one object (also
+    when one key is written with an escape), that is nested deeper than 64
+    levels or that holds a number too large for a double is
+    `InvalidArgument`. Two parsers can disagree on which of two equal keys
+    counts, so such text is never signed.
 - A `PatternGrant` needs a pattern that is not blank and a lifetime from 1
   second to `maxGrantTtlSeconds()`, which is eight hours. Anything else is
   `InvalidGrant`. The workstation does not shorten a grant; it refuses the

@@ -320,7 +320,7 @@ pub fn event(event_type: EventType, command: &str, risk: RiskLevel) -> Event {
     let action = (event_type == EventType::ApprovalRequest).then(|| Action {
         tool: "bash".into(),
         command: Some(command.into()),
-        args: Some(serde_json::json!({"timeout": 60})),
+        args: latch_proto::json_text::JsonText::new(r#"{"timeout":60}"#).ok(),
         cwd: Some("/src/app".into()),
         risk_level: risk,
         risk_reasons: vec![],

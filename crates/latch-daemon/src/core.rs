@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use latch_crypto::decision::DecisionError;
 use latch_policy::{Context, TimeoutAction};
 use latch_proto::decision::{DecisionKind, PatternGrant, SignedDecision};
-use latch_proto::event::{Action, Event, EventType, RiskLevel};
+use latch_proto::event::{Event, EventType};
 use latch_proto::local::{ActionInput, DecidedBy, GateOutcome, PendingSummary, Verdict};
 use latch_proto::phone::RefusalReason;
 use serde_json::Value;
@@ -46,19 +46,25 @@ pub const MAX_PENDING: usize = 256;
 /// from a decision for an event that never existed.
 const REMEMBER_DECIDED: usize = 2048;
 
+/// The text of an action's arguments that the digest covers: the arguments
+/// the hook sent, written once, compactly. The daemon writes this text and
+/// nobody else has to write the same bytes: the phone copies the digest and
+/// never computes it.
+pub fn args_text(args: &Value) -> String {
+    args.to_string()
+}
+
 /// The digest that binds a decision to an action: over the tool, the command,
-/// the arguments and the working directory, exactly as the hook sent them.
+/// the text of the arguments and the working directory, as the hook sent
+/// them.
 pub fn action_digest(action: &ActionInput) -> [u8; 32] {
-    Action {
-        tool: action.tool.clone(),
-        command: action.command.clone(),
-        args: action.args.clone(),
-        cwd: action.cwd.clone(),
-        risk_level: RiskLevel::Low,
-        risk_reasons: Vec::new(),
-        redacted: false,
-    }
-    .digest()
+    let args = action.args.as_ref().map(args_text);
+    latch_proto::event::action_digest(
+        &action.tool,
+        action.command.as_deref(),
+        args.as_deref().map(str::as_bytes),
+        action.cwd.as_deref(),
+    )
 }
 
 /// The answer when Latch has no decision of its own. See the module
@@ -353,7 +359,14 @@ impl Core {
             DecisionKind::Deny => phone(Verdict::Deny, None),
             DecisionKind::Steer | DecisionKind::RequestChanges => phone(Verdict::Deny, decision.steer_text.clone()),
             DecisionKind::EditArgs => {
-                let edited = decision.edited_args.clone().ok_or(Refusal::Check(DecisionError::Incomplete))?;
+                // The signature was verified over the text. Only now is the
+                // text parsed, to judge the edited action and to hand the
+                // arguments to the adapter.
+                let edited = decision
+                    .edited_args
+                    .as_ref()
+                    .map(|text| text.to_value())
+                    .ok_or(Refusal::Check(DecisionError::Incomplete))?;
                 let denied = pending.held_action.as_ref().and_then(|held| {
                     let mut action = held.clone();
                     // A command line is also an argument: keep the two the
@@ -519,7 +532,8 @@ impl Core {
 mod tests {
     use latch_crypto::decision::SoftwareDecisionKey;
     use latch_proto::decision::{Decision, GrantScope, UserPresence};
-    use latch_proto::event::{AgentInfo, Capabilities, EventType, Integrity, WorkstationRef};
+    use latch_proto::event::{Action, AgentInfo, Capabilities, EventType, Integrity, RiskLevel, WorkstationRef};
+    use latch_proto::json_text::JsonText;
     use serde_json::json;
 
     use super::*;
@@ -596,7 +610,7 @@ mod tests {
             action: Some(Action {
                 tool: action.tool.clone(),
                 command: action.command.clone(),
-                args: action.args.clone(),
+                args: action.args.as_ref().map(|args| JsonText::new(args_text(args)).unwrap()),
                 cwd: action.cwd.clone(),
                 risk_level: risk,
                 risk_reasons: vec![],
@@ -754,10 +768,22 @@ mod tests {
     #[test]
     fn edited_arguments_are_returned_unless_a_deny_rule_blocks_them() {
         let phone = Phone::new("dev_a");
-        let edited = json!({"command": "npm run migrate -- --dry-run"});
+        // The phone writes the text its own way. The adapter gets its
+        // value; the signature was over the text.
+        let text = "{ \"command\" : \"npm run migrate -- --dry-run\", \"timeout\": 1e3 }";
+        let edited = json!({"command": "npm run migrate -- --dry-run", "timeout": 1000.0});
         let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
         let mut decision = phone.decision(&event, DecisionKind::EditArgs, UserPresence::DeviceUnlocked);
-        decision.edited_args = Some(edited.clone());
+        decision.edited_args = Some(JsonText::new(text).unwrap());
+        // The same arguments written again, under the signature of the
+        // first text, are not what the phone signed.
+        let mut rewritten = phone.sign(decision.clone());
+        rewritten.decision.edited_args = Some(JsonText::from_value(&edited).unwrap());
+        assert_eq!(
+            core.decide("dev_a", &phone.public(), &rewritten, T0 + 10, never_denied),
+            Err(Refusal::Check(DecisionError::BadSignature))
+        );
+        assert!(core.is_pending("evt_1"));
         let mut seen = None;
         let done = core
             .decide("dev_a", &phone.public(), &phone.sign(decision.clone()), T0 + 10, |action| {
@@ -903,7 +929,7 @@ mod tests {
         let mut steer = phone.decision(&event, DecisionKind::Steer, UserPresence::DeviceUnlocked);
         steer.steer_text = Some("do it differently".into());
         let mut edit = phone.decision(&event, DecisionKind::EditArgs, UserPresence::DeviceUnlocked);
-        edit.edited_args = Some(json!({}));
+        edit.edited_args = Some(JsonText::new("{}").unwrap());
         let kill = phone.decision(&event, DecisionKind::Kill, UserPresence::DeviceUnlocked);
         let revert = phone.decision(&event, DecisionKind::Revert, UserPresence::DeviceUnlocked);
         for decision in [steer, edit, kill, revert] {

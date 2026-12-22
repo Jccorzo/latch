@@ -1057,3 +1057,32 @@ fn an_envelope_the_phone_cannot_use_gives_one_signed_request() {
         Err(LatchError::InvalidKey)
     );
 }
+
+#[test]
+fn edited_arguments_are_carried_and_signed_as_the_text_the_app_gave() {
+    let (mut workstation, mut phone) = pair();
+    let event = workstation.event(ProtoRiskLevel::Low);
+    let (_, json) = phone.open_event(&workstation.seal_event(&event));
+    // The event the app is handed carries the arguments as a string that
+    // holds JSON text.
+    let shown: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(shown["action"]["args"], serde_json::json!(r#"{"timeout":60}"#));
+
+    // Written the way an app's own JSON code might write it.
+    let text =
+        "{ \"timeout\": 1.2e2, \"big\": 18446744073709551616, \"one\": 1.0, \"z\": -0, \"b\": \"caf\u{e9} \\u00e9\" }";
+    let edit = DecisionOptions { edited_args_json: Some(text.into()), ..options(UserPresence::DeviceUnlocked) };
+    let prepared = phone.prepare(&json, DecisionKind::EditArgs, edit).unwrap();
+    // The bytes to sign hold the text, byte for byte.
+    let position = prepared.signing_input.windows(text.len()).position(|window| window == text.as_bytes());
+    assert!(position.is_some(), "the signing input does not hold the text as given");
+    let sealed = phone.sign_and_finish(&prepared).unwrap();
+    let decision = workstation.open_decision(&sealed.request.body);
+    assert_eq!(decision.decision.edited_args.as_ref().unwrap().as_str(), text);
+    assert_eq!(workstation.check(&event, &decision), Ok(()));
+    // Written again by a JSON library, it is no longer what was signed.
+    let mut rewritten = decision.clone();
+    let value = decision.decision.edited_args.as_ref().unwrap().to_value();
+    rewritten.decision.edited_args = Some(latch_proto::json_text::JsonText::from_value(&value).unwrap());
+    assert_eq!(workstation.check(&event, &rewritten), Err(latch_crypto::decision::DecisionError::BadSignature));
+}

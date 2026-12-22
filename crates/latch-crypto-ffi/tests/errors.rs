@@ -168,8 +168,13 @@ fn invalid_argument() {
     let event = workstation.event(ProtoRiskLevel::Low);
     let (_, json) = phone.open_event(&workstation.seal_event(&event));
     assert!(is_invalid_argument(phone.prepare("{", DecisionKind::Approve, options(UserPresence::Biometric))));
-    let edit = DecisionOptions { edited_args_json: Some("{not json".into()), ..options(UserPresence::Biometric) };
-    assert!(is_invalid_argument(phone.prepare(&json, DecisionKind::EditArgs, edit)));
+    // Edited arguments that are not JSON text: not JSON, the same key
+    // twice (also when one is written with an escape), nested too deeply.
+    let deep = format!("{}{}", "[".repeat(65), "]".repeat(65));
+    for bad in ["{not json", "", r#"{"a":1,"a":2}"#, r#"{"a":1,"\u0061":2}"#, "[1e400]", "{} {}", deep.as_str()] {
+        let edit = DecisionOptions { edited_args_json: Some(bad.into()), ..options(UserPresence::Biometric) };
+        assert!(is_invalid_argument(phone.prepare(&json, DecisionKind::EditArgs, edit)), "{bad}");
+    }
     let mut odd_id = event.clone();
     odd_id.event_id = "evt/1".into();
     assert!(is_invalid_argument(phone.prepare(
@@ -481,9 +486,23 @@ fn finish_checks_fields_and_grants_itself() {
         Some(LatchError::DecisionUnexpectedField)
     );
     assert_eq!(
-        finish_changed(&phone, DecisionKind::Deny, &|d| d["edited_args"] = serde_json::json!({})).err(),
+        finish_changed(&phone, DecisionKind::Deny, &|d| d["edited_args"] = "{}".into()).err(),
         Some(LatchError::DecisionUnexpectedField)
     );
+    // A prepared decision whose edited arguments are not JSON text, or are
+    // a JSON value where the text belongs, is not a prepared decision.
+    for bad in [serde_json::json!({}), "{\"a\":1,\"a\":2}".into(), "{".into()] {
+        let prepared = phone.prepare(&json, DecisionKind::Deny, options(UserPresence::DeviceUnlocked)).unwrap();
+        let mut value: serde_json::Value = serde_json::from_slice(&prepared.prepared).unwrap();
+        value["decision"]["edited_args"] = bad.clone();
+        let changed = finish_decision(
+            phone.state.clone(),
+            serde_json::to_vec(&value).unwrap(),
+            vec![0; 70],
+            SignatureEncoding::Der,
+        );
+        assert!(matches!(changed, Err(LatchError::InvalidArgument(_))), "{bad}");
+    }
     assert_eq!(
         finish_changed(&phone, DecisionKind::ApprovePattern, &|d| d["pattern_grant"]["ttl_seconds"] = 28_801.into())
             .err(),
@@ -649,7 +668,7 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
                     ttl_seconds,
                     scope: ProtoGrantScope::Session,
                 }),
-                edited_args: fields.edited_args.map(|text| serde_json::from_str(text).unwrap()),
+                edited_args: fields.edited_args.map(|text| latch_proto::json_text::JsonText::new(text).unwrap()),
                 action_sha256: event.integrity.action_sha256,
                 pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
                 decided_at_unix_ms: now,

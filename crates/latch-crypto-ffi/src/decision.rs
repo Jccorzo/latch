@@ -13,6 +13,7 @@ use latch_proto::decision::{
 };
 use latch_proto::event::Event;
 use latch_proto::ids::unix_ms;
+use latch_proto::json_text::JsonText;
 use latch_proto::phone::{DecisionRequest, PhoneMessage};
 use p256::ecdsa::{DerSignature, Signature};
 use serde::{Deserialize, Serialize};
@@ -85,6 +86,11 @@ pub struct DecisionOptions {
     pub pattern_grant: Option<PatternGrant>,
     /// Replacement tool arguments as JSON text: any JSON value except
     /// `null`, which counts as left out. For `EditArgs` only.
+    ///
+    /// The decision carries exactly this text and the signature covers its
+    /// bytes, so write it once and pass it as it is. Text that is not JSON,
+    /// that has the same key twice in one object, or that is nested deeper
+    /// than 64 levels is refused with `InvalidArgument`.
     #[uniffi(default = None)]
     pub edited_args_json: Option<String>,
 }
@@ -196,12 +202,14 @@ pub fn prepare_decision(
         }
         let edited_args = match options.edited_args_json {
             None => None,
-            // In the decision's JSON a `null` is the same as no field at all.
+            // The text is kept as the app wrote it: the decision carries it
+            // and the signature covers its bytes. The value `null` is not
+            // arguments and counts as left out.
             Some(text) => Some(
-                serde_json::from_str::<serde_json::Value>(&text)
-                    .map_err(|_| LatchError::InvalidArgument("the edited arguments are not JSON"))?,
+                JsonText::new(text)
+                    .map_err(|_| LatchError::InvalidArgument("the edited arguments are not JSON text"))?,
             )
-            .filter(|value| !value.is_null()),
+            .filter(|text| !text.is_null()),
         };
         let decision = Decision {
             event_id: event.event_id.clone(),

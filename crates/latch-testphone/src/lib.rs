@@ -24,6 +24,7 @@ use latch_crypto::CryptoError;
 use latch_proto::decision::{Decision, DecisionKind, PatternGrant, SignedDecision, UserPresence};
 use latch_proto::event::{BlobRef, Event, EventType};
 use latch_proto::ids::unix_ms;
+use latch_proto::json_text::JsonText;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
     DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushRegistration, PushService,
@@ -95,7 +96,9 @@ pub struct DecideOptions {
     pub presence: UserPresence,
     pub steer_text: Option<String>,
     pub pattern_grant: Option<PatternGrant>,
-    pub edited_args: Option<serde_json::Value>,
+    /// The replacement arguments as JSON text. The decision carries and
+    /// signs exactly this text.
+    pub edited_args: Option<JsonText>,
 }
 
 impl Default for DecideOptions {

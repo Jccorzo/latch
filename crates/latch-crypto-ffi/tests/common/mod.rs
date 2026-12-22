@@ -152,7 +152,7 @@ impl Workstation {
         let action = Action {
             tool: "bash".into(),
             command: Some("rm -rf build".into()),
-            args: Some(serde_json::json!({"timeout": 60})),
+            args: latch_proto::json_text::JsonText::new(r#"{"timeout":60}"#).ok(),
             cwd: Some("/src/app".into()),
             risk_level: risk,
             risk_reasons: vec![],

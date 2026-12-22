@@ -184,7 +184,9 @@ fn run(command: Command) -> CliResult {
                 return decide(&target, |_| Some(DecisionKind::ApprovePattern), options);
             }
             if let Some(args) = args {
-                let args = serde_json::from_str(&args).map_err(|e| format!("--args is not JSON: {e}"))?;
+                // Sent and signed as typed: the text is not written again.
+                let args = latch_proto::json_text::JsonText::new(args)
+                    .map_err(|e| format!("--args is not JSON this protocol accepts: {e}"))?;
                 let options = DecideOptions { edited_args: Some(args), ..Default::default() };
                 return decide(&target, |_| Some(DecisionKind::EditArgs), options);
             }
@@ -446,7 +448,7 @@ fn describe(event: &Event) -> String {
             line("command", command);
         }
         if let Some(args) = &action.args {
-            line("args", &args.to_string());
+            line("args", args.as_str());
         }
         if let Some(cwd) = &action.cwd {
             line("directory", cwd);

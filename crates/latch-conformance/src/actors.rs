@@ -340,7 +340,7 @@ impl Workstation {
         let action = Action {
             tool: "bash".to_owned(),
             command: Some("cargo test --workspace".to_owned()),
-            args: Some(serde_json::json!({"timeout": 120})),
+            args: latch_proto::json_text::JsonText::new(r#"{"timeout":120}"#).ok(),
             cwd: Some("/work/project".to_owned()),
             risk_level: risk,
             risk_reasons: Vec::new(),

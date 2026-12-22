@@ -185,8 +185,11 @@ async fn the_phone_decides_and_the_hook_gets_the_answer() {
     // Edited arguments come back to the hook.
     let gate = world.gate(Gate::bash(MEDIUM));
     let event = phone.next_event().await;
-    let edited = json!({"command": "npm install left-pad@1.3.0"});
-    let edit = DecideOptions { edited_args: Some(edited.clone()), ..DecideOptions::default() };
+    // The phone signs a text; the hook is handed the value it stands for.
+    let text = "{ \"command\": \"npm install left-pad@1.3.0\", \"retries\": 3 }";
+    let edited = json!({"command": "npm install left-pad@1.3.0", "retries": 3});
+    let edit =
+        DecideOptions { edited_args: latch_proto::json_text::JsonText::new(text).ok(), ..DecideOptions::default() };
     phone.decide(&event, DecisionKind::EditArgs, edit).await.unwrap();
     let outcome = answer(gate).await;
     assert_eq!(verdict(&outcome), (Verdict::Allow, DecidedBy::Phone));
@@ -812,8 +815,8 @@ async fn secrets_in_a_command_do_not_leave_the_workstation() {
     assert!(!seen.contains(&secret), "{seen}");
     let action = event.action.as_ref().unwrap();
     assert_eq!(action.command.as_deref(), Some("DB_PASSWORD=[REDACTED:password] ./scripts/zebra-migrate.sh --apply"));
-    assert_eq!(action.args.as_ref().unwrap()["env"]["MODE"], "full");
-    assert_ne!(action.args.as_ref().unwrap()["env"]["API_TOKEN"], json!(secret));
+    assert_eq!(action.args.as_ref().unwrap().to_value()["env"]["MODE"], "full");
+    assert_ne!(action.args.as_ref().unwrap().to_value()["env"]["API_TOKEN"], json!(secret));
     // The phone was not shown the real arguments, so it may not edit them,
     // and the event says that what it shows is not what runs.
     assert!(!event.capabilities.can_edit_args);
@@ -825,7 +828,10 @@ async fn secrets_in_a_command_do_not_leave_the_workstation() {
     assert!(!serde_json::to_string(&status).unwrap().contains(&secret));
 
     // An edit is not accepted for this event, even if a phone sends one.
-    let edit = DecideOptions { edited_args: Some(json!({"command": "true"})), ..DecideOptions::default() };
+    let edit = DecideOptions {
+        edited_args: latch_proto::json_text::JsonText::new(r#"{"command":"true"}"#).ok(),
+        ..DecideOptions::default()
+    };
     phone.decide(&event, DecisionKind::EditArgs, edit).await.unwrap();
     world.wait_for_log(&["decision.refused", &event.event_id, "EDIT_ARGS"]).await;
     phone.decide(&event, DecisionKind::Approve, biometric()).await.unwrap();
