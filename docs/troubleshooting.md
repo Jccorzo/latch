@@ -66,7 +66,8 @@ Useful events in `latchd.log`:
 | `decision.refused` | An answer from the phone was not accepted. `why` says the reason |
 | `notice.dropped` | A notice, such as the end of a run, was not sent. `why` says the reason |
 | `session.broken` | A phone said that it cannot use its pairing any more |
-| `socket.request_too_large` | A call was too large to judge, and the agent went on without Latch |
+| `gate.unreadable` | A call was too large to read, or could not be parsed, and was denied. `why` says which |
+| `socket.request_too_large` | A request that asks for no decision was too large and got an error |
 | `policy.config` | A policy file could not be used, or settings of a repository were ignored |
 
 ## The daemon does not start

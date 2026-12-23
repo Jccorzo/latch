@@ -498,16 +498,32 @@ fn input_that_cannot_be_used_gives_no_answer() {
 }
 
 #[test]
-fn oversized_input_is_not_read_and_gives_no_answer() {
+fn a_tool_call_too_large_to_read_is_denied_and_not_sent() {
     let scratch = Scratch::new();
-    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Policy, None));
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Policy, None));
     let mut env = env_in(&scratch.path);
     env.max_input_bytes = 2048;
-    let mut payload = fixture("permission_request_bash.json");
-    payload["tool_input"]["command"] = Value::String("x".repeat(5000));
-    assert_silent(&run(serde_json::to_vec(&payload).unwrap(), &env));
+    let too_large = "this call is too large for Latch to check";
+    for name in ["permission_request_bash.json", "pre_tool_use_bash_bypass.json"] {
+        let mut payload = fixture(name);
+        payload["tool_input"]["command"] = Value::String("x".repeat(5000));
+        let result = run(serde_json::to_vec(&payload).unwrap(), &env);
+        assert_eq!(result.code, 0);
+        assert!(result.stdout.contains("deny") && result.stdout.contains(too_large), "{name}: {}", result.stdout);
+        // A call the parser refuses, of any size.
+        payload["tool_input"]["command"] = Value::String("MARK".into());
+        let odd = serde_json::to_string(&payload).unwrap().replace("\"MARK\"", r#""\ud800""#);
+        let result = run(odd.into_bytes(), &env_in(&scratch.path));
+        assert!(result.stdout.contains("deny") && result.stdout.contains("cannot read"), "{name}: {}", result.stdout);
+    }
     assert!(daemon.requests().is_empty());
-    assert!(log_text(&scratch.path).contains("larger than 2048 bytes"));
+    assert!(log_text(&scratch.path).contains("denied: the hook input is larger than 2048 bytes"));
+    // What is not a call to ask about stays without an answer.
+    let mut other = fixture("pre_tool_use_bash_bypass.json");
+    other["hook_event_name"] = Value::String("PostToolUse".into());
+    other["tool_response"] = Value::String("x".repeat(5000));
+    assert_silent(&run(serde_json::to_vec(&other).unwrap(), &env));
+    assert!(daemon.requests().is_empty());
 }
 
 /// Standard input that never ends, as when Codex keeps the pipe open.

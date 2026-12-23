@@ -1904,12 +1904,17 @@ async fn requests_that_are_too_large_or_unreadable_get_an_error_and_nothing_else
         let mut stream = BufReader::new(stream);
 
         // Over the limit: an error that names the request, so that the
-        // caller stops waiting and fails open.
-        let huge = format!("{{\"id\":\"big-1\",\"op\":\"gate\",\"pad\":\"{}\"}}", "x".repeat(100_000));
+        // caller stops waiting. A `gate` gets a verdict in place of the
+        // error: what cannot be read is denied (`tests/security.rs`).
+        let huge = format!("{{\"id\":\"big-1\",\"op\":\"notify\",\"pad\":\"{}\"}}", "x".repeat(100_000));
         let answer = exchange(&mut stream, huge.as_bytes());
         assert_eq!(answer["id"], "big-1");
         assert_eq!((answer["result"].as_str(), answer["code"].as_str()), (Some("error"), Some("bad_request")));
         assert!(answer["message"].as_str().unwrap().contains("4096"));
+        let huge = format!("{{\"id\":\"big-2\",\"op\":\"gate\",\"pad\":\"{}\"}}", "x".repeat(100_000));
+        let answer = exchange(&mut stream, huge.as_bytes());
+        assert_eq!((answer["id"].as_str(), answer["result"].as_str()), (Some("big-2"), Some("gate")));
+        assert_eq!(answer["outcome"]["verdict"], "deny");
 
         // The connection is still usable.
         let answer = exchange(&mut stream, br#"{"id":"2","op":"status"}"#);
@@ -1919,7 +1924,7 @@ async fn requests_that_are_too_large_or_unreadable_get_an_error_and_nothing_else
         for (line, id) in [
             (&b"this is not json"[..], ""),
             (&br#"{"id":"3","op":"no.such.op"}"#[..], "3"),
-            (&br#"{"id":"4","op":"gate"}"#[..], "4"),
+            (&br#"{"id":"4","op":"notify"}"#[..], "4"),
             (&br#"{"id":"5","op":"away","mode":"sometimes"}"#[..], "5"),
         ] {
             let answer = exchange(&mut stream, line);

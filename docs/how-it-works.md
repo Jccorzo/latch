@@ -166,12 +166,25 @@ It is safe while the harness has its own prompt. In bypass mode (Claude Code's
 running daemon turns "no answer" into a denial there. A daemon that is not
 running cannot.
 
+Failing open is for Latch's own failures. It is not for a call that Latch
+cannot judge because of what the agent put in it. One rule separates the two:
+
+- **What the agent controls and Latch cannot judge is denied**, in every mode.
+  The agent chooses how large its call is, how deeply its arguments are nested
+  and what text they hold. A call that is too large to read, or that no parser
+  takes, is answered `deny` with a reason the agent sees: make it smaller, or
+  ask the user. The hooks, the MCP gate and the daemon all follow this.
+- **What is Latch's own failure keeps the behaviour in the table below**: the
+  daemon not running, the relay down, a time limit, an internal error.
+
 | What happens | Harness has prompts | Bypass mode |
 |:--|:--|:--|
 | Policy allows | runs | runs |
 | Policy denies | denied | denied |
 | Daemon not running, or too slow, or the hook fails | harness's own prompt | **the action runs, nobody is asked** |
-| The call is larger than 16 MiB, the hook's limit | harness's own prompt | **the action runs, nobody is asked** |
+| The call is too large to read (16 MiB for a hook, 24 MiB for the daemon, 4 MiB for the MCP gate) | denied | denied |
+| The call's arguments cannot be parsed: nested too deeply, text that is not valid | denied | denied |
+| The policy check of a call does not end in 10 seconds | denied | denied |
 | The adapter that raised the request withdraws it | harness's own prompt | the adapter decides: it says the question is settled |
 | Another program tries to withdraw the request | refused: the request keeps waiting | refused: the request keeps waiting |
 | Relay not reachable, or it does not accept the request within 3 seconds | harness's own prompt | denied |

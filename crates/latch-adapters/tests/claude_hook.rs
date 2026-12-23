@@ -779,17 +779,116 @@ fn an_odd_value_in_a_field_that_only_describes_the_call_does_not_stop_the_gate()
     assert!(tried >= 6, "{tried}");
 }
 
+/// A call too large for the hook to read is a call nobody judged. In a
+/// session without permission prompts "no opinion" would run it, and the
+/// agent chooses how large its calls are. So it is denied, in every mode.
 #[test]
-fn input_larger_than_the_limit_is_silent_and_not_sent() {
+fn a_tool_call_larger_than_the_limit_is_denied_and_not_sent() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Phone, None));
+    let env = env_in(&scratch.path);
+    let too_large = "Blocked by the user's Latch policy: this call is too large for Latch to check. Make it \
+                     smaller, or ask the user.";
+    let huge = json!("x".repeat(env.max_input_bytes + 1));
+
+    // A file content alone over the default limit, with and without
+    // permission prompts.
+    for name in ["captured_pre_tool_use_write.json", "pre_tool_use_edit_bypass.json"] {
+        let mut payload = fixture(name);
+        payload["tool_input"]["content"] = huge.clone();
+        let result = run(serde_json::to_vec(&payload).unwrap(), &env);
+        assert_eq!(result.code, 0);
+        let printed: serde_json::Value = serde_json::from_str(&result.stdout).expect(name);
+        assert_eq!(
+            printed,
+            json!({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": too_large,
+            }}),
+            "{name}"
+        );
+        assert!(result.elapsed < Duration::from_secs(5), "took {:?}", result.elapsed);
+    }
+    // The prompt hook says no in its own format.
+    let mut payload = fixture("captured_permission_request_bash.json");
+    payload["tool_input"]["command"] = huge.clone();
+    let result = run(serde_json::to_vec(&payload).unwrap(), &env);
+    let printed: serde_json::Value = serde_json::from_str(&result.stdout).unwrap();
+    assert_eq!(printed["hookSpecificOutput"]["decision"], json!({"behavior": "deny", "message": too_large}));
+    // The fields after the large one are read too: the order does not matter.
+    let mut last = serde_json::Map::new();
+    last.insert("tool_input".into(), json!({"command": huge}));
+    for (key, value) in fixture("captured_pre_tool_use_bash_bypass.json").as_object().unwrap() {
+        if key != "tool_input" {
+            last.insert(key.clone(), value.clone());
+        }
+    }
+    let result = run(serde_json::to_vec(&last).unwrap(), &env);
+    assert!(result.stdout.contains(r#""permissionDecision":"deny""#), "{}", result.stdout);
+
+    assert!(daemon.requests().is_empty(), "nothing may reach the daemon");
+    let log = log_text(&scratch.path);
+    assert!(log.contains("PreToolUse Write: denied: the hook input is larger than"), "{log}");
+    assert!(log.contains("PermissionRequest Bash: denied: the hook input is larger than"), "{log}");
+}
+
+/// The same for a call that fits and that the parser refuses because of
+/// what its arguments hold.
+#[test]
+fn a_tool_call_whose_arguments_cannot_be_parsed_is_denied_and_not_sent() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Phone, None));
+    let env = env_in(&scratch.path);
+    let mut payload = fixture("captured_pre_tool_use_bash_bypass.json");
+    payload["tool_input"]["description"] = json!("MARK");
+    let text = serde_json::to_string(&payload).unwrap();
+    let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+    for (what, odd) in [("too deep", deep.as_str()), ("half a surrogate pair", r#""\udfff""#), ("a bad number", "-")] {
+        let input = text.replace("\"MARK\"", odd);
+        assert!(serde_json::from_str::<serde_json::Value>(&input).is_err(), "{what}");
+        let result = run(input.into_bytes(), &env);
+        assert!(result.stdout.contains(r#""permissionDecision":"deny""#), "{what}: {}", result.stdout);
+        assert!(result.stdout.contains("Latch cannot read this call"), "{what}: {}", result.stdout);
+    }
+    assert!(daemon.requests().is_empty(), "nothing may reach the daemon");
+    assert!(log_text(&scratch.path).contains("PreToolUse Bash: denied: the hook input cannot be parsed"));
+}
+
+/// What is too large and is not a call that would be asked about stays
+/// "no opinion": Latch has nothing to say about it.
+#[test]
+fn input_larger_than_the_limit_that_is_not_asked_about_is_silent() {
     let scratch = Scratch::new();
     let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Phone, None));
-    let env = env_in(&scratch.path);
-    // A valid payload whose file content alone is over the default limit.
-    let mut payload = fixture("captured_pre_tool_use_write.json");
-    payload["tool_input"]["content"] = json!("x".repeat(env.max_input_bytes + 1));
-    let result = run(serde_json::to_vec(&payload).unwrap(), &env);
-    assert_silent(&result);
-    assert!(result.elapsed < Duration::from_secs(5), "took {:?}", result.elapsed);
+    let mut env = env_in(&scratch.path);
+    env.max_input_bytes = 4096;
+    let huge = json!("x".repeat(env.max_input_bytes + 1));
+    // The output of a tool that already ran, and the end of a turn.
+    let mut post = fixture("captured_post_tool_use_bash.json");
+    post["tool_response"] = json!({"stdout": huge});
+    let mut stop = fixture("captured_stop.json");
+    stop["last_assistant_message"] = huge.clone();
+    // A tool Latch never asks about.
+    let mut question = fixture("pre_tool_use_ask_user_question.json");
+    question["tool_input"]["padding"] = huge.clone();
+    // An input cut off in the middle, and one that is not JSON.
+    let mut cut = serde_json::to_vec(&fixture("captured_pre_tool_use_bash_bypass.json")).unwrap();
+    cut.truncate(cut.len() - 1);
+    for input in [
+        serde_json::to_vec(&post).unwrap(),
+        serde_json::to_vec(&stop).unwrap(),
+        serde_json::to_vec(&question).unwrap(),
+        cut,
+        vec![b'x'; env.max_input_bytes + 1],
+    ] {
+        assert_silent(&run(input, &env));
+    }
+    // With the prompt hook installed, `PreToolUse` is not the gate outside
+    // bypass mode, also when it is too large: Claude Code's own prompt
+    // follows, and its hook denies.
+    env.gate_on = GateOn::PermissionPrompts;
+    let mut write = fixture("captured_pre_tool_use_write.json");
+    write["tool_input"]["content"] = huge;
+    assert_silent(&run(serde_json::to_vec(&write).unwrap(), &env));
     assert!(daemon.requests().is_empty());
     assert!(log_text(&scratch.path).contains("larger than"), "{}", log_text(&scratch.path));
 }

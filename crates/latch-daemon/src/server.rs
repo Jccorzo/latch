@@ -8,9 +8,19 @@
 //!
 //! Limits, all of them fixed at start: the number of connections, the number
 //! of requests in progress on one connection, and the size of one request
-//! line. A line over the limit is read to its end and thrown away, and the
-//! request is answered with `bad_request`. Callers treat any error as "no
-//! decision", so an oversized request fails open.
+//! line. A line over the limit is read to its end and thrown away.
+//!
+//! A line that cannot be used, because it is over the limit or cannot be
+//! parsed, is answered in one of two ways. A `gate` is answered with the
+//! verdict `deny` and a reason for the agent: the daemon cannot judge an
+//! action it cannot read, and the agent chooses how large its action is and
+//! what its arguments hold. An error would not do: callers treat any error
+//! as "no decision", and in a session without permission prompts "no
+//! decision" runs the action. Every other request asks for no verdict and
+//! is answered with `bad_request`.
+//!
+//! Which request a line is, is read from its start: callers write `id` and
+//! `op` first.
 //!
 //! Only the user the daemon runs as may connect: the socket file has mode
 //! `0600`, its directory `0700`, and the peer's user is checked again on
@@ -223,15 +233,72 @@ impl<R: AsyncRead + Unpin> LineReader<R> {
     }
 }
 
-/// Finds the `id` at the start of a request line that could not be read as
-/// a whole: `{"id":"7",...`. Callers put the `id` first; one that does not
-/// gets its error without an `id`.
-fn id_from_prefix(prefix: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(prefix);
-    let rest = text.trim_start().strip_prefix('{')?.trim_start().strip_prefix("\"id\"")?;
-    let rest = rest.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
-    let (id, _) = rest.split_once('"')?;
-    (!id.contains('\\') && id.len() <= 128).then(|| id.to_owned())
+/// What a `gate` is told when its line is over the size limit.
+const GATE_TOO_LARGE: &str = "this call is too large for Latch to check. Make it smaller, or ask the user.";
+
+/// The `id` and the `op` of a request line that could not be read as a
+/// whole.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Head {
+    id: Option<String>,
+    op: Option<String>,
+}
+
+impl Head {
+    /// Reads the head from the start of a line: `{"id":"7","op":"gate",...`.
+    /// Callers put `id` and `op` first, in either order, as plain strings.
+    /// A member that comes later, or is written another way, is not found:
+    /// such a caller gets its error without an `id`.
+    fn from_prefix(prefix: &[u8]) -> Head {
+        let text = String::from_utf8_lossy(prefix);
+        let mut head = Head::default();
+        let Some(mut rest) = text.trim_start().strip_prefix('{') else { return head };
+        for _ in 0..2 {
+            let Some((key, value, after)) = plain_member(rest) else { break };
+            match key {
+                "id" if head.id.is_none() => head.id = Some(value.to_owned()),
+                "op" if head.op.is_none() => head.op = Some(value.to_owned()),
+                _ => break,
+            }
+            let Some(next) = after.trim_start().strip_prefix(',') else { break };
+            rest = next;
+        }
+        head
+    }
+
+    /// Reads the head from a whole line. The line is tried as JSON first,
+    /// so that members in any place are found, then by its start.
+    fn from_line(line: &[u8]) -> Head {
+        if let Ok(serde_json::Value::Object(fields)) = serde_json::from_slice(line) {
+            let text = |key: &str| fields.get(key).and_then(|value| value.as_str()).map(str::to_owned);
+            return Head { id: text("id"), op: text("op") };
+        }
+        Head::from_prefix(&line[..line.len().min(PREFIX_BYTES)])
+    }
+
+    fn is_gate(&self) -> bool {
+        self.op.as_deref() == Some("gate")
+    }
+}
+
+/// One `"key":"value"` at the start of `text`, both without escapes and at
+/// most 128 bytes long, and what follows it.
+fn plain_member(text: &str) -> Option<(&str, &str, &str)> {
+    fn plain(text: &str) -> Option<(&str, &str)> {
+        let (word, rest) = text.trim_start().strip_prefix('"')?.split_once('"')?;
+        (!word.contains('\\') && word.len() <= 128).then_some((word, rest))
+    }
+    let (key, rest) = plain(text)?;
+    let (value, rest) = plain(rest.trim_start().strip_prefix(':')?)?;
+    Some((key, value, rest))
+}
+
+/// The answer to a `gate` that could not be read: `deny`, in every mode.
+fn unread_gate(reason: String) -> Outcome {
+    use latch_proto::local::{DecidedBy, GateOutcome, Verdict};
+    Outcome::Gate {
+        outcome: GateOutcome { reason: Some(reason), ..GateOutcome::new(Verdict::Deny, DecidedBy::Policy) },
+    }
 }
 
 fn bad_request(message: impl Into<String>) -> Outcome {
@@ -289,9 +356,15 @@ async fn connection(stream: Stream, engine: Arc<Engine>, in_flight: Arc<InFlight
         let line = match lines.next().await {
             Ok(Line::Eof) | Err(_) => break,
             Ok(Line::TooLong(prefix)) => {
-                engine.log.warn("socket.request_too_large", &[("limit", json!(max))]);
-                let id = id_from_prefix(&prefix).unwrap_or_default();
-                respond(&writer, id, bad_request(format!("the request is larger than {max} bytes"))).await;
+                let head = Head::from_prefix(&prefix);
+                let outcome = if head.is_gate() {
+                    engine.log.warn("gate.unreadable", &[("why", json!("too large")), ("limit", json!(max))]);
+                    unread_gate(GATE_TOO_LARGE.to_owned())
+                } else {
+                    engine.log.warn("socket.request_too_large", &[("limit", json!(max))]);
+                    bad_request(format!("the request is larger than {max} bytes"))
+                };
+                respond(&writer, head.id.unwrap_or_default(), outcome).await;
                 continue;
             }
             Ok(Line::Full(line)) => line,
@@ -302,14 +375,16 @@ async fn connection(stream: Stream, engine: Arc<Engine>, in_flight: Arc<InFlight
         let request: Request = match serde_json::from_slice(&line) {
             Ok(request) => request,
             Err(e) => {
-                let id = serde_json::from_slice::<serde_json::Value>(&line)
-                    .ok()
-                    .and_then(|v| v.get("id").and_then(|id| id.as_str()).map(str::to_owned))
-                    .or_else(|| id_from_prefix(&line[..line.len().min(PREFIX_BYTES)]))
-                    .unwrap_or_default();
-                // The message goes back to the caller that sent the line. It
-                // is not logged: it can quote the request.
-                respond(&writer, id, bad_request(format!("the request could not be read: {e}"))).await;
+                let head = Head::from_line(&line);
+                // The parser's words go back to the caller that sent the
+                // line. They are not logged: they can quote the request.
+                let outcome = if head.is_gate() {
+                    engine.log.warn("gate.unreadable", &[("why", json!("not parsed"))]);
+                    unread_gate(format!("Latch cannot read this call ({e}). Change it, or ask the user."))
+                } else {
+                    bad_request(format!("the request could not be read: {e}"))
+                };
+                respond(&writer, head.id.unwrap_or_default(), outcome).await;
                 continue;
             }
         };
@@ -404,20 +479,37 @@ mod tests {
         assert_eq!(got.len(), 3);
         let Line::TooLong(prefix) = &got[0] else { panic!("{:?}", got[0]) };
         assert_eq!(prefix.len(), PREFIX_BYTES);
-        assert_eq!(id_from_prefix(prefix).as_deref(), Some("42"));
+        assert_eq!(Head::from_prefix(prefix), Head { id: Some("42".into()), op: Some("gate".into()) });
         assert_eq!(got[1], full("{\"id\":\"43\"}"));
         assert!(matches!(&got[2], Line::TooLong(_)));
     }
 
     #[test]
-    fn the_id_is_found_only_where_it_is_plain() {
-        assert_eq!(id_from_prefix(br#"{"id":"7","op":"status"#).as_deref(), Some("7"));
-        assert_eq!(id_from_prefix(br#"  { "id" : "abc-1" , "op""#).as_deref(), Some("abc-1"));
-        assert_eq!(id_from_prefix(br#"{"op":"status","id":"7"}"#), None);
-        assert_eq!(id_from_prefix(br#"{"id":"a\"b","op""#), None);
-        assert_eq!(id_from_prefix(br#"{"id":7}"#), None);
-        assert_eq!(id_from_prefix(br#"{"id":"never closed"#), None);
-        assert_eq!(id_from_prefix(b""), None);
+    fn the_id_and_the_operation_are_found_only_where_they_are_plain() {
+        let head = |id: Option<&str>, op: Option<&str>| Head { id: id.map(str::to_owned), op: op.map(str::to_owned) };
+        assert_eq!(Head::from_prefix(br#"{"id":"7","op":"status"#), head(Some("7"), None));
+        assert_eq!(Head::from_prefix(br#"{"id":"7","op":"gate","agent":{"#), head(Some("7"), Some("gate")));
+        assert_eq!(Head::from_prefix(br#"  { "id" : "abc-1" , "op" : "gate" , "#), head(Some("abc-1"), Some("gate")));
+        assert_eq!(Head::from_prefix(br#"{"op":"gate","id":"7","action""#), head(Some("7"), Some("gate")));
+        assert!(Head::from_prefix(br#"{"id":"7","op":"gate","#).is_gate());
+        // Another member first, an escape, another type, a string that
+        // does not end: nothing is guessed.
+        assert_eq!(Head::from_prefix(br#"{"agent":{},"id":"7","op":"gate"}"#), head(None, None));
+        assert_eq!(Head::from_prefix(br#"{"id":"a\"b","op":"gate""#), head(None, None));
+        assert_eq!(Head::from_prefix(br#"{"id":7,"op":"gate"}"#), head(None, None));
+        assert_eq!(Head::from_prefix(br#"{"id":"never closed"#), head(None, None));
+        assert_eq!(Head::from_prefix(br#"{"id":"7","op":"ga"#), head(Some("7"), None));
+        assert_eq!(Head::from_prefix(br#"{"id":"7","id":"8","op":"gate"}"#), head(Some("7"), None));
+        assert_eq!(Head::from_prefix(b""), head(None, None));
+        assert!(!Head::from_prefix(br#"{"id":"7","op":"gate.more","#).is_gate());
+        // A whole line is read as JSON when it is JSON, wherever the
+        // members are, and by its start when it is not.
+        assert_eq!(Head::from_line(br#"{"agent":{},"op":"gate","id":"7"}"#), head(Some("7"), Some("gate")));
+        assert_eq!(
+            Head::from_line(br#"{"id":"7","op":"gate","action":{"command":"\ud800"}}"#),
+            head(Some("7"), Some("gate"))
+        );
+        assert_eq!(Head::from_line(b"not json"), head(None, None));
     }
 
     #[tokio::test]

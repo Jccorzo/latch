@@ -203,6 +203,13 @@ others.
 
 "No decision" is `ask`, and `deny` when you sent `bypass_mode: true`.
 
+A `gate` that the daemon cannot read is answered `deny` by `policy`, whatever
+`bypass_mode` says, with a `reason` for the agent: a request line over the size
+limit, a line that cannot be parsed, or an action whose policy check does not
+end. The daemon does not let an action through that it could not judge. Write
+`id` and `op` as the first two members of a request, as the examples do: that
+is how the daemon finds them in a line it cannot read as a whole.
+
 **`notify`** reports something ([kinds](protocol/06-local.md#notify)).
 
 ```json

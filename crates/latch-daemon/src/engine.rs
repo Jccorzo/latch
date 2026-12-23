@@ -86,8 +86,8 @@ use crate::suggest::suggest_grants;
 /// Most devices one workstation pairs with. The relay takes at most this
 /// many deliveries in one `event.send`.
 pub(crate) const MAX_DEVICES: usize = 16;
-/// How long loading policy and scrubbing may take for one request.
-const PREPARE_LIMIT: Duration = Duration::from_secs(10);
+/// What the agent is told when the policy check of its call did not end.
+const NOT_JUDGED: &str = "Latch could not finish checking this call. Make it smaller or simpler, or ask the user.";
 /// How long one write to the state directory may take.
 const SAVE_LIMIT: Duration = Duration::from_secs(5);
 /// How long a `Paired` message and a notice stay on the relay.
@@ -429,6 +429,18 @@ pub(crate) struct Engine {
 const DIRECTIVE_LIFETIME_MS: u64 = 60 * 60 * 1000;
 /// Most sessions for which such an answer is kept.
 const MAX_DIRECTIVES: usize = 64;
+/// Why an action could not be prepared for a decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrepareFailure {
+    /// The time ran out, or the work broke, before the action itself was
+    /// looked at: while the policy files were read.
+    BeforeTheAction,
+    /// The work on the action broke.
+    Broke,
+    /// The work on the action did not end in time.
+    TookTooLong,
+}
+
 /// One `gate` request: its fields, and who sent it.
 struct GateCall {
     agent: AgentInfo,
@@ -1108,8 +1120,12 @@ impl Engine {
         diff: Option<&DiffSummary>,
         now: u64,
         limit: Duration,
-    ) -> Option<Prepared> {
+    ) -> Result<Prepared, PrepareFailure> {
         let home = self.settings.home.clone();
+        // Set once the policy files are read and the work on the action
+        // itself begins.
+        let judging = Arc::new(AtomicBool::new(false));
+        let reached_action = judging.clone();
         let scrub = self.scrub.clone();
         let grants = self.state().grants.clone();
         let grant_ttl_seconds = self.settings.grant_ttl_seconds;
@@ -1136,6 +1152,7 @@ impl Engine {
                 now_unix_ms: now,
             };
             let policy = Arc::new(Policy::new(config).with_latch_home(home.to_string_lossy()));
+            reached_action.store(true, Ordering::SeqCst);
             let decision = policy.evaluate_with_grants(&action, &context, &grants);
             let options = general.redact_secrets.then_some(&*scrub);
             // Only an action that will be sent needs to be made showable.
@@ -1171,17 +1188,14 @@ impl Engine {
                 repo_file,
             }
         });
-        match tokio::time::timeout(limit, task).await {
-            Ok(Ok(prepared)) => Some(prepared),
-            Ok(Err(_)) => {
-                self.log.error("gate.prepare_failed", &[("error", json!("the policy check panicked"))]);
-                None
-            }
-            Err(_) => {
-                self.log.error("gate.prepare_failed", &[("error", json!("the policy check took too long"))]);
-                None
-            }
-        }
+        let (error, failure) = match tokio::time::timeout(limit, task).await {
+            Ok(Ok(prepared)) => return Ok(prepared),
+            Ok(Err(_)) => ("the policy check panicked", PrepareFailure::Broke),
+            Err(_) => ("the policy check took too long", PrepareFailure::TookTooLong),
+        };
+        let on_action = judging.load(Ordering::SeqCst);
+        self.log.error("gate.prepare_failed", &[("error", json!(error)), ("on_the_action", json!(on_action))]);
+        Err(if on_action { failure } else { PrepareFailure::BeforeTheAction })
     }
 
     async fn gate(self: &Arc<Self>, call: GateCall) -> GateOutcome {
@@ -1209,10 +1223,26 @@ impl Engine {
         }
         // The caller's limit also covers the time spent before anything is
         // sent.
-        let prepare_limit =
-            max_wait_ms.map_or(PREPARE_LIMIT, |ms| PREPARE_LIMIT.min(Duration::from_millis(ms) * 4 / 5));
-        let Some(prepared) = self.prepare(&agent, &action, diff.as_ref(), now, prepare_limit).await else {
-            return no_decision(DecidedBy::Offline, bypass, None, "the policy check failed");
+        let own_limit = self.settings.policy_check_limit;
+        let prepare_limit = max_wait_ms.map_or(own_limit, |ms| own_limit.min(Duration::from_millis(ms) * 4 / 5));
+        let prepared = match self.prepare(&agent, &action, diff.as_ref(), now, prepare_limit).await {
+            Ok(prepared) => prepared,
+            // The check broke on this action, or had the daemon's full time
+            // for it and did not end. The agent chose the action, and an
+            // action that cannot be judged does not run, in any mode.
+            Err(failure)
+                if failure == PrepareFailure::Broke
+                    || (failure == PrepareFailure::TookTooLong && prepare_limit >= own_limit) =>
+            {
+                return GateOutcome {
+                    reason: Some(NOT_JUDGED.to_owned()),
+                    ..GateOutcome::new(Verdict::Deny, DecidedBy::Policy)
+                };
+            }
+            // The policy files could not be read in time, or the caller
+            // left too little time: Latch's own failure, with the answer
+            // such a failure always had.
+            Err(_) => return no_decision(DecidedBy::Offline, bypass, None, "the policy check failed"),
         };
         if prepared.locked_down || prepared.ignored_settings > 0 {
             self.log.warn(

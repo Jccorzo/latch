@@ -274,12 +274,42 @@ design: a broken Latch must not stop your work.
   its rules and mode would have asked.
 - In bypass mode there is no prompt. A running daemon answers `deny` instead
   (`no_decision` in `core.rs`). **When the daemon is stopped, crashed or too
-  slow, or when the call is larger than the hook (16 MiB) or the daemon
-  (24 MiB) reads, the action runs and nobody is asked.** The only trace is a
-  line in `logs/hooks.log`, and for the daemon's limit `socket.request_too_large`
-  in `latchd.log`.
+  slow, the action runs and nobody is asked.** The only trace is a line in
+  `logs/hooks.log`.
 
 So in bypass mode, stopping one process of yours removes the guard.
+
+Failing open is only for Latch's own failures. The rule is: **what the agent
+controls and Latch cannot judge is denied; what is Latch's own failure keeps
+the behaviour above.** The agent chooses the size of its call and what its
+arguments hold, so none of these may end in "no decision":
+
+| What the agent can send | Where it is caught | Answer |
+|:--|:--|:--|
+| A call larger than the hook reads (16 MiB) | every hook adapter (`hookkit`) | `deny` |
+| A call the hook's parser does not take: arguments nested more than 128 deep, half a surrogate pair, bytes that are not UTF-8, a number that is not one | every hook adapter | `deny` |
+| A `tools/call` longer than the MCP gate looks at (4 MiB), or one its parser does not take | `latch mcp-gate` | the call is refused with an error result |
+| A `gate` request larger than the daemon reads (24 MiB), or one it cannot parse | the daemon (`server.rs`) | `deny` |
+| A call whose policy check does not end in the daemon's own limit (10 seconds), or breaks | the daemon (`engine.rs`) | `deny` |
+
+The reason says that the call is too large or cannot be read, and tells the
+agent to make it smaller or ask the user. `logs/hooks.log` and `gate.unreadable`
+in `latchd.log` record it without the content.
+
+What stays "no decision", because the harness and not the agent writes it: hook
+input that is cut off or is not JSON at all, an event the adapter does not
+know, and an event that names no tool. A long line in `latch acp-wrap` or
+`latch codex-proxy` is passed on to the editor or front end, which then asks
+the user itself.
+
+These calls are judged, and the judgement is the policy's:
+
+- A tool that Latch does not know is medium risk. With the default thresholds
+  it is asked about in a session with prompts and **allowed in bypass mode**
+  (`bypass_ask_threshold` is `high`). Lower the threshold, or write a rule, to
+  change that.
+- A NUL byte, control characters, a command that is not text, or a `command`
+  that differs from the one in the arguments are asked about.
 
 **When nobody answers in time**, two limits count and the shorter one wins. The
 hook's own limit, just under 10 minutes, gives the harness's prompt, or a denial
@@ -396,7 +426,8 @@ are explained in [protocol/open-items.md](protocol/open-items.md).
 | Weakness | Status |
 |:--|:--|
 | Any process running as you can use the socket: approve, revoke, pair, stop | Open. The daemon checks the user, not the program |
-| In bypass mode an action runs unasked when the daemon does not answer the hook, or the call is too large to read | Open, by design of the hook |
+| In bypass mode an action runs unasked when the daemon does not answer the hook | Open, by design of the hook |
+| A call too large to read, or one that cannot be parsed, ends with no decision | Closed: it is denied in every mode |
 | In bypass mode a withdrawn request runs unasked | Closed for other programs: only the caller that raised a request can withdraw it, by its connection or by a key it chose. `withdraw` still answers `ask` in every mode, because the adapter itself says the question is settled |
 | Revoking a phone leaves the grants it gave | Closed. Each grant is stored with the device that gave it and ends when that device is revoked or replaced, in memory and in `grants.json`. A stored grant of a device that is not paired is not restored at start |
 | No lasting record of who decided what. `latchd.log` is rotated, and drops lines when it cannot keep up | Open. A log for finding faults, not an audit record |

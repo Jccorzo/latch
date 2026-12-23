@@ -19,6 +19,7 @@ use latch_proto::local::{ActionInput, DecidedBy, GateMode, GateOutcome, Operatio
 use crate::common::Scratch;
 
 /// What one hook call did.
+#[derive(Debug)]
 pub struct Run {
     pub code: i32,
     pub stdout: String,
@@ -91,6 +92,33 @@ pub fn fixture_names(harness: &str) -> Vec<String> {
     names.sort();
     assert!(!names.is_empty(), "no fixtures in {}", dir.display());
     names
+}
+
+/// What a hook tells the agent about a call that is too large to read.
+pub const TOO_LARGE: &str = "this call is too large for Latch to check. Make it smaller, or ask the user.";
+/// What a hook tells the agent about a call that it cannot parse.
+pub const UNREADABLE: &str = "Latch cannot read this call: its arguments are nested too deeply or hold text that is \
+                              not valid. Change it, or ask the user.";
+
+/// Whether a payload carries the tool's arguments as an object. One that
+/// does not (a shell hook with the command at the top) has only strings
+/// for the agent to fill.
+pub fn has_arguments(sample: &serde_json::Value) -> bool {
+    sample.as_object().expect("a payload is an object").values().any(serde_json::Value::is_object)
+}
+
+/// A sample payload in which the agent's part holds `value`: as one more
+/// member of the first object in the payload, which is where every harness
+/// puts the tool's arguments, or, in a payload with no object, in place of
+/// the command.
+pub fn with_argument(sample: &serde_json::Value, value: serde_json::Value) -> serde_json::Value {
+    let mut input = sample.clone();
+    let fields = input.as_object_mut().expect("a payload is an object");
+    match fields.values_mut().find(|member| member.is_object()) {
+        Some(arguments) => arguments["latch_test_argument"] = value,
+        None => *fields.get_mut("command").expect("a payload without arguments has a command") = value,
+    }
+    input
 }
 
 /// A payload as bytes ready to feed to the hook.
@@ -400,22 +428,95 @@ macro_rules! fail_open_suite {
                 assert!(log.contains("the hook input is not understood"), "{log}");
             }
 
+            /// What the hook prints when the daemon denies the sample call
+            /// with `reason`: this harness's way to say no.
+            fn denial(reason: &str) -> String {
+                let home = Scratch::new();
+                let deny = latch_proto::local::Verdict::Deny;
+                let by = latch_proto::local::DecidedBy::Policy;
+                let _daemon = FakeDaemon::answering(&home.path, kit::outcome(deny, by, Some(reason)));
+                let result = run(gated(), &env_in(&home.path));
+                assert_eq!(result.code, 0);
+                assert!(result.stdout.contains("too large") || result.stdout.contains("cannot read"), "{result:?}");
+                result.stdout
+            }
+
+            /// A call the hook cannot read whole is a call nobody judged. It
+            /// is refused, with words for the agent, and never "no opinion":
+            /// in a session without permission prompts that would run it.
             #[test]
-            fn input_larger_than_the_limit_is_silent_and_not_sent() {
+            fn a_call_too_large_to_read_is_denied_and_not_sent() {
                 let home = Scratch::new();
                 let daemon = FakeDaemon::answering(&home.path, kit::allow());
+                let expected = denial(kit::TOO_LARGE);
+                // One byte over the limit.
                 let mut env = env_in(&home.path);
                 env.max_input_bytes = gated().len() - 1;
-                run(gated(), &env).assert_silent();
-                assert!(daemon.requests().is_empty());
+                let result = run(gated(), &env);
+                assert_eq!((result.code, result.stdout.as_str()), (0, expected.as_str()));
+                // Arguments far over the default limit.
+                let sample: serde_json::Value = serde_json::from_slice(&gated()).unwrap();
+                let limit = env_in(&home.path).max_input_bytes;
+                let huge = kit::with_argument(&sample, serde_json::json!("x".repeat(limit + 1)));
+                let result = run(kit::bytes(&huge), &env_in(&home.path));
+                assert_eq!((result.code, result.stdout.as_str()), (0, expected.as_str()));
+                assert!(result.elapsed < Duration::from_secs(8), "{:?}", result.elapsed);
+                assert!(daemon.requests().is_empty(), "nothing may reach the daemon");
+                let log = kit::log_text(&home.path);
+                assert!(log.contains("denied: the hook input is larger than"), "{log}");
+            }
+
+            /// The same for a call that fits and that the parser refuses
+            /// because of what the agent put into its arguments.
+            #[test]
+            fn a_call_whose_arguments_cannot_be_parsed_is_denied_and_not_sent() {
+                let home = Scratch::new();
+                let daemon = FakeDaemon::answering(&home.path, kit::allow());
+                let expected = denial(kit::UNREADABLE);
+                let sample: serde_json::Value = serde_json::from_slice(&gated()).unwrap();
+                let marked = String::from_utf8(kit::bytes(&kit::with_argument(&sample, serde_json::json!("MARK")))).unwrap();
+                let with = |bytes: &[u8]| {
+                    let (before, after) = marked.split_once("\"MARK\"").expect("the mark is in the input");
+                    [before.as_bytes(), bytes, after.as_bytes()].concat()
+                };
+                let deep = [vec![b'['; 300], vec![b']'; 300]].concat();
+                let mut inputs: Vec<(&str, Vec<u8>)> = vec![
+                    ("half a surrogate pair", with(br#""\ud83d""#)),
+                    ("bytes that are not UTF-8", with(b"\"\xff\xfe\"")),
+                ];
+                if kit::has_arguments(&sample) {
+                    inputs.push(("nested deeper than the parser reads", with(&deep)));
+                    inputs.push(("a number that is not one", with(b"01")));
+                }
+                for (what, input) in inputs {
+                    assert!(serde_json::from_slice::<serde_json::Value>(&input).is_err(), "{what}");
+                    let result = run(input, &env_in(&home.path));
+                    assert_eq!((result.code, result.stdout.as_str()), (0, expected.as_str()), "{what}");
+                }
+                assert!(daemon.requests().is_empty(), "nothing may reach the daemon");
+                let log = kit::log_text(&home.path);
+                assert!(log.contains("denied: the hook input cannot be parsed"), "{log}");
+            }
+
+            #[test]
+            fn input_that_is_too_large_and_is_not_a_tool_call_is_silent() {
+                let home = Scratch::new();
+                let daemon = FakeDaemon::answering(&home.path, kit::allow());
                 // A huge input, far over the default limit, read from a
                 // source that never runs dry.
                 let endless = std::io::repeat(b' ');
                 let result = run_reader(endless, &env_in(&home.path));
                 result.assert_silent();
                 assert!(result.elapsed < Duration::from_secs(8), "{:?}", result.elapsed);
+                // An event this adapter does not know, too large to read.
+                let mut env = env_in(&home.path);
+                env.max_input_bytes = 64;
+                let unknown = serde_json::json!({
+                    "hook_event_name": "LatchTestUnknown", "event": "LatchTestUnknown", "payload": "x".repeat(200)
+                });
+                run(kit::bytes(&unknown), &env).assert_silent();
                 assert!(daemon.requests().is_empty());
-                assert!(kit::log_text(&home.path).contains("it is larger than"));
+                assert!(kit::log_text(&home.path).contains("larger than"));
             }
 
             #[test]

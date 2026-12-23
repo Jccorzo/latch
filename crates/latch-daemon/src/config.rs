@@ -124,8 +124,13 @@ pub struct Settings {
     pub pong_timeout: Duration,
     /// How long the answer to a pairing frame may take.
     pub relay_request_timeout: Duration,
-    /// Largest request line accepted on the local socket, in bytes.
+    /// Largest request line accepted on the local socket, in bytes. A
+    /// `gate` request over it is answered `deny`.
     pub max_request_bytes: usize,
+    /// How long judging one action may take, the reading of the policy
+    /// files included. An action that cannot be judged in this time is
+    /// denied.
+    pub policy_check_limit: Duration,
     /// Most local connections served at the same time.
     pub max_connections: usize,
     /// Most requests in progress on one local connection.
@@ -163,6 +168,7 @@ impl Settings {
             pong_timeout: Duration::from_secs(10),
             relay_request_timeout: Duration::from_secs(5),
             max_request_bytes: 24 * 1024 * 1024,
+            policy_check_limit: Duration::from_secs(10),
             max_connections: 256,
             max_requests_per_connection: 32,
             log_level: Level::Info,

@@ -298,3 +298,140 @@ async fn a_stored_grant_of_a_device_that_is_not_paired_is_not_restored() {
     assert_eq!(gate.await.unwrap().decided_by, DecidedBy::Phone);
     world.stop().await;
 }
+
+/// A `gate` line with `id` and `op` first, as every client writes it, and
+/// the rest of `gate` after them.
+fn gate_text(id: &str, gate: &Gate) -> String {
+    let mut rest = gate_line(id, gate, None);
+    let fields = rest.as_object_mut().unwrap();
+    fields.remove("id");
+    fields.remove("op");
+    format!("{{\"id\":\"{id}\",\"op\":\"gate\",{}", &serde_json::to_string(&rest).unwrap()[1..])
+}
+
+/// What the daemon cannot read, it cannot judge. A `gate` it cannot read is
+/// answered `deny`, in every mode, with words for the agent. An error
+/// would be read as "no decision" by the hook, and in a session without
+/// permission prompts that runs the action; the agent chooses how large
+/// its command is and what its arguments hold.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_gate_request_the_daemon_cannot_read_is_denied_in_every_mode() {
+    const LIMIT: usize = 64 * 1024;
+    let world = World::start_with(latch_dev_relay::Config::default(), |settings| {
+        settings.max_request_bytes = LIMIT;
+    })
+    .await;
+    let _phone = world.pair("Test phone").await;
+    let socket = world.socket();
+
+    let mut cases: Vec<(String, Vec<u8>, &str)> = Vec::new();
+    for bypass in [false, true] {
+        let mut gate = Gate::bash("ls");
+        gate.bypass_mode = bypass;
+        let text = gate_text("g", &gate);
+        // The command of the action itself, which comes before `tool`.
+        assert!(text.contains("\"command\":\"ls\",\"tool\""), "{text}");
+        let with_command =
+            |command: &str| text.replacen("\"command\":\"ls\",\"tool\"", &format!("\"command\":{command},\"tool\""), 1);
+        let mode = if bypass { "no prompts" } else { "prompts" };
+        let mut add =
+            |what: &str, line: Vec<u8>, reason: &'static str| cases.push((format!("{mode}: {what}"), line, reason));
+        let long = format!("\"{}\"", "a".repeat(LIMIT));
+        add("a command over the size limit", with_command(&long).into_bytes(), "too large for Latch to check");
+        let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
+        assert!(text.contains("\"args\":{\"command\":\"ls\"}"), "{text}");
+        let deep_args = text.replacen("\"args\":{\"command\":\"ls\"}", &format!("\"args\":{deep}"), 1);
+        add("arguments nested too deeply", deep_args.into_bytes(), "Latch cannot read this call");
+        add("half a surrogate pair", with_command(r#""ls \ud800""#).into_bytes(), "Latch cannot read this call");
+        let mut bytes = with_command("\"ls X\"").into_bytes();
+        let at = bytes.iter().position(|byte| *byte == b'X').unwrap();
+        bytes[at] = 0xff;
+        add("bytes that are not UTF-8", bytes, "Latch cannot read this call");
+        add("a command that is not text", with_command("{\"a\":1}").into_bytes(), "Latch cannot read this call");
+    }
+    let path = socket.clone();
+    blocking(move || {
+        let mut raw = Raw::open(&path);
+        for (what, mut line, reason) in cases {
+            line.push(b'\n');
+            raw.stream.get_mut().write_all(&line).unwrap();
+            let answer = raw.answer("g");
+            assert_eq!(answer["result"], "gate", "{what}: {answer}");
+            let outcome = &answer["outcome"];
+            assert_eq!((&outcome["verdict"], &outcome["decided_by"]), (&json!("deny"), &json!("policy")), "{what}");
+            let said = outcome["reason"].as_str().unwrap_or_default();
+            assert!(said.contains(reason) && said.contains("ask the user"), "{what}: {said}");
+            // The words do not repeat the request.
+            assert!(!said.contains("aaaa") && !said.contains("ud800"), "{what}: {said}");
+        }
+        // A request that is not `gate` asks for no decision. It keeps its
+        // error, and the connection goes on.
+        let padded = format!("{{\"id\":\"s\",\"op\":\"status\",\"pad\":\"{}\"}}", "x".repeat(LIMIT));
+        let answer = raw.call(serde_json::from_str(&padded).unwrap());
+        assert_eq!(error_code(&answer), Some("bad_request"), "{answer}");
+        let answer = raw.call(json!({"id": "n", "op": "notify"}));
+        assert_eq!(error_code(&answer), Some("bad_request"), "{answer}");
+        assert_eq!(raw.call(json!({"id": "ok", "op": "status"}))["result"], "status");
+    })
+    .await;
+    let log = world.log();
+    assert!(log.contains("gate.unreadable") && !log.contains("aaaa"), "the log names the event and not the content");
+    world.stop().await;
+}
+
+/// The same through a real hook: a command that the hook can read and
+/// whose request is over the daemon's limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hook_denies_a_call_whose_request_is_too_large_for_the_daemon() {
+    const LIMIT: usize = 64 * 1024;
+    let world = World::start_with(latch_dev_relay::Config::default(), |settings| {
+        settings.max_request_bytes = LIMIT;
+    })
+    .await;
+    let home = world.home.path().to_owned();
+    for mode in ["default", "bypassPermissions"] {
+        let input = json!({
+            "session_id": "s1", "cwd": "/", "permission_mode": mode, "hook_event_name": "PreToolUse",
+            "tool_name": "Bash", "tool_input": {"command": format!("echo {}", "a".repeat(LIMIT))},
+        });
+        let env = latch_adapters::claude::HookEnv::for_home(&home);
+        let printed = blocking(move || {
+            let mut stdout = Vec::new();
+            let input = std::io::Cursor::new(serde_json::to_vec(&input).unwrap());
+            assert_eq!(latch_adapters::claude::run_hook(input, &mut stdout, &env), 0);
+            String::from_utf8(stdout).unwrap()
+        })
+        .await;
+        let printed: Value = serde_json::from_str(&printed).unwrap_or_else(|e| panic!("{mode}: {e}: {printed:?}"));
+        let decision = &printed["hookSpecificOutput"];
+        assert_eq!(decision["permissionDecision"], "deny", "{mode}: {printed}");
+        let reason = decision["permissionDecisionReason"].as_str().unwrap();
+        assert!(reason.contains("too large for Latch to check"), "{mode}: {reason}");
+    }
+    world.stop().await;
+}
+
+/// A policy check that does not finish is a call nobody judged. When the
+/// daemon had its full time for it, the cause is the call, and the call is
+/// denied in every mode.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_call_the_policy_check_cannot_finish_is_denied_in_every_mode() {
+    let world = World::start_with(latch_dev_relay::Config::default(), |settings| {
+        settings.policy_check_limit = std::time::Duration::from_millis(50);
+    })
+    .await;
+    let _phone = world.pair("Test phone").await;
+    // Two million words: far more than the check gets through in that time.
+    let command = format!("echo {}", "a b ".repeat(1 << 20));
+    for bypass in [false, true] {
+        let mut gate = Gate::bash(&command);
+        gate.bypass_mode = bypass;
+        let outcome = world.gate(gate).await.unwrap();
+        assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Deny, DecidedBy::Policy), "{outcome:?}");
+        assert!(outcome.reason.unwrap().contains("could not finish checking this call"));
+    }
+    // A caller that itself leaves no time gets "no decision", as before.
+    let outcome = world.gate(Gate::bash(&command).max_wait(1)).await.unwrap();
+    assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Ask, DecidedBy::Offline), "{outcome:?}");
+    world.stop().await;
+}
