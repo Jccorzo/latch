@@ -23,6 +23,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 use crate::log::Log;
+use crate::memory::{remember_until, Memory};
 use crate::messages::{DailyCounts, Direction, PhoneMessages, Taking};
 use crate::Limits;
 
@@ -35,9 +36,6 @@ const PAIRING_REVEAL_BYTES: usize = 32;
 /// is over) kept for one device. When one more arrives, the oldest is
 /// dropped.
 const MAX_OTHER_ENTRIES_PER_DEVICE: usize = 512;
-/// Most identifiers of taken messages, decisions and resolved events
-/// remembered, of each kind, so that what is sent again is stored once.
-const MAX_TAKEN_REMEMBERED: usize = 8192;
 /// Most events returned by one `events` request.
 pub(crate) const EVENTS_PAGE: usize = 50;
 /// Length of the quota period reported in `hello_ack`.
@@ -181,17 +179,16 @@ pub(crate) struct State {
     devices: HashMap<String, Device>,
     events: HashMap<String, EventRecord>,
     blobs: HashMap<String, Blob>,
-    /// `message.send` frames the relay took, by workstation and
-    /// `message_id`, with the time after which the identifier is forgotten.
-    taken_messages: HashMap<(String, String), u64>,
-    /// `event.resolved` frames the relay took, by workstation and
-    /// `event_id`, in the same way.
-    taken_resolutions: HashMap<(String, String), u64>,
-    /// The decisions that were taken, by device and by the event and the
-    /// hash of the envelope, with the time until which each is remembered.
-    /// The phone's request sent again is answered as the first time, also
-    /// when the workstation is done with the decision or the event is over.
-    taken_decisions: HashMap<(String, String), u64>,
+    /// The `message_id` of the `message.send` frames the relay took, by
+    /// workstation.
+    taken_messages: Memory,
+    /// The events that are over by an `event.resolved`, by workstation.
+    ended_events: Memory,
+    /// The decisions that were taken, by device: the event and the hash of
+    /// the envelope. The phone's request sent again is answered as the first
+    /// time, also when the workstation is done with the decision or the
+    /// event is over.
+    taken_decisions: Memory,
     phone_messages: PhoneMessages,
     messages_today: DailyCounts,
 }
@@ -230,9 +227,9 @@ impl State {
             devices: HashMap::new(),
             events: HashMap::new(),
             blobs: HashMap::new(),
-            taken_messages: HashMap::new(),
-            taken_resolutions: HashMap::new(),
-            taken_decisions: HashMap::new(),
+            taken_messages: Memory::default(),
+            ended_events: Memory::default(),
+            taken_decisions: Memory::default(),
             phone_messages: PhoneMessages::default(),
             messages_today: DailyCounts::default(),
         }
@@ -282,9 +279,9 @@ impl State {
         for device in self.devices.values_mut() {
             device.others.retain(|e| now <= e.expires_at_unix_ms);
         }
-        self.taken_messages.retain(|_, forget_at| now <= *forget_at);
-        self.taken_resolutions.retain(|_, forget_at| now <= *forget_at);
-        self.taken_decisions.retain(|_, forget_at| now <= *forget_at);
+        self.taken_messages.prune(now);
+        self.ended_events.prune(now);
+        self.taken_decisions.prune(now);
         self.phone_messages.prune(now);
         let expired: Vec<String> =
             self.slots.iter().filter(|(_, s)| now > s.expires_at_unix_ms).map(|(id, _)| id.clone()).collect();
@@ -788,6 +785,11 @@ impl State {
             // queued and counted once.
             return Ok(Vec::new());
         }
+        if self.ended_events.holds(workstation_id, event_id) {
+            // The event is over. The workstation did not see that its frame
+            // was taken: it is told so now, and no phone is alerted again.
+            return Ok(Vec::new());
+        }
         if now > expires_at_unix_ms {
             return Err(Refusal::new(ErrorCode::Expired, "the event has already expired"));
         }
@@ -872,17 +874,6 @@ impl State {
         Ok(())
     }
 
-    /// Remembers that a frame was taken, so that the same frame sent again
-    /// stores nothing. The oldest entries go first when there are too many.
-    fn remember_taken(taken: &mut HashMap<(String, String), u64>, key: (String, String), forget_at: u64) {
-        if taken.len() >= MAX_TAKEN_REMEMBERED {
-            if let Some(oldest) = taken.iter().min_by_key(|(_, at)| **at).map(|(key, _)| key.clone()) {
-                taken.remove(&oldest);
-            }
-        }
-        taken.insert(key, forget_at);
-    }
-
     /// Stores an entry that is not an event for a device, at the next
     /// place in the device's counter. It counts against no quota.
     fn store_other(&mut self, device_id: &str, mut entry: QueuedEvent) {
@@ -931,11 +922,12 @@ impl State {
         // The frame again: an event the relay holds is still cleared (it
         // may have been taken after the first copy), and the deliveries,
         // which were stored then, are not stored a second time.
-        let key = (workstation_id.to_owned(), event_id.to_owned());
-        let mut deliveries = if self.taken_resolutions.contains_key(&key) { Vec::new() } else { deliveries };
+        let mut deliveries = if self.ended_events.holds(workstation_id, event_id) { Vec::new() } else { deliveries };
         // Removing the record drops the event's stored decisions with it:
         // `event.resolved` acknowledges them all.
-        let mut told: Vec<String> = self.remove_event(event_id).map(|record| record.device_ids).unwrap_or_default();
+        let record = self.remove_event(event_id);
+        let forget_at = remember_until(now, record.as_ref().map(|record| record.expires_at_unix_ms));
+        let mut told: Vec<String> = record.map(|record| record.device_ids).unwrap_or_default();
         for delivery in &deliveries {
             if !told.contains(&delivery.device_id) {
                 told.push(delivery.device_id.clone());
@@ -966,7 +958,7 @@ impl State {
             };
             self.log.line(format!("{silent} {device_id}: event {event_id} resolved, a result of {bytes} bytes"));
         }
-        Self::remember_taken(&mut self.taken_resolutions, key, now + RESULT_LIFETIME_MS);
+        self.ended_events.remember(workstation_id, event_id.to_owned(), forget_at);
         Ok(())
     }
 
@@ -988,8 +980,7 @@ impl State {
         if message.expires_at_unix_ms > now.saturating_add(MAX_MESSAGE_LIFETIME_MS) {
             return Err(Refusal::new(ErrorCode::BadRequest, "expires_at_unix_ms is more than a day ahead"));
         }
-        let key = (workstation_id.to_owned(), message_id.clone());
-        if self.taken_messages.contains_key(&key) {
+        if self.taken_messages.holds(workstation_id, &message_id) {
             return Ok(());
         }
         if message.expires_at_unix_ms <= now {
@@ -1011,7 +1002,7 @@ impl State {
         ));
         // Remembered for as long as the message could have lived, so that
         // the frame sent again is never stored a second time.
-        Self::remember_taken(&mut self.taken_messages, key, expires);
+        self.taken_messages.remember(workstation_id, message_id, expires);
         Ok(())
     }
 
@@ -1235,8 +1226,8 @@ impl State {
             return Err(Refusal::new(ErrorCode::TooLarge, "ciphertext is too large"));
         }
         let hash: [u8; 32] = Sha256::digest(&ciphertext).into();
-        let taken = (device_id.to_owned(), format!("{event_id} {}", b64_encode(&hash)));
-        if self.taken_decisions.contains_key(&taken) {
+        let taken = format!("{event_id} {}", b64_encode(&hash));
+        if self.taken_decisions.holds(device_id, &taken) {
             return Ok(());
         }
         // One answer for "no such event" and "not delivered to you", so a
@@ -1247,6 +1238,7 @@ impl State {
             .filter(|e| e.device_ids.iter().any(|id| id == device_id))
             .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no such event for this device"))?;
         let workstation_id = record.workstation_id.clone();
+        let forget_at = remember_until(now, Some(record.expires_at_unix_ms));
         let mut of_device = record.decisions.iter().filter(|d| d.device_id == device_id);
         if of_device.nth(MAX_UNACKNOWLEDGED_DECISIONS - 1).is_some() {
             return Err(Refusal::new(
@@ -1268,7 +1260,7 @@ impl State {
         let frame = decision_frame(event_id, &stored, self.settings.new_frames);
         // Stored before anything is sent, and before the phone is answered.
         self.events.get_mut(event_id).expect("looked up above").decisions.push(stored);
-        Self::remember_taken(&mut self.taken_decisions, taken, now + RESULT_LIFETIME_MS);
+        self.taken_decisions.remember(device_id, taken, forget_at);
         let delivered = self.pass_on(&workstation_id, frame);
         self.log.line(format!(
             "decision {seq} for event {event_id} from device {device_id}: stored; {}",
@@ -2010,6 +2002,20 @@ mod tests {
         let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
         assert!(decisions_in(&frames).is_empty());
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_decision_of_a_long_event_is_remembered_past_its_expiry() {
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        let expires = T0 + 3 * RESULT_LIFETIME_MS;
+        send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], expires);
+        state.decision(T0, DEV_A.as_str(), "evt_1", vec![1]).unwrap();
+        // The event is gone by now, and the decision was taken.
+        let last = expires + latch_proto::relay::RESULT_GRACE_MS;
+        state.decision(last, DEV_A.as_str(), "evt_1", vec![1]).unwrap();
+        assert_eq!(state.decision(last + 1, DEV_A.as_str(), "evt_1", vec![1]).unwrap_err().code, ErrorCode::NotFound);
     }
 
     #[test]

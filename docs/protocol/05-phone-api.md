@@ -955,9 +955,12 @@ that the workstation has not acknowledged:
   nothing. This is what a phone sends when it saw no answer. A relay MUST
   answer so also when the workstation has acknowledged the decision or the
   event is over, until ten minutes after the event's expiry at least: "not
-  found" would tell the phone that a decision did not arrive which did. A
-  hash of the envelope is enough to know it by; the reference relay keeps
-  one for 24 hours.
+  found" would tell the phone that the relay did not take a decision which it
+  did. A hash of the envelope is enough to know it by; the reference relay
+  keeps one for 24 hours, and for longer when the event's expiry is further
+  off. A relay MAY limit how many it remembers, for each device and never
+  for all together: otherwise one phone could make it forget what it took
+  from another. The reference relay remembers 8192 of a device.
 - A different envelope for the same event is another decision. A phone sends
   one when the user answers again: after the first answer was refused, or
   because the workstation has not been heard from. The workstation looks at
@@ -1023,9 +1026,8 @@ it is not known whether the agent was stopped
   is answered 204 and stored once, also when the workstation has acknowledged
   the message meanwhile, or its time is over since it was taken. A relay
   remembers the message until ten minutes after its time at least; the
-  reference relay for 24 hours, and 8192 messages and as many decisions at
-  the most. A phone that gets no answer MUST send the same request again, and
-  not seal a new envelope.
+  reference relay for 24 hours. A phone that gets no answer MUST send the same
+  request again, and not seal a new envelope.
 - The same `message_id` with another envelope or another time is 400
   `bad_request`.
 - A time that is over is 410 `expired`; one more than 24 hours ahead is 400

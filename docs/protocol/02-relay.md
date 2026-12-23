@@ -646,11 +646,14 @@ that refuses an event is expected to send `error` with `reference` set to the
 event identifier.
 
 An `event.send` that comes again while the relay holds the event is accepted
-again, and queued and counted once. After `event.resolved` a relay need not
-remember the event. The reference relay does not: when the `event.accepted`
-was lost and the workstation sends the frame again after the event is over,
-the relay takes it for a new one, with a second alert and a second count. The
-workstation answers that `event.accepted` with another `event.resolved`.
+again, and queued and counted once. **After `event.resolved` too, a relay
+SHOULD answer the same frame as the first time**, with `event.accepted`, and
+do nothing else, until the event's `expires_at_unix_ms` at least. This is the
+case when the `event.accepted` was lost and the event ended before the
+workstation logged in again: it sends the event again and then its end. A
+relay that has forgotten the event takes it for a new one, with a second
+alert and a second count. The reference relay remembers the end of an event
+for 24 hours, and for longer when its expiry is further off.
 
 ### `decision` (relay to workstation)
 
@@ -813,7 +816,9 @@ What a relay does with it:
   out, and the rest is done. This is no error: the device may have been
   revoked a moment ago.
 - The same frame again clears the event again and stores no delivery a second
-  time. A relay remembers the frame for as long as it keeps the results.
+  time. A relay remembers the frame for as long as it keeps the results. It
+  MAY limit how many it remembers, for each workstation and never for all
+  together.
 - It answers nothing when it has done so. A frame with a field that is not
   valid (an identifier, an empty envelope, a device named twice, more
   deliveries than an event may have) is refused as a whole: `bad_request`, or
@@ -1295,7 +1300,7 @@ and another relay may choose other values:
 | Reference relay: entries it keeps for one device | 1000 events, 512 others |
 | Reference relay: entries in one answer to the events request | 50 |
 | Reference relay: messages in a day, for one device in one direction | 1000 |
-| Reference relay: taken messages, decisions and ended events it remembers, of each | 8192, for 24 hours |
+| Reference relay: `message.send` frames and ended events it remembers for one workstation, and decisions for one device | 8192 of each. A decision and an ended event for 24 hours, or until ten minutes after the event's expiry when that is later |
 | Reference relay: frames or requests on one connection | 200 at once, then 100 a second |
 | Reference workstation: without an answer to a frame it starts a new connection | after 3 seconds, then twice as long each time, up to 5 minutes |
 | Reference workstation: after `rate_limited` or `internal` it sends the frame again | after 2 seconds, then twice as long each time, up to 1 minute for events and 10 minutes for messages |

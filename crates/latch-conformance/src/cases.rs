@@ -156,6 +156,11 @@ pub(crate) const CASES: &[Case] = &[
         one_by_id
     ),
     case!("events.resolve", "event.resolved clears the event and an entry says so", resolve),
+    case!(
+        "events.repeat_after_resolved",
+        "An event.send that comes again after event.resolved is accepted, and neither listed nor counted again",
+        repeat_after_resolved
+    ),
     case!("events.expiry", "Expired events are dropped", expiry),
     case!(
         "events.only_for_paired_devices",
@@ -1606,6 +1611,44 @@ async fn results_with_resolved(context: Context) -> CaseResult {
         "a resolved entry is still handed out after a request with after={seq}"
     );
     Ok("a result sent with event.resolved reached its device once, unchanged, as an entry of type resolved".to_owned())
+}
+
+/// The workstation did not see the `event.accepted`, and the event has ended
+/// meanwhile. Its frame goes out again after a login, before the
+/// `event.resolved`.
+async fn repeat_after_resolved(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    let message = WorkstationMessage::Event { event: Box::new(event.clone()) };
+    let deliveries = vec![Delivery {
+        device_id: phone.device_id.clone(),
+        ciphertext: workstation.seal(&phone.device_id, &message)?,
+    }];
+    let expires = workstation.relay_now() + 120_000;
+    let first = workstation.send_deliveries(&event.event_id, DeliveryKind::Alert, expires, deliveries.clone()).await?;
+    let SendOutcome::Accepted(before) = first else { return Err("event.send was refused".into()) };
+    let resolved = WorkstationFrame::EventResolved { event_id: event.event_id.clone(), deliveries: Vec::new() };
+    workstation.send(&resolved).await?;
+    workstation.frames_until_pong().await?;
+    let listed = phone.events(0).await?;
+    let highest = listed.events.iter().map(|e| e.seq).max().ok_or("nothing says that the event is over")?;
+
+    let again = workstation.send_deliveries(&event.event_id, DeliveryKind::Alert, expires, deliveries).await?;
+    let SendOutcome::Accepted(after) = again else {
+        return Err("an event.send that was accepted once is refused after event.resolved".into());
+    };
+    ensure!(
+        after.pushes_used == before.pushes_used,
+        "the same event was counted twice: pushes_used went from {} to {}",
+        before.pushes_used,
+        after.pushes_used
+    );
+    let listed = phone.events(highest).await?;
+    ensure!(
+        listed.events.iter().all(|e| e.entry != EntryType::Event),
+        "the event that is over is listed as waiting again"
+    );
+    Ok("the repeat was accepted, and changed nothing".to_owned())
 }
 
 async fn results_after_expiry(context: Context) -> CaseResult {

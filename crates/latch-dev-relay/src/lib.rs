@@ -60,6 +60,7 @@
 mod auth;
 mod http;
 mod log;
+mod memory;
 mod messages;
 mod rate;
 mod state;
