@@ -971,6 +971,10 @@ as a replay, which is harmless. What to do after each kind of refusal is in
 [03-envelope.md](03-envelope.md#when-to-commit): after a try without an answer
 the envelope's number is used, whatever the relay answers later.
 
+A decision that is put off MUST NOT hold up a stop. A phone commits each
+envelope as it seals it, so that the next one can be sealed and sent at once
+([03-envelope.md](03-envelope.md#when-to-commit), step 6).
+
 ## `POST /v1/devices/{device_id}/messages`
 
 Signed. Sends one envelope to the workstation that answers no event. Today

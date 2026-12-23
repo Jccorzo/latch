@@ -346,6 +346,11 @@ envelope: `event.accepted` for an `event.send`, `message.accepted` for a
    nothing. That is allowed, because a receiver tolerates gaps
    ([below](#sequence-numbers-late-messages-and-limits)), but each such
    number is one the receiver has to step over.
+   **A phone seals like this.** It MUST be able to send a stop
+   ([04-decisions.md](04-decisions.md#stopping-an-agent-at-any-time)) while a
+   decision has no answer yet, or is put off with `rate_limited` because the
+   workstation is away. A stop that waited for an older envelope would come
+   too late.
 7. **A relay SHOULD NOT drop an envelope it took** without delivering it. An
    expired event stops being pushed; a phone that never sees its envelope
    steps over the number like over any other gap.
