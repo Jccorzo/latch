@@ -47,7 +47,7 @@ phone from this repository.
 
 | State | What |
 |:--|:--|
-| Works end to end | Pair a phone. Hold a Claude Code tool call, and approve, deny, change or redirect it from the phone. Rules in a policy file. "Allow similar" for a while. Claude Code 2.1.355 was used with a real model, each check once |
+| Works end to end | Pair a phone. Hold a Claude Code tool call, and approve, deny, change or redirect it from the phone. Rules in a policy file. The Claude Code part was run with version 2.1.355 and a real model, each check once |
 | Works with a scripted stand-in for the model | Codex hooks (added by hand), the plugins for OpenCode, Pi and omp, and aider in the terminal wrapper |
 | Built, no command starts it | Hooks for Gemini CLI, Qwen Code, Copilot CLI, Crush, Goose, Factory Droid and Cursor; the Codex app-server proxy; the ACP and MCP proxies |
 | Built, not verified | macOS on real hardware. Most of the code for Windows; the `latch` command refuses to run there |
@@ -70,8 +70,9 @@ cargo build --release -p latch-cli -p latch-daemon -p latch-dev-relay -p latch-t
 ```
 
 [docs/getting-started.md](docs/getting-started.md) goes on from there: start the
-relay and the daemon, pair the test phone, and approve a first request. It uses a
-directory of its own, so it does not touch your settings.
+relay and the daemon, pair the test phone, and approve a first request in a directory
+of its own. Only the last part, connecting Claude Code, changes your real Claude Code
+settings, and it asks first.
 
 ## Test
 
