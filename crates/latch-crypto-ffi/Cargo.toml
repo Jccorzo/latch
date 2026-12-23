@@ -51,7 +51,7 @@ latch-proto.workspace = true
 # Without `software-signer`, a decision key held in process memory: a phone
 # signs in its hardware keystore. The feature is off by default; it is also
 # named off here so that this build never gets it from a default.
-latch-crypto = { path = "../latch-crypto", version = "0.0.1", default-features = false }
+latch-crypto = { path = "../latch-crypto", version = "0.1.0-alpha.1", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
@@ -63,7 +63,7 @@ uniffi = { version = "0.33", default-features = false, features = ["macro-scaffo
 [dev-dependencies]
 # The tests and the example play the workstation and a second, software
 # phone to compare against.
-latch-crypto = { path = "../latch-crypto", version = "0.0.1", features = ["software-signer"] }
+latch-crypto = { path = "../latch-crypto", version = "0.1.0-alpha.1", features = ["software-signer"] }
 # The generator as a library, to check in a test that Swift and Kotlin
 # sources can be written from the built library.
 uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding", "bindgen"] }

@@ -20,7 +20,7 @@ crate-type = ["cdylib", "rlib"]
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 # The functions and types the phone apps use. Without its `uniffi` feature:
 # the WebAssembly module exports this crate's glue and nothing of UniFFI's.
-latch-crypto-ffi = { path = "../latch-crypto-ffi", version = "0.0.1", default-features = false }
+latch-crypto-ffi = { path = "../latch-crypto-ffi", version = "0.1.0-alpha.1", default-features = false }
 # The exact versions matter: the `wasm-bindgen` command-line tool that turns
 # the built module into JavaScript must have the same version as the crate.
 # `integrations/latch-crypto-web/scripts/build.mjs` reads the version from
@@ -45,7 +45,7 @@ zeroize.workspace = true
 latch-proto.workspace = true
 latch-crypto = { workspace = true, features = ["software-signer"] }
 # With UniFFI: the native bindings, as Swift and Kotlin get them.
-latch-crypto-ffi = { path = "../latch-crypto-ffi", version = "0.0.1" }
+latch-crypto-ffi = { path = "../latch-crypto-ffi", version = "0.1.0-alpha.1" }
 # The same reader of a built library's surface that writes the Swift and
 # Kotlin sources. `default-features = false` leaves out `cargo-metadata`, as
 # in `latch-crypto-ffi`.
@@ -59,7 +59,7 @@ hex.workspace = true
 # package's end-to-end tests. The daemon's local socket is a Unix socket
 # there, so these are for Unix only.
 [target.'cfg(unix)'.dev-dependencies]
-latch-daemon = { path = "../latch-daemon", version = "0.0.1" }
+latch-daemon = { path = "../latch-daemon", version = "0.1.0-alpha.1" }
 latch-dev-relay = { path = "../latch-dev-relay" }
 latch-client.workspace = true
 tokio = { version = "1.44", features = ["rt-multi-thread", "time"] }
