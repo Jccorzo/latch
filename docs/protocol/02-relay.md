@@ -657,7 +657,9 @@ until the workstation has it:
   number of its own. One more is refused with 429 `rate_limited`
   ([05-phone-api.md](05-phone-api.md#post-v1eventsevent_iddecision)). The
   same envelope posted again is the same request again: it is taken (204)
-  and is not stored or sent a second time.
+  and is not stored or sent a second time, also when its delivery has ended.
+  The relay remembers the envelope's hash for that, longer than the envelope
+  ([05-phone-api.md](05-phone-api.md#post-v1eventsevent_iddecision)).
 
 There is more than one because a user may answer twice before the
 workstation has read the first answer: the first was refused, or was made

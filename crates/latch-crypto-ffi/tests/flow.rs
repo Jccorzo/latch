@@ -1295,6 +1295,8 @@ fn an_event_that_cannot_be_held_back_is_only_acknowledged() {
 fn a_refused_answer_is_read_into_a_code() {
     use RelayErrorCode::*;
     use SealedEnvelopeRule::{SendAgain, TakeBack};
+    // A failure does not say whether the relay took the request.
+    let open = |code| matches!(code, Internal | Unrecognized);
 
     // Every code of the protocol, as the relay writes it, with the rule of
     // `03-envelope.md` for an envelope sealed for the refused request: five
@@ -1314,19 +1316,24 @@ fn a_refused_answer_is_read_into_a_code() {
     assert_eq!(table.clone().map(|row| row.0), ErrorCode::ALL, "the table has every code");
     for (proto, code, rule) in table {
         let body = serde_json::to_vec(&ErrorBody { code: proto.clone(), message: "for the log".into() }).unwrap();
-        let refusal = parse_error_response(http_status(&proto), body.clone()).unwrap();
+        let refusal = parse_error_response(http_status(&proto), body.clone(), false).unwrap();
         assert_eq!(
             refusal,
-            RelayRefusal { code, message: Some("for the log".into()), sealed_envelope: rule },
+            RelayRefusal {
+                code,
+                message: Some("for the log".into()),
+                sealed_envelope: rule,
+                may_have_arrived: open(code)
+            },
             "{proto:?}"
         );
         // The body decides, whatever the status says.
-        assert_eq!(parse_error_response(200, body.clone()).unwrap(), refusal, "{proto:?}");
-        assert_eq!(parse_error_response(503, body).unwrap(), refusal, "{proto:?}");
+        assert_eq!(parse_error_response(200, body.clone(), false).unwrap(), refusal, "{proto:?}");
+        assert_eq!(parse_error_response(503, body, false).unwrap(), refusal, "{proto:?}");
     }
 
     // The specification's own example.
-    let refusal = parse_error_response(404, protocol_file("examples/phone/error.json")).unwrap();
+    let refusal = parse_error_response(404, protocol_file("examples/phone/error.json"), false).unwrap();
     assert_eq!(refusal.code, NotFound);
     assert_eq!(refusal.message.as_deref(), Some("no pending event with this id for this device"));
 
@@ -1349,8 +1356,8 @@ fn a_refused_answer_is_read_into_a_code() {
             (409, Unrecognized, SendAgain),
         ] {
             assert_eq!(
-                parse_error_response(status, body.to_vec()).unwrap(),
-                RelayRefusal { code, message: None, sealed_envelope: rule },
+                parse_error_response(status, body.to_vec(), false).unwrap(),
+                RelayRefusal { code, message: None, sealed_envelope: rule, may_have_arrived: open(code) },
                 "{status} {:?}",
                 String::from_utf8_lossy(body)
             );
@@ -1359,8 +1366,33 @@ fn a_refused_answer_is_read_into_a_code() {
 
     // A long text from the relay is cut, on a character boundary.
     let long = ErrorBody { code: ErrorCode::Internal, message: "\u{e9}".repeat(5_000) };
-    let refusal = parse_error_response(500, serde_json::to_vec(&long).unwrap()).unwrap();
+    let refusal = parse_error_response(500, serde_json::to_vec(&long).unwrap(), false).unwrap();
     assert_eq!(refusal.message, Some("\u{e9}".repeat(256)));
+}
+
+/// `03-envelope.md`, "When to commit": the number of an envelope is free
+/// again only when every try to send it was refused.
+#[test]
+fn a_seal_is_not_taken_back_once_a_try_may_have_arrived() {
+    use SealedEnvelopeRule::{GiveUp, SendAgain, TakeBack};
+    let answer = |status, earlier| {
+        let refusal = parse_error_response(status, Vec::new(), earlier).unwrap();
+        (refusal.sealed_envelope, refusal.may_have_arrived)
+    };
+    for status in [400, 404, 410, 413] {
+        assert_eq!(answer(status, false), (TakeBack, false), "{status}");
+        assert_eq!(answer(status, true), (GiveUp, true), "{status}");
+    }
+    // "Later" and a wrong clock are refusals of this try, and say nothing
+    // about an earlier one.
+    for status in [401, 429] {
+        assert_eq!(answer(status, false), (SendAgain, false), "{status}");
+        assert_eq!(answer(status, true), (SendAgain, true), "{status}");
+    }
+    // After a failure the next try cannot be sure.
+    for status in [500, 503, 302] {
+        assert_eq!(answer(status, false), (SendAgain, true), "{status}");
+    }
 }
 
 /// The rule of the guide for a decision the relay definitely refused: put the

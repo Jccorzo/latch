@@ -60,7 +60,7 @@ impl Stored {
 }
 
 fn refusal(answer: &HttpResponse) -> RelayRefusal {
-    let refusal = parse_error_response(answer.status, answer.body.clone()).unwrap();
+    let refusal = parse_error_response(answer.status, answer.body.clone(), false).unwrap();
     assert!(refusal.message.is_some(), "the reference relay answers with the protocol's error body");
     refusal
 }

@@ -326,11 +326,18 @@ envelope: `event.accepted` for an `event.send`, `message.accepted` for a
    as a replay, which is harmless.
 4. **The relay took it: commit, then store the session.** After that the
    prepared bytes are no longer needed.
-5. **A definite refusal: drop the prepared envelope without committing.**
-   When the relay answers that it did not take the envelope and will not take
-   it later (`quota_exceeded`, `too_large`, `expired`, `not_found`,
-   `bad_request`), the envelope is dead. The session was never changed, so
-   the next message uses the same number.
+5. **Every try was refused, and the relay will not take the envelope later:
+   drop it without committing.** The refusals that say so are
+   `quota_exceeded`, `too_large`, `expired`, `not_found` and `bad_request`.
+   The session was never changed, so the next message uses the same number.
+   **When one try of these bytes had no answer, or got `internal` or an
+   answer that is not one of the protocol, the number is used, for good:**
+   that try may have arrived. The sender drops the envelope, commits it, and
+   MUST NOT prepare another message under its number. A refusal that comes
+   later says nothing about the earlier try: a relay that passed a decision
+   on may answer `not_found` once the event is over. Whether such a message
+   counted is known only from the other side, by its result
+   ([04-decisions.md](04-decisions.md#when-no-result-comes)).
 6. **One uncommitted envelope per session at a time.** The next message
    cannot be prepared with the next number until this one is committed. A
    sender that wants several envelopes on their way at once commits each one

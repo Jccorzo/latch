@@ -704,20 +704,23 @@ async fn every_decision_is_acknowledged_and_a_repeat_is_not_acted_on_twice() {
     assert_eq!(count_in_log(&world, "decision.refused"), 1);
 
     // The same bytes come again, as they do when the relay delivers a
-    // decision a second time. The envelope's sequence number is used up, so
-    // the workstation does nothing with it, and it acknowledges it so that
-    // the relay stops.
-    let (again, id) = (envelope, event.event_id.clone());
+    // decision a second time. (This relay does not pass on what it was sent
+    // twice, so here they come under the name of another event.) The
+    // envelope's sequence number is used up, so the workstation does nothing
+    // with it, and it acknowledges it so that the relay stops.
+    let other_gate = world.gate(Gate::bash(MEDIUM));
+    let other = phone.next_event().await;
+    let (again, id) = (envelope, other.event_id.clone());
     phone.with(move |p| p.send_envelope(&id, again)).await.unwrap();
-    wait_acknowledged(&world, &event.event_id, 2).await;
-    world.wait_for_log(&["decision.unreadable", &event.event_id]).await;
+    wait_acknowledged(&world, &other.event_id, 1).await;
+    world.wait_for_log(&["decision.unreadable", &other.event_id]).await;
     assert_eq!(count_in_log(&world, "decision.refused"), 1, "the repeat was not checked a second time");
     assert!(
         phone.poll().await.unwrap().iter().all(|item| !matches!(item, Item::DecisionResult { .. })),
         "the repeat was not answered a second time"
     );
-    assert!(!gate.is_finished());
-    assert_eq!(world.status().await.pending.len(), 1);
+    assert!(!gate.is_finished() && !other_gate.is_finished());
+    assert_eq!(world.status().await.pending.len(), 2);
 
     // The pairing still works, and nothing waits at the relay: a new login
     // brings no decision.
@@ -845,7 +848,10 @@ async fn an_envelope_the_workstation_cannot_use_is_answered_with_one_signed_noti
     // An envelope the workstation can never open: it tells the phone, once.
     for round in 1..=3 {
         let id = event.event_id.clone();
-        phone.with(move |p| p.send_envelope(&id, far_ahead_envelope(session_id))).await.unwrap();
+        // Other bytes each time: the relay passes on the same ones once.
+        let mut envelope = far_ahead_envelope(session_id);
+        *envelope.last_mut().unwrap() = round as u8;
+        phone.with(move |p| p.send_envelope(&id, envelope)).await.unwrap();
         let give_up = Instant::now() + STEP;
         while count_in_log(&world, "too far ahead") < round {
             assert!(Instant::now() < give_up, "the daemon did not look at envelope {round}");

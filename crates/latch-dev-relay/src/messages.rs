@@ -4,10 +4,10 @@
 //!
 //! A message has two states. It is **waiting** from the moment the relay
 //! takes it until the workstation acknowledges it, and goes out again after
-//! every login meanwhile. Then it is **done**, and only its identifier and
-//! the hash of its bytes are kept, so that the phone's request sent again is
-//! not stored a second time. It is forgotten when its time is over or its
-//! device is revoked.
+//! every login meanwhile, or until its time is over. Then it is **done**, and
+//! only its identifier and the hash of its bytes are kept, so that the
+//! phone's request sent again is answered as the first time and stored once.
+//! It is forgotten a day after its time, or when its device is revoked.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -24,7 +24,7 @@ const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 enum Stage {
     /// The workstation has not acknowledged it.
     Waiting(Vec<u8>),
-    /// The workstation is done with it.
+    /// The workstation is done with it, or its time is over.
     Done,
 }
 
@@ -144,9 +144,14 @@ impl PhoneMessages {
         self.0.retain(|_, m| m.device_id != device_id);
     }
 
-    /// Forgets every message whose time is over.
+    /// Drops the bytes of every message whose time is over, and forgets it
+    /// a day later. In between, a phone that saw no answer and asks again is
+    /// told what is true: that the message was taken.
     pub(crate) fn prune(&mut self, now: u64) {
-        self.0.retain(|_, m| now <= m.expires_at_unix_ms);
+        self.0.retain(|_, m| now <= m.expires_at_unix_ms.saturating_add(DAY_MS));
+        for message in self.0.values_mut().filter(|m| now > m.expires_at_unix_ms) {
+            message.stage = Stage::Done;
+        }
     }
 }
 
@@ -253,6 +258,12 @@ mod tests {
         assert_eq!(waiting(&messages), [1]);
         messages.prune(T0 + 11);
         assert!(waiting(&messages).is_empty());
+        // The phone asks again for a day: the message was taken.
+        let mut again = |now| messages.take(now, 2, "wks_1", "dev_a", at(T0 + 10), || true).map_err(|e| e.code);
+        assert_eq!(again(T0 + 11), Ok(Taking::Again));
+        messages.prune(T0 + 11 + DAY_MS);
+        let forgotten = messages.take(T0 + 11 + DAY_MS, 2, "wks_1", "dev_a", at(T0 + 10), || true);
+        assert_eq!(forgotten.map_err(|e| e.code), Err(ErrorCode::Expired));
     }
 
     #[test]

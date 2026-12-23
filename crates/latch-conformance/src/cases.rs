@@ -179,7 +179,7 @@ pub(crate) const CASES: &[Case] = &[
     ),
     case!(
         "decision.acknowledged_not_redelivered",
-        "After decision.ack, or event.resolved, a decision is not delivered again",
+        "After decision.ack, or event.resolved, a decision is not delivered again, also when the phone repeats it",
         decision_acknowledged_not_redelivered
     ),
     case!(
@@ -1416,8 +1416,8 @@ async fn decision_redelivered_until_acknowledged(context: Context) -> CaseResult
 async fn decision_acknowledged_not_redelivered(context: Context) -> CaseResult {
     let (mut workstation, mut phone) = paired(&context).await?;
     needs(&workstation, FEATURE_DECISION_ACK)?;
-    let (acknowledged, _) = posted_decision(&mut workstation, &mut phone).await?;
-    let (resolved, _) = posted_decision(&mut workstation, &mut phone).await?;
+    let (acknowledged, first) = posted_decision(&mut workstation, &mut phone).await?;
+    let (resolved, second) = posted_decision(&mut workstation, &mut phone).await?;
     let (open, _) = posted_decision(&mut workstation, &mut phone).await?;
     // The frames read so far were dropped while waiting for other answers.
     // A login brings all three decisions again, with their numbers.
@@ -1439,6 +1439,17 @@ async fn decision_acknowledged_not_redelivered(context: Context) -> CaseResult {
     workstation.send(&WorkstationFrame::EventResolved { event_id: resolved.clone(), deliveries: Vec::new() }).await?;
     seen = workstation.frames_until_pong().await?;
     ensure!(errors(&seen).is_empty(), "decision.ack or event.resolved was answered with an error: {:?}", errors(&seen));
+
+    // A phone that saw no answer to its request sends it again. It must not
+    // be told "not found" about a decision that was passed on.
+    for (event_id, ciphertext) in [(&acknowledged, first), (&resolved, second)] {
+        let response = phone.post_decision(event_id, ciphertext).await?;
+        ensure!(
+            response.ok(),
+            "a decision that was taken, posted again after its delivery ended, was refused: {}",
+            response.describe()
+        );
+    }
 
     workstation.reconnect().await?;
     ensure!(

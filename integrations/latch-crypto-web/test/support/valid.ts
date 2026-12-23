@@ -196,7 +196,7 @@ export const VALID: Record<string, unknown[]> = {
     hex(pairing.vectors[0].expected.code_key_hex + pairing.vectors[0].expected.commitment_hex),
     hex(pairing.vectors[0].inputs.reveal_hex),
   ],
-  parseErrorResponse: [429, utf8('{"error":{"code":"rate_limited","message":"slow down"}}')],
+  parseErrorResponse: [429, utf8('{"error":{"code":"rate_limited","message":"slow down"}}'), true],
   parseEventResponse: [utf8(JSON.stringify(queuedEvent))],
   parseEventsResponse: [eventsBody],
   parsePairingLink: [link],

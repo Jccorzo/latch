@@ -226,13 +226,14 @@ fun main(args: Array<String>) {
 
     // A refusal from the relay, read from its body, and from the status alone.
     val body = """{"code":"not_found","message":"no such event"}""".toByteArray()
-    val refusal = parseErrorResponse(404u.toUShort(), body)
+    val refusal = parseErrorResponse(404u.toUShort(), body, false)
     check(refusal.code == RelayErrorCode.NOT_FOUND && refusal.message == "no such event")
-    check(refusal.sealedEnvelope == SealedEnvelopeRule.TAKE_BACK)
-    val fromProxy = parseErrorResponse(403u.toUShort(), "<html>".toByteArray())
+    check(refusal.sealedEnvelope == SealedEnvelopeRule.TAKE_BACK && !refusal.mayHaveArrived)
+    check(parseErrorResponse(404u.toUShort(), body, true).sealedEnvelope == SealedEnvelopeRule.GIVE_UP)
+    val fromProxy = parseErrorResponse(403u.toUShort(), "<html>".toByteArray(), false)
     check(fromProxy.code == RelayErrorCode.UNAUTHORIZED && fromProxy.message == null)
     check(fromProxy.sealedEnvelope == SealedEnvelopeRule.SEND_AGAIN)
-    check(parseErrorResponse(302u.toUShort(), ByteArray(0)).code == RelayErrorCode.UNRECOGNIZED)
+    check(parseErrorResponse(302u.toUShort(), ByteArray(0), false).code == RelayErrorCode.UNRECOGNIZED)
 
     // A signed request for the relay.
     val request = signRequest(keys.authKey, pairing.deviceId, pairing.relayUrl, sealedSteer.request)

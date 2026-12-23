@@ -950,7 +950,12 @@ The relay holds up to five different decisions of one device for one event
 that the workstation has not acknowledged:
 
 - The same envelope again, byte for byte, is answered 204 and changes
-  nothing. This is what a phone sends when it saw no answer.
+  nothing. This is what a phone sends when it saw no answer. A relay MUST
+  answer so also when the workstation has acknowledged the decision or the
+  event is over, until ten minutes after the event's expiry at least: "not
+  found" would tell the phone that a decision did not arrive which did. A
+  hash of the envelope is enough to know it by; the reference relay keeps
+  one for 24 hours.
 - A different envelope for the same event is another decision. A phone sends
   one when the user answers again: after the first answer was refused, or
   because the workstation has not been heard from. The workstation looks at
@@ -963,7 +968,8 @@ The phone has already sealed the envelope when it learns that the request
 failed. A phone that gets no answer MUST send the same envelope again, not
 seal a new one: if both copies reach the workstation, the second is refused
 as a replay, which is harmless. What to do after each kind of refusal is in
-[03-envelope.md](03-envelope.md#when-to-commit).
+[03-envelope.md](03-envelope.md#when-to-commit): after a try without an answer
+the envelope's number is used, whatever the relay answers later.
 
 ## `POST /v1/devices/{device_id}/messages`
 
@@ -1000,8 +1006,10 @@ the workstation did not answer.
 
 - **The same request again**, with the same `message_id`, time and envelope,
   is answered 204 and stored once, also when the workstation has acknowledged
-  the message meanwhile. A phone that gets no answer MUST send the same
-  request again, and not seal a new envelope.
+  the message meanwhile, or its time is over since it was taken. A relay
+  remembers the message until ten minutes after its time at least; the
+  reference relay for 24 hours. A phone that gets no answer MUST send the
+  same request again, and not seal a new envelope.
 - The same `message_id` with another envelope or another time is 400
   `bad_request`.
 - A time that is over is 410 `expired`; one more than 24 hours ahead is 400

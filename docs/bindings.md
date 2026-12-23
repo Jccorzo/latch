@@ -424,7 +424,7 @@ let request = try signRequest(
     request: try eventsRequest(deviceId: deviceId, afterSeq: lastSeq))
 let answer = try await http.send(request)                // do not follow redirects
 guard answer.status == 200 else {
-    return handle(try parseErrorResponse(status: answer.status, body: answer.body))
+    return handle(try parseErrorResponse(status: answer.status, body: answer.body, mayHaveArrived: false))
 }
 let response = try parseEventsResponse(body: answer.body)
 
@@ -793,15 +793,28 @@ stopped.
 
 `finishDecision` has used up a number of the session before anyone knows
 whether the relay will take the envelope. What to do next is the protocol's
-rule (`docs/protocol/03-envelope.md`, "A message that was sealed and not
-sent"), and `parseErrorResponse` gives it as `sealedEnvelope`:
+rule (`docs/protocol/03-envelope.md`, "When to commit"), and
+`parseErrorResponse` gives it as `sealedEnvelope`:
 
 | Answer | Do this |
 |:--|:--|
 | 204 | Done. Delete the pending request and the state kept from before the seal |
-| No answer: a timeout, a broken connection | Send `sealed.request` again later, with a new signature from `signRequest`. Do not call `finishDecision` again for the same decision: if both copies arrive, the second is refused as a replay, which is harmless |
+| No answer: a timeout, a broken connection, the app ended | Send `sealed.request` again later, with a new signature from `signRequest`. Do not call `finishDecision` again for the same decision: if both copies arrive, the second is refused as a replay, which is harmless |
 | A refusal with `sealedEnvelope` = `sendAgain` | The same |
-| A refusal with `sealedEnvelope` = `takeBack` | The envelope is dead. Delete the pending request and take the seal back, as below |
+| A refusal with `sealedEnvelope` = `takeBack` | The relay refused every try: the decision was not delivered. Delete the pending request and take the seal back, as below |
+| A refusal with `sealedEnvelope` = `giveUp` | The relay takes the request no more, and an earlier try may have arrived. Delete the pending request and **leave the state as it is**. Do not say that the decision was not delivered: say that it is not known yet, and wait for its result ([below](#when-no-result-comes)) |
+
+**One value tells the last two apart: whether an earlier try may have
+arrived.** The app stores it with the pending request and gives it to
+`parseErrorResponse` as `mayHaveArrived`. It is false in the beginning, it is
+set to true *before* each try, and after an answer it is what the refusal's
+`mayHaveArrived` says. So an app that ends while it waits for the answer
+counts that try as one without an answer. For a request that carries no
+sealed envelope, give `false`.
+
+Why it matters: the number of an envelope that arrived is used. If the seal
+were taken back, the next message, which may be a stop, would get the same
+number, and the workstation would drop it as a repeat without a word.
 
 To take a seal back, under the session lock: load the stored state. **If it is
 still exactly `sealed.newState`, byte for byte, store the state that was
@@ -816,33 +829,47 @@ steps over a gap of up to 65536 numbers, so taking a seal back is a courtesy
 and never a need. The library cannot check the condition for the app, because
 it keeps nothing between calls.
 
-So the app keeps two things from before each `finishDecision` until the relay
-has answered: the request, to send it again, and the earlier state, to go
-back to.
+So the app keeps three things from before each `finishDecision` until the
+relay has answered: the request, to send it again, the earlier state, to go
+back to, and `mayHaveArrived`.
 
 ```swift
 // Sketch, not compiled.
-let refusal = try parseErrorResponse(status: answer.status, body: answer.body)
+let earlier = pending.mayHaveArrived
+try store(pending, mayHaveArrived: true)      // before the request goes out
+let answer = try await send(pending.request)  // no answer: try again later, from here
+if answer.status == 204 { try delete(pending); return }
+let refusal = try parseErrorResponse(
+    status: answer.status, body: answer.body, mayHaveArrived: earlier)
 switch refusal.sealedEnvelope {
 case .sendAgain:
+    try store(pending, mayHaveArrived: refusal.mayHaveArrived)
     retryLater(pending)                       // the same request, signed again
 case .takeBack:
     try sessionLock.withLock {
         if try loadState() == sealed.newState { try storeState(stateBeforeSeal) }
-        try deletePending()
+        try delete(pending)
     }
     tellUser(notDelivered: refusal.code)
+case .giveUp:
+    try delete(pending)
+    tellUser(notKnownYet: pending.eventId)    // the result says it, or its time runs out
 }
 ```
 
-`takeBack` is given for the five codes the specification names: `badRequest`,
-`notFound` (the event is unknown, resolved or expired), `expired`,
-`quotaExceeded` and `tooLarge`. To verify: for `unauthorized`,
-`unsupportedVersion`, `internal` and an answer the protocol does not define,
-the specification names no rule. The library answers `sendAgain` for them,
-because sending the same bytes twice is harmless and going back when the
-relay did take the envelope is not. An app may give up on such a request; it
-then leaves the state as it is.
+`takeBack` and `giveUp` are given for the five codes the specification names:
+`badRequest`, `notFound` (the event is unknown, resolved or expired),
+`expired`, `quotaExceeded` and `tooLarge`. For `unauthorized`,
+`unsupportedVersion`, `internal` and an answer the protocol does not define
+the library answers `sendAgain`, because sending the same bytes twice is
+harmless and going back when the relay did take the envelope is not. An app
+may give up on such a request; it then leaves the state as it is.
+
+**A stop is never held up by a decision.** The app may have a decision that
+the relay puts off (`rateLimited`, while the workstation is away) and a stop
+at the same time. Each `finish...` call gives an envelope with a number of its
+own, and the requests are sent independently of each other. Do not queue a
+stop behind a decision.
 
 **Signing.** Sign `signingInput` with ECDSA over P-256 with SHA-256. Give the
 keystore the message itself; it hashes once. If the API you use takes a
@@ -1334,7 +1361,7 @@ async function send(request: latch.HttpRequest): Promise<Uint8Array<ArrayBuffer>
     credentials: "omit",
   });
   const body = new Uint8Array(await response.arrayBuffer());
-  if (!response.ok) throw latch.parseErrorResponse(response.status, body);   // a RelayRefusal
+  if (!response.ok) throw latch.parseErrorResponse(response.status, body, false);   // a RelayRefusal
   return body;
 }
 

@@ -276,14 +276,15 @@ check(stopOutcome == .kept && stopReason == nil && keptUntil == 1_800_000_000_00
 check(try sessionInfo(state: state).generation == 10)
 
 // A refusal from the relay, read from its body, and from the status alone.
-let refusal = try parseErrorResponse(
-    status: 404, body: Data("{\"code\":\"not_found\",\"message\":\"no such event\"}".utf8))
+let notFound = Data("{\"code\":\"not_found\",\"message\":\"no such event\"}".utf8)
+let refusal = try parseErrorResponse(status: 404, body: notFound, mayHaveArrived: false)
 check(refusal.code == .notFound && refusal.message == "no such event")
-check(refusal.sealedEnvelope == .takeBack)
-let fromProxy = try parseErrorResponse(status: 403, body: Data("<html>".utf8))
+check(refusal.sealedEnvelope == .takeBack && !refusal.mayHaveArrived)
+check(try parseErrorResponse(status: 404, body: notFound, mayHaveArrived: true).sealedEnvelope == .giveUp)
+let fromProxy = try parseErrorResponse(status: 403, body: Data("<html>".utf8), mayHaveArrived: false)
 check(fromProxy.code == .unauthorized && fromProxy.message == nil)
 check(fromProxy.sealedEnvelope == .sendAgain)
-check(try parseErrorResponse(status: 302, body: Data()).code == .unrecognized)
+check(try parseErrorResponse(status: 302, body: Data(), mayHaveArrived: false).code == .unrecognized)
 
 // A signed request for the relay.
 let request = try signRequest(

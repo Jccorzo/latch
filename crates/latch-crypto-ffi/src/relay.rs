@@ -664,7 +664,7 @@ pub enum RelayErrorCode {
 }
 
 /// What to do with an envelope that was sealed for a request the relay
-/// refused. Today that is the decision request.
+/// refused: a decision or a stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SealedEnvelopeRule {
@@ -673,10 +673,16 @@ pub enum SealedEnvelopeRule {
     /// back to an earlier state. This is also the rule when no answer came
     /// at all.
     SendAgain,
-    /// The relay did not take the envelope and will not take it later. Drop
-    /// the request, and store the state from before the seal again, but only
-    /// if the stored state is still exactly the `new_state` of that seal.
+    /// The relay refused every try and will not take the envelope later. It
+    /// was not delivered. Drop the request, and store the state from before
+    /// the seal again, but only if the stored state is still exactly the
+    /// `new_state` of that seal.
     TakeBack,
+    /// The relay does not take the envelope any more, and an earlier try may
+    /// have reached it. Drop the request and **keep the stored state**: the
+    /// envelope's number counts as used. Whether the message arrived is not
+    /// known; only the workstation's result says it.
+    GiveUp,
 }
 
 /// A refused request, read from the relay's answer.
@@ -692,6 +698,10 @@ pub struct RelayRefusal {
     pub message: Option<String>,
     /// What to do if an envelope was sealed for the refused request.
     pub sealed_envelope: SealedEnvelopeRule,
+    /// Whether one of the tries so far may have reached the relay. Store it
+    /// with the sealed request, and give it to [`parse_error_response`] with
+    /// the answer to the next try.
+    pub may_have_arrived: bool,
 }
 
 /// The code for a status when the body says nothing. 429 is read as
@@ -727,19 +737,36 @@ impl RelayErrorCode {
         }
     }
 
-    /// The protocol's rule for a sealed envelope after this refusal
-    /// (`docs/protocol/03-envelope.md`, "A message that was sealed and not
-    /// sent"). It names five codes after which the envelope is dead. For
-    /// every other code the envelope is kept: sending the same bytes twice
-    /// is harmless, and going back when the relay did take the envelope is
-    /// not.
-    fn sealed_envelope(self) -> SealedEnvelopeRule {
+    /// Whether the relay said with this answer that it did not take the
+    /// envelope. A failure and an answer that the protocol does not define
+    /// leave that open.
+    fn is_refusal(self) -> bool {
+        !matches!(self, RelayErrorCode::Internal | RelayErrorCode::Unrecognized)
+    }
+
+    /// The protocol's rule for a sealed envelope after this answer
+    /// (`docs/protocol/03-envelope.md`, "When to commit"). It names five
+    /// codes after which the relay does not take the envelope any more. For
+    /// every other code the same bytes are sent again, which is harmless
+    /// also when they arrived.
+    ///
+    /// The seal is taken back only when no try can have arrived. The
+    /// envelope's number would be used for another message otherwise, and
+    /// the workstation drops the second message under a number without a
+    /// word.
+    fn sealed_envelope(self, may_have_arrived: bool) -> SealedEnvelopeRule {
         match self {
             RelayErrorCode::BadRequest
             | RelayErrorCode::NotFound
             | RelayErrorCode::Expired
             | RelayErrorCode::QuotaExceeded
-            | RelayErrorCode::TooLarge => SealedEnvelopeRule::TakeBack,
+            | RelayErrorCode::TooLarge => {
+                if may_have_arrived {
+                    SealedEnvelopeRule::GiveUp
+                } else {
+                    SealedEnvelopeRule::TakeBack
+                }
+            }
             RelayErrorCode::Unauthorized
             | RelayErrorCode::UnsupportedVersion
             | RelayErrorCode::RateLimited
@@ -755,9 +782,16 @@ const MAX_REFUSAL_MESSAGE: usize = 256;
 /// Reads the relay's answer to a request it refused.
 ///
 /// Call it for every answer that is not the success the request expects: 204
-/// with no body for the pairing, push-token and decision requests, 200 for
-/// the events and blob requests. Do not follow a redirect; pass its status
-/// here.
+/// with no body for the pairing, push-token, decision and message requests,
+/// 200 for the others. Do not follow a redirect; pass its status here.
+///
+/// `may_have_arrived` is for a request that carries a sealed envelope: true
+/// when an earlier try of the same request may have reached the relay,
+/// because no answer came to it, or because an earlier
+/// [`RelayRefusal::may_have_arrived`] says so. An app stores `true` with the
+/// request *before* each try, and the returned value after the answer, so
+/// that a crash in between counts as a try without an answer. For the first
+/// try, and for a request without an envelope, it is false.
 ///
 /// The code comes from the body when the body is the protocol's error body,
 /// and from the status alone when it is not, as when a proxy in front of the
@@ -765,7 +799,7 @@ const MAX_REFUSAL_MESSAGE: usize = 256;
 ///
 /// Errors: none in normal use (`Internal` on a bug in this library).
 #[cfg_attr(feature = "uniffi", uniffi::export)]
-pub fn parse_error_response(status: u16, body: Vec<u8>) -> Result<RelayRefusal, LatchError> {
+pub fn parse_error_response(status: u16, body: Vec<u8>, may_have_arrived: bool) -> Result<RelayRefusal, LatchError> {
     guard(|| {
         let (code, message) = match serde_json::from_slice::<ErrorBody>(&body) {
             // A code this version does not know says nothing it can act
@@ -775,7 +809,8 @@ pub fn parse_error_response(status: u16, body: Vec<u8>) -> Result<RelayRefusal, 
                 (RelayErrorCode::from_proto(body.code), Some(body.message.chars().take(MAX_REFUSAL_MESSAGE).collect()))
             }
         };
-        Ok(RelayRefusal { code, message, sealed_envelope: code.sealed_envelope() })
+        let sealed_envelope = code.sealed_envelope(may_have_arrived);
+        Ok(RelayRefusal { code, message, sealed_envelope, may_have_arrived: may_have_arrived || !code.is_refusal() })
     })
 }
 

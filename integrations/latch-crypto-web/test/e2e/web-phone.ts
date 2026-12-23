@@ -127,7 +127,7 @@ export class WebPhone {
     });
     const body = new Uint8Array(await response.arrayBuffer());
     if (!response.ok) {
-      throw new RelayRefused(response.status, latch.parseErrorResponse(response.status, body));
+      throw new RelayRefused(response.status, latch.parseErrorResponse(response.status, body, false));
     }
     return body;
   }

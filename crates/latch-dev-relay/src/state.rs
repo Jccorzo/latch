@@ -7,6 +7,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use latch_proto::encoding::b64_encode;
 use latch_proto::ids::{device_id_matches_key, is_valid_id, new_id, BLOB_PREFIX, SLOT_PREFIX};
 use latch_proto::notice::{NoticeSender, SessionBrokenNotice};
 use latch_proto::phone::{
@@ -34,8 +35,8 @@ const PAIRING_REVEAL_BYTES: usize = 32;
 /// is over) kept for one device. When one more arrives, the oldest is
 /// dropped.
 const MAX_OTHER_ENTRIES_PER_DEVICE: usize = 512;
-/// Most identifiers of taken messages and resolved events remembered, so
-/// that a frame sent again is stored once.
+/// Most identifiers of taken messages, decisions and resolved events
+/// remembered, of each kind, so that what is sent again is stored once.
 const MAX_TAKEN_REMEMBERED: usize = 8192;
 /// Most events returned by one `events` request.
 pub(crate) const EVENTS_PAGE: usize = 50;
@@ -186,6 +187,11 @@ pub(crate) struct State {
     /// `event.resolved` frames the relay took, by workstation and
     /// `event_id`, in the same way.
     taken_resolutions: HashMap<(String, String), u64>,
+    /// The decisions that were taken, by device and by the event and the
+    /// hash of the envelope, with the time until which each is remembered.
+    /// The phone's request sent again is answered as the first time, also
+    /// when the workstation is done with the decision or the event is over.
+    taken_decisions: HashMap<(String, String), u64>,
     phone_messages: PhoneMessages,
     messages_today: DailyCounts,
 }
@@ -226,6 +232,7 @@ impl State {
             blobs: HashMap::new(),
             taken_messages: HashMap::new(),
             taken_resolutions: HashMap::new(),
+            taken_decisions: HashMap::new(),
             phone_messages: PhoneMessages::default(),
             messages_today: DailyCounts::default(),
         }
@@ -277,6 +284,7 @@ impl State {
         }
         self.taken_messages.retain(|_, forget_at| now <= *forget_at);
         self.taken_resolutions.retain(|_, forget_at| now <= *forget_at);
+        self.taken_decisions.retain(|_, forget_at| now <= *forget_at);
         self.phone_messages.prune(now);
         let expired: Vec<String> =
             self.slots.iter().filter(|(_, s)| now > s.expires_at_unix_ms).map(|(id, _)| id.clone()).collect();
@@ -1204,7 +1212,11 @@ impl State {
     /// revoked. So an answer of "taken" to the phone never rests on a frame
     /// that may have been written to a dead socket.
     ///
-    /// The same bytes again are the same request again and change nothing.
+    /// The same bytes again are the same request again and change nothing,
+    /// also when the decision was acknowledged or the event is over. A phone
+    /// that saw no answer must not be told "not found" about a decision that
+    /// was passed on.
+    ///
     /// The relay keeps up to [`MAX_UNACKNOWLEDGED_DECISIONS`] different
     /// decisions of one device for one event; one more is refused until the
     /// workstation has acknowledged one.
@@ -1223,6 +1235,11 @@ impl State {
         if ciphertext.len() > self.settings.limits.max_ciphertext_bytes {
             return Err(Refusal::new(ErrorCode::TooLarge, "ciphertext is too large"));
         }
+        let hash: [u8; 32] = Sha256::digest(&ciphertext).into();
+        let taken = (device_id.to_owned(), format!("{event_id} {}", b64_encode(&hash)));
+        if self.taken_decisions.contains_key(&taken) {
+            return Ok(());
+        }
         // One answer for "no such event" and "not delivered to you", so a
         // device learns nothing about other devices' events.
         let record = self
@@ -1232,11 +1249,6 @@ impl State {
             .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no such event for this device"))?;
         let workstation_id = record.workstation_id.clone();
         let mut of_device = record.decisions.iter().filter(|d| d.device_id == device_id);
-        if of_device.clone().any(|d| d.ciphertext == ciphertext) {
-            // The phone sent its request again. The decision is held
-            // already and goes out at the workstation's next login.
-            return Ok(());
-        }
         if of_device.nth(MAX_UNACKNOWLEDGED_DECISIONS - 1).is_some() {
             return Err(Refusal::new(
                 ErrorCode::RateLimited,
@@ -1257,6 +1269,7 @@ impl State {
         let frame = decision_frame(event_id, &stored, self.settings.new_frames);
         // Stored before anything is sent, and before the phone is answered.
         self.events.get_mut(event_id).expect("looked up above").decisions.push(stored);
+        Self::remember_taken(&mut self.taken_decisions, taken, now + RESULT_LIFETIME_MS);
         let delivered = self.pass_on(&workstation_id, frame);
         self.log.line(format!(
             "decision {seq} for event {event_id} from device {device_id}: stored; {}",
@@ -1979,9 +1992,21 @@ mod tests {
         assert_eq!(decisions_in(&frames), expected[1..]);
         assert!(matches!(frames[0], RelayFrame::HelloAck { backlog: 1, .. }));
 
+        // The phone did not hear the answer and asks again: the decision was
+        // taken, and it does not wait a second time.
+        state.decision(T0, DEV_A.as_str(), "evt_1", vec![1]).unwrap();
+        assert!(rx.try_recv().is_err());
+
         // Resolving the event ends the delivery of what is left.
         let resolved = WorkstationFrame::EventResolved { event_id: "evt_1".into(), deliveries: Vec::new() };
         state.handle_frame(T0, "wks_1", resolved, "");
+        // Also now, "not found" would be untrue: both were taken. It is the
+        // answer to what the relay never saw, and to another device.
+        for later in [T0, T0 + 10 * 60_000] {
+            state.decision(later, DEV_A.as_str(), "evt_1", vec![1]).unwrap();
+            state.decision(later, DEV_B.as_str(), "evt_1", vec![2]).unwrap();
+            assert_eq!(state.decision(later, DEV_A.as_str(), "evt_1", vec![2]).unwrap_err().code, ErrorCode::NotFound);
+        }
         let (tx, _rx2) = mpsc::channel(16);
         let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
         assert!(decisions_in(&frames).is_empty());

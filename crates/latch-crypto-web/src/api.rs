@@ -263,9 +263,10 @@ pub fn parse_events_response(body: JsValue) -> Answer {
 }
 
 #[wasm_bindgen(js_name = parseErrorResponse)]
-pub fn parse_error_response(status: JsValue, body: JsValue) -> Answer {
+pub fn parse_error_response(status: JsValue, body: JsValue, may_have_arrived: JsValue) -> Answer {
     start_call();
-    answer(ffi::parse_error_response(arg(&status, "status")?, arg(&body, "body")?))
+    let may_have_arrived = arg(&may_have_arrived, "mayHaveArrived")?;
+    answer(ffi::parse_error_response(arg(&status, "status")?, arg(&body, "body")?, may_have_arrived))
 }
 
 #[wasm_bindgen(js_name = decodeBase64url)]
