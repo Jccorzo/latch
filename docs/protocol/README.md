@@ -170,6 +170,7 @@ vector must fail, using the names in the table below.
 | `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant`, `invalid_comments` | The decision check that failed ([04-decisions.md](04-decisions.md)) |
 | `push_registration` | The JSON is not a push registration: no service or an unknown one, a member of another service, a browser's registration without one of its four members, or a value that is not in its exact form ([05-phone-api.md](05-phone-api.md#pushregistration)) |
 | `push_body` | The JSON is not the body of a push. The phone asks the relay for its deliveries instead ([05-phone-api.md](05-phone-api.md#what-a-phone-does-with-a-push)) |
+| `web_push_key` | The JSON is not the relay's Web Push key: `key_id` is not an identifier, or `public_key` is not 65 bytes that start with `0x04` ([05-phone-api.md](05-phone-api.md#get-v1pushweb-key)) |
 | `not_json`, `duplicate_key`, `too_deep` | Why a text is not JSON text ([00-conventions.md](00-conventions.md#json-text)) |
 
 Lists of texts that must be accepted or refused (`link_acceptances`,

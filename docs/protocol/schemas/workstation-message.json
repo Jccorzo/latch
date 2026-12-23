@@ -423,35 +423,62 @@
         }
       ]
     },
-    "HunkEncoding": {
-      "anyOf": [
-        {
-          "const": "plain",
-          "description": "UTF-8 unified diff.",
-          "type": "string"
-        },
-        {
-          "description": "A value this version does not know, kept as it was read.",
-          "type": "string"
-        }
-      ],
-      "description": "How the bytes of an inline patch are to be read. An open enumeration: a\nphone that meets an encoding it does not know shows the diff summary\nwithout the patch."
-    },
     "InlineHunks": {
-      "properties": {
-        "data": {
-          "description": "Hunk bytes, base64url without padding.",
-          "type": "string"
+      "description": "A patch inside an event. `encoding` says which other member holds the patch.",
+      "oneOf": [
+        {
+          "description": "A unified diff as a JSON string. What a workstation writes.",
+          "properties": {
+            "encoding": {
+              "const": "text",
+              "type": "string"
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "encoding",
+            "text"
+          ],
+          "type": "object"
         },
-        "encoding": {
-          "$ref": "#/$defs/HunkEncoding"
+        {
+          "description": "A UTF-8 unified diff, base64url without padding. Read, not written any more.",
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "encoding": {
+              "const": "plain",
+              "type": "string"
+            }
+          },
+          "required": [
+            "encoding",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An encoding this version does not know. A reader shows the summary without the patch; it never fails on it.",
+          "properties": {
+            "encoding": {
+              "not": {
+                "enum": [
+                  "text",
+                  "plain"
+                ]
+              },
+              "type": "string"
+            }
+          },
+          "required": [
+            "encoding"
+          ],
+          "type": "object"
         }
-      },
-      "required": [
-        "encoding",
-        "data"
-      ],
-      "type": "object"
+      ]
     },
     "Integrity": {
       "properties": {

@@ -285,7 +285,16 @@ the relay.
   "push": {
     "service": "apns",
     "token": "0000000000000000000000000000000000000000000000000000000000000000",
-    "live_activity_token": "1111111111111111111111111111111111111111111111111111111111111111",
+    "app_id": "com.example.latch",
+    "live_activity": {
+      "start_token": "1111111111111111111111111111111111111111111111111111111111111111",
+      "updates": [
+        {
+          "activity_id": "example-activity-1",
+          "token": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      ]
+    },
     "environment": "production"
   }
 }
@@ -447,7 +456,16 @@ refused.
 {
   "service": "apns",
   "token": "0000000000000000000000000000000000000000000000000000000000000000",
-  "live_activity_token": "1111111111111111111111111111111111111111111111111111111111111111",
+  "app_id": "com.example.latch",
+  "live_activity": {
+    "start_token": "1111111111111111111111111111111111111111111111111111111111111111",
+    "updates": [
+      {
+        "activity_id": "example-activity-1",
+        "token": "2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    ]
+  },
   "environment": "production"
 }
 ```
@@ -481,7 +499,8 @@ documentation; nothing was tried from this repository.
 ```json
 {
   "service": "fcm",
-  "token": "example-fcm-registration-token"
+  "token": "example-fcm-registration-token",
+  "app_id": "com.example.latch"
 }
 ```
 
@@ -511,7 +530,8 @@ tokens and application identifiers keep to this was not checked here.
   "service": "web_push",
   "endpoint": "https://push.example.net/wpush/v2/example-subscription-0123456789",
   "p256dh": "BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8",
-  "auth": "oKGio6SlpqeoqaqrrK2urw"
+  "auth": "oKGio6SlpqeoqaqrrK2urw",
+  "key_id": "wpk_example"
 }
 ```
 
@@ -629,6 +649,10 @@ browsers' push services with (RFC 8292, "VAPID").
 
 <!-- include: examples/phone/web-push-key.json -->
 ```json
+{
+  "key_id": "wpk_example",
+  "public_key": "BEKtlx0DfRqyvt_OPxf5fbrRIF6nzHWgT_WC3cpWoL84H9ul5SQtUc52DyfAPhI3nYNy2cHJz5uqsdVYsRfHuQE"
+}
 ```
 
 | Field | Value |
@@ -664,6 +688,7 @@ Signed. Returns what the relay holds for the device.
       "ciphertext": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U"
     }
   ],
+  "more": true,
   "resolved": [
     "evt_00000000000000000000000012"
   ],
@@ -742,6 +767,13 @@ one event it needs and not the whole list.
 
 <!-- include: examples/phone/queued-event.json -->
 ```json
+{
+  "seq": 4,
+  "event_id": "evt_00000000000000000000000004",
+  "kind": "alert",
+  "expires_at_unix_ms": 1800001800000,
+  "ciphertext": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U"
+}
 ```
 
 The body is one entry of `events`, as in
@@ -1069,6 +1101,15 @@ holds strings only:
 
 <!-- include: examples/phone/push-body.json -->
 ```json
+{
+  "v": "1",
+  "k": "alert",
+  "e": "evt_00000000000000000000000004",
+  "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "s": "4",
+  "x": "1800001800000",
+  "c": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U"
+}
 ```
 
 | Member | Required | Value |
@@ -1104,12 +1145,28 @@ A push that takes an event away usually has nothing to open:
 
 <!-- include: examples/phone/push-body-clear.json -->
 ```json
+{
+  "v": "1",
+  "k": "clear",
+  "e": "evt_00000000000000000000000004",
+  "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "s": "5",
+  "x": "1800001800000"
+}
 ```
 
 And one about a message:
 
 <!-- include: examples/phone/push-body-message.json -->
 ```json
+{
+  "v": "1",
+  "k": "alert",
+  "m": "msg_00000000000000000000000021",
+  "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "s": "6",
+  "x": "1800001800000"
+}
 ```
 
 ### What a phone does with a push
@@ -1140,6 +1197,29 @@ The members of the body are custom keys next to `aps`. An alert:
 
 <!-- include: examples/phone/push-apns-alert.txt -->
 ```text
+apns-push-type: alert
+apns-priority: 10
+apns-expiration: 1800001800
+apns-collapse-id: evt_00000000000000000000000004
+
+{
+  "aps": {
+    "alert": {
+      "title": "Latch",
+      "body": "Open Latch to see what is new."
+    },
+    "mutable-content": 1,
+    "sound": "default",
+    "interruption-level": "time-sensitive"
+  },
+  "v": "1",
+  "k": "alert",
+  "e": "evt_00000000000000000000000004",
+  "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "s": "4",
+  "x": "1800001800000",
+  "c": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U"
+}
 ```
 
 `mutable-content: 1` makes the system run the app's notification service
@@ -1148,6 +1228,22 @@ A push of another kind is silent:
 
 <!-- include: examples/phone/push-apns-clear.txt -->
 ```text
+apns-push-type: background
+apns-priority: 5
+apns-expiration: 1800001800
+apns-collapse-id: evt_00000000000000000000000004
+
+{
+  "aps": {
+    "content-available": 1
+  },
+  "v": "1",
+  "k": "clear",
+  "e": "evt_00000000000000000000000004",
+  "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "s": "5",
+  "x": "1800001800000"
+}
 ```
 
 - `apns-topic` is the `app_id` of the registration, or the app the relay is
@@ -1167,6 +1263,19 @@ entries of `data`:
 
 <!-- include: examples/phone/push-fcm.txt -->
 ```text
+priority: HIGH
+ttl: 1769s
+
+data:
+{
+  "c": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U",
+  "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "e": "evt_00000000000000000000000004",
+  "k": "alert",
+  "s": "4",
+  "v": "1",
+  "x": "1800001800000"
+}
 ```
 
 `ttl` is the whole seconds from now to `x`, rounded down, and 0 for a
@@ -1180,6 +1289,12 @@ encryption to the subscription's `p256dh` and `auth`. It is one record
 
 <!-- include: examples/phone/push-web-push.txt -->
 ```text
+TTL: 1769
+Urgency: high
+Topic: 3PZjxBg6BsISOp_FdkE82kjRbrfoj1Mk
+
+the text inside the RFC 8291 encryption:
+{"v":"1","k":"alert","e":"evt_00000000000000000000000004","d":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","s":"4","x":"1800001800000","c":"AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U"}
 ```
 
 - `TTL` is computed as FCM's `ttl` is.
@@ -1213,6 +1328,13 @@ what the workstation gave with the event. It matters for alerts only:
 
 <!-- include: examples/phone/push-settings.txt -->
 ```text
+kind        urgency   apns-push-type  apns-priority  interruption-level  sound    FCM priority  Web Push Urgency
+alert       low       alert                       5  passive             -        NORMAL        low
+alert       normal    alert                      10  active              default  HIGH          normal
+alert       high      alert                      10  time-sensitive      default  HIGH          high
+alert       critical  alert                      10  time-sensitive      default  HIGH          high
+background  (any)     background                  5  -                   -        NORMAL        (not sent)
+clear       (any)     background                  5  -                   -        NORMAL        (not sent)
 ```
 
 `critical` is not a "critical alert" in Apple's sense, which sounds in
@@ -1227,6 +1349,30 @@ the smallest decides:
 
 <!-- include: examples/phone/push-limit.txt -->
 ```text
+APNs: the assumed limit of a payload, in bytes                         4096
+  less the `aps` object, at most                                        256
+  less its name and the comma after it                                    7
+  less the other members, each at its longest, and the punctuation      235
+  leaves, for the envelope as base64url, in characters                 3598
+FCM: the assumed limit of the keys and values of `data`, in bytes      4096
+  less seven keys and the other values, each at its longest             192
+  leaves, for the envelope                                             3904
+Web Push: the plaintext of one message (RFC 8291, section 4)           3993
+  less the other members, each at its longest, and the punctuation      235
+  leaves, for the envelope                                             3758
+the smallest of the three                                              3598
+
+an envelope is 31 + 24 + 512 n + 16 bytes; the largest n that fits        5
+  that envelope, in bytes                                              2631
+  as base64url without padding, in characters                          3508
+  one block more, in bytes                                             3143
+  as base64url, in characters: too many for each service               4191
+
+the framed plaintext of the largest envelope, in bytes                 2560
+  less the compression marker and the length                              5
+leaves, for the payload                                                2555
+  less the workstation's signature                                       64
+leaves, for the message: PUSH_PLAINTEXT_MAX_BYTES                      2491
 ```
 
 So a message of at most **2491 bytes** (`PUSH_PLAINTEXT_MAX_BYTES`), the JSON
@@ -1240,6 +1386,22 @@ base64url adds a third:
 
 <!-- include: examples/phone/envelope-sizes.txt -->
 ```text
+blocks  largest payload  envelope bytes  base64url characters
+     1              507             583                   778
+     2             1019            1095                  1460
+     3             1531            1607                  2143
+     4             2043            2119                  2826
+     5             2555            2631                  3508
+     6             3067            3143                  4191
+     7             3579            3655                  4874
+     8             4091            4167                  5556
+
+example message                                            payload bytes  blocks  base64url characters
+paired                                                               173       1                   778
+event (the approval request example)                                1079       3                  2143
+decision (the approve example)                                       615       2                  1460
+event (that request with a diff of 40 changed lines)                4040       8                  5556
+event (the same, compressed)                                        1305       3                  2143
 ```
 
 The last two rows are one message, the example approval request with a diff

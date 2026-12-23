@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The key a relay signs its pushes to browsers with (RFC 8292): the answer\nto `GET /v1/push/web-key`.\n\nA web app gives `public_key` to the browser as `applicationServerKey`\nwhen it subscribes, and sends `key_id` with the subscription. A relay\nthat changes its key gives the new one a new `key_id`, so that comparing\nthe two texts tells a web app that its subscription is of no use any\nmore.",
+  "properties": {
+    "key_id": {
+      "description": "The relay's name for the key: a valid identifier, and opaque.",
+      "type": "string"
+    },
+    "public_key": {
+      "description": "An uncompressed P-256 point, 65 bytes, base64url without padding.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "key_id",
+    "public_key"
+  ],
+  "title": "WebPushKey",
+  "type": "object"
+}

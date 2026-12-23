@@ -23,8 +23,8 @@
       "src/retry.rs"
     ],
     "inline_hunks": {
-      "encoding": "plain",
-      "data": "LS0tIGEvc3JjL3JldHJ5LnJzCisrKyBiL3NyYy9yZXRyeS5ycwpAQCAtMSwzICsxLDMgQEAKIGZuIHJldHJpZXMoKSAtPiB1MzIgewotICAgIDMKKyAgICA1CiB9Cg"
+      "encoding": "text",
+      "text": "--- a/src/retry.rs\n+++ b/src/retry.rs\n@@ -1,3 +1,3 @@\n fn retries() -> u32 {\n-    3\n+    5\n }\n"
     }
   },
   "capabilities": {

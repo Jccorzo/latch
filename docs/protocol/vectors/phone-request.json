@@ -209,8 +209,8 @@
       "path_and_query": "/v1/devices/dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8/push-token",
       "timestamp_unix_ms": 1800000033000,
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
-      "body": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
-      "body_sha256_hex": "3f6c190bff8ec3a867d9db3076b75b686388d3031a0eab3e719db1c467aa0bd0",
+      "body": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"key_id\":\"wpk_example\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "body_sha256_hex": "a4e464b9982b553bc639687e4017489cca36c7ffa3046fd2a74c14ae50c9a701",
       "signing_input_parts": [
         {
           "field": "tag",
@@ -246,11 +246,11 @@
         },
         {
           "field": "sha256(body)",
-          "hex": "3f6c190bff8ec3a867d9db3076b75b686388d3031a0eab3e719db1c467aa0bd0"
+          "hex": "a4e464b9982b553bc639687e4017489cca36c7ffa3046fd2a74c14ae50c9a701"
         }
       ],
-      "signing_input_hex": "6c617463682f76302f6465766963652d726571756573740000000003505554000000432f76312f646576696365732f6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462382f707573682d746f6b656e000001a3185cd0e80000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462383f6c190bff8ec3a867d9db3076b75b686388d3031a0eab3e719db1c467aa0bd0",
-      "signature_hex": "14f1e004499c16fd33a008fb85c5ee6f192147d3f52a15efdca9070679627ff4288e1d129cd60166dae32031b4c414b6f31d60b3986e3193d604391ecca08208",
+      "signing_input_hex": "6c617463682f76302f6465766963652d726571756573740000000003505554000000432f76312f646576696365732f6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462382f707573682d746f6b656e000001a3185cd0e80000002c6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238a4e464b9982b553bc639687e4017489cca36c7ffa3046fd2a74c14ae50c9a701",
+      "signature_hex": "3f86c6211315bf11099a4eff30ffdbea035a935fc8e7f9e6b8b72a5ef1daacc85b78f533f3cda48e79d0ce49c6f13f9be0619b4073db848835a4bfcf99de8d06",
       "headers": [
         {
           "name": "latch-device",
@@ -262,7 +262,7 @@
         },
         {
           "name": "latch-signature",
-          "value": "FPHgBEmcFv0zoAj7hcXubxkhR9P1KhXv3KkHBnlif_Qojh0SnNYBZtrjIDG0xBS28x1gs5huMZPWBDkezKCCCA"
+          "value": "P4bGIRMVvxEJmk7_MP_b6gNak1_I5_nmuLcqXvHarMhbePUz882kjnnQzknG8T-b4GGbQHPbhIg1pL_Pmd6NBg"
         }
       ]
     }

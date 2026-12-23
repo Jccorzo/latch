@@ -1,5 +1,43 @@
 {
   "$defs": {
+    "LiveActivityTokens": {
+      "description": "The tokens for the Live Activities of an iPhone app: the member\n`live_activity` of an `apns` registration.\n\nLike the rest of a registration it is the whole state, not a change to\nit: an activity that is over is left out of the next one, and a value\nwith no token at all is the same as no `live_activity`.",
+      "properties": {
+        "start_token": {
+          "description": "The token that starts an activity while the app is not running.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "updates": {
+          "description": "The activities that are running, each with the token that updates\nit. At most [`LIVE_ACTIVITY_UPDATES_MAX`], and each activity once.",
+          "items": {
+            "$ref": "#/$defs/LiveActivityUpdate"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "LiveActivityUpdate": {
+      "description": "One running Live Activity and the token that updates it.",
+      "properties": {
+        "activity_id": {
+          "description": "The identifier the phone gives the activity, which passes\n[`crate::ids::is_valid_id`].",
+          "type": "string"
+        },
+        "token": {
+          "description": "The token for updates of this activity.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "activity_id",
+        "token"
+      ],
+      "type": "object"
+    },
     "PushEnvironment": {
       "description": "Which of Apple's two push services a token belongs to.",
       "enum": [
@@ -13,6 +51,13 @@
       "oneOf": [
         {
           "properties": {
+            "app_id": {
+              "description": "The app's bundle identifier: 1 to 155 characters from\n`A-Z a-z 0-9 . - _`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "environment": {
               "anyOf": [
                 {
@@ -23,10 +68,14 @@
                 }
               ]
             },
-            "live_activity_token": {
-              "type": [
-                "string",
-                "null"
+            "live_activity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/LiveActivityTokens"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "service": {
@@ -34,6 +83,7 @@
               "type": "string"
             },
             "token": {
+              "description": "1 to 4096 bytes of printable ASCII.",
               "type": [
                 "string",
                 "null"
@@ -47,11 +97,19 @@
         },
         {
           "properties": {
+            "app_id": {
+              "description": "The app's application identifier: 1 to 155 characters from\n`A-Z a-z 0-9 . - _`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "service": {
               "const": "fcm",
               "type": "string"
             },
             "token": {
+              "description": "1 to 4096 bytes of printable ASCII.",
               "type": [
                 "string",
                 "null"
@@ -73,6 +131,10 @@
               "description": "An https URL.",
               "type": "string"
             },
+            "key_id": {
+              "description": "The `key_id` of the relay key the subscription was made with.",
+              "type": "string"
+            },
             "p256dh": {
               "description": "65 bytes, base64url without padding.",
               "type": "string"
@@ -86,7 +148,8 @@
             "service",
             "endpoint",
             "p256dh",
-            "auth"
+            "auth",
+            "key_id"
           ],
           "type": "object"
         },

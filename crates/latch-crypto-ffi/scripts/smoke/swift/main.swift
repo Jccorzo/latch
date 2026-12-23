@@ -115,8 +115,31 @@ do {
     check(false, "expected Replay, got \(error)")
 }
 
-// A high-risk event, approved with a DER signature.
-let first = try openEnvelope(state: state, envelope: unhex(workstation.ask("event HIGH", "envelope")))
+// A registration with a Live Activity on show, and one the library refuses.
+let registration = try pushTokenRequest(
+    deviceId: pairing.deviceId,
+    push: .apns(
+        token: "74657374", appId: "com.example.latch",
+        liveActivity: LiveActivityTokens(
+            startToken: nil, updates: [LiveActivityUpdate(activityId: "activity-1", token: "746f6b656e")]),
+        environment: .sandbox))
+check(registration.method == "PUT")
+do {
+    _ = try pushTokenRequest(deviceId: pairing.deviceId, push: .fcm(token: "a token", appId: nil))
+    check(false, "a token with a space was taken")
+} catch LatchError.InvalidArgument {}
+
+// A high-risk event that arrives in a push, approved with a DER signature.
+let carried = unhex(workstation.ask("event HIGH", "envelope")).base64EncodedString()
+    .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+    .replacingOccurrences(of: "=", with: "")
+let push = try parsePushBody(
+    body: Data(
+        """
+        {"v":"1","k":"alert","e":"evt_smoke","d":"\(pairing.deviceId)","s":"3","x":"1800000000000","c":"\(carried)"}
+        """.utf8))
+check(push.kind == .alert && push.eventId == "evt_smoke" && push.deviceId == pairing.deviceId)
+let first = try openEnvelope(state: state, envelope: push.envelope!)
 state = first.newState
 guard case let .event(highSummary, highJson) = first.message else {
     check(false, "expected an event")

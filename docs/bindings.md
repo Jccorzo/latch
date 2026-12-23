@@ -307,7 +307,7 @@ let pairing = try respondToPairing(
     keys: keys,
     decisionPublicKey: decisionKey.publicKey.x963Representation,      // 65 bytes
     device: DeviceInfo(label: UIDevice.current.name, platform: .ios, appVersion: "1.0"),
-    push: .apns(token: apnsToken, liveActivityToken: nil, environment: .production))
+    push: .apns(token: apnsToken, appId: Bundle.main.bundleIdentifier, liveActivity: nil, environment: .production))
 
 try store(keys: keys, state: pairing.state, deviceId: pairing.deviceId, relayUrl: pairing.relayUrl)  // first
 try await http.send(pairing.request)                                                                  // then
@@ -332,7 +332,7 @@ val keys = createDeviceKeys()
 val pairing = respondToPairing(
     scanned, keys, decisionKey.public.encoded,   // 91 bytes of X.509
     DeviceInfo(label = "Pixel", platform = Platform.ANDROID),
-    PushRegistration.Fcm(token = fcmToken))
+    PushRegistration.Fcm(token = fcmToken, appId = context.packageName))
 store(keys, pairing.state, pairing.deviceId, pairing.relayUrl)   // first
 http.send(pairing.request)                                         // then
 // No code yet. Ask for events until the workstation's value is there.
@@ -454,6 +454,7 @@ for queued in response.envelopes {                       // lowest seq first
     }
 }
 response.resolved.forEach(clear)
+// `response.more`: ask again at once, with the lastSeq stored above.
 if let notice = response.sessionBroken {
     // Counts only if this pairing's workstation signed it for this session.
     if let broken = try? checkSessionBroken(state: try loadState(), notice: notice) {
@@ -483,13 +484,16 @@ when (val message = opened.message) {
     that lets it run is in `biometricDecisions`.
   - A message of an unknown type arrives as `IncomingMessage.unsupported`.
     Store `newState` and ignore the message.
-  - An inline patch whose `encoding` in the event JSON is not `plain`
-    cannot be shown: show the summary without the patch.
+  - An inline patch in the event JSON is `{"encoding":"text","text":...}`.
+    One whose `encoding` is neither `text` nor `plain` (an older form, with
+    the diff in base64url as `data`) cannot be shown: show the summary
+    without the patch.
   - A relay error code this version does not know is not passed on:
     `parseErrorResponse` goes by the HTTP status then, as when the answer
     has no body it can read.
-- An envelope in a push payload is base64url text. `decodeBase64url` turns it
-  into the bytes `openEnvelope` takes.
+- **The relay may hold more than one answer carries.** `more` says so. Ask
+  again with the highest `seq` of `envelopes`, until `more` is false. If
+  `more` is true and `envelopes` is empty, stop: the answer is not sound.
 - `QueuedEnvelope.seq` is the relay's counter, for `afterSeq`. It is not
   secret and not part of the session.
 - `QueuedEnvelope.eventId` and `expiresAtUnixMs` come from the relay and are
@@ -790,10 +794,46 @@ answers 200 with the stored bytes as the body, with no JSON around them and
 no redirect. A blob that was not uploaded yet, was deleted, or belongs to a
 workstation this phone is not paired with is 404, `notFound`.
 
+### When a push arrives
+
+`docs/protocol/05-phone-api.md`, "Push payloads", says where the body of a
+push sits in each service: in APNs the member `latch` of the payload, in
+Firebase the data of the message, in a browser the text of the push.
+`parsePushBody` takes that object as JSON bytes.
+
+```swift
+// Sketch, not compiled. In the notification service extension.
+let push = try parsePushBody(body: JSONSerialization.data(withJSONObject: userInfo["latch"]!))
+let pairing = try loadPairing(deviceId: push.deviceId)          // which session: no other field says it
+if push.kind == .clear { return removeNotification(push.eventId) }
+var envelope = push.envelope
+if envelope == nil, let eventId = push.eventId {
+    let request = try eventRequest(deviceId: push.deviceId, eventId: eventId)
+    envelope = try parseEventResponse(body: try await signedSend(request)).envelope   // 404: nothing to show
+}
+// Open it under the lock, exactly as in "Fetch and open". `lastSeq` stays as it is.
+```
+
+- **Nothing in a push is authenticated but the envelope**, and that only by
+  opening it. What you show comes from the opened event.
+- **A push never moves `lastSeq`.** `PushBody.seq` and the `seq` of an event
+  fetched by its identifier are not values for `afterSeq`: a push can be
+  lost, and an entry before this one may still wait at the relay. Only the
+  answer to `eventsRequest` moves it.
+- **So the list brings some envelopes a second time.** `openEnvelope` answers
+  `Replay`, which here means "I have this one". It is not an error to show.
+- `envelope` is absent when it was too large for a push, and in every
+  `clear`. `eventRequest` fetches the event; a push with a `messageId` and
+  no envelope leads to `eventsRequest`.
+- `PushKind` can be `unknown`. Treat it like `background`: open the envelope
+  if there is one, and show nothing because of the push itself.
+- A body `parsePushBody` refuses (`InvalidArgument`) is not a reason to do
+  nothing: ask for the list.
+
 ### 5. Register push tokens later
 
 ```kotlin
-val request = pushTokenRequest(deviceId, PushRegistration.Fcm(token = newToken))
+val request = pushTokenRequest(deviceId, PushRegistration.Fcm(token = newToken, appId = context.packageName))
 http.send(signRequest(keys.authKey, deviceId, relayUrl, request))
 ```
 
@@ -802,10 +842,30 @@ and no others:
 
 | Form | Fields |
 |:--|:--|
-| `apns` | `token`, `liveActivityToken`, `environment` (`sandbox` or `production`) |
-| `fcm` | `token` |
-| `webPush` | `endpoint`, `p256dh` (65 bytes), `auth` (16 bytes): the browser's `PushSubscription` |
+| `apns` | `token`, `appId`, `liveActivity`, `environment` (`sandbox` or `production`) |
+| `fcm` | `token`, `appId` |
+| `webPush` | `endpoint`, `p256dh` (65 bytes), `auth` (16 bytes): the browser's `PushSubscription`; and `keyId`, from `parseWebPushKey` |
 | `noPush` | none. The device polls |
+
+`appId` is the bundle identifier or the package name the token belongs to.
+Left out, the relay uses the app it is configured for. `liveActivity` holds
+`startToken`, the token that starts a Live Activity, and `updates`, one
+`activityId` and `token` for each Live Activity on show, at most 8. Tokens
+are 1 to 4096 bytes of printable ASCII without a space, and `appId` 1 to 155
+bytes from `A-Z a-z 0-9 . - _`. When a token of a Live Activity changes, or
+one ends, send the whole registration again.
+
+A browser needs the relay's public key before it can subscribe:
+
+1. Send `webPushKeyRequest(relayUrl)` as it is. It is not signed. 404 means
+   that this relay sends no pushes to browsers: poll instead.
+2. Read the answer with `parseWebPushKey`. `publicKey` is the
+   `applicationServerKey`; keep `keyId` beside the subscription.
+3. Register with that `keyId`. **404 for `pushTokenRequest` means that the
+   relay has another key now**: unsubscribe, and start again with step 1.
+4. Whenever the app is opened, ask for the key again and compare `keyId`. A
+   browser may keep a subscription for a key the relay no longer uses, and
+   nothing else tells the app.
 
 For a browser, `endpoint` is `subscription.endpoint`, and the two keys are
 the bytes of `subscription.getKey("p256dh")` and `subscription.getKey("auth")`.
@@ -863,6 +923,8 @@ The requests, as `docs/protocol/05-phone-api.md` defines them:
 | `POST /v1/pair/{slot_id}/complete` | `respondToPairing`, `respondToPairingWithPublicAuthKey` | no | 204, no body |
 | `PUT /v1/devices/{device_id}/push-token` | `pushTokenRequest` | yes | 204, no body |
 | `GET /v1/devices/{device_id}/events?after={seq}` | `eventsRequest` | yes | 200, read with `parseEventsResponse` |
+| `GET /v1/events/{event_id}` | `eventRequest` | yes | 200, read with `parseEventResponse` |
+| `GET /v1/push/web-key` | `webPushKeyRequest`, which is ready to send | no | 200, read with `parseWebPushKey` |
 | `POST /v1/events/{event_id}/decision` | `finishDecision` | yes | 204, no body |
 | `GET /v1/blobs/{blob_id}` | `EventSummary.blob.request` | yes | 200, the bytes for `openBlob` |
 
@@ -998,7 +1060,7 @@ versions();            // { bindingVersion: "0.0.1", protocolVersion: 1, schemaV
 | an optional value | left out or `undefined`. `null` is also taken as "not there". A result never holds `null` |
 | a record (`DeviceInfo`, `RelayRequest`, ...) | an object with exactly the record's fields, in camel case. A field the record does not have is refused, so a misspelt optional field is an error and not a field silently left out |
 | an enumeration (`DecisionKind`, `Platform`, ...) | a string, the case in camel case: `"approve"`, `"web"`, `"deviceUnlocked"` |
-| `PushRegistration`, `IncomingMessage` | an object with `type` and that case's fields: `{ type: "webPush", endpoint, p256dh, auth }`, `{ type: "event", eventJson, summary }` |
+| `PushRegistration`, `IncomingMessage` | an object with `type` and that case's fields: `{ type: "webPush", endpoint, p256dh, auth, keyId }`, `{ type: "event", eventJson, summary }` |
 | `LatchError` / `LatchException` | the class `LatchError`, thrown. `error.code` is the name of the case, as in [Errors](#errors): `"InvalidSignature"`. `error.message` is English text for a log; do not parse it |
 
 - A value of the wrong type is `InvalidArgument`, with the name of the
@@ -1179,6 +1241,7 @@ for (const queued of answer.envelopes) {
   if (message.type === "event") show(message.summary, message.eventJson);
   lastSeq = queued.seq;
 }
+// `answer.more`: ask again at once, with this lastSeq.
 
 // 3. Decide. The decision key signs in the browser.
 const prepared = latch.prepareDecision(
@@ -1191,14 +1254,34 @@ const sealed = await store.update(async (state) => {        // the state as stor
 });
 await sendSigned(sealed.request);
 
-// 4. Register the browser's push subscription.
-const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
+// 4. Register the browser's push subscription, made with the relay's own key.
+const relayKey = latch.parseWebPushKey(await send(latch.webPushKeyRequest(relayUrl)));   // 404: poll instead
+const subscription = await registration.pushManager.subscribe({
+  userVisibleOnly: true, applicationServerKey: relayKey.publicKey as Uint8Array<ArrayBuffer>,
+});
 await sendSigned(latch.pushTokenRequest(deviceId, {
   type: "webPush",
   endpoint: subscription.endpoint,
   p256dh: new Uint8Array(subscription.getKey("p256dh")!),
   auth: new Uint8Array(subscription.getKey("auth")!),
+  keyId: relayKey.keyId,                                    // 404: the relay has another key. Subscribe again
 }));
+```
+
+In the service worker, the text of a push is the body `parsePushBody` takes:
+
+```ts
+async function onPush(text: string): Promise<latch.IncomingMessage | undefined> {
+  const push = latch.parsePushBody(new TextEncoder().encode(text));
+  const envelope = push.envelope ?? (push.eventId === undefined
+    ? undefined
+    : latch.parseEventResponse(await sendSigned(latch.eventRequest(push.deviceId, push.eventId))).envelope);
+  if (envelope === undefined) return undefined;             // ask for the list instead
+  return store.update(async (state) => {                    // the store of the pairing push.deviceId names
+    const opened = latch.openEnvelope(state!, envelope);    // Replay: the page has it already
+    return { state: opened.newState, result: opened.message };
+  });                                                       // and lastSeq stays as it is
+}
 ```
 
 - `userPresence` is the app's own statement of what it checked, as on a
@@ -1376,11 +1459,16 @@ Names are as Swift, Kotlin and JavaScript spell them.
 | `respondToPairingWithPublicAuthKey` | the same, for an auth key the library is given only the public half of | `InvalidPairingLink`, `InvalidKey`, `PairingFailed`, `InvalidArgument` |
 | `pairingCode` | the six-digit code, once the workstation's revealed value has been checked against the link | `PairingRevealMismatch`, `InvalidArgument` |
 | `eventsRequest` | the request that fetches waiting envelopes | `InvalidArgument` |
+| `eventRequest` | the request that fetches one event, for a push that came without its envelope | `InvalidArgument` |
 | `pushTokenRequest` | the request that sets or replaces the push registration | `InvalidArgument` |
+| `webPushKeyRequest` | the finished request, not signed, that asks for the relay's Web Push key | `InvalidArgument` |
+| `parseWebPushKey` | the name and the 65 bytes of the relay's Web Push key | `InvalidArgument` |
 | `signRequest` | the request with URL and signature headers | `InvalidKey`, `InvalidArgument` |
 | `requestSigningInput` | the bytes the auth key signs for a request at a given time | `InvalidArgument` |
 | `finishRequest` | the request with URL and signature headers, once the signature made outside is verified | `InvalidKey`, `InvalidSignature`, `InvalidArgument` |
-| `parseEventsResponse` | waiting envelopes in order, resolved events, whether paired, the workstation's revealed value during pairing | `InvalidArgument` |
+| `parseEventsResponse` | waiting envelopes in order, whether there are more, resolved events, whether paired, the workstation's revealed value during pairing | `InvalidArgument` |
+| `parseEventResponse` | the one envelope `eventRequest` asked for | `InvalidArgument` |
+| `parsePushBody` | what a push is for, the device and event it names, and the envelope when it carries one | `InvalidArgument` |
 | `parseErrorResponse` | the code of a refused request, the relay's log text, and what to do with a sealed envelope | none in normal use |
 | `decodeBase64url` | bytes | `InvalidArgument` |
 | `openEnvelope` | **new state**, and the message: the pairing confirmation, an event, a refused decision, or something this version cannot use | `InvalidState`, `MalformedEnvelope`, `WrongSession`, `UnknownSession`, `AuthenticationFailed`, `ForgedMessage`, `Replay`, `TooOld`, `TooFarAhead`, `TooLarge` |
@@ -1708,7 +1796,9 @@ Not run:
   since. Run `scripts/check-bindings.sh`.
 - **The smoke tests since the push registration became a tagged form.**
   `Smoke.kt` and `main.swift` now write `PushRegistration.NoPush` and
-  `PushRegistration.noPush`. Neither was compiled.
+  `PushRegistration.noPush`. Neither was compiled, also not since the forms
+  got `appId`, `liveActivity` and `keyId` and the functions about pushes
+  were added.
 - **Any browser but Chromium.** Firefox and Safari have not run the
   package. What this guide says about them is read from compatibility
   tables, and marked so.

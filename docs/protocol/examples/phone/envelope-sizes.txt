@@ -12,4 +12,5 @@ example message                                            payload bytes  blocks
 paired                                                               173       1                   778
 event (the approval request example)                                1079       3                  2143
 decision (the approve example)                                       615       2                  1460
-event (that request with a 896-byte inline diff)                    2428       5                  3508
+event (that request with a diff of 40 changed lines)                4040       8                  5556
+event (the same, compressed)                                        1305       3                  2143
