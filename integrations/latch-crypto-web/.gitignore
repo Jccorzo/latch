@@ -1,0 +1,4 @@
+# Written by `npm run build`: the WebAssembly module with its glue, and the
+# TypeScript generated from the surface of latch-crypto-ffi.
+src/wasm/
+src/generated/

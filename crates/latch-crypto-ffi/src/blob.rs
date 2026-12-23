@@ -16,7 +16,7 @@ use crate::message::parse_event;
 ///
 /// Errors: `InvalidArgument` (not an event, or the event names no blob),
 /// `BlobMismatch`, `InvalidKey`, `MalformedEnvelope`, `AuthenticationFailed`.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn open_blob(event_json: String, ciphertext: Vec<u8>) -> Result<Vec<u8>, LatchError> {
     guard(|| {
         let event = parse_event(&event_json)?;

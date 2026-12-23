@@ -8,8 +8,9 @@ use latch_crypto::CryptoError;
 /// `LatchException`. Each case carries a short English message for logs. A
 /// message never holds a key, a signature, a session state or any text from
 /// a message.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, uniffi::Error)]
-#[uniffi(flat_error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Error))]
+#[cfg_attr(feature = "uniffi", uniffi(flat_error))]
 pub enum LatchError {
     /// The text is not a Latch pairing link, or is a version this library
     /// does not read.

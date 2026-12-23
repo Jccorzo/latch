@@ -30,7 +30,7 @@ const P256_SPKI_PREFIX: [u8; 26] = [
 /// also when pairing again with the same workstation, and never use one set
 /// for two pairings: the device identifier is derived from the auth key, and
 /// the relay refuses an identifier it already has.
-#[derive(uniffi::Record)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DeviceKeys {
     /// Ed25519 secret key, 32 bytes. Signs this phone's requests to the
     /// relay. Needed for every request, also in a notification extension.
@@ -43,7 +43,7 @@ pub struct DeviceKeys {
 /// source.
 ///
 /// Errors: `Internal` if the system gives no random bytes.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn create_device_keys() -> Result<DeviceKeys, LatchError> {
     guard(|| {
         let auth = SigningIdentity::generate();
