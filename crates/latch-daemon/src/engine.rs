@@ -281,6 +281,19 @@ fn patience(sends: u32, accept_wait: Duration) -> Duration {
     doubled.min(MAX_ACCEPT_PATIENCE).max(accept_wait)
 }
 
+/// How far `theirs` is ahead of `ours`, in whole seconds, rounded: the time
+/// an answer needs on its way does not turn an hour into 3599 seconds.
+/// Negative when it is behind.
+fn seconds_ahead(theirs_unix_ms: u64, ours_unix_ms: u64) -> i64 {
+    let seconds = theirs_unix_ms.abs_diff(ours_unix_ms).saturating_add(500) / 1000;
+    let seconds = i64::try_from(seconds).unwrap_or(i64::MAX);
+    if theirs_unix_ms < ours_unix_ms {
+        -seconds
+    } else {
+        seconds
+    }
+}
+
 /// How long after the `times`th "later" of the relay the same frame goes
 /// out again.
 fn later(times: u32, longest: Duration) -> Duration {
@@ -3025,8 +3038,8 @@ impl Engine {
             // good for expired, or a phone's answers are refused here.
             state.clock_differs = welcome.server_time_unix_ms.abs_diff(now) > MAX_CLOCK_SKEW_MS;
             if state.clock_differs {
-                let ahead = i128::from(welcome.server_time_unix_ms) - i128::from(now);
-                self.log.warn("relay.clock_differs", &[("relay_ahead_s", json!((ahead / 1000) as i64))]);
+                let ahead = seconds_ahead(welcome.server_time_unix_ms, now);
+                self.log.warn("relay.clock_differs", &[("relay_ahead_s", json!(ahead))]);
             }
             let mut known = HashSet::new();
             for device in &welcome.devices {
@@ -3929,6 +3942,16 @@ mod tests {
             assert_eq!(engine.state().wishes.records(), []);
             daemon.shutdown().await;
         });
+    }
+
+    #[test]
+    fn the_difference_of_two_clocks_is_rounded() {
+        let ours = 1_800_000_000_000;
+        assert_eq!(seconds_ahead(ours + 3_600_000, ours + 1), 3600, "an answer that took a millisecond");
+        assert_eq!(seconds_ahead(ours + 3_600_000, ours), 3600);
+        assert_eq!(seconds_ahead(ours, ours + 3_600_400), -3600);
+        assert_eq!(seconds_ahead(ours, ours), 0);
+        assert_eq!(seconds_ahead(u64::MAX, 0), (u64::MAX / 1000) as i64);
     }
 
     #[test]
