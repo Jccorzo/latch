@@ -233,19 +233,23 @@ export class WebPhone {
     });
   }
 
+  /** What a wait for another message came past: one answer of the relay may
+   * bring several. */
+  private passed: latch.IncomingMessage[] = [];
+
   /** Polls until `wanted` finds a message, and returns it. */
   async waitFor<T extends latch.IncomingMessage["type"]>(
     type: T,
     wanted: (message: Extract<latch.IncomingMessage, { type: T }>) => boolean = () => true,
   ): Promise<Extract<latch.IncomingMessage, { type: T }>> {
+    const fits = (message: latch.IncomingMessage): message is Extract<latch.IncomingMessage, { type: T }> =>
+      message.type === type && wanted(message as Extract<latch.IncomingMessage, { type: T }>);
     const giveUp = Date.now() + 30_000;
     for (;;) {
-      for (const one of (await this.poll()).handled) {
-        if ("message" in one && one.message.type === type) {
-          const message = one.message as Extract<latch.IncomingMessage, { type: T }>;
-          if (wanted(message)) return message;
-        }
-      }
+      const found = this.passed.findIndex(fits);
+      if (found >= 0) return this.passed.splice(found, 1)[0] as Extract<latch.IncomingMessage, { type: T }>;
+      for (const one of (await this.poll()).handled) if ("message" in one) this.passed.push(one.message);
+      if (this.passed.some(fits)) continue;
       if (Date.now() > giveUp) throw new Error(`no ${type} message arrived`);
       await sleep(100);
     }

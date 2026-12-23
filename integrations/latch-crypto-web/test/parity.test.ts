@@ -314,11 +314,11 @@ test("what one side prepares, the other finishes, and both end in the same state
   // The same for a stop. A signature on a decision is none on a stop.
   const stopHere = atTime(NOW, () => latch.prepareStop(decisionState, agentSession, "deviceUnlocked"));
   const stopThere = await peer.call("prepareStop", [decisionState, agentSession, "deviceUnlocked"], BigInt(NOW));
-  assert.ok("ok" in stopThere, JSON.stringify(stopThere));
+  assert.ok("ok" in stopThere, "error" in stopThere ? String(stopThere.error) : "");
   const stop = stopThere.ok as Prepared;
   const stopSigned = await sign(stop.signingInput);
   const stoppedHere = await peer.call("finishCommand", [decisionState, stopHere.prepared, await sign(stopHere.signingInput), "raw"], BigInt(NOW));
-  assert.ok("ok" in stoppedHere, JSON.stringify(stoppedHere));
+  assert.ok("ok" in stoppedHere, "error" in stoppedHere ? String(stoppedHere.error) : "");
   const stoppedThere = atTime(NOW, () => latch.finishCommand(decisionState, stop.prepared, stopSigned, "raw"));
   assert.deepEqual((stoppedHere.ok as Sealed).newState, stoppedThere.newState);
   await both("finishCommand", [decisionState, stop.prepared, hereSigned, "raw"], NOW, "a decision's signature");
