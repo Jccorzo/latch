@@ -1825,7 +1825,12 @@ async fn status_reports_the_relay_the_quota_and_the_configuration() {
     // every action is asked about.
     std::fs::write(world.home.path().join("config.toml"), "this is not a policy file").unwrap();
     let problem = world.status().await.config_problem.expect("the broken file is reported");
-    assert!(problem.contains("config.toml") && problem.contains("every action is asked about"), "{problem}");
+    assert!(problem.contains("config.toml"), "{problem}");
+    // Deny rules still deny, so "every action is asked about" would be wrong.
+    assert!(
+        problem.ends_with("Until this is fixed, every action that a deny rule does not deny is asked about"),
+        "{problem}"
+    );
     let gate = world.gate(Gate::bash(LOW));
     let event = phone.next_event().await;
     phone.approve(&event).await;

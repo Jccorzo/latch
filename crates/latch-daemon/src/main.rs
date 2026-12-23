@@ -24,7 +24,8 @@ Options:
   --home <dir>    Use this Latch home directory (default: $LATCH_HOME, or ~/.latch)
   --relay <url>   Use this relay instead of the one in daemon.toml
   --foreground    Stay in the foreground and also log to standard error
-  --headless      Nobody is ever at this machine's keyboard: always ask the phone
+  --headless      Nobody is ever at this machine: in away mode `auto`, always
+                  ask the phone
   --check-config  Read daemon.toml, say whether latchd would start with it, and
                   exit: 0 when it would, 1 when not. Starts nothing
   --version       Print the version

@@ -27,28 +27,31 @@
 //! `allow` only means "Latch does not object" and the harness still applies
 //! its own checks.
 //!
-//! "How far verified" has three levels. **Real run**: the adapter was run
-//! with the real program, in the version named. **Read**: the program's
-//! documentation or source code was read, and nothing was run.
-//! **Third-party notes**: neither was available; the adapter is built from
-//! someone else's description. Each adapter has a file in this crate's
-//! `docs/` directory that lists, statement by statement, what is verified
-//! and what is still an assumption.
+//! "How far verified" has four levels. **Real run**: the adapter was run
+//! with the real program, in the version named. **Scripted model**: the
+//! real program called the adapter in runs where a script stood in for the
+//! model; the recipe under `compat/recipes/` records what was seen. That
+//! tests the hook and the program's side of it, not what a model does.
+//! **Read**: the program's documentation or source code was read, and
+//! nothing was run. **Third-party notes**: neither was available; the
+//! adapter is built from someone else's description. Each adapter has a
+//! file in this crate's `docs/` directory that lists, statement by
+//! statement, what is verified and what is still an assumption.
 //!
 //! | Harness | Module | Kind | Block | Steer | Edit arguments | Approve | How far verified |
 //! |:--|:--|:--|:--|:--|:--|:--|:--|
 //! | Claude Code | [`claude`] | command hook | yes | yes | yes | yes | Real run: 2.1.355 on Linux, with the real daemon and a test phone. Not macOS, not Windows |
-//! | Codex, hooks | [`codex`] | command hook | yes | yes | only in bypass mode | yes | Read (source). Real run of 0.179.0 without an account: how Codex loads and trusts the hooks file. No turn was run, so Codex has never called the hook |
+//! | Codex, hooks | [`codex`] | command hook | yes | yes | only in bypass mode | yes | Scripted model: `codex exec` 0.179.0 called the hook, and the lab's automated scenarios passed once (`compat/recipes/openai-codex`). The step where a person approves the hooks inside Codex was skipped with a flag. Not run: a real model, the terminal UI. The rest was read (source) |
 //! | Codex, app-server | [`codex::appserver`] | protocol bridge | yes | only for the two older requests | no | yes | Read (source and generated schema). Real run of 0.179.0 without an account: the handshake through the proxy. No approval request was seen |
-//! | Gemini CLI | [`gemini`] | command hook | yes | yes | yes | no | Read (documentation and source) |
-//! | Qwen Code | [`qwen`] | command hook | yes | yes | yes | yes | Read (documentation) |
-//! | GitHub Copilot CLI | [`copilot`] | command hook | yes | yes | yes | yes | Read (documentation and changelog) |
-//! | Crush | [`crush`] | command hook | yes | yes | yes, merged into the call | yes | Read (documentation and source) |
-//! | Goose | [`goose`] | command hook | yes | yes | no | no | Read (documentation and source) |
-//! | Factory Droid | [`droid`] | command hook | yes | yes | yes | yes | Read (documentation) |
+//! | Gemini CLI | [`gemini`] | command hook | yes | yes | yes | no | Scripted model: 0.74.1, with a test build, because `latch hook` has no command for it. The rest was read (documentation and source) |
+//! | Qwen Code | [`qwen`] | command hook | yes | yes | yes | yes | Scripted model: 0.31.0, with a test build. Its permission dialog was not reached. The rest was read (documentation) |
+//! | GitHub Copilot CLI | [`copilot`] | command hook | yes | yes | yes | yes | Scripted model: 1.0.129, with a test build. The rest was read (documentation and changelog) |
+//! | Crush | [`crush`] | command hook | yes | yes | yes, merged into the call | yes | Scripted model: 1.1.0, with a test build. The rest was read (documentation and source) |
+//! | Goose | [`goose`] | command hook | yes | yes | no | no | Scripted model: 1.64.0, with a test build. The rest was read (documentation and source) |
+//! | Factory Droid | [`droid`] | command hook | yes | yes | yes | yes | Read (documentation). Never run: Droid needs an account |
 //! | Cursor | [`cursor`] | command hook | yes | yes | no | not relied on | Third-party notes |
 //! | Any ACP agent under an editor | [`acp`] | protocol bridge | yes | no | no | yes, when the agent offers an "allow once" option | Read (specification and sources) |
-//! | Any MCP server under a client | [`mcp`] | protocol bridge | yes | yes | yes | no: the gate sits behind the client's own prompt | Read (specification and sources) |
+//! | Any MCP server under a client | [`mcp`] | protocol bridge | yes | yes | yes | no: the gate sits behind the client's own prompt | Read (specification and sources). Run in front of one real server with a script as the client, with a test build; never with a real client |
 //!
 //! When the user stops a run on the phone, the daemon says so in the answer to
 //! the run's next `gate` (`stop_run`). Claude Code, the Codex app-server

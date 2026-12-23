@@ -81,7 +81,7 @@ fn run(command: Command, ui: &Ui) -> Result<(), Failure> {
     if !cfg!(unix) {
         return Err(Failure::new(
             "unsupported_platform",
-            "Latch is not supported on this platform yet: it needs a Unix domain socket",
+            "the `latch` command does not run on this platform yet. On Windows, use WSL",
         ));
     }
     match command {

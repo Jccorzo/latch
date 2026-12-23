@@ -12,6 +12,7 @@ use latch_adapters::failopen::{run_with_deadline, Guarded};
 use latch_adapters::hooklog::format_utc;
 use latch_client::{default_socket_path, latch_home};
 use latch_policy::{Config, ConfigError, Feature, General};
+use latch_proto::local::RelayDisconnectReason;
 use serde::Serialize;
 use serde_json::json;
 
@@ -368,15 +369,31 @@ fn check_daemon(socket: &Path, checks: &mut Vec<Check>) {
         Err(failure) => push(checks, "status", State::Fail, failure.message),
         Ok(status) => {
             let relay = safe(&status.relay);
-            match status.relay_connected {
-                true => push(checks, "relay", State::Ok, format!("connected to {relay}")),
-                false => push(
-                    checks,
-                    "relay",
+            // Only some of the reasons are about the network.
+            let (state, detail) = match (status.relay_connected, status.relay_disconnect_reason) {
+                (true, _) => (State::Ok, format!("connected to {relay}")),
+                (false, Some(RelayDisconnectReason::NotConfigured)) => (
                     State::Fail,
-                    format!("not connected to {relay}; requests stay on this computer. Check the network"),
+                    "no relay is set, so no request reaches a phone. Set `relay` in daemon.toml, or start `latchd \
+                     --relay URL`"
+                        .to_owned(),
                 ),
-            }
+                (false, Some(RelayDisconnectReason::Connecting)) => (
+                    State::Note,
+                    format!("still connecting to {relay}: the daemon has just started. Run `latch doctor` again"),
+                ),
+                (false, Some(RelayDisconnectReason::LoginRefused)) => (
+                    State::Fail,
+                    format!(
+                        "{relay} refused this workstation's login; no request reaches a phone. logs/latchd.log in \
+                         Latch's directory says why"
+                    ),
+                ),
+                (false, _) => {
+                    (State::Fail, format!("not connected to {relay}; no request reaches a phone. Check the network"))
+                }
+            };
+            push(checks, "relay", state, detail);
             match status.devices.len() {
                 0 => push(checks, "phones", State::Note, "none paired. Run `latch pair`"),
                 count => push(checks, "phones", State::Ok, format!("{count} paired")),

@@ -48,9 +48,11 @@ Notes:
 - `latch approve` needs no phone, no code and no biometric check, also for
   high and critical risk. Any program running as you can do the same. See
   [threat-model.md](threat-model.md#the-coding-agent-itself).
-- `latch away auto` prints that requests go to the phone "when the keyboard and
-  mouse are idle". That is true only with `presence = "system"`. With the
-  default, `auto` always sends them.
+- In mode `auto`, `presence` in `daemon.toml` says when requests go to the
+  phone. With the default, `"away"`, that is always. Only `"system"` looks at
+  the keyboard and mouse. `latch status` cannot see which of these is set, so
+  it says "you are taken to be away" or "you are taken to be at this computer"
+  and not what the keyboard did.
 - Without `--for`, `on` and `off` last `away_override_min` minutes (12 hours by
   default).
 - `latch status` does not list notices, such as a loop notice.

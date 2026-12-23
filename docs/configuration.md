@@ -88,10 +88,9 @@ Two limits of this rule:
 In both cases no allow rule and no temporary grant counts until the file is
 fixed, and the daemon log has `policy.config` with `locked_down: true` and the
 mistakes under `problems`. `latch status` shows one of them, with the sentence
-"every action is asked about"; that is not exact, because deny rules still
-deny.
-`latch doctor` finds errors in `config.toml`. It does not look at
-`.latch.toml` or `daemon.toml`.
+"every action that a deny rule does not deny is asked about".
+`latch doctor` finds errors in `config.toml`, in `daemon.toml`, and in the
+`.latch.toml` of the repository you run it in.
 
 Source: [`latch-policy/src/config.rs`](../crates/latch-policy/src/config.rs).
 

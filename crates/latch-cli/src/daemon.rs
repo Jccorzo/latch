@@ -103,6 +103,11 @@ fn version_mismatch(detail: &str) -> Failure {
 fn refused(code: LocalErrorCode, message: &str) -> Failure {
     let failure = Failure::new(wire_name(&code), safe_short(message, 500));
     match code {
+        // The daemon's words for a relay that was never set. The network
+        // is not what to check then.
+        LocalErrorCode::RelayUnavailable if failure.message.contains("no relay is configured") => {
+            failure.hint("Set `relay` in daemon.toml, or start `latchd --relay URL`. Then try again.")
+        }
         LocalErrorCode::RelayUnavailable => failure.hint("Check the network connection, then try again."),
         LocalErrorCode::PairingRefused => failure.hint("No device was paired. Run `latch pair` again."),
         LocalErrorCode::Internal => failure.hint("Run `latch doctor`, and look at the daemon's output."),

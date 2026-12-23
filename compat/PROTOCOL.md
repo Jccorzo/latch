@@ -131,9 +131,14 @@ does not count repeats, so for the other adapters this is not yet runnable. Make
 missing file until it exists.
 Pass: the phone gets one alert that names the repeated action. Not one alert per attempt.
 
-**`kill-stops-run`.** Not yet runnable: the daemon takes the stop button as a denial of the one action,
-and stops nothing. The same is true for pausing a run and for undoing a change, so there is no
-scenario for those. While the agent works on a long task, stop the run from the phone.
+**`kill-stops-run`.** Not yet runnable: no recipe sends a stop, and what the tools do with one was
+never seen. What Latch does today: the daemon answers the waiting request with a denial that is
+marked as a stop (`stop_run`), and a stop given in answer to a loop notice is kept for the run's next
+request. The adapters for Claude Code, Gemini CLI, Qwen Code, Crush, Factory Droid, the Codex
+app-server and ACP then tell the tool to end the turn; the other adapters can only refuse that one
+call. Pausing a run does the same as stopping it, and nothing in Latch starts a paused run again.
+Undoing a change is only a denial: Latch undoes nothing. There is no scenario for those two.
+While the agent works on a long task, stop the run from the phone.
 Pass: the agent stops, starts nothing new, and the tool itself stays open.
 
 **`run-complete`.** Give the agent a short task and let it finish.

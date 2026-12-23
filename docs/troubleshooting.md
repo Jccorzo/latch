@@ -37,6 +37,9 @@ anything fails.
 | `daemon` | `the daemon is not running` | Start it with `latchd` |
 | `protocol` | `latch and latchd do not match` | Build both from the same version and restart `latchd` |
 | `relay` | `not connected to ...` | Check the address and the network. See [below](#requests-do-not-reach-the-phone) |
+| | `no relay is set` | Set `relay` in `daemon.toml`, or start `latchd --relay URL`. Without a relay nothing reaches a phone |
+| | `refused this workstation's login` | The network is fine. `relay.disconnected` in `logs/latchd.log` has the reason |
+| | `note`: `still connecting` | The daemon has just started. Run `latch doctor` again |
 | `phones` | `none paired` | `latch pair` |
 | | `cannot use its pairing any more` | That phone lost its keys, and requests do not reach it. Pair it again with `latch pair` |
 | `claude` | `was not found on this computer` | Latch looks for `claude` on `PATH` and for its settings directory |
@@ -49,10 +52,6 @@ anything fails.
 What it cannot see: whether you approved Latch's hooks inside Codex, the
 `.latch.toml` of a repository other than the one you run it in, and a hook
 that Claude Code was started without.
-
-Without a relay in the configuration it also says `not connected to` and asks you
-to check the network. Set `relay` first; `latch status` says `no relay is
-configured`.
 
 ## The logs
 
@@ -109,7 +108,7 @@ Useful events in `latchd.log`:
 | `there was no answer to the question; nothing was changed` | `latch init` needs a terminal, or `--yes` |
 | `this program is named ...` | The binary must be called `latch`. That is how Latch recognises its own hooks |
 | `not valid JSON` | Claude Code's settings file is broken. Latch does not touch it |
-| `Latch is not supported on this platform yet` | `latch` does not run on Windows |
+| `` the `latch` command does not run on this platform yet `` | `latch` does not run on Windows. Use WSL |
 | `` `auto` has no end, so --for has no meaning with it `` | Use `--for` with `on` or `off` |
 | `` `latch X` is not built yet `` | See [commands.md](commands.md#not-built-yet) |
 
@@ -182,6 +181,7 @@ See [threat-model.md](threat-model.md#what-failing-open-means).
 | `sending to the phone is switched off` | `latch away auto` or `latch away on` |
 | `you are at the workstation` | `presence` is not `"away"`. Use `latch away on` |
 | `no phone is paired` | `latch pair` |
+| `no relay is set, so no phone can be asked` | Set `relay` in `daemon.toml`, or start `latchd --relay URL` |
 | `the relay cannot be reached` | See below |
 | `the relay does not know the paired phone` | The relay lost the pairing. The reference relay forgets everything when it stops. Revoke the phone and pair again |
 | `the relay has not answered an earlier request` | The relay is connected and slow or stuck |

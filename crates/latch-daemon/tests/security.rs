@@ -759,3 +759,22 @@ async fn settings_that_do_nothing_are_shown_in_the_log_and_in_status() {
     assert_eq!(world.status().await.config_problem, None);
     world.stop().await;
 }
+
+/// A daemon without a relay must not tell anybody that "the relay cannot be
+/// reached": there is none, and the network is not the place to look.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_daemon_without_a_relay_says_so_and_does_not_blame_the_network() {
+    let mut world = World::start().await;
+    let _phone = world.pair("Test phone").await;
+    world.stop_daemon().await;
+    let settings = common::settings(world.home.path(), None);
+    world.daemon = Some(latch_daemon::Daemon::start(settings).await.unwrap());
+
+    let outcome = world.gate(Gate::bash(HIGH).bypass()).await.unwrap();
+    assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Deny, DecidedBy::Offline));
+    let reason = outcome.reason.expect("a denial in bypass mode says why");
+    assert!(reason.contains("no relay is set"), "{reason}");
+    assert!(!reason.contains("cannot be reached"), "{reason}");
+    world.wait_for_log(&["gate.not_sent", "no relay is set"]).await;
+    world.stop().await;
+}

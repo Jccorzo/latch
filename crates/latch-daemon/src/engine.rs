@@ -1195,7 +1195,11 @@ impl Engine {
         };
         let down = if self.link.is_connected() { None } else { self.link.down() };
         let problem = match (problem, notes.split_first()) {
-            (Some(problem), _) => Some(format!("{problem}. Until this is fixed, every action is asked about")),
+            // Deny rules that can still be read keep denying, and so does
+            // the built-in rule that protects Latch: see `load_tightened`.
+            (Some(problem), _) => Some(format!(
+                "{problem}. Until this is fixed, every action that a deny rule does not deny is asked about"
+            )),
             (None, Some((first, []))) => Some(first.clone()),
             (None, Some((first, more))) => {
                 Some(format!("{first} ({} more of this kind: `latch doctor` lists them)", more.len()))
@@ -1586,6 +1590,11 @@ impl Engine {
         }
         if paired == 0 {
             return local(DecidedBy::NoDevice, "no phone is paired");
+        }
+        // Without a relay there is nothing to reach, and the network is
+        // not what the user has to look at.
+        if self.settings.relay.is_none() {
+            return local(DecidedBy::Offline, "no relay is set, so no phone can be asked");
         }
         if !self.link.is_connected() {
             return local(DecidedBy::Offline, "the relay cannot be reached");

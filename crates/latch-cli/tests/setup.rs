@@ -430,3 +430,40 @@ fn doctor_checks_the_codex_hooks() {
     scratch.write(HOOKS, "{");
     assert_eq!(codex(&scratch)[0].0, "fail");
 }
+
+/// What `doctor` says of a relay that is not connected depends on why:
+/// only two of the reasons are about the network.
+#[test]
+fn doctor_says_why_the_relay_is_not_connected() {
+    use latch_proto::local::RelayDisconnectReason as Reason;
+    let relay = |reason: Option<Reason>| {
+        let scratch = Scratch::new();
+        let _daemon = FakeDaemon::start(&scratch, move |operation| match operation {
+            Operation::Status => {
+                let mut status = status(vec![device()], vec![]);
+                status.relay_connected = false;
+                status.relay_disconnect_reason = reason;
+                if reason == Some(Reason::NotConfigured) {
+                    status.relay = String::new();
+                }
+                Some(Reply::Send(Outcome::Status { status: Box::new(status) }))
+            }
+            _ => None,
+        });
+        checks(&scratch.run(&["doctor", "--json"]).json(), "relay").remove(0)
+    };
+    let (state, detail) = relay(Some(Reason::NotConfigured));
+    assert_eq!(state, "fail");
+    assert!(detail.starts_with("no relay is set") && detail.contains("daemon.toml"), "{detail}");
+    assert!(!detail.contains("network") && !detail.contains("not connected to"), "{detail}");
+    let (state, detail) = relay(Some(Reason::LoginRefused));
+    assert_eq!(state, "fail");
+    assert!(detail.contains("refused") && detail.contains("latchd.log") && !detail.contains("network"), "{detail}");
+    let (state, detail) = relay(Some(Reason::Connecting));
+    assert_eq!(state, "note", "a daemon that has just started is not broken: {detail}");
+    for reason in [Some(Reason::Unreachable), Some(Reason::Lost), None] {
+        let (state, detail) = relay(reason);
+        assert_eq!(state, "fail");
+        assert!(detail.contains("https://relay.example") && detail.contains("Check the network"), "{detail}");
+    }
+}

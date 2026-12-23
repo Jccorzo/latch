@@ -3,7 +3,7 @@
 This file records where each fact used by `src/codex/` comes from, which
 design was chosen, and what still has to be checked against a real Codex.
 
-**Read this first.** There are three levels of knowledge in this file, and
+**Read this first.** There are four levels of knowledge in this file, and
 each statement belongs to one of them:
 
 - **Read in the source.** "Verified in the source" means "the Codex source
@@ -15,10 +15,15 @@ each statement belongs to one of them:
   [Checked with a real Codex binary, without an account](#checked-with-a-real-codex-binary-without-an-account).
   Several of them changed the adapter; see
   [What the real binary changed](#what-the-real-binary-changed).
-- **Not checked.** No signed-in account was available, so **no turn was
-  ever run**: Codex has never called Latch's hook, and the proxy has never
-  seen a real approval request. Everything of that kind is listed under
-  [To verify](#to-verify).
+- **Run with a real Codex binary and a script in the place of the model.**
+  `codex exec` 0.179.0 called `latch hook codex` in the runs of
+  `compat/recipes/openai-codex`. What those runs show, and what they do
+  not, is in
+  [Run with a real Codex binary and a scripted model](#run-with-a-real-codex-binary-and-a-scripted-model).
+- **Not checked.** No signed-in account was available, so **no turn with a
+  real model was ever run**, nobody approved Latch's hooks inside Codex,
+  and the proxy has never seen a real approval request. Everything of that
+  kind is listed under [To verify](#to-verify).
 
 The automated tests drive the code with hand-written payloads, a scripted
 stand-in for `codex app-server`, and a stand-in daemon. They do not start
@@ -135,9 +140,10 @@ about stability is not known. That is item 1 under [To verify](#to-verify).
 Everything above was read in the source. The rows below were run instead:
 Codex CLI 0.179.0 from the npm package `@openai/codex`, on Linux x86_64, on
 2026-12-22, with `CODEX_HOME` set to a new temporary directory. Nobody was
-signed in and no sign-in was tried, so no turn was run: no model was called,
-no hook was called and no approval was requested. What needs a turn is still
-under [To verify](#to-verify).
+signed in and no sign-in was tried, so in these runs no turn was made: no
+model was called, no hook was called and no approval was requested. What
+needs a turn is under [To verify](#to-verify), and the turns that were made
+with a scripted model are in the next section but one.
 
 | What was run | What happened |
 |:--|:--|
@@ -191,6 +197,39 @@ None of these breaks the adapter, which ignores fields it does not know:
 | `initialize` params | `clientInfo.version` is required, and `clientInfo` has an optional `title`. `capabilities` also has `explicitGatewayOauth`, `extensions`, `mcpServerOpenaiFormElicitation`, `optOutNotificationMethods` and `requestAttestation`. |
 | requests a client can send | 110 methods, `hooks/list` among them. |
 | notifications the server sends | 88 methods, among them `hook/started` and `hook/completed`. |
+
+### Run with a real Codex binary and a scripted model
+
+`compat/recipes/openai-codex/recipe.toml` (checked 2026-12-22) records runs
+of its script `run.py --scripted-model --all`: Codex CLI 0.179.0 as
+`codex exec`, the real `latch hook codex`, `latchd`, a relay on the same
+machine, a test phone, and a small server that plays the model and asks for
+one command. Codex was set to `approval_policy = "on-request"` with the
+read-only sandbox, where a command that writes a file needs approval.
+
+What the recipe records as seen:
+
+- Every automated scenario passed once: `approve-runs`, `deny-blocks`,
+  `timeout-falls-back`, `daemon-stopped`, `steer-reaches-model`,
+  `bypass-mode`, `run-complete` and `relay-unreachable`. So Codex does call
+  the hook in `codex exec`, an answer from the phone decides the command,
+  and the end of the run reaches the phone.
+- With no answer from Latch, `codex exec` refuses the command by itself, as
+  it does without Latch.
+- Codex 0.179.0 refuses `approval_policy = "untrusted"`.
+
+What these runs do not show:
+
+- Anything about a real model: whether it asks to leave the sandbox, and
+  whether it acts on a denial or on text sent from the phone.
+- The step where a person approves the hooks inside Codex. The runs skip it
+  with `--dangerously-bypass-hook-trust`.
+- The terminal UI, an IDE front end and sub-agents. Only `codex exec` ran.
+- The app-server proxy. It was not part of the runs.
+
+The numbered list under [To verify](#to-verify) was written before these
+runs and was not gone through again item by item. Items 2 and 4 are settled
+for `codex exec` with a scripted model, and open for everything else.
 
 ## The design, and why
 
@@ -460,7 +499,9 @@ phone a second time.
 
 Each of these needs a real Codex with a signed-in account, or the published
 documentation. What could be run without an account is under
-[Checked with a real Codex binary, without an account](#checked-with-a-real-codex-binary-without-an-account).
+[Checked with a real Codex binary, without an account](#checked-with-a-real-codex-binary-without-an-account),
+and what was run with a script in the place of the model is under
+[Run with a real Codex binary and a scripted model](#run-with-a-real-codex-binary-and-a-scripted-model).
 
 1. **To verify:** what the published documentation says about hooks and the
    app-server, and what it promises about their stability. Only the source
