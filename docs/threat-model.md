@@ -6,8 +6,9 @@ exist, it says so.
 
 **Nobody outside the project has reviewed Latch.** Not the cryptography, not
 the protocol, not the daemon. The reviews that exist are the author's own notes
-in [protocol/open-items.md](protocol/open-items.md) and the test suites. No
-part has been run against a live Claude Code or Codex session.
+in [protocol/open-items.md](protocol/open-items.md) and the test suites. The
+Claude Code hook was run once per check against one version of Claude Code on
+Linux; [adapters.md](adapters.md) says what was run for each tool.
 
 ## In one paragraph
 
@@ -18,8 +19,19 @@ agent that also runs as you. A program that wants to get around it, and that is
 already allowed to run, can.
 
 What holds up best today is the part between the workstation and the phone: a
-relay or a network attacker cannot read a request or forge an approval. What
-holds up least is the workstation itself.
+relay or a network attacker cannot read a request, invent one, or forge an
+approval. What holds up least is the workstation itself.
+
+Four limits that no setting changes:
+
+- Any program that runs as you can answer a waiting request over the local
+  socket. Latch does not check which program asks.
+- That a person was present when the phone answered is what the phone app says.
+  Nothing proves it.
+- Once a phone's session keys are copied, whoever has them reads every later
+  request until you pair again.
+- The relay reads no content, but it sees when, how often and roughly how
+  seriously your agents ask.
 
 - [What is worth protecting](#what-is-worth-protecting)
 - [Parties and trust boundaries](#parties-and-trust-boundaries)
@@ -44,8 +56,8 @@ holds up least is the workstation itself.
 | The content of requests: commands, file content, paths | the agent, `latchd`, the phone |
 | Secrets inside that content | the workstation |
 | The phone's decision key (P-256) | the phone. Whoever has it can approve |
-| Session keys, one pair per phone | the workstation and the phone. Whoever has them can read later requests |
-| The workstation's identity key (Ed25519) | `identity.json`. It logs in to the relay |
+| Session keys, one pair per phone | the workstation, in plain files, and the phone. Whoever has them can read later requests |
+| The workstation's identity key (Ed25519) | `identity.json`, a plain file. It logs in to the relay and signs every message to a phone. Whoever has it and a phone's session keys can invent requests |
 | The policy | `config.toml`, `.latch.toml` |
 | The hooks | the agent's own settings file |
 
@@ -91,17 +103,27 @@ There is no boundary between Latch and other programs of the same user.
 - **Use an approval twice, late, or for something else.** An event can be
   answered once and is then gone. The daemon compares the hash with the action
   it holds and checks the expiry by its own clock. An envelope opens once.
+- **Invent a request.** Every message to a phone is signed with the
+  workstation's identity key, which the phone learned at pairing. A phone that
+  follows the specification shows nothing whose signature fails
+  ([the rule](protocol/03-envelope.md#messages-from-the-workstation-are-signed)).
 - **Pair its own phone.** The handshake needs the secret in the link. The
-  daemon also compares what the relay says about the phone with what the
-  handshake says, and refuses a device identifier it already has. `vet` in
+  six-digit code cannot be searched for either: the link holds a commitment,
+  and the workstation reveals the value behind it only after it has read the
+  phone's one handshake. The daemon also compares what the relay says about
+  the phone with what the handshake says. A device identifier is derived from
+  the device's key, so a phone cannot take another one's. `vet` in
   [`latch-daemon/src/pairing.rs`](../crates/latch-daemon/src/pairing.rs).
 
 **Can do:**
 
 - **Withhold, delay or stop.** Requests then go to the harness's prompt, or are
-  denied in bypass mode. If more than 256 envelopes in one direction are
-  withheld, the session is over until you pair again
-  ([R-8](protocol/open-items.md#r-8-a-gap-of-more-than-256-messages-ends-a-session)).
+  denied in bypass mode. Withheld messages no longer end a session: a receiver
+  accepts a jump of up to 65,536 messages. It keeps the keys of the 256 newest
+  skipped ones, so an older one that arrives late cannot be read
+  ([R-8, settled](protocol/open-items.md#settled)).
+- **Hide a request, or call it answered.** The relay can tell a phone that a
+  request is resolved when it is not.
 - **Claim that a phone is revoked, or that the quota is used up.** That stops
   delivery. It never adds a phone.
 - **See the metadata** in [privacy.md](privacy.md#what-the-relay-can-observe).
@@ -110,8 +132,16 @@ There is no boundary between Latch and other programs of the same user.
   keys are recovered from a disk or a backup.
 
 **What is left:** loss of service and a detailed record of activity. A relay
-that also has a phone's session keys can show false requests; see
-[Known weaknesses](#the-protocol).
+that also has a phone's session keys can read that phone's requests. It still
+cannot invent one, or approve one.
+
+**If the phone app is a web page**, one more party counts: the server that
+delivers the page. It delivers the code that decrypts, shows and signs, and it
+can deliver other code at any visit. A web app is only as trustworthy as that
+server. When the relay and the page come from the same operator, the statements
+above that begin with "cannot" hold only as long as the operator delivers honest
+code. The protocol has a device platform `web`; no such app is in this
+repository.
 
 ## A network attacker
 
@@ -144,19 +174,18 @@ a threshold, lengthen a time limit, or turn off redaction
 
 **Can do:**
 
-- **Turn your deny rules into questions.** If its `.latch.toml` does not parse,
-  the daemon uses a policy that asks about everything and contains none of your
-  rules (`Config::locked_down`, used by `prepare` in
-  [`engine.rs`](../crates/latch-daemon/src/engine.rs)). What you had forbidden
-  can then be approved, by you or at the harness's prompt. This breaks the rule
-  that a repository can only tighten.
+- **Make Latch ask about everything**, with a `.latch.toml` that does not parse.
+  Your own file stays in force, deny rules included, but no allow rule and no
+  temporary grant counts until the file is fixed (`Config::load_tightened` in
+  the same file). It used to replace your deny rules; that is fixed.
 - **Run code through actions that count as low risk.** `cargo test`,
   `npm test`, linters and similar commands run without a question, and what
   they do is up to the repository. That code runs as you.
 - **Inject instructions** into the agent through any file it reads. See the
   next section.
 - Deny or ask about everything, so that you grow tired of it.
-- Put text into requests: paths and branch names are shown to you as they are.
+- Put text into requests: repository, branch and agent names are shown to you as
+  they are.
 
 **What is left:** the usual danger of running somebody else's code. Latch does
 not reduce it below what the commands you allow can do.
@@ -169,20 +198,27 @@ without you.
 
 **What stops or shows it:**
 
-- Actions that touch Latch are critical risk with the reason
-  `policy_tampering`: writing to `.latch`, `.latch.toml`, the settings and hook
-  files of Claude Code, Codex and others, and commands such as `latch approve`,
-  `latch away off` or `pkill latchd`. They ask even in bypass mode, no allow
-  rule or grant covers them, the level cannot be lowered, and approval on the
-  phone needs a biometric claim. `SENSITIVE_WRITES` and the command table in
-  [`latch-policy/src/rules.rs`](../crates/latch-policy/src/rules.rs).
+- **Actions that touch Latch are denied**, with the reason `latch_tampering`.
+  This covers reading, writing or listing anything in the Latch home directory
+  (the real one, also when `LATCH_HOME` moves it), commands that change Latch
+  or answer for you, such as `latch approve`, `latch away` or `latch pair`,
+  ending `latchd` by name, and writing the hook files of Claude Code, Codex,
+  Gemini CLI and Cursor. No setting, grant or approval lifts it, also in bypass
+  mode. `latch status` and a few other commands that change nothing are
+  allowed. [`tamper.rs`](../crates/latch-policy/src/tamper.rs).
+- **Actions near it are critical and always ask**, and need a biometric claim on
+  the phone. `policy_tampering`: `.latch.toml`, other files of an agent that can
+  run code, and options that turn hooks or prompts off. `latch_home_exposed`: a
+  command that sweeps over a parent directory of the Latch home, such as
+  `tar c ~`. No allow rule or grant covers them, and their level cannot be
+  lowered.
 - A command that Latch cannot read, or whose name is only known at run time, is
   critical.
 - The text the phone shows comes from `latchd`, not from the agent's own
   description. The shown command is scrubbed and cut, and the approval is bound
   to the hash of the whole one.
-- A denied action stays denied in bypass mode, according to Claude Code's
-  documentation. To verify.
+- A denied action stays denied in bypass mode. Seen in one run of Claude Code
+  2.1.355 on Linux; for other agents see [adapters.md](adapters.md).
 
 **What does not stop it.** All of the above reads the **text of a tool call**.
 It does not see what a program does once it runs. So an agent that can run one
@@ -196,19 +232,23 @@ program of its choice can get around Latch:
   socket and is run with `cargo test` is a low-risk command.
 - **It can switch Latch off** the same way: `away off`, revoke the phone, pair
   another one, or `shutdown`. Without the daemon, bypass mode runs everything.
+- **It can release a waiting request without any answer.** `withdraw` takes back
+  a request by its identifier, which `status` lists for every program. The hook
+  then gets `ask`, also in bypass mode, where `ask` means that the action runs
+  (`take_back` in `core.rs`). Tried: a second program withdrew a waiting
+  `git push` in bypass mode and the hook printed nothing.
 - **It can edit files** from inside a program: the hooks, `config.toml`,
   `grants.json`, or a device file with a key of its own. The daemon reads the
   last two when it starts.
-- **It can read Latch's keys.** Reading `~/.latch/identity.json` or
-  `~/.latch/devices/` is scored only as a read outside the repository, medium
-  risk. In bypass mode the default policy lets that through without asking.
-  Only writes there count as tampering.
+- **It can read Latch's keys** from inside a program. A tool call that names the
+  files is denied. A script that opens them is not seen. The same is true for a
+  link that leads there, and for `kill` with the daemon's process id.
 - **It can use what no hook covers.** `AskUserQuestion` is not gated.
   `disableAllHooks`, `--bare` and managed settings turn hooks off. Codex
   outside bypass mode asks Latch only about what Codex itself wants approved.
-- **Its plans are approved by default.** `ExitPlanMode` has low risk, so Latch
-  answers `allow` and Claude Code's own question is skipped. Set `ask_tools`;
-  see [configuration.md](configuration.md#ask-about-more).
+- **An allow rule for plans removes that question.** Ending plan mode
+  (`ExitPlanMode`) and similar tools always ask by default. With such a tool in
+  `auto_allow_tools`, Latch approves the plan and Claude Code does not ask.
 - **Symbolic links** are not followed when paths are scored. A harmless-looking
   name can lead elsewhere.
 - **It can wear you out**, or hide the point of a long command: the phone shows
@@ -230,11 +270,18 @@ design: a broken Latch must not stop your work.
   its rules and mode would have asked.
 - In bypass mode there is no prompt. A running daemon answers `deny` instead
   (`no_decision` in `core.rs`). **When the daemon is stopped, crashed or too
-  slow, or when the call is larger than the hook or the daemon reads, the
-  action runs and nobody is asked.** The only trace is a line in
-  `logs/hooks.log`.
+  slow, or when the call is larger than the hook (16 MiB) or the daemon
+  (24 MiB) reads, the action runs and nobody is asked.** The only trace is a
+  line in `logs/hooks.log`, and for the daemon's limit `socket.request_too_large`
+  in `latchd.log`.
 
 So in bypass mode, stopping one process of yours removes the guard.
+
+**When nobody answers in time**, two limits count and the shorter one wins. The
+hook's own limit, just under 10 minutes, gives the harness's prompt, or a denial
+in bypass mode. `approval_timeout_min`, 30 minutes by default, gives what
+`default_timeout_action` says, by default a denial. With the defaults the hook's
+limit is always first.
 
 ## Another local user
 
@@ -250,8 +297,11 @@ does not pass it as an argument. (The test phone does take it as an argument.)
 everything.
 
 **What is left:** the protection is only as good as the permissions. If you
-make the directory readable, or a backup is, the keys are too. Windows has no
-transport at all yet, so none of this has been designed there.
+make the directory readable, or a backup is, the keys are too.
+
+**Windows.** The daemon has code for a named pipe and for access rules that let
+in only your user. The `latch` command refuses to run there, so nobody can use
+it, and none of it has been tried by a person.
 
 ## A stolen or compromised phone
 
@@ -260,31 +310,35 @@ on the phone app. The phone apps are separate and are not described here.
 
 **Stolen and unlocked.** The thief can read waiting requests, approve low and
 medium risk, deny, and send instructions to the agent. High and critical risk
-needs `user_presence: biometric`.
+needs `user_presence: biometric`. So does taking back changes and letting a
+stuck run go on.
 
 **`user_presence` is self-reported.** It is a field that the phone app fills in
 and signs. The daemon learns that the app *says* a biometric check happened,
 not that the hardware made one. Someone who controls the app, or its key, can
-claim it. **A change is in progress**: a second key per phone that the hardware
-releases only after a fresh check, so that the key proves presence. It is not
-in the code described here
+claim it. **Nothing in Latch proves that a person was present.** This is a known
+limit of the protocol, not a gap that a setting closes: a phone has one decision
+key, and it signs every answer
 ([R-5](protocol/open-items.md#r-5-user_presence-is-self-reported)).
 
-**Instructions need no presence.** `STEER` puts text into the agent's context
-at any risk level with `user_presence: none`. An agent acts on such text. What
-it then does is still checked by the policy.
+**Instructions need only an unlocked phone.** `STEER` puts text into the agent's
+context at any risk level. An agent acts on such text. What it then does is
+still checked by the policy. The daemon refuses every answer that claims less
+than an unlocked phone.
 
 **Copied session keys.** Whoever copies them once can read every later request,
-because the ratchet has no fresh key agreement. They cannot approve anything
-without the decision key. With control of the relay as well, they can show you
-a false request, and your approval would release the real one
-([N-4](protocol/open-items.md#n-4-events-are-not-signed-by-the-workstation)).
+because the ratchet has no fresh key agreement. **There is no recovery until you
+revoke the phone and pair it again**
+([R-9](protocol/open-items.md#r-9-no-recovery-after-a-key-is-copied)). They
+cannot approve anything without the phone's decision key, and cannot show you a
+false request without the workstation's identity key.
 
 **What you can do:** `latch devices revoke <device_id>` on the workstation. It
 deletes that phone's keys and closes its requests at once, also when the relay
 cannot be reached (`revoke` in `engine.rs`). Between the loss and that command
-the phone works. A grant that the phone gave before is not withdrawn by
-revoking it. It ends by itself, after eight hours at most.
+the phone works. **A grant that the phone gave before stays in force**: revoking
+does not remove it. It ends by itself, after 15 minutes unless you raised
+`grant_ttl_seconds` (8 hours at most).
 
 ## A compromised workstation
 
@@ -310,8 +364,11 @@ commit ([`ci.yml`](../.github/workflows/ci.yml)). TLS and cryptography come from
 established Rust crates. The hooks file is changed only after a yes, or with
 `--yes`, and a backup is kept.
 
-**What does not exist today:** releases, signed binaries, build provenance,
-reproducible builds, and dependency auditing in CI. Whoever builds from source
+A release workflow that signs build provenance is written
+([releasing.md](releasing.md)); no release has been made with it.
+
+**What does not exist today:** releases, reproducible builds, and dependency
+auditing in CI. Whoever builds from source
 trusts this repository, its dependencies and the Rust toolchain.
 
 **What is left:** a malicious dependency in `latchd` would hold every key and
@@ -322,28 +379,32 @@ hook's command changes, but not when the file behind it does.
 ## Known weaknesses
 
 "Open" means that nothing in the code addresses it. "Reduced" means that part
-is handled and the entry says what is left. Entries with a letter and a number
+is handled and the entry says what is left. "Closed" means that the code handles
+it; the entry says how, and any limit that remains. Entries with a letter and a number
 are explained in [protocol/open-items.md](protocol/open-items.md).
 
 ### The workstation
 
 | Weakness | Status |
 |:--|:--|
-| Any process running as you can use the socket: approve, revoke, pair, stop | Open. The daemon checks the user, not the program |
-| In bypass mode an action runs unasked when the daemon does not answer the hook | Open, by design of the hook |
+| Any process running as you can use the socket: approve, withdraw, revoke, pair, stop | Open. The daemon checks the user, not the program |
+| In bypass mode an action runs unasked when the daemon does not answer the hook, or the call is too large to read | Open, by design of the hook |
+| In bypass mode a withdrawn request runs unasked, and any program of yours can withdraw one | Open. `withdraw` answers `ask` in every mode |
+| Revoking a phone leaves the grants it gave | Open. They end after `grant_ttl_seconds`, 15 minutes by default |
+| No lasting record of who decided what. `latchd.log` is rotated, and drops lines when it cannot keep up | Open. A log for finding faults, not an audit record |
 | No visible notice when a hook gives up | Open. `logs/hooks.log` only |
-| A `.latch.toml` that does not parse replaces your own rules, deny rules included, with "ask about everything" | Open |
+| A `.latch.toml` that does not parse replaced your own rules, deny rules included | Closed. Your own file stays in force and everything else is asked about. A broken `config.toml` keeps the deny rules that can still be read |
 | Low-risk commands run repository code without a question, and skip the harness's prompt | Open. Use `ask_bash_patterns` |
-| `ExitPlanMode` is allowed by the default policy | Open. Use `ask_tools` |
-| Reading Latch's own keys is medium risk, so bypass mode does not ask | Open. Use `ask_paths = ["~/.latch/**"]` |
-| Latch's own directory is recognised by the name `.latch`. With `LATCH_HOME` set to another name, writes there are only high risk (outside the repository) | Open. Keep the default name |
+| `ExitPlanMode` was allowed by the default policy | Closed. It always asks, unless `auto_allow_tools` names it |
+| Tool calls that read or change Latch's own files | Closed for calls that name them: denied, whatever the configuration says. Open for programs that open the files themselves |
+| With `LATCH_HOME` set, Latch did not recognise its own directory | Closed. The rule uses the real directory, and `~/.latch` and any directory named `.latch` as well |
 | Identity key and session keys are unencrypted files | Open |
 | `grants.json` and the device files are trusted when the daemon starts | Open. Only file permissions protect them |
 | Symbolic links are not followed when paths are scored | Open |
 | The approval does not check that files are unchanged ([N-15](protocol/open-items.md#n-15-the-pre-image-tree-hash)) | Open. The hash field exists and is always empty |
-| `second_approver_required` is satisfied by one approval | Open. The reason only forces a question |
-| Loop detection, the grace period and the shim have settings and no effect | Open |
-| No local transport on Windows ([N-17](protocol/open-items.md#n-17-the-local-transport-on-windows)) | Open. The daemon does not start there |
+| `[team] escalate_paths` names no second approver: one approval is enough | Open. The reason, `escalated_path`, only forces a question |
+| The settings `[loop_detection]`, `local_grace_sec` and `[shim]` have no effect | Open. The daemon does not count repeats |
+| Windows ([N-17](protocol/open-items.md#n-17-the-local-transport-on-windows)) | Open. The daemon has a named pipe there; the `latch` command refuses to run, and nobody has tried it |
 
 ### The secret scrubber
 
@@ -355,7 +416,8 @@ It works on known formats, telling names and random-looking text. It misses:
 - the rest of an unquoted value after its first space;
 - the middle of a private key, when neither its first nor its last line is in
   the text;
-- paths, branch names, repository names and JSON keys, which it is not given.
+- repository, branch, session and agent names and JSON keys, which it is not
+  given. The working directory and the paths of a diff are scrubbed.
 
 It also removes harmless text, such as a hash next to the word "token". There
 is no setting for your own patterns yet, though the library supports them. A
@@ -374,9 +436,9 @@ open; this is a limit of the approach.
 
 | Weakness | Status |
 |:--|:--|
-| No adapter has run against a live harness | Open. See "To verify" for [Claude Code](../crates/latch-adapters/docs/claude-code.md#to-verify) and [Codex](../crates/latch-adapters/docs/codex.md#to-verify) |
+| Most adapters have never met the real tool with a real model | Open. Claude Code is the exception, on Linux only. [adapters.md](adapters.md) has one status per tool |
 | Codex outside bypass mode: a Latch deny rule does not stop what Codex's own rules let through | Open, by design |
-| Codex app-server proxy: terminal input, permission requests and "human command" checkpoints are not gated | Open, by design. The command is not connected yet |
+| Codex app-server proxy: terminal input, permission requests and "human command" checkpoints are not gated | Open, by design. No command starts the proxy yet |
 | Claude Code: file mentions and commands that a skill injects do not reach the hook, according to its documentation | Open |
 | Claude Code: in some set-ups a "mod" may approve what a hook denied | To verify |
 
@@ -393,36 +455,36 @@ open; this is a limit of the approach.
 
 | Item | Weakness | Status |
 |:--|:--|:--|
-| [N-1](protocol/open-items.md#n-1-periodic-re-keying), [R-9](protocol/open-items.md#r-9-no-recovery-after-a-key-is-copied) | No new key agreement during a pairing. Copied session keys open every later message | Open. Revoke and pair again |
-| [N-2](protocol/open-items.md#n-2-a-kill-command-that-is-not-tied-to-an-event) | A phone cannot stop an agent unless a request waits, and then only deny it | Open |
+| [R-9](protocol/open-items.md#r-9-no-recovery-after-a-key-is-copied), N-1 | No new key agreement during a pairing. Copied session keys open every later message | Open, and decided: this version has none ([re-keying](protocol/open-items.md#re-keying-with-an-asymmetric-ratchet) is not built). Revoke and pair again |
+| [N-2](protocol/open-items.md#n-2-a-kill-command-that-is-not-tied-to-an-event) | A phone cannot stop an agent when it wants to. It can answer a loop notice with "stop", which takes effect at the agent's next request | Open. Only the terminal wrapper sends a notice that offers it ([details](how-it-works.md#stopping-a-run)) |
 | [N-3](protocol/open-items.md#n-3-compression) | Compression would leak through sizes | Not used today |
-| [N-4](protocol/open-items.md#n-4-events-are-not-signed-by-the-workstation) | Events are not signed by the workstation. Copied session keys plus the relay allow false requests | Open |
+| N-4 | Events were not signed by the workstation | [Closed](protocol/open-items.md#settled). Every message to a phone is signed with the identity key and fits one place in one session. What is left: the key is a plain file |
 | [N-5](protocol/open-items.md#n-5-the-approval-gate-for-agents-that-run-in-the-cloud) | Nothing for agents that run in the cloud | Not built |
 | [N-6](protocol/open-items.md#n-6-blobs-associated-data-upload-and-download) | Blobs show their exact size and are not bound to their event by the encryption | Open. The daemon sends none |
-| [N-7](protocol/open-items.md#n-7-the-push-payload), [R-11](protocol/open-items.md#r-11-inline-diffs-barely-fit-in-a-push) | Push payload not defined; a diff barely fits | Open. The relay here sends no push messages |
+| [N-7](protocol/open-items.md#n-7-the-push-payload) | The push payload is not defined | Open. The relay here sends no push messages |
+| R-11 | A diff barely fitted in a push | [Closed](protocol/open-items.md#settled). A diff is sent inside a request only up to 896 bytes. The limits of the push services are still to verify |
 | [N-8](protocol/open-items.md#n-8-phone-requests-that-are-not-defined) | A phone cannot tell that it was revoked | Open |
 | [N-9](protocol/open-items.md#n-9-delivery-of-the-paired-message), [N-12](protocol/open-items.md#n-12-relay-policy-with-no-numbers) | Relay limits are not specified: slots, sizes, how long events are kept | Open. The reference relay has its own numbers |
 | [N-13](protocol/open-items.md#n-13-two-ways-to-clear-an-event) | The relay can tell a phone that a request is resolved when it is not | Open. It could also just not deliver it |
-| [N-14](protocol/open-items.md#n-14-pattern-grants) | The syntax and reach of pattern grants is not in the specification | Reduced. The daemon refuses broad patterns and applies grants up to medium risk only |
+| [N-14](protocol/open-items.md#n-14-pattern-grants) | A grant is one tap that allows many actions | Reduced. The workstation proposes each grant and accepts it back only unchanged. None is offered for high or critical risk, and none covers more than medium |
 | [N-16](protocol/open-items.md#n-16-accounts-first-login-and-key-rotation) | A relay trusts the first key it sees for a workstation; the key cannot be replaced | Open |
 | [N-18](protocol/open-items.md#n-18-sharing-a-session-between-two-processes) | Two processes on a phone can damage a shared session | Open. Concerns the phone apps |
 | [N-19](protocol/open-items.md#n-19-clocks) | No rule for clocks that differ | Reduced. Only the workstation's clock decides expiry |
 | [N-20](protocol/open-items.md#n-20-answers-in-the-local-protocol) | Some answers of the local protocol are not specified | Open. Not known to be exploitable |
-| [R-1](protocol/open-items.md#r-1-the-six-digit-code-is-compared-not-entered) | The pairing code is compared, not typed. A reflex "yes" accepts a stranger who saw the QR code | Open. `--accept-code` compares by program |
-| [R-2](protocol/open-items.md#r-2-the-relays-copy-of-the-device-is-not-authenticated), [R-14](protocol/open-items.md#r-14-device-identifiers-are-chosen-by-phones) | The relay's copy of a device is not authenticated; phones choose their identifiers | Handled in the daemon by `vet`: both copies must agree, and a known identifier is refused. Open for relays |
-| [R-3](protocol/open-items.md#r-3-canonical-json-depends-on-float-formatting), [G-2](protocol/open-items.md#g-2-canonical_json-depends-on-build-features-of-serde_json) | Hashes of numbers with a fraction depend on how a library prints them | Open. A test vector fails if it changes. The effect is a refused decision |
-| [R-4](protocol/open-items.md#r-4-what-the-decision-check-leaves-open) | Instructions need no presence. Events without an action never need biometrics. One biometric approval can create a grant for eight hours | Reduced. The policy applies a grant only up to medium risk. The rest is open |
-| [R-5](protocol/open-items.md#r-5-user_presence-is-self-reported) | Presence is what the phone app claims | Open. A change is in progress |
+| [R-1](protocol/open-items.md#r-1-the-six-digit-code-is-compared-not-entered) | The pairing code is compared, not typed. A reflex "yes" accepts a stranger who saw the QR code | Reduced. A stranger can no longer search for a matching code: the link commits to a value that is revealed after the phone's one handshake. You still have to compare. `--accept-code` compares by program |
+| R-2, R-14, G-6 | The relay's copy of a device was not authenticated; phones chose their identifiers; a queued event does not name its workstation | [Closed](protocol/open-items.md#settled). An identifier is derived from the device's key, and a new key is made for every pairing. The daemon refuses a pairing where the relay's copy differs, and the reference relay refuses an identifier it already has |
+| R-3, G-2 | Hashes depended on how a library prints numbers | [Closed](protocol/open-items.md#settled). Arguments travel and are signed as JSON text, byte for byte. What is left is a check of that text that [depends on a build feature](protocol/open-items.md#g-2-the-json-text-check-depends-on-build-features-of-serde_json) |
+| [R-4](protocol/open-items.md#r-4-what-the-decision-check-leaves-open) | What the check of an answer leaves open | Reduced. Every answer needs at least an unlocked phone, an event without a risk level counts as high, and a field that does not belong to the answer is refused |
+| [R-5](protocol/open-items.md#r-5-user_presence-is-self-reported) | Presence is what the phone app claims | Open. A known limit of the protocol |
 | [R-6](protocol/open-items.md#r-6-signed-requests-can-be-repeated-for-five-minutes) | Phone requests can be repeated for five minutes and do not name the relay | Open. Harmless with today's requests |
-| [R-7](protocol/open-items.md#r-7-unknown-enumeration-values), [G-8](protocol/open-items.md#g-8-schema_version-is-written-and-never-read) | No version exchange between phone and workstation; an unknown value refuses the whole message | Open. It fails closed |
-| [R-8](protocol/open-items.md#r-8-a-gap-of-more-than-256-messages-ends-a-session) | More than 256 lost envelopes end a session | Reduced. The daemon seals only when it can send, repeats the same bytes, and takes a refused number back. The relay can still cause it |
-| [R-10](protocol/open-items.md#r-10-metadata-the-relay-sees) | The relay sees a detailed activity record | Open |
+| [R-7](protocol/open-items.md#r-7-what-is-left-of-unknown-values), [G-8](protocol/open-items.md#g-8-schema_version-is-written-and-never-read) | No version exchange between phone and workstation | Reduced. An unknown value no longer breaks a reader: it is kept, and an event of an unknown type accepts no answer. Some lists are still closed |
+| R-8 | More than 256 lost envelopes ended a session | [Closed](protocol/open-items.md#settled). A jump of up to 65,536 is accepted. A message older than the 256 newest skipped ones is lost, and the session goes on. A session that is broken anyway is reported to the other side in a signed notice, and `latch devices` shows it |
+| [R-10](protocol/open-items.md#r-10-metadata-the-relay-sees) | The relay sees a detailed activity record ([the list](privacy.md#what-the-relay-can-observe)) | Open |
 | [R-12](protocol/open-items.md#r-12-live-activity-state-is-not-authenticated) | Lock-screen activity state is not authenticated | Open. The daemon sends none |
-| [R-13](protocol/open-items.md#r-13-what-pairing-binds-and-what-it-does-not) | The handshake does not bind the relay's address, the link version or the label | Open. Whoever can change the QR code can change everything in it |
+| [R-13](protocol/open-items.md#r-13-what-pairing-binds-and-what-it-does-not) | The handshake binds the workstation's identity key, but not the relay's address, the link version or the label | Open. Whoever can change the QR code can change everything in it |
 | [R-15](protocol/open-items.md#r-15-the-relay-decides-who-is-revoked-on-its-side) | The relay keeps its own list of revoked devices | Handled in the daemon. The relay's list only reduces delivery |
 | [G-3](protocol/open-items.md#g-3-verify_signature-accepts-a-compressed-decision-key) | The signature check accepts a key form that pairing refuses | Open. No such key can be stored through pairing |
 | [G-5](protocol/open-items.md#g-5-length-limits-in-the-pairing-link) | Text in a pairing link has no length limit | Open. Concerns the phone apps |
-| [G-6](protocol/open-items.md#g-6-a-queued-event-does-not-name-its-workstation) | A queued event does not name its workstation | Open. Costs work, not safety |
 | [G-9](protocol/open-items.md#g-9-smaller-points) | Smaller points, such as unsigned fields in the login | Open |
 
 ## What has been reviewed and tested
@@ -436,7 +498,8 @@ open; this is a limit of the approach.
 | Test vectors | Generated by the reference code. A second implementation in the tests (`latch-vectors/tests/independent.rs`) checks them. It is by the same project |
 | Daemon, relay and test phone together | Automated tests on one machine (`latch-daemon/tests/`), refusals included |
 | Policy | Tables of commands with their expected risk, and wrapped variants (`latch-policy/tests/commands.rs`) |
-| Live Claude Code or Codex | **Not tested** |
+| Real Claude Code with a real model | Ten checks passed once each on 2026-12-22: version 2.1.355, Linux, runs without a screen ([verify/](../verify/README.md)) |
+| Real Codex and nine other tools | Run with a scripted stand-in for the model, on Linux. See [adapters.md](adapters.md) |
 | Any tool in the compatibility lab | **0 of 620 tested** |
 | macOS on real hardware | **Not tested** |
 
@@ -449,12 +512,14 @@ Protections that were planned and that the code does not have:
 
 - a check that files are unchanged between the request and the approval;
 - keys in the system keychain;
-- events signed by the workstation;
+- a check of which program uses the local socket;
+- a lasting record of decisions;
 - fresh session keys during a pairing;
 - replacing the workstation's identity key;
-- proof of presence by hardware (in progress);
+- proof that a person was present;
 - a second approver;
-- stopping an agent and its processes from the phone;
+- stopping an agent from the phone at any time, or its processes;
+- loop detection in the daemon;
 - a visible warning when a bypass run is not guarded;
-- signed releases with provenance, and dependency auditing;
+- a release, and dependency auditing;
 - an external review.
