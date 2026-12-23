@@ -41,6 +41,35 @@ fn relay_lines(world: &World, part: &str) -> usize {
     world.relay.log_lines().iter().filter(|line| line.contains(part)).count()
 }
 
+/// The harness says that the agent of [`session`] goes round in circles.
+fn loop_notice() -> Operation {
+    let Operation::Gate { agent, capabilities, .. } = Gate::bash(LOW).can_cancel().operation() else { unreachable!() };
+    let info = latch_proto::event::LoopInfo {
+        kind: latch_proto::event::LoopKind::Repeat,
+        detail: "The same command failed five times.".into(),
+        repeat_count: Some(5),
+    };
+    Operation::Notify { agent, notice: latch_proto::local::Notice::LoopDetected { info }, capabilities }
+}
+
+fn stored_grants(world: &World) -> String {
+    std::fs::read_to_string(world.home.path().join("grants.json")).unwrap_or_default()
+}
+
+/// The phone allows [`MEDIUM`] for a time, once in `session-1` and once in
+/// `session-2`.
+async fn allow_similar_in_two_sessions(world: &World, phone: &Phone) {
+    for session in ["session-1", "session-2"] {
+        let asked = world.gate(Gate::bash(MEDIUM).session(session));
+        let event = phone.next_event().await;
+        let pattern_grant = Some(event.suggested_grants[0].clone());
+        let similar = DecideOptions { pattern_grant, ..DecideOptions::default() };
+        phone.decide(&event, DecisionKind::ApprovePattern, similar).await.unwrap();
+        assert_eq!(verdict(&answer(asked).await).0, Verdict::Allow);
+    }
+    wait_until("both grants are on disk", || stored_grants(world).matches(MEDIUM).count() == 2).await;
+}
+
 /// The session every [`Gate`] belongs to unless it says otherwise.
 fn session() -> AgentSession {
     AgentSession { harness: "claude-code".into(), session_id: "session-1".into() }
@@ -201,16 +230,7 @@ async fn a_stop_while_nothing_waits_is_kept_over_a_restart_for_the_next_request(
 async fn a_stop_ends_the_grants_of_its_session() {
     let mut world = World::start().await;
     let phone = world.pair("Test phone").await;
-    let stored = |world: &World| std::fs::read_to_string(world.home.path().join("grants.json")).unwrap_or_default();
-    for session in ["session-1", "session-2"] {
-        let asked = world.gate(Gate::bash(MEDIUM).session(session));
-        let event = phone.next_event().await;
-        let pattern_grant = Some(event.suggested_grants[0].clone());
-        let similar = DecideOptions { pattern_grant, ..DecideOptions::default() };
-        phone.decide(&event, DecisionKind::ApprovePattern, similar).await.unwrap();
-        assert_eq!(verdict(&answer(asked).await).0, Verdict::Allow);
-    }
-    wait_until("both grants are on disk", || stored(&world).matches(MEDIUM).count() == 2).await;
+    allow_similar_in_two_sessions(&world, &phone).await;
 
     // Another request waits, so that the stop is given to it and not kept.
     let waiting = world.gate(Gate::bash("npm install right-pad"));
@@ -219,8 +239,30 @@ async fn a_stop_ends_the_grants_of_its_session() {
     assert_eq!(verdict(&answer(waiting).await), (Verdict::Deny, DecidedBy::Phone, true));
     assert_eq!(phone.wait_command(&command).await.0, CommandOutcome::Told);
     wait_until("the stop is acknowledged", || relay_lines(&world, ": acknowledged") > 0).await;
-    let left = stored(&world);
+    let left = stored_grants(&world);
     assert_eq!(left.matches(MEDIUM).count(), 1, "one grant is left: {left}");
+    assert!(left.contains("session-2") && !left.contains("session-1"), "{left}");
+
+    // The other session goes on under its grant, also after a restart.
+    restart(&mut world).await;
+    let elsewhere = answer(world.gate(Gate::bash(MEDIUM).session("session-2"))).await;
+    assert_eq!(verdict(&elsewhere), (Verdict::Allow, DecidedBy::Policy, false));
+    world.stop().await;
+}
+
+/// `KILL`, the answer to a loop notice, is a stop too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn kill_ends_the_grants_of_its_session() {
+    let mut world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    allow_similar_in_two_sessions(&world, &phone).await;
+
+    assert_eq!(world.call(loop_notice()).await, Outcome::Ok);
+    let event = phone.next_event().await;
+    phone.decide(&event, DecisionKind::Kill, DecideOptions::default()).await.unwrap();
+    assert_eq!(phone.wait_result(&event.event_id).await.0, DecisionOutcome::Accepted);
+    wait_until("one grant is left", || stored_grants(&world).matches(MEDIUM).count() == 1).await;
+    let left = stored_grants(&world);
     assert!(left.contains("session-2") && !left.contains("session-1"), "{left}");
 
     // The other session goes on under its grant, also after a restart.
@@ -350,14 +392,7 @@ async fn an_approval_that_could_not_be_saved_comes_again_and_counts_once() {
 async fn a_stop_that_answers_a_notice_is_accepted_when_it_is_saved() {
     let (mut world, proxy) = world_behind_a_proxy().await;
     let phone = world.pair("Test phone").await;
-    let Operation::Gate { agent, capabilities, .. } = Gate::bash(LOW).can_cancel().operation() else { unreachable!() };
-    let info = latch_proto::event::LoopInfo {
-        kind: latch_proto::event::LoopKind::Repeat,
-        detail: "The same command failed five times.".into(),
-        repeat_count: Some(5),
-    };
-    let notice = latch_proto::local::Notice::LoopDetected { info };
-    assert_eq!(world.call(Operation::Notify { agent, notice, capabilities }).await, Outcome::Ok);
+    assert_eq!(world.call(loop_notice()).await, Outcome::Ok);
     let event = phone.next_event().await;
 
     let home = world.home.path().to_owned();
@@ -491,14 +526,7 @@ async fn the_same_message_sent_again_does_nothing() {
 async fn a_stop_ends_a_loop_notice_and_reaches_the_next_request() {
     let world = World::start().await;
     let phone = world.pair("Test phone").await;
-    let Operation::Gate { agent, capabilities, .. } = Gate::bash(LOW).can_cancel().operation() else { unreachable!() };
-    let info = latch_proto::event::LoopInfo {
-        kind: latch_proto::event::LoopKind::Repeat,
-        detail: "The same command failed five times.".into(),
-        repeat_count: Some(5),
-    };
-    let notice = latch_proto::local::Notice::LoopDetected { info };
-    assert_eq!(world.call(Operation::Notify { agent, notice, capabilities }).await, Outcome::Ok);
+    assert_eq!(world.call(loop_notice()).await, Outcome::Ok);
     let event: Event = phone.next_event().await;
     let command = stop(&phone).await;
     assert_eq!(phone.wait_result(&event.event_id).await.3, Some(EndedBy::ThisDevice));
