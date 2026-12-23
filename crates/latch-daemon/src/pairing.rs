@@ -452,7 +452,7 @@ mod tests {
     /// Runs the real handshake for a device that describes itself as given.
     fn answer(device: &DeviceDescription) -> AcceptedPairing {
         let offer = PairingOffer::new("https://relay.example", "slot_1", "wks_1", "laptop", [9; 32], None);
-        let phone = respond(offer.link(), device, &AgreementKeypair::generate().private).unwrap();
+        let phone = respond(offer.link(), device, AgreementKeypair::generate().private()).unwrap();
         offer.accept(&phone.handshake).unwrap()
     }
 
@@ -461,13 +461,13 @@ mod tests {
     fn opened(device: &DeviceDescription) -> Result<AcceptedPairing, latch_crypto::CryptoError> {
         let offer = PairingOffer::new("https://relay.example", "slot_1", "wks_1", "laptop", [9; 32], None);
         let payload = serde_json::to_vec(device).unwrap();
-        let private = AgreementKeypair::generate().private;
+        let private = *AgreementKeypair::generate().private();
         let phone = latch_crypto::pairing::respond_with_raw_payload(
             offer.link(),
             &payload,
             &device.device_id,
             &private,
-            &AgreementKeypair::generate().private,
+            AgreementKeypair::generate().private(),
         )
         .unwrap();
         offer.accept(&phone.handshake)

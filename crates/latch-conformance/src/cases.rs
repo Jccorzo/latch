@@ -1570,7 +1570,7 @@ async fn blob_round_trip(context: Context) -> CaseResult {
     ensure!(response.ok(), "the download was refused: {}", response.describe());
     let hash: [u8; 32] = Sha256::digest(&response.body).into();
     ensure!(hash == sealed.ciphertext_sha256, "the downloaded bytes do not have the hash that was announced");
-    let opened = latch_crypto::blob::open(&sealed.key, &response.body)
+    let opened = latch_crypto::blob::open(sealed.key(), &response.body)
         .map_err(|e| format!("the downloaded blob does not decrypt: {e}"))?;
     ensure!(opened == plaintext, "the decrypted blob differs from what was sealed");
     Ok(format!("{} bytes uploaded, downloaded, hash checked and decrypted", sealed.ciphertext.len()))

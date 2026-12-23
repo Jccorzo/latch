@@ -6,7 +6,7 @@ use latch_proto::phone::{
     PairCompleteRequest, PushEnvironment as ProtoPushEnvironment, PushRegistration as ProtoPushRegistration,
 };
 use latch_proto::relay::RelayDevice;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::error::{guard, LatchError};
 use crate::keys::{auth_identity, secret32, DeviceKeys};
@@ -38,8 +38,8 @@ pub struct PairingLinkInfo {
 /// Parses a link. `PairingLink::parse` applies every rule of the protocol
 /// to it: the relay URL, the two identifiers, the three keys. Nothing is
 /// added or forgiven here, white space around the text included, so that
-/// this library and the workstation agree on what a link is. The caller
-/// wipes the secret when done.
+/// this library and the workstation agree on what a link is. The link
+/// wipes its secret when it is dropped.
 fn parse_link(text: &str) -> Result<PairingLink, LatchError> {
     PairingLink::parse(text).map_err(|_| LatchError::InvalidPairingLink)
 }
@@ -56,15 +56,16 @@ fn parse_link(text: &str) -> Result<PairingLink, LatchError> {
 pub fn parse_pairing_link(link: String) -> Result<PairingLinkInfo, LatchError> {
     guard(|| {
         let text = Zeroizing::new(link);
-        let mut link = parse_link(&text)?;
-        link.pairing_secret.zeroize();
+        // The link wipes its secret when it is dropped, at the end of this
+        // call.
+        let link = parse_link(&text)?;
         Ok(PairingLinkInfo {
-            relay_url: link.relay,
-            slot_id: link.slot_id,
-            workstation_id: link.workstation_id,
-            workstation_label: link.workstation_label,
+            relay_url: link.relay.clone(),
+            slot_id: link.slot_id.clone(),
+            workstation_id: link.workstation_id.clone(),
+            workstation_label: link.workstation_label.clone(),
             workstation_identity_key: link.identity_key.to_vec(),
-            referrer: link.referrer,
+            referrer: link.referrer.clone(),
         })
     })
 }
@@ -282,7 +283,7 @@ fn respond(
         let agreement = secret32(agreement_key)?;
         let decision_key = crate::keys::decision_public_key(&decision_public_key)?;
         let push = push.map(PushRegistration::into_proto).transpose()?;
-        let mut link = parse_link(&text)?;
+        let link = parse_link(&text)?;
 
         if device.replaces_device_id.as_deref().is_some_and(|id| !is_valid_id(id)) {
             return Err(LatchError::InvalidArgument("replaces_device_id"));
@@ -299,9 +300,7 @@ fn respond(
             replaces_device_id: device.replaces_device_id,
             ..DeviceDescription::new(&device.label, platform, decision_key.clone(), &auth_public)
         };
-        let response = latch_crypto::pairing::respond(&link, &description, &agreement);
-        link.pairing_secret.zeroize();
-        let response = response?;
+        let response = latch_crypto::pairing::respond(&link, &description, &agreement)?;
 
         let complete = PairCompleteRequest {
             device: RelayDevice { device_id: description.device_id.clone(), auth_key: description.auth_key },
@@ -317,9 +316,9 @@ fn respond(
             request: http_request(&link.relay, &request, None)?,
             state: PhoneState::new(response.session, decision_key, link.identity_key).to_bytes(),
             device_id: description.device_id,
-            workstation_id: link.workstation_id,
-            workstation_label: link.workstation_label,
-            relay_url: link.relay,
+            workstation_id: link.workstation_id.clone(),
+            workstation_label: link.workstation_label.clone(),
+            relay_url: link.relay.clone(),
             pending_code: response.pending_code.to_bytes().to_vec(),
             handshake: response.handshake,
         })

@@ -212,10 +212,10 @@ impl Diff {
             Some(patch) => {
                 let sealed = latch_crypto::blob::seal(patch.as_bytes());
                 Delivery::Blob(PendingBlob {
-                    ciphertext: sealed.ciphertext,
                     ciphertext_sha256: sealed.ciphertext_sha256,
-                    key: sealed.key,
+                    key: *sealed.key(),
                     counts,
+                    ciphertext: sealed.into_ciphertext(),
                 })
             }
         }

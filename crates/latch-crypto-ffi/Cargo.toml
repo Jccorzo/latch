@@ -34,10 +34,9 @@ required-features = ["bindgen"]
 
 [dependencies]
 latch-proto.workspace = true
-# Not `workspace = true`: the workspace entry turns on `software-signer`, a
-# decision key held in process memory, and a member cannot turn a workspace
-# default off. A phone signs in its hardware keystore, so this build leaves
-# the software signer out.
+# Without `software-signer`, a decision key held in process memory: a phone
+# signs in its hardware keystore. The feature is off by default; it is also
+# named off here so that this build never gets it from a default.
 latch-crypto = { path = "../latch-crypto", version = "0.0.1", default-features = false }
 serde.workspace = true
 serde_json.workspace = true

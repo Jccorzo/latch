@@ -49,7 +49,7 @@ pub fn create_device_keys() -> Result<DeviceKeys, LatchError> {
         let auth = SigningIdentity::generate();
         let agreement = AgreementKeypair::generate();
         let auth_key = Zeroizing::new(auth.to_bytes());
-        Ok(DeviceKeys { auth_key: auth_key.to_vec(), agreement_key: agreement.private.to_vec() })
+        Ok(DeviceKeys { auth_key: auth_key.to_vec(), agreement_key: agreement.private().to_vec() })
     })
 }
 

@@ -20,7 +20,8 @@ tls = ["dep:tokio-rustls", "dep:webpki-roots"]
 
 [dependencies]
 latch-proto.workspace = true
-latch-crypto.workspace = true
+# The suite plays a phone, with a decision key in process memory.
+latch-crypto = { workspace = true, features = ["software-signer"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -667,7 +667,7 @@ fn a_request_key_that_signs_outside_the_library_is_enough() {
     let respond = |auth_public: Vec<u8>, push: Option<PushRegistration>| {
         respond_to_pairing_with_public_auth_key(
             link.to_app_url(),
-            agreement.private.to_vec(),
+            agreement.private().to_vec(),
             auth_public,
             keystore.public_sec1(),
             device.clone(),
@@ -807,7 +807,7 @@ fn a_blob_is_checked_and_opened() {
         inline_hunks: None,
         external_blob: Some(BlobRef {
             blob_id: "blob_01TEST".into(),
-            key: sealed.key.to_vec(),
+            key: sealed.key().to_vec(),
             ciphertext_sha256: sealed.ciphertext_sha256,
             size: sealed.ciphertext.len() as u64,
         }),
@@ -841,7 +841,7 @@ fn a_blob_is_checked_and_opened() {
     );
     let mut short_key = event.clone();
     short_key.diff_summary.as_mut().unwrap().external_blob.as_mut().unwrap().key = vec![9; 16];
-    assert_eq!(open_blob(event_json(&short_key), sealed.ciphertext).err(), Some(LatchError::InvalidKey));
+    assert_eq!(open_blob(event_json(&short_key), sealed.into_ciphertext()).err(), Some(LatchError::InvalidKey));
 }
 
 #[test]

@@ -284,7 +284,7 @@ async fn the_phones_requests_work_against_the_reference_relay() {
         inline_hunks: None,
         external_blob: Some(BlobRef {
             blob_id: blob_id.clone(),
-            key: blob.key.to_vec(),
+            key: blob.key().to_vec(),
             ciphertext_sha256: blob.ciphertext_sha256,
             size: blob.ciphertext.len() as u64,
         }),

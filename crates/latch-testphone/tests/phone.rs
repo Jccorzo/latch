@@ -483,13 +483,13 @@ fn blobs_are_verified_and_decrypted() {
     wks.relay.put_blob("blob_1", sealed.ciphertext.clone());
     let mut blob = BlobRef {
         blob_id: "blob_1".into(),
-        key: sealed.key.to_vec(),
+        key: sealed.key().to_vec(),
         ciphertext_sha256: sealed.ciphertext_sha256,
         size: sealed.ciphertext.len() as u64,
     };
     assert_eq!(phone.fetch_blob(&blob).unwrap(), b"--- a/x\n+++ b/x\n");
 
-    wks.relay.put_blob("blob_1", latch_crypto::blob::seal(b"other").ciphertext);
+    wks.relay.put_blob("blob_1", latch_crypto::blob::seal(b"other").into_ciphertext());
     assert!(matches!(phone.fetch_blob(&blob), Err(Error::BlobHash)));
     blob.blob_id = "../devices".into();
     assert!(matches!(phone.fetch_blob(&blob), Err(Error::BadId(_))));

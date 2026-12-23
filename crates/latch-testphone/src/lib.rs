@@ -200,12 +200,12 @@ impl TestPhone {
             replaces_device_id: replaces.map(str::to_owned),
             ..DeviceDescription::new(label, DevicePlatform::Test, decision_key.public_sec1(), &auth_key.public())
         };
-        let response = latch_crypto::pairing::respond(&link, &device, &agreement.private)?;
+        let response = latch_crypto::pairing::respond(&link, &device, agreement.private())?;
         let state = State::new(
             &link,
             device.device_id.clone(),
             device.label,
-            &agreement.private,
+            agreement.private(),
             &auth_key.to_bytes(),
             &decision_key,
             response.session.to_bytes(),

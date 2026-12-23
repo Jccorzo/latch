@@ -1080,7 +1080,8 @@ SDK or run on Android.
 ### The software signer
 
 `latch-crypto` has a feature, `software-signer`, that holds a decision key in
-process memory for tests. This crate builds `latch-crypto` without it. Build
+process memory for tests. It is off unless a crate asks for it, and this
+crate does not. Build
 the phone libraries with `-p latch-crypto-ffi`, as above, and not with
 `--workspace`: in a workspace-wide build Cargo turns the feature on for every
 crate because other crates ask for it. The binding does not expose the

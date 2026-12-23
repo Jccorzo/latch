@@ -547,7 +547,7 @@ impl Phone {
     ) -> Result<(PairingLink, PairCompleteRequest, PendingCode), String> {
         // The phone only ever sees the link as text.
         let link = PairingLink::parse(link_text).map_err(|e| format!("the pairing link does not parse: {e}"))?;
-        let response = pairing::respond(&link, &self.description(), &self.agreement.private)
+        let response = pairing::respond(&link, &self.description(), self.agreement.private())
             .map_err(|e| format!("the phone could not answer the link: {e}"))?;
         self.session = Some(response.session);
         self.workstation_identity_key = Some(link.identity_key);
