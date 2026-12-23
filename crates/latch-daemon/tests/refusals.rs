@@ -13,6 +13,7 @@
 mod common;
 
 use std::net::SocketAddr;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -66,6 +67,10 @@ struct ScriptedRelay {
     received: Arc<Mutex<Vec<WorkstationFrame>>>,
     /// The host each login signature was valid for.
     logins: Arc<Mutex<Vec<String>>>,
+    /// How far this relay's clock is ahead.
+    clock_ahead_ms: Arc<AtomicU64>,
+    /// The `backlog` of its next `hello_ack`.
+    backlog: Arc<AtomicU32>,
     orders: mpsc::UnboundedSender<Order>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -91,6 +96,9 @@ impl ScriptedRelay {
         let received = Arc::new(Mutex::new(Vec::new()));
         let logins = Arc::new(Mutex::new(Vec::new()));
         let (frames, hosts) = (received.clone(), logins.clone());
+        let clock_ahead_ms = Arc::new(AtomicU64::new(0));
+        let backlog = Arc::new(AtomicU32::new(backlog));
+        let (ahead, announced) = (clock_ahead_ms.clone(), backlog.clone());
         let (orders, mut ordered) = mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
             let mut messages = messages.into_iter();
@@ -137,9 +145,9 @@ impl ScriptedRelay {
                     tier: "test".into(),
                     quota,
                     features: features.iter().map(|&name| name.to_owned()).collect(),
-                    server_time_unix_ms: latch_proto::ids::unix_ms(),
+                    server_time_unix_ms: unix_ms() + ahead.load(Ordering::SeqCst),
                     devices: devices.clone(),
-                    backlog,
+                    backlog: announced.load(Ordering::SeqCst),
                 };
                 if socket.send(send(&ack)).await.is_err() {
                     continue;
@@ -209,7 +217,7 @@ impl ScriptedRelay {
                 }
             }
         });
-        ScriptedRelay { address, received, logins, orders, task }
+        ScriptedRelay { address, received, logins, clock_ahead_ms, backlog, orders, task }
     }
 
     /// The identifier of every `event.send` so far, copies included.
@@ -478,14 +486,6 @@ async fn a_result_the_relay_puts_off_goes_out_again_and_is_not_told_twice() {
     world.stop().await;
 }
 
-/// A relay that says nothing at all about a message has lost it, or the
-/// connection: the daemon starts a new one and sends the same bytes again.
-/// Nothing else would bring them out before the connection breaks by itself.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_result_the_relay_does_not_answer_goes_out_again_on_a_new_connection() {
-    let mut world = World::start().await;
-    let phone = world.pair("Test phone").await;
-    let device = paired_device(&world, &phone);
 /// The relay gave no answer to an event, and refuses the second copy. The
 /// first may have reached the phone, so its number is used for good.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -515,14 +515,16 @@ async fn a_seal_is_kept_when_only_a_later_copy_was_refused() {
     world.stop().await;
 }
 
+/// A relay that says nothing at all about a message has lost it, or the
+/// connection: the daemon starts a new one and sends the same bytes again.
+/// Nothing else would bring them out before the connection breaks by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_the_relay_does_not_answer_goes_out_again_on_a_new_connection() {
+    let mut world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let device = paired_device(&world, &phone);
     world.stop_daemon().await;
-    // A stop whose phone has not been told what became of it.
-    let wish = json!({
-        "session": {"harness": "claude-code", "session_id": "session-9"}, "device_id": phone.device_id,
-        "stop_run": true, "reason": "stop", "stage": "given", "at_unix_ms": unix_ms(), "ends_run": true,
-        "command": {"command_id": "cmd_1", "counts_until_unix_ms": unix_ms() + 600_000, "told": false},
-    });
-    std::fs::write(world.home.path().join("stops.json"), json!({"version": 1, "wishes": [wish]}).to_string()).unwrap();
+    leave_an_untold_stop(&world, &phone);
 
     let answers = vec![Reply::Silence, Reply::Silence, Reply::Accept];
     let scripted = ScriptedRelay::start_with(vec![device], Vec::new(), &["messages", "commands"], answers, 0).await;
@@ -537,6 +539,56 @@ async fn a_seal_is_kept_when_only_a_later_copy_was_refused() {
     tokio::time::sleep(Duration::from_millis(2500)).await;
     assert_eq!(scripted.messages().len(), 3);
     assert_eq!(scripted.logins.lock().unwrap().len(), 3);
+    world.stop().await;
+}
+
+/// Writes a stop into the file of a daemon that does not run: it was carried
+/// out, and its phone has not been told so.
+fn leave_an_untold_stop(world: &World, phone: &Phone) {
+    let wish = json!({
+        "session": {"harness": "claude-code", "session_id": "session-9"}, "device_id": phone.device_id,
+        "stop_run": true, "reason": "stop", "stage": "given", "at_unix_ms": unix_ms(), "ends_run": true,
+        "command": {"command_id": "cmd_1", "counts_until_unix_ms": unix_ms() + 600_000, "told": false},
+    });
+    std::fs::write(world.home.path().join("stops.json"), json!({"version": 1, "wishes": [wish]}).to_string()).unwrap();
+}
+
+/// A relay that will not take a result has not told the phone. The daemon
+/// tries again after the next login, when the cause may be gone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_the_relay_refused_counts_as_told_only_when_it_took_one() {
+    let mut world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let device = paired_device(&world, &phone);
+    world.stop_daemon().await;
+    leave_an_untold_stop(&world, &phone);
+
+    let answers = vec![Reply::Refuse("expired"), Reply::Accept];
+    let scripted = ScriptedRelay::start_with(vec![device], Vec::new(), &["messages", "commands"], answers, 0).await;
+    // The reason of the refusal: two clocks that are an hour apart.
+    scripted.clock_ahead_ms.store(3_600_000, Ordering::SeqCst);
+    let settings = common::settings(world.home.path(), Some(&format!("http://{}", scripted.address)));
+    world.daemon = Some(Daemon::start(settings).await.unwrap());
+    scripted.wait_until("the result", |relay| relay.messages().len() == 1).await;
+    world.wait_for_log(&["relay.refused_message"]).await;
+    world.wait_for_log(&["relay.clock_differs", "\"relay_ahead_s\":3600"]).await;
+    assert_eq!(world.status().await.relay_problems, [RelayProblem::ClockDiffers]);
+    // Not again and again on this connection: `tell_commands` runs once a
+    // second.
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    assert_eq!(scripted.messages().len(), 1);
+
+    scripted.clock_ahead_ms.store(0, Ordering::SeqCst);
+    scripted.order(Order::HangUp);
+    scripted.wait_until("the result after the next login", |relay| relay.messages().len() == 2).await;
+    let file = world.home.path().join("stops.json");
+    let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&file).unwrap()).unwrap();
+    let give_up = Instant::now() + STEP;
+    while read()["wishes"][0]["command"]["told"] != json!(true) {
+        assert!(Instant::now() < give_up, "the daemon never noted that the relay has the result");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(world.status().await.relay_problems.is_empty());
     world.stop().await;
 }
 
@@ -576,9 +628,9 @@ async fn an_approval_is_refused_when_the_relay_never_ends_its_backlog() {
     world.stop_daemon().await;
     let features = &["decision_ack", "results", "messages", "commands"];
     let script = vec![vec![Reply::Accept; 20]];
-    let scripted = ScriptedRelay::start_with(vec![device], script, features, vec![Reply::Accept], 5).await;
+    let scripted = ScriptedRelay::start_with(vec![device], script, features, vec![Reply::Accept], 0).await;
     let mut settings = common::settings(world.home.path(), Some(&format!("http://{}", scripted.address)));
-    settings.backlog_patience = Duration::from_millis(1500);
+    settings.backlog_patience = Duration::from_millis(500);
     world.daemon = Some(Daemon::start(settings).await.unwrap());
     world.wait_connected(true).await;
     assert!(world.status().await.relay_problems.is_empty());
@@ -589,13 +641,18 @@ async fn an_approval_is_refused_when_the_relay_never_ends_its_backlog() {
     let options = DecideOptions::default();
     let approve = move |p: &mut latch_testphone::TestPhone| p.seal_decision(&event, DecisionKind::Approve, options);
     let (signed, envelope) = phone.with(approve).await.unwrap();
+    // The connection breaks. From now on the relay announces five frames
+    // and has one.
+    scripted.backlog.store(5, Ordering::SeqCst);
+    scripted.order(Order::HangUp);
+    scripted.wait_until("the next login", |relay| relay.logins.lock().unwrap().len() == 2).await;
     // As a relay does, it delivers the decision after each login, until it
     // is acknowledged.
     let acked = |relay: &ScriptedRelay| {
         relay.received.lock().unwrap().iter().any(|f| matches!(f, WorkstationFrame::DecisionAck { seq: 1 }))
     };
     let give_up = Instant::now() + STEP;
-    let mut delivered = 0;
+    let mut delivered = 1;
     while !acked(&scripted) {
         assert!(Instant::now() < give_up, "the decision was never dealt with");
         assert!(!gate.is_finished(), "the approval counted although frames were missing");
@@ -611,7 +668,7 @@ async fn an_approval_is_refused_when_the_relay_never_ends_its_backlog() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    assert!(delivered >= 2, "the daemon starts the connection over first");
+    assert!(delivered >= 3, "the daemon starts the connection over first");
     assert_eq!(world.status().await.relay_problems, [RelayProblem::BacklogUnfinished]);
 
     // The phone is told, and the event still waits: somebody at the

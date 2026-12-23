@@ -115,6 +115,10 @@ pub fn relay_problem(problem: &RelayProblem) -> &'static str {
             "the relay does not send everything it announced. A stop from a phone may be missing, so answers from \
              phones are refused. Answer here, with `latch approve` or `latch deny`"
         }
+        RelayProblem::ClockDiffers => {
+            "the relay's clock and this computer's are more than five minutes apart, so requests and answers can \
+             count as too old. Check the time of this computer"
+        }
     }
 }
 

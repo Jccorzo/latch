@@ -66,6 +66,8 @@ pub struct Welcome {
     /// How many stored decisions and messages of phones the relay sends
     /// first.
     pub backlog: u32,
+    /// The relay's clock when it answered.
+    pub server_time_unix_ms: u64,
 }
 
 /// Something that happened on the connection.
@@ -418,8 +420,8 @@ impl Task {
             .await
             .map_err(|_| "no answer to the login".to_owned())??;
         match serde_json::from_str::<RelayFrame>(&text) {
-            Ok(RelayFrame::HelloAck { tier, quota, devices, features, backlog, .. }) => {
-                Ok(Welcome { tier, quota, devices, features, backlog })
+            Ok(RelayFrame::HelloAck { tier, quota, devices, features, backlog, server_time_unix_ms, .. }) => {
+                Ok(Welcome { tier, quota, devices, features, backlog, server_time_unix_ms })
             }
             Ok(RelayFrame::Error { code, .. }) => {
                 *refused = true;

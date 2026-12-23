@@ -178,7 +178,7 @@ Compatible (a field that may be left out, with the old behaviour when it is):
 | `notify.capabilities` | What the adapter can do later if the phone answers a loop notice. Left out, nothing |
 | `pair.code`: `replaces`; `pair.done`: `replaced_device_id` | The paired device that a new pairing removes, when the phone said it replaces one ([01-pairing.md](01-pairing.md#pairing-again)) |
 | `broken_since_unix_ms` in each entry of `devices` (`status` and `devices.list`) | The phone said, in a notice the daemon verified, that it cannot use this pairing's session. Show it and tell the user to pair again. Left out for a pairing that works |
-| `relay_problems` in `status` | What is wrong with the relay besides the connection. Left out when nothing is. `backlog_unfinished`: decisions of phones are refused for now |
+| `relay_problems` in `status` | What is wrong with the relay besides the connection. Left out when nothing is. `backlog_unfinished`: decisions of phones are refused for now. `clock_differs`: the relay's clock is more than five minutes away from this computer's |
 | `gate` answer: `stop_run` | The user asked for the whole run to stop. Left out, `false` |
 | `agent.agent_id`, `agent.agent_type` | Name a sub-agent |
 | `diff` in `gate` | The new optional fields of a diff summary ([07-events.md](07-events.md#diff_summary)). An inline patch over the protocol's limit (`INLINE_PATCH_MAX_BYTES`) is not sent to the phone; the summary then says `patch_omitted` |

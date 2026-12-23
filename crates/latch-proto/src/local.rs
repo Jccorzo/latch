@@ -363,6 +363,10 @@ pub enum RelayProblem {
     /// The relay did not send everything it announced after the login. A
     /// phone's stop may be missing, so decisions of phones are refused.
     BacklogUnfinished,
+    /// At the last login the relay's clock and this computer's were more
+    /// than five minutes apart. One of the two is wrong, and requests or
+    /// answers can count as too old because of it.
+    ClockDiffers,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

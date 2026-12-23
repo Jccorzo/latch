@@ -152,8 +152,9 @@ and what a process does when it finds the state changed under it.
 ### N-19. Clocks
 
 `expires_at_unix_ms` is judged by the workstation's clock. The phone shows a
-countdown by its own clock. `server_time_unix_ms` is given and has no stated
-use.
+countdown by its own clock. `server_time_unix_ms` is used for a warning only:
+a workstation whose clock is more than five minutes away from it says so in
+its log and in `latch status`.
 
 Settled: one allowance, five minutes (`MAX_CLOCK_SKEW_MS`), for the
 timestamp of a phone's request, for a decision dated before its event, and
@@ -663,11 +664,11 @@ result.
   let an agent that thinks for ten minutes go on after "stopped at its next
   request". An app can show the hour, from `until_unix_ms`.
 - There is no way to take a stop back.
-
 - **These times are read from the computer's clock**, because they have to
   survive a restart of the workstation. A clock that is set back makes them
   longer, so the session is stopped for longer than half a minute. A clock
   that is set forward makes them shorter, and can end a stop that waits.
+
 ### C-24. To confirm: the numbers for results and messages
 
 - A relay keeps a result for 24 hours, and takes one for ten minutes after
@@ -679,6 +680,9 @@ result.
   who answers every request of a busy day wrongly does not reach it. The
   workstation waits and tries again when a relay answers `rate_limited`, so
   a result over the limit is late and not lost, for up to an hour.
+- A workstation waits two minutes of connection for a backlog that does not
+  end, then it refuses the decisions of phones. Long enough for four tries of
+  30 seconds; short enough that a user who waits for an agent learns of it.
 - `accepted` is sent although the workstation could not write its own
   decision record: the record is for the user's later reading, and the
   action was released.

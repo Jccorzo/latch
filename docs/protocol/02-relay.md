@@ -342,7 +342,7 @@ addresses of [The WebSocket address](#the-websocket-address).
 | `tier` | Name of the account's plan. Opaque text |
 | `quota` | See [Quotas](#quotas) |
 | `features` | Names of features: what this relay can do ([Features of a relay](#features-of-a-relay)), and what is switched on for the account. A workstation MUST ignore names it does not know |
-| `server_time_unix_ms` | The relay's clock |
+| `server_time_unix_ms` | The relay's clock. When it is more than five minutes away from the workstation's (`MAX_CLOCK_SKEW_MS`), the reference workstation says so in its log and in `latch status`: what one side sends can count as `expired` on the other |
 | `devices` | The devices the relay has registered for this workstation: identifier and request key. The workstation's own list of paired devices is the one that decides whom it trusts; this list only tells it what the relay will deliver to |
 | `backlog` | How many stored decisions and messages of phones the relay sends right after this frame ([What a relay sends again after a login](#what-a-relay-sends-again-after-a-login)). Left out when there is none, which means 0 |
 
@@ -889,11 +889,13 @@ frame; the reference relay checks the size and the time first, so the frame
 of a message that is over by now can be answered `expired`. After
 `rate_limited` and `internal` the reference workstation sends the frame again
 on the same connection: after two seconds, then after twice as long each
-time, up to ten minutes apart. Every other code is final. When the relay
-gives no answer at all, the connection is not to be trusted: the reference
-workstation starts a new one after three seconds and sends the frame again,
-and waits twice as long after each further try, up to five minutes. It does
-the same for an `event.send` without an answer.
+time, up to ten minutes apart. Every other code is final for this frame. The
+result of a command that was carried out is then sealed anew and sent once
+after each login, until the relay takes it or an hour after the command
+stopped counting. When the relay gives no answer at all, the connection is not
+to be trusted: the reference workstation starts a new one after three seconds
+and sends the frame again, and waits twice as long after each further try, up
+to five minutes. It does the same for an `event.send` without an answer.
 
 ### `message` (relay to workstation)
 
@@ -1238,8 +1240,6 @@ The workstation sends `ping` with a number `t`; the relay answers `pong`. The
 examples use the sender's clock in milliseconds and echo it. The code does not
 say what `t` means, whether the relay echoes it, or how often to ping.
 
-## Summary of frames
-
 ## Limits and times in one place
 
 What a relay has to keep, for whoever writes one. The column "Name" is the
@@ -1285,6 +1285,8 @@ and another relay may choose other values:
 | Reference workstation: a new request waits for a `backlog` | 2 seconds, at most a tenth of its own time |
 | Reference workstation: keeps a stop for the session's next request | 1 hour |
 | Reference workstation: goes on stopping a session's requests after a stop | 30 seconds |
+
+## Summary of frames
 
 | `type` | From | Purpose |
 |:--|:--|:--|

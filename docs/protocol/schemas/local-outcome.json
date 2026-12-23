@@ -443,6 +443,11 @@
           "const": "backlog_unfinished",
           "description": "The relay did not send everything it announced after the login. A\nphone's stop may be missing, so decisions of phones are refused.",
           "type": "string"
+        },
+        {
+          "const": "clock_differs",
+          "description": "At the last login the relay's clock and this computer's were more\nthan five minutes apart. One of the two is wrong, and requests or\nanswers can count as too old because of it.",
+          "type": "string"
         }
       ]
     },

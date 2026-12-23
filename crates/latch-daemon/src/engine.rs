@@ -84,7 +84,7 @@ use latch_proto::local::{
     Operation, Outcome, QuotaStatus, RelayProblem, Verdict, LOCAL_PROTOCOL_VERSION,
 };
 use latch_proto::notice::SessionBrokenNotice;
-use latch_proto::phone::{PhoneMessage, WorkstationMessage};
+use latch_proto::phone::{PhoneMessage, WorkstationMessage, MAX_CLOCK_SKEW_MS};
 use latch_proto::relay::{
     Delivery, DeliveryKind, ErrorCode, Quota, RelayFrame, Urgency, WorkstationFrame, FEATURE_COMMANDS,
     FEATURE_DECISION_ACK, FEATURE_MESSAGES, FEATURE_RESULTS,
@@ -517,6 +517,9 @@ pub(crate) struct State {
     resolved: BTreeMap<String, Resolved>,
     /// `message.send` frames the relay has not taken yet, by `message_id`.
     messages: BTreeMap<String, OutMessage>,
+    /// Results of commands, with the command's identifier, that this
+    /// connection's relay refused for good. Empty after a login.
+    refused_results: Vec<(String, WorkstationMessage)>,
     relay_can: RelayCan,
     pub(crate) devices: HashMap<String, Arc<Device>>,
     /// The devices the relay has for this workstation.
@@ -549,6 +552,9 @@ pub(crate) struct State {
     /// How long the connections lasted that ended before their backlog did.
     /// Zero once a backlog came in whole.
     backlog_waited: Duration,
+    /// At the last login the relay's clock was not the clock of this
+    /// computer, by more than the protocol allows for.
+    clock_differs: bool,
     /// The repository policy file of the last request whose policy files
     /// could not be read. `status` reads it again to say what is wrong.
     troubled_repo_file: Option<PathBuf>,
@@ -588,6 +594,7 @@ impl State {
             outbox: BTreeMap::new(),
             resolved: BTreeMap::new(),
             messages: BTreeMap::new(),
+            refused_results: Vec::new(),
             relay_can: RelayCan::default(),
             devices: devices.into_iter().map(|(r, s)| (r.device_id.clone(), Device::new(r, s))).collect(),
             relay_knows: HashSet::new(),
@@ -605,6 +612,7 @@ impl State {
             save_again_at: None,
             backlog: None,
             backlog_waited: Duration::ZERO,
+            clock_differs: false,
             troubled_repo_file: None,
             notes_said: HashSet::new(),
             caller_waits: BTreeMap::new(),
@@ -674,6 +682,9 @@ impl State {
         let mut problems = Vec::new();
         if self.backlog_unfinished(settings.backlog_patience) {
             problems.push(RelayProblem::BacklogUnfinished);
+        }
+        if self.clock_differs {
+            problems.push(RelayProblem::ClockDiffers);
         }
         problems
     }
@@ -1563,11 +1574,11 @@ impl Engine {
             if !state.relay_can.messages {
                 return;
             }
-            let on_its_way = |command_id: &str, result: &WorkstationMessage| {
-                let about = state.messages.values().filter_map(|kept| kept.about.as_ref());
-                about.into_iter().any(|(id, sent)| id == command_id && sent == result)
+            let tried = |command_id: &str, result: &WorkstationMessage| {
+                let on_its_way = state.messages.values().filter_map(|kept| kept.about.as_ref());
+                on_its_way.chain(&state.refused_results).any(|(id, sent)| id == command_id && sent == result)
             };
-            let due = state.wishes.untold().into_iter().filter(|(_, id, result)| !on_its_way(id, result));
+            let due = state.wishes.untold().into_iter().filter(|(_, id, result)| !tried(id, result));
             due.filter_map(|(device_id, _, result)| Some((state.devices.get(&device_id)?.clone(), result)))
                 .collect::<Vec<_>>()
         };
@@ -1581,20 +1592,28 @@ impl Engine {
         }
     }
 
-    /// The relay is done with a message: it holds it for the device, or will
-    /// never take it. When it was the result of a command, that is noted.
-    async fn message_settled(&self, message_id: &str) -> bool {
+    /// The relay is done with a message: it holds it for the device
+    /// (`taken`), or will never take it. When it was the result of a
+    /// command, that is noted. A phone counts as told only when the relay
+    /// has the result. One it refused is tried again after the next login:
+    /// the cause can be gone by then, a wrong clock for example.
+    async fn message_settled(&self, message_id: &str, taken: bool) {
         let noted = {
             let mut state = self.state();
-            let Some(sent) = state.messages.remove(message_id) else { return false };
-            let about = sent.about.as_ref();
-            about.is_some_and(|(command_id, result)| state.wishes.set_told(&sent.device_id, command_id, result))
+            let Some(sent) = state.messages.remove(message_id) else { return };
+            match sent.about {
+                Some((command_id, result)) if taken => state.wishes.set_told(&sent.device_id, &command_id, &result),
+                Some(result) => {
+                    state.refused_results.push(result);
+                    false
+                }
+                None => false,
+            }
         };
         if noted {
             // When this fails, the phone may get the same result twice.
             self.save_wishes().await;
         }
-        true
     }
 
     /// The answer to a request whose session a phone stopped, or gave some
@@ -2949,7 +2968,7 @@ impl Engine {
                     self.on_decisions(due).await;
                 }
                 RelayFrame::MessageAccepted { message_id } => {
-                    self.message_settled(&message_id).await;
+                    self.message_settled(&message_id, true).await;
                 }
                 RelayFrame::Error { code, reference, .. } => self.on_refusal(reference, Some(code)).await,
                 RelayFrame::PairSlot { request_id, slot_id, expires_at_unix_ms } => {
@@ -3001,6 +3020,14 @@ impl Engine {
                 commands: names(FEATURE_COMMANDS),
             };
             state.backlog_begins(welcome.backlog);
+            state.refused_results.clear();
+            // With two clocks that differ, the relay takes what is still
+            // good for expired, or a phone's answers are refused here.
+            state.clock_differs = welcome.server_time_unix_ms.abs_diff(now) > MAX_CLOCK_SKEW_MS;
+            if state.clock_differs {
+                let ahead = i128::from(welcome.server_time_unix_ms) - i128::from(now);
+                self.log.warn("relay.clock_differs", &[("relay_ahead_s", json!((ahead / 1000) as i64))]);
+            }
             let mut known = HashSet::new();
             for device in &welcome.devices {
                 match state.devices.get(&device.device_id) {
@@ -3386,7 +3413,7 @@ impl Engine {
             }
             Some(None) => {
                 self.log.warn("relay.refused_message", &[("message_id", json!(reference)), ("code", code_name)]);
-                self.message_settled(&reference).await;
+                self.message_settled(&reference, false).await;
                 return;
             }
             None => {}
@@ -3691,33 +3718,6 @@ mod tests {
         panic!("{name} was never logged");
     }
 
-    #[test]
-    fn a_stop_that_waits_is_found_before_anything_is_judged() {
-        with_one_blocking_thread(async {
-            let home = tempfile::tempdir().unwrap();
-            let daemon = daemon(home.path()).await;
-            stop(&daemon.engine);
-            let outcome = daemon.engine.gate(harmless_call()).await;
-            assert_eq!((outcome.verdict, outcome.stop_run), (Verdict::Deny, true));
-            assert_eq!(records(home.path()), [("deny".into(), "stopped".into(), false)]);
-            daemon.shutdown().await;
-            assert!(!logged(home.path(), "gate.policy"), "the call was judged");
-        });
-    }
-
-    #[test]
-    fn a_stop_that_comes_while_a_call_is_judged_is_its_answer_and_its_record() {
-        with_one_blocking_thread(async {
-            let home = tempfile::tempdir().unwrap();
-            let daemon = daemon(home.path()).await;
-            let judging = Held::queue();
-            let gate = tokio::spawn({
-                let engine = daemon.engine.clone();
-                async move { engine.gate(harmless_call()).await }
-            });
-            // The call runs until it waits for its policy check.
-            tokio::task::yield_now().await;
-            stop(&daemon.engine);
     /// A paired device, the phone's side of its session, and the key it
     /// signs with.
     fn pair(engine: &Engine) -> (Arc<Device>, Session, SoftwareDecisionKey) {
@@ -3794,6 +3794,33 @@ mod tests {
         });
     }
 
+    #[test]
+    fn a_stop_that_waits_is_found_before_anything_is_judged() {
+        with_one_blocking_thread(async {
+            let home = tempfile::tempdir().unwrap();
+            let daemon = daemon(home.path()).await;
+            stop(&daemon.engine);
+            let outcome = daemon.engine.gate(harmless_call()).await;
+            assert_eq!((outcome.verdict, outcome.stop_run), (Verdict::Deny, true));
+            assert_eq!(records(home.path()), [("deny".into(), "stopped".into(), false)]);
+            daemon.shutdown().await;
+            assert!(!logged(home.path(), "gate.policy"), "the call was judged");
+        });
+    }
+
+    #[test]
+    fn a_stop_that_comes_while_a_call_is_judged_is_its_answer_and_its_record() {
+        with_one_blocking_thread(async {
+            let home = tempfile::tempdir().unwrap();
+            let daemon = daemon(home.path()).await;
+            let judging = Held::queue();
+            let gate = tokio::spawn({
+                let engine = daemon.engine.clone();
+                async move { engine.gate(harmless_call()).await }
+            });
+            // The call runs until it waits for its policy check.
+            tokio::task::yield_now().await;
+            stop(&daemon.engine);
             drop(judging);
             let outcome = gate.await.unwrap();
             assert_eq!((outcome.verdict, outcome.stop_run), (Verdict::Deny, true));
