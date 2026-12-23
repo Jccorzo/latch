@@ -14,7 +14,7 @@ use latch_crypto::CryptoError;
 use latch_proto::decision::{DecisionKind, UserPresence};
 use latch_proto::encoding::b64_decode;
 use latch_proto::event::{BlobRef, Event, EventType, RiskLevel};
-use latch_proto::phone::RefusalReason;
+use latch_proto::phone::{DecisionOutcome, EndedBy, EntryType, RefusalReason};
 use latch_testphone::auto::{self, AutoOptions, Policy, Summary};
 use latch_testphone::{DecideOptions, Error, Item, OpenError, TestPhone};
 
@@ -268,18 +268,56 @@ fn a_refused_decision_is_reported_and_the_event_waits_again() {
 
     let decision = wks_one(&mut wks);
     let reason = wks.check(&event, &decision).unwrap_err().reason();
-    wks.refuse(&event.event_id, reason);
+    let (seq, envelope) = wks.refuse(&event.event_id, reason);
     let items = phone.poll().unwrap().items;
     assert!(
-        matches!(&items[..], [Item::DecisionRefused { event_id, reason: RefusalReason::PresenceRequired }] if *event_id == event.event_id),
+        matches!(
+            &items[..],
+            [Item::DecisionResult {
+                event_id,
+                outcome: DecisionOutcome::Refused,
+                reason: Some(RefusalReason::PresenceRequired),
+                event_over: false,
+                decided_by: None,
+            }] if *event_id == event.event_id
+        ),
         "{items:?}"
     );
     // The event is still there, and no longer marked as answered. This
     // survives a restart.
     assert_eq!(phone.pending_event(&event.event_id).unwrap().answered, None);
     drop(phone);
-    let phone = TestPhone::open(dir.path()).unwrap();
+    let mut phone = TestPhone::open(dir.path()).unwrap();
     assert_eq!(phone.pending_event(&event.event_id).unwrap().answered, None);
+
+    // A relay may hand the same message out again, at another place. It
+    // was opened before: nothing is reported, nothing breaks, and the phone
+    // moves past it.
+    let again = wks.relay.enqueue_entry(&wks.device_id(), EntryType::Message, "msg_refusal", envelope);
+    assert!(again > seq);
+    assert!(phone.poll().unwrap().items.is_empty());
+    assert!(phone.broken_since().is_none());
+
+    // The second answer is accepted and the event ends: the phone is told
+    // so by the relay and, in the result, by the workstation.
+    let options = DecideOptions { presence: UserPresence::Biometric, ..Default::default() };
+    phone.decide(&event, DecisionKind::Approve, options).unwrap();
+    wks.end(&event.event_id, DecisionOutcome::Accepted, EndedBy::ThisDevice);
+    let items = phone.poll().unwrap().items;
+    assert!(
+        matches!(
+            &items[..],
+            [Item::Resolved(id), Item::DecisionResult {
+                outcome: DecisionOutcome::Accepted,
+                reason: None,
+                event_over: true,
+                decided_by: Some(EndedBy::ThisDevice),
+                ..
+            }] if *id == event.event_id
+        ),
+        "{items:?}"
+    );
+    assert!(phone.pending_event(&event.event_id).is_none());
 }
 
 fn wks_one(wks: &mut Workstation) -> latch_proto::decision::SignedDecision {
@@ -465,14 +503,24 @@ fn resolved_and_expired_events_leave_the_list() {
     assert_eq!(received(&mut phone).len(), 4);
     assert_eq!(phone.pending().len(), 3);
 
+    // One ends by the relay's word alone, one with the workstation's
+    // result, and an entry of a type this phone does not know is skipped.
     wks.relay.resolve(&wks.device_id(), &by_relay.event_id);
-    let mut resolution = event(EventType::EventResolved, "", RiskLevel::Low);
-    resolution.resolves_event_id = Some(by_message.event_id.clone());
-    wks.send(&resolution);
+    wks.end(&by_message.event_id, DecisionOutcome::Resolved, EndedBy::Workstation);
+    let odd = wks.relay.enqueue_entry(&wks.device_id(), EntryType::Unknown("later".into()), "evt_x", vec![1]);
     let items = phone.poll().unwrap().items;
-    assert!(matches!(&items[1], Item::Resolved(id) if *id == by_relay.event_id), "{items:?}");
+    assert!(matches!(&items[0], Item::Resolved(id) if *id == by_relay.event_id), "{items:?}");
+    assert!(matches!(&items[1], Item::Resolved(id) if *id == by_message.event_id), "{items:?}");
+    assert!(
+        matches!(&items[2], Item::DecisionResult { event_id, outcome: DecisionOutcome::Resolved, event_over: true, decided_by: Some(EndedBy::Workstation), .. } if *event_id == by_message.event_id),
+        "{items:?}"
+    );
+    assert_eq!(items.len(), 3, "{items:?}");
     let left: Vec<&str> = phone.pending().iter().map(|p| p.event.event_id.as_str()).collect();
     assert_eq!(left, [stays.event_id.as_str()]);
+    // The phone moved past all of it.
+    assert!(phone.poll().unwrap().items.is_empty());
+    assert_eq!(wks.relay.inner().last_after, odd);
 }
 
 #[test]

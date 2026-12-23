@@ -25,6 +25,7 @@ pub const WORKSTATION_PREFIX: &str = "wks_";
 pub const DEVICE_PREFIX: &str = "dev_";
 pub const SLOT_PREFIX: &str = "slot_";
 pub const BLOB_PREFIX: &str = "blob_";
+pub const MESSAGE_PREFIX: &str = "msg_";
 
 /// Longest identifier [`is_valid_id`] accepts, in bytes.
 pub const MAX_ID_LEN: usize = 64;

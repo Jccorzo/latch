@@ -43,6 +43,8 @@ pub struct Inner {
     pub notices: Vec<(String, latch_proto::notice::SessionBrokenNotice)>,
     /// Why requests were refused.
     pub refused: Vec<String>,
+    /// The `after` of the newest events request.
+    pub last_after: u64,
     /// Answer this many requests with status 500.
     pub fail: u32,
     /// Phone state file to copy at the moment each decision arrives.
@@ -67,7 +69,6 @@ struct Device {
     paired: bool,
     pairing_reveal: Option<Vec<u8>>,
     queue: Vec<QueuedEvent>,
-    resolved: Vec<String>,
     session_broken: Option<latch_proto::notice::SessionBrokenNotice>,
 }
 
@@ -97,15 +98,24 @@ impl Relay {
         self.inner.lock().unwrap()
     }
 
-    /// Queues an envelope and returns its delivery counter.
+    /// Queues an envelope as an event and returns its delivery counter.
     pub fn enqueue(&self, device_id: &str, event_id: &str, ciphertext: Vec<u8>) -> u64 {
+        self.inner().events.insert(event_id.to_owned());
+        self.enqueue_entry(device_id, EntryType::Event, event_id, ciphertext)
+    }
+
+    /// Queues an entry of any type. `name` is the event's identifier, or
+    /// the message's for a message.
+    pub fn enqueue_entry(&self, device_id: &str, entry: EntryType, name: &str, ciphertext: Vec<u8>) -> u64 {
         let mut inner = self.inner();
-        inner.events.insert(event_id.to_owned());
         let queue = &mut inner.devices.get_mut(device_id).unwrap().queue;
         let seq = queue.len() as u64 + 1;
+        let is_message = entry == EntryType::Message;
         queue.push(QueuedEvent {
             seq,
-            event_id: event_id.to_owned(),
+            entry,
+            event_id: if is_message { String::new() } else { name.to_owned() },
+            message_id: is_message.then(|| name.to_owned()),
             kind: DeliveryKind::Alert,
             expires_at_unix_ms: unix_ms() + 60_000,
             ciphertext,
@@ -118,8 +128,9 @@ impl Relay {
         self.inner().devices.get_mut(device_id).unwrap().session_broken = notice;
     }
 
+    /// Says that an event is over, without a result.
     pub fn resolve(&self, device_id: &str, event_id: &str) {
-        self.inner().devices.get_mut(device_id).unwrap().resolved.push(event_id.to_owned());
+        self.enqueue_entry(device_id, EntryType::Resolved, event_id, Vec::new());
     }
 
     pub fn put_blob(&self, id: &str, ciphertext: Vec<u8>) {
@@ -167,7 +178,6 @@ impl Inner {
                         pairing_reveal,
                         paired: false,
                         queue: vec![],
-                        resolved: vec![],
                         session_broken: None,
                     };
                     self.devices.insert(parsed.device.device_id.clone(), device);
@@ -188,13 +198,13 @@ impl Inner {
         match (method.as_str(), parts.as_slice()) {
             ("GET", ["v1", "devices", id, "events"]) if *id == device_id => {
                 let after: u64 = query.strip_prefix("after=").unwrap().parse().unwrap();
+                self.last_after = after;
                 let device = &self.devices[&device_id];
                 let mut events: Vec<QueuedEvent> = device.queue.iter().filter(|e| e.seq > after).cloned().collect();
                 // The protocol does not promise an order inside a response.
                 events.reverse();
                 let response = DeviceEventsResponse {
                     events,
-                    resolved: device.resolved.clone(),
                     paired: device.paired,
                     pairing_reveal: device.pairing_reveal.clone(),
                     session_broken: device.session_broken.clone(),
@@ -332,10 +342,31 @@ impl Workstation {
         self.seal(&WorkstationMessage::Event { event: Box::new(event.clone()) })
     }
 
-    /// Tells the phone that its decision for an event was refused.
-    pub fn refuse(&mut self, event_id: &str, reason: latch_proto::phone::RefusalReason) {
-        let envelope = self.seal(&WorkstationMessage::DecisionRefused { event_id: event_id.to_owned(), reason });
-        self.relay.enqueue(&self.device_id(), "evt_refusal", envelope);
+    /// Tells the phone that its decision for an event was refused, in a
+    /// message that is not an event. The event stays open. Returns the
+    /// envelope and its place in the relay's counter.
+    pub fn refuse(&mut self, event_id: &str, reason: latch_proto::phone::RefusalReason) -> (u64, Vec<u8>) {
+        let envelope = self.seal(&WorkstationMessage::DecisionResult {
+            event_id: event_id.to_owned(),
+            outcome: DecisionOutcome::Refused,
+            reason: Some(reason),
+            event_over: false,
+            decided_by: None,
+        });
+        let seq = self.relay.enqueue_entry(&self.device_id(), EntryType::Message, "msg_refusal", envelope.clone());
+        (seq, envelope)
+    }
+
+    /// Tells the phone that an event is over, with the result for it.
+    pub fn end(&mut self, event_id: &str, outcome: DecisionOutcome, decided_by: EndedBy) {
+        let envelope = self.seal(&WorkstationMessage::DecisionResult {
+            event_id: event_id.to_owned(),
+            outcome,
+            reason: None,
+            event_over: true,
+            decided_by: Some(decided_by),
+        });
+        self.relay.enqueue_entry(&self.device_id(), EntryType::Resolved, event_id, envelope);
     }
 
     pub fn send(&mut self, event: &Event) {
@@ -398,7 +429,6 @@ pub fn event(event_type: EventType, command: &str, risk: RiskLevel) -> Event {
         diff_summary: None,
         loop_info: None,
         run_summary: None,
-        resolves_event_id: None,
         // What a workstation suggests for a command: the command itself.
         suggested_grants,
         capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true },

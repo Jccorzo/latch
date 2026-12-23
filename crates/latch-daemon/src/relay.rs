@@ -61,6 +61,11 @@ pub struct Welcome {
     pub quota: Quota,
     /// The devices the relay knows for this workstation.
     pub devices: Vec<RelayDevice>,
+    /// What the relay says it can do, and the plan's entitlements.
+    pub features: Vec<String>,
+    /// How many stored decisions and messages of phones the relay sends
+    /// first.
+    pub backlog: u32,
 }
 
 /// Something that happened on the connection.
@@ -410,7 +415,9 @@ impl Task {
             .await
             .map_err(|_| "no answer to the login".to_owned())??;
         match serde_json::from_str::<RelayFrame>(&text) {
-            Ok(RelayFrame::HelloAck { tier, quota, devices, .. }) => Ok(Welcome { tier, quota, devices }),
+            Ok(RelayFrame::HelloAck { tier, quota, devices, features, backlog, .. }) => {
+                Ok(Welcome { tier, quota, devices, features, backlog })
+            }
             Ok(RelayFrame::Error { code, .. }) => {
                 *refused = true;
                 Err(format!("the relay refused the login: {code:?}"))

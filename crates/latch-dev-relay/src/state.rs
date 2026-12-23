@@ -10,10 +10,13 @@ use std::sync::Arc;
 use latch_proto::ids::{device_id_matches_key, is_valid_id, new_id, BLOB_PREFIX, SLOT_PREFIX};
 use latch_proto::notice::{NoticeSender, SessionBrokenNotice};
 use latch_proto::phone::{
-    push_registration_order, DeviceEventsResponse, PairCompleteRequest, PushRegistration, PushRegistrationOrder,
-    QueuedEvent,
+    push_registration_order, DeviceEventsResponse, EntryType, PairCompleteRequest, PushRegistration,
+    PushRegistrationOrder, QueuedEvent,
 };
-use latch_proto::relay::{Delivery, ErrorCode, Quota, RelayDevice, RelayFrame, WorkstationFrame};
+use latch_proto::relay::{
+    Delivery, DeliveryKind, ErrorCode, Quota, RelayDevice, RelayFrame, WorkstationFrame, FEATURE_DECISION_ACK,
+    FEATURE_MESSAGES, FEATURE_RESULTS, MAX_MESSAGE_LIFETIME_MS, MAX_UNACKNOWLEDGED_DECISIONS, RESULT_LIFETIME_MS,
+};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
@@ -26,8 +29,13 @@ const MAX_HANDSHAKE_BYTES: usize = 4096;
 /// Length of the value a workstation reveals during pairing.
 const PAIRING_REVEAL_BYTES: usize = 32;
 /// Largest identifier of any kind.
-/// How many resolved event identifiers are remembered per device.
-const MAX_RESOLVED_PER_DEVICE: usize = 256;
+/// Most entries that are not events (messages, and the word that an event
+/// is over) kept for one device. When one more arrives, the oldest is
+/// dropped.
+const MAX_OTHER_ENTRIES_PER_DEVICE: usize = 512;
+/// Most identifiers of taken messages and resolved events remembered, so
+/// that a frame sent again is stored once.
+const MAX_TAKEN_REMEMBERED: usize = 8192;
 /// Most events returned by one `events` request.
 pub(crate) const EVENTS_PAGE: usize = 50;
 /// Length of the quota period reported in `hello_ack`.
@@ -54,6 +62,10 @@ pub(crate) struct Settings {
     pub slot_ttl_ms: u64,
     pub blob_ttl_ms: u64,
     pub limits: Limits,
+    /// False to behave like a relay from before `decision.ack`,
+    /// `message.send` and results: it names none of these features in
+    /// `hello_ack`, numbers no decision and refuses the frames.
+    pub new_frames: bool,
 }
 
 struct Connection {
@@ -94,12 +106,6 @@ struct Queued {
     event: QueuedEvent,
 }
 
-struct Resolved {
-    seq: u64,
-    event_id: String,
-    expires_at_unix_ms: u64,
-}
-
 struct Device {
     auth_key: Vec<u8>,
     /// The one workstation this device answered or is paired with. A device
@@ -109,7 +115,11 @@ struct Device {
     link: Link,
     queue: VecDeque<Queued>,
     next_seq: u64,
-    resolved: VecDeque<Resolved>,
+    /// Entries that are not events, oldest first: messages (`message.send`)
+    /// and the word that an event is over, with its result if there is
+    /// one. Each has a place in the device's counter. One leaves when the
+    /// device asks with an `after` at or past it, or when its time is over.
+    others: VecDeque<QueuedEvent>,
     push: Option<PushRegistration>,
     /// The `Latch-Timestamp` of the signed request that set `push`. 0 for
     /// the registration of the pairing request, and when there is none. A
@@ -130,9 +140,8 @@ struct EventRecord {
     workstation_id: String,
     device_ids: Vec<String>,
     expires_at_unix_ms: u64,
-    /// Decisions the workstation has not acknowledged: at most one for each
-    /// device. They go with the record, so resolving or expiring the event
-    /// drops them.
+    /// Decisions the workstation has not acknowledged. They go with the
+    /// record, so resolving or expiring the event drops them.
     decisions: Vec<StoredDecision>,
 }
 
@@ -141,8 +150,9 @@ struct EventRecord {
 struct StoredDecision {
     device_id: String,
     ciphertext: Vec<u8>,
-    /// The order in which decisions were taken, over the whole relay.
-    order: u64,
+    /// The relay's number for the decision: the order in which decisions
+    /// were taken, over the whole relay. `decision.ack` names it.
+    seq: u64,
 }
 
 struct Blob {
@@ -158,19 +168,27 @@ pub(crate) struct State {
     log: Arc<Log>,
     period_ends_unix_ms: u64,
     next_connection_id: u64,
-    next_decision_order: u64,
+    next_decision_seq: u64,
     workstations: HashMap<String, Workstation>,
     slots: HashMap<String, Slot>,
     devices: HashMap<String, Device>,
     events: HashMap<String, EventRecord>,
     blobs: HashMap<String, Blob>,
+    /// `message.send` frames the relay took, by workstation and
+    /// `message_id`, with the time after which the identifier is forgotten.
+    taken_messages: HashMap<(String, String), u64>,
+    /// `event.resolved` frames the relay took, by workstation and
+    /// `event_id`, in the same way.
+    taken_resolutions: HashMap<(String, String), u64>,
 }
 
-/// The `decision` frame for a stored decision.
-fn decision_frame(event_id: &str, stored: &StoredDecision) -> RelayFrame {
+/// The `decision` frame for a stored decision. `numbered` is false for a
+/// relay that plays one from before `decision.ack`.
+fn decision_frame(event_id: &str, stored: &StoredDecision, numbered: bool) -> RelayFrame {
     RelayFrame::Decision {
         event_id: event_id.to_owned(),
         device_id: stored.device_id.clone(),
+        seq: numbered.then_some(stored.seq),
         ciphertext: stored.ciphertext.clone(),
     }
 }
@@ -192,13 +210,23 @@ impl State {
             log,
             period_ends_unix_ms: now + QUOTA_PERIOD_MS,
             next_connection_id: 1,
-            next_decision_order: 1,
+            next_decision_seq: 1,
             workstations: HashMap::new(),
             slots: HashMap::new(),
             devices: HashMap::new(),
             events: HashMap::new(),
             blobs: HashMap::new(),
+            taken_messages: HashMap::new(),
+            taken_resolutions: HashMap::new(),
         }
+    }
+
+    /// The names for `hello_ack.features`: what this relay can do, then the
+    /// entitlement names it was started with.
+    fn features(&self) -> Vec<String> {
+        let own: &[&str] =
+            if self.settings.new_frames { &[FEATURE_DECISION_ACK, FEATURE_RESULTS, FEATURE_MESSAGES] } else { &[] };
+        own.iter().map(|name| (*name).to_owned()).chain(self.settings.features.iter().cloned()).collect()
     }
 
     fn quota(&self, workstation_id: &str) -> Quota {
@@ -232,8 +260,10 @@ impl State {
             self.remove_event(&event_id);
         }
         for device in self.devices.values_mut() {
-            device.resolved.retain(|r| now <= r.expires_at_unix_ms);
+            device.others.retain(|e| now <= e.expires_at_unix_ms);
         }
+        self.taken_messages.retain(|_, forget_at| now <= *forget_at);
+        self.taken_resolutions.retain(|_, forget_at| now <= *forget_at);
         let expired: Vec<String> =
             self.slots.iter().filter(|(_, s)| now > s.expires_at_unix_ms).map(|(id, _)| id.clone()).collect();
         for slot_id in expired {
@@ -328,13 +358,28 @@ impl State {
         }
         let connection_id = self.next_connection_id;
         self.next_connection_id += 1;
+        // Every decision that was not acknowledged goes out again, whether
+        // or not an earlier connection was handed it: a frame written to a
+        // socket that broke may never have arrived.
+        let numbered = self.settings.new_frames;
+        let mut unacknowledged: Vec<(u64, RelayFrame)> = self
+            .events
+            .iter()
+            .filter(|(_, record)| record.workstation_id == workstation_id)
+            .flat_map(|(event_id, record)| {
+                record.decisions.iter().map(move |stored| (stored.seq, decision_frame(event_id, stored, numbered)))
+            })
+            .collect();
+        unacknowledged.sort_by_key(|(seq, _)| *seq);
+        let decisions = unacknowledged.len();
         let ack = RelayFrame::HelloAck {
             account_id: format!("dev_{workstation_id}"),
             tier: "dev".to_owned(),
             quota: self.quota(workstation_id),
-            features: self.settings.features.clone(),
+            features: self.features(),
             server_time_unix_ms: now,
             devices: self.paired_devices(workstation_id),
+            backlog: if numbered { u32::try_from(decisions).unwrap_or(u32::MAX) } else { 0 },
         };
         let workstation = self.workstations.get_mut(workstation_id).expect("inserted above");
         if workstation.connection.is_some() {
@@ -342,22 +387,11 @@ impl State {
         }
         // Dropping the old sender ends the old connection's task.
         workstation.connection = Some(Connection { id: connection_id, tx });
+        // The stored decisions come right after `hello_ack`, in the order
+        // the relay took them: `backlog` counts them.
         let mut frames = vec![ack];
-        frames.extend(workstation.held.drain(..).map(|h| h.frame));
-        // Every decision that was not acknowledged goes out again, whether
-        // or not an earlier connection was handed it: a frame written to a
-        // socket that broke may never have arrived.
-        let mut unacknowledged: Vec<(u64, RelayFrame)> = self
-            .events
-            .iter()
-            .filter(|(_, record)| record.workstation_id == workstation_id)
-            .flat_map(|(event_id, record)| {
-                record.decisions.iter().map(move |stored| (stored.order, decision_frame(event_id, stored)))
-            })
-            .collect();
-        unacknowledged.sort_by_key(|(order, _)| *order);
-        let decisions = unacknowledged.len();
         frames.extend(unacknowledged.into_iter().map(|(_, frame)| frame));
+        frames.extend(workstation.held.drain(..).map(|h| h.frame));
         // Notices that devices sent while the workstation was away.
         let mut waiting: Vec<(&String, &mut Device)> =
             self.devices.iter_mut().filter(|(_, d)| d.workstation_id == workstation_id).collect();
@@ -424,6 +458,25 @@ impl State {
         upload_base: &str,
     ) -> Vec<RelayFrame> {
         self.prune(now);
+        // A relay from before these frames answers `bad_request` to a frame
+        // it does not know, and to a member it does not know how to carry.
+        let new = match &frame {
+            WorkstationFrame::DecisionAck { .. } => Some("decision.ack"),
+            WorkstationFrame::MessageSend { .. } => Some("message.send"),
+            WorkstationFrame::EventResolved { deliveries, .. } if !deliveries.is_empty() => {
+                Some("event.resolved with deliveries")
+            }
+            _ => None,
+        };
+        if let Some(name) = new.filter(|_| !self.settings.new_frames) {
+            self.log
+                .line(format!("workstation {workstation_id}: refused {name}, which this relay was told not to know"));
+            return vec![RelayFrame::Error {
+                code: ErrorCode::BadRequest,
+                message: format!("this relay does not know {name}"),
+                reference: None,
+            }];
+        }
         match frame {
             WorkstationFrame::Hello { .. } => {
                 vec![RelayFrame::Error {
@@ -463,12 +516,29 @@ impl State {
                     Err(refusal) => vec![error(refusal.code, &refusal.message, &event_id)],
                 }
             }
-            WorkstationFrame::EventResolved { event_id } => {
-                self.event_resolved(workstation_id, &event_id);
-                Vec::new()
+            WorkstationFrame::EventResolved { event_id, deliveries } => {
+                match self.event_resolved(now, workstation_id, &event_id, deliveries) {
+                    Ok(()) => Vec::new(),
+                    Err(refusal) => vec![error(refusal.code, &refusal.message, &event_id)],
+                }
             }
-            WorkstationFrame::DecisionAck { event_id, device_id } => {
-                self.decision_ack(workstation_id, &event_id, &device_id);
+            WorkstationFrame::MessageSend { message_id, device_id, expires_at_unix_ms, alert, ciphertext } => {
+                let message = QueuedEvent {
+                    seq: 0,
+                    entry: EntryType::Message,
+                    event_id: String::new(),
+                    message_id: Some(message_id.clone()),
+                    kind: if alert { DeliveryKind::Alert } else { DeliveryKind::Background },
+                    expires_at_unix_ms,
+                    ciphertext,
+                };
+                match self.message_send(now, workstation_id, &device_id, message) {
+                    Ok(()) => vec![RelayFrame::MessageAccepted { message_id }],
+                    Err(refusal) => vec![error(refusal.code, &refusal.message, &message_id)],
+                }
+            }
+            WorkstationFrame::DecisionAck { seq } => {
+                self.decision_ack(workstation_id, seq);
                 Vec::new()
             }
             WorkstationFrame::BlobRequest { request_id, size, ciphertext_sha256 } => {
@@ -580,7 +650,7 @@ impl State {
                 link: Link::Pending { slot_id: slot_id.to_owned() },
                 queue: VecDeque::new(),
                 next_seq: 1,
-                resolved: VecDeque::new(),
+                others: VecDeque::new(),
                 push: request.push,
                 push_set_at_unix_ms: 0,
                 pairing_reveal: None,
@@ -727,6 +797,8 @@ impl State {
             device.queue.push_back(Queued {
                 event: QueuedEvent {
                     seq,
+                    entry: EntryType::Event,
+                    message_id: None,
                     event_id: event_id.to_owned(),
                     kind,
                     expires_at_unix_ms,
@@ -750,29 +822,151 @@ impl State {
         Ok(pushed)
     }
 
-    /// Clears an event on every device it went to. Unknown, expired and
-    /// foreign events are ignored.
-    fn event_resolved(&mut self, workstation_id: &str, event_id: &str) {
-        if self.events.get(event_id).is_none_or(|e| e.workstation_id != workstation_id) {
-            return;
+    /// Checks one envelope a workstation sends for a device.
+    fn check_ciphertext(&self, ciphertext: &[u8]) -> Result<(), Refusal> {
+        if ciphertext.is_empty() {
+            return Err(Refusal::new(ErrorCode::BadRequest, "a ciphertext is empty"));
         }
-        let record = self.remove_event(event_id).expect("looked up above");
-        for device_id in &record.device_ids {
-            let Some(device) = self.devices.get_mut(device_id) else { continue };
-            // A resolution takes a place in the device's counter, so that
-            // `after` can tell old resolutions from new ones.
-            let seq = device.next_seq;
-            device.next_seq += 1;
-            if device.resolved.len() >= MAX_RESOLVED_PER_DEVICE {
-                device.resolved.pop_front();
+        if ciphertext.len() > self.settings.limits.max_ciphertext_bytes {
+            return Err(Refusal::new(ErrorCode::TooLarge, "a ciphertext is too large"));
+        }
+        Ok(())
+    }
+
+    /// Remembers that a frame was taken, so that the same frame sent again
+    /// stores nothing. The oldest entries go first when there are too many.
+    fn remember_taken(taken: &mut HashMap<(String, String), u64>, key: (String, String), forget_at: u64) {
+        if taken.len() >= MAX_TAKEN_REMEMBERED {
+            if let Some(oldest) = taken.iter().min_by_key(|(_, at)| **at).map(|(key, _)| key.clone()) {
+                taken.remove(&oldest);
             }
-            device.resolved.push_back(Resolved {
-                seq,
-                event_id: event_id.to_owned(),
-                expires_at_unix_ms: record.expires_at_unix_ms,
-            });
-            self.log.line(format!("would send a background push to {device_id}: event {event_id} resolved"));
         }
+        taken.insert(key, forget_at);
+    }
+
+    /// Stores an entry that is not an event for a device, at the next
+    /// place in the device's counter. It counts against no quota.
+    fn store_other(&mut self, device_id: &str, mut entry: QueuedEvent) {
+        let Some(device) = self.devices.get_mut(device_id) else { return };
+        if device.others.len() >= MAX_OTHER_ENTRIES_PER_DEVICE {
+            device.others.pop_front();
+        }
+        entry.seq = device.next_seq;
+        device.next_seq += 1;
+        device.others.push_back(entry);
+    }
+
+    /// Clears an event on every device it went to and leaves, for each of
+    /// them, the word that the event is over; a device named in
+    /// `deliveries` gets its result with it.
+    ///
+    /// An event of another workstation is ignored. For an event the relay
+    /// does not hold (it expired, or was never sent) there is nothing to
+    /// clear, and the deliveries are stored all the same, however long ago
+    /// the event expired: a device that has the event is still told how it
+    /// ended. A delivery for a device that is not paired with this
+    /// workstation is left out; the rest is done. The same frame again
+    /// stores no delivery a second time.
+    fn event_resolved(
+        &mut self,
+        now: u64,
+        workstation_id: &str,
+        event_id: &str,
+        deliveries: Vec<Delivery>,
+    ) -> Result<(), Refusal> {
+        if !is_valid_id(event_id) {
+            return Err(Refusal::new(ErrorCode::BadRequest, "event_id is not a valid identifier"));
+        }
+        if deliveries.len() > self.settings.limits.max_deliveries_per_event {
+            return Err(Refusal::new(ErrorCode::BadRequest, "too many deliveries"));
+        }
+        for (index, delivery) in deliveries.iter().enumerate() {
+            if deliveries[..index].iter().any(|d| d.device_id == delivery.device_id) {
+                return Err(Refusal::new(ErrorCode::BadRequest, "a device is named twice"));
+            }
+            self.check_ciphertext(&delivery.ciphertext)?;
+        }
+        if self.events.get(event_id).is_some_and(|e| e.workstation_id != workstation_id) {
+            return Ok(());
+        }
+        // The frame again: an event the relay holds is still cleared (it
+        // may have been taken after the first copy), and the deliveries,
+        // which were stored then, are not stored a second time.
+        let key = (workstation_id.to_owned(), event_id.to_owned());
+        let mut deliveries = if self.taken_resolutions.contains_key(&key) { Vec::new() } else { deliveries };
+        // Removing the record drops the event's stored decisions with it:
+        // `event.resolved` acknowledges them all.
+        let mut told: Vec<String> = self.remove_event(event_id).map(|record| record.device_ids).unwrap_or_default();
+        for delivery in &deliveries {
+            if !told.contains(&delivery.device_id) {
+                told.push(delivery.device_id.clone());
+            }
+        }
+        for device_id in told {
+            if !self.devices.get(&device_id).is_some_and(|d| d.is_paired_with(workstation_id)) {
+                continue;
+            }
+            let result = deliveries.iter().position(|d| d.device_id == device_id).map(|at| deliveries.swap_remove(at));
+            let bytes = result.as_ref().map_or(0, |d| d.ciphertext.len());
+            self.store_other(
+                &device_id,
+                QueuedEvent {
+                    seq: 0,
+                    entry: EntryType::Resolved,
+                    event_id: event_id.to_owned(),
+                    message_id: None,
+                    kind: DeliveryKind::Background,
+                    expires_at_unix_ms: now + RESULT_LIFETIME_MS,
+                    ciphertext: result.map(|d| d.ciphertext).unwrap_or_default(),
+                },
+            );
+            self.log.line(format!(
+                "would send a background push to {device_id}: event {event_id} resolved, a result of {bytes} bytes"
+            ));
+        }
+        Self::remember_taken(&mut self.taken_resolutions, key, now + RESULT_LIFETIME_MS);
+        Ok(())
+    }
+
+    /// Takes a message that is not an event for one device of this
+    /// workstation. A `message_id` the relay already took is accepted again
+    /// and stored once.
+    fn message_send(
+        &mut self,
+        now: u64,
+        workstation_id: &str,
+        device_id: &str,
+        message: QueuedEvent,
+    ) -> Result<(), Refusal> {
+        let message_id = message.message_id.clone().unwrap_or_default();
+        if !is_valid_id(&message_id) {
+            return Err(Refusal::new(ErrorCode::BadRequest, "message_id is not a valid identifier"));
+        }
+        self.check_ciphertext(&message.ciphertext)?;
+        if message.expires_at_unix_ms > now.saturating_add(MAX_MESSAGE_LIFETIME_MS) {
+            return Err(Refusal::new(ErrorCode::BadRequest, "expires_at_unix_ms is more than a day ahead"));
+        }
+        let key = (workstation_id.to_owned(), message_id.clone());
+        if self.taken_messages.contains_key(&key) {
+            return Ok(());
+        }
+        if message.expires_at_unix_ms <= now {
+            return Err(Refusal::new(ErrorCode::Expired, "the message has expired"));
+        }
+        if !self.devices.get(device_id).is_some_and(|d| d.is_paired_with(workstation_id)) {
+            return Err(Refusal::new(ErrorCode::NotFound, "the device is not paired with this workstation"));
+        }
+        let (bytes, alert, expires) =
+            (message.ciphertext.len(), message.kind == DeliveryKind::Alert, message.expires_at_unix_ms);
+        self.store_other(device_id, message);
+        self.log.line(format!(
+            "message {message_id} for device {device_id}: stored, {bytes} bytes, counted against no quota; {}",
+            if alert { "would send an alert push" } else { "no push" }
+        ));
+        // Remembered for as long as the message could have lived, so that
+        // the frame sent again is never stored a second time.
+        Self::remember_taken(&mut self.taken_messages, key, expires);
+        Ok(())
     }
 
     // ----- "session broken" notices -----
@@ -904,15 +1098,25 @@ impl State {
     ) -> Result<DeviceEventsResponse, Refusal> {
         self.prune(now);
         let device = self.device_mut(device_id)?;
+        // `after` is the highest place the phone has handled. An entry that
+        // is not an event, at or before it, has been fetched: it is not
+        // kept any longer.
+        device.others.retain(|e| e.seq > after);
+        // One page holds the entries with the lowest places, of every type
+        // together, so the highest place in an answer is always safe to use
+        // as the next `after`.
+        let mut events: Vec<QueuedEvent> = device
+            .queue
+            .iter()
+            .map(|q| &q.event)
+            .chain(device.others.iter())
+            .filter(|e| e.seq > after)
+            .cloned()
+            .collect();
+        events.sort_unstable_by_key(|e| e.seq);
+        events.truncate(EVENTS_PAGE);
         Ok(DeviceEventsResponse {
-            events: device
-                .queue
-                .iter()
-                .filter(|q| q.event.seq > after)
-                .take(EVENTS_PAGE)
-                .map(|q| q.event.clone())
-                .collect(),
-            resolved: device.resolved.iter().filter(|r| r.seq > after).map(|r| r.event_id.clone()).collect(),
+            events,
             paired: device.link == Link::Paired,
             pairing_reveal: device.pairing_reveal.clone(),
             session_broken: device.broken_from_workstation.clone(),
@@ -928,9 +1132,10 @@ impl State {
     /// revoked. So an answer of "taken" to the phone never rests on a frame
     /// that may have been written to a dead socket.
     ///
-    /// The relay keeps one unacknowledged decision for each device and
-    /// event. The same bytes again are the same request again and change
-    /// nothing; other bytes are refused until the first is acknowledged.
+    /// The same bytes again are the same request again and change nothing.
+    /// The relay keeps up to [`MAX_UNACKNOWLEDGED_DECISIONS`] different
+    /// decisions of one device for one event; one more is refused until the
+    /// workstation has acknowledged one.
     pub(crate) fn decision(
         &mut self,
         now: u64,
@@ -954,15 +1159,16 @@ impl State {
             .filter(|e| e.device_ids.iter().any(|id| id == device_id))
             .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no such event for this device"))?;
         let workstation_id = record.workstation_id.clone();
-        if let Some(stored) = record.decisions.iter().find(|d| d.device_id == device_id) {
-            if stored.ciphertext == ciphertext {
-                // The phone sent its request again. The decision is held
-                // already and goes out at the workstation's next login.
-                return Ok(());
-            }
+        let mut of_device = record.decisions.iter().filter(|d| d.device_id == device_id);
+        if of_device.clone().any(|d| d.ciphertext == ciphertext) {
+            // The phone sent its request again. The decision is held
+            // already and goes out at the workstation's next login.
+            return Ok(());
+        }
+        if of_device.nth(MAX_UNACKNOWLEDGED_DECISIONS - 1).is_some() {
             return Err(Refusal::new(
                 ErrorCode::RateLimited,
-                "the workstation has not yet acknowledged an earlier decision of this device for this event",
+                "the workstation has not yet acknowledged the earlier decisions of this device for this event",
             ));
         }
         let stored_for_workstation: usize =
@@ -973,9 +1179,10 @@ impl State {
                 "too many decisions are waiting for the workstation to acknowledge them",
             ));
         }
-        let stored = StoredDecision { device_id: device_id.to_owned(), ciphertext, order: self.next_decision_order };
-        self.next_decision_order += 1;
-        let frame = decision_frame(event_id, &stored);
+        let stored = StoredDecision { device_id: device_id.to_owned(), ciphertext, seq: self.next_decision_seq };
+        self.next_decision_seq += 1;
+        let seq = stored.seq;
+        let frame = decision_frame(event_id, &stored, self.settings.new_frames);
         // Stored before anything is sent, and before the phone is answered.
         self.events.get_mut(event_id).expect("looked up above").decisions.push(stored);
         let delivered = self.workstations.get_mut(&workstation_id).is_some_and(|workstation| {
@@ -987,7 +1194,7 @@ impl State {
             sent
         });
         self.log.line(format!(
-            "decision for event {event_id} from device {device_id}: stored; {}",
+            "decision {seq} for event {event_id} from device {device_id}: stored; {}",
             if delivered { "passed on" } else { "the workstation is not connected" }
         ));
         Ok(())
@@ -996,14 +1203,16 @@ impl State {
     /// The workstation is done with a decision: it is not delivered again.
     /// An acknowledgement for a decision the relay does not hold changes
     /// nothing, so a workstation may send one twice.
-    fn decision_ack(&mut self, workstation_id: &str, event_id: &str, device_id: &str) {
-        let Some(record) = self.events.get_mut(event_id).filter(|e| e.workstation_id == workstation_id) else {
-            return;
-        };
-        let before = record.decisions.len();
-        record.decisions.retain(|d| d.device_id != device_id);
-        if record.decisions.len() != before {
-            self.log.line(format!("decision for event {event_id} from device {device_id}: acknowledged"));
+    fn decision_ack(&mut self, workstation_id: &str, seq: u64) {
+        for (event_id, record) in self.events.iter_mut().filter(|(_, e)| e.workstation_id == workstation_id) {
+            if let Some(at) = record.decisions.iter().position(|d| d.seq == seq) {
+                let stored = record.decisions.remove(at);
+                self.log.line(format!(
+                    "decision {seq} for event {event_id} from device {}: acknowledged",
+                    stored.device_id
+                ));
+                return;
+            }
         }
     }
 
@@ -1122,6 +1331,7 @@ mod tests {
             features: Vec::new(),
             slot_ttl_ms: 300_000,
             blob_ttl_ms: 3_600_000,
+            new_frames: true,
             limits: Limits::default(),
         }
     }
@@ -1496,26 +1706,37 @@ mod tests {
         pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
         send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], T0 + 60_000);
         send(&mut state, T0, "wks_1", "evt_2", &[DEV_A.as_str()], T0 + 60_000);
-        state.handle_frame(T0, "wks_1", WorkstationFrame::EventResolved { event_id: "evt_1".into() }, "");
+        state.handle_frame(
+            T0,
+            "wks_1",
+            WorkstationFrame::EventResolved { event_id: "evt_1".into(), deliveries: Vec::new() },
+            "",
+        );
 
-        let all = state.device_events(T0, DEV_A.as_str(), 0).unwrap();
-        assert_eq!(all.events.iter().map(|e| e.event_id.as_str()).collect::<Vec<_>>(), ["evt_2"]);
-        assert_eq!(all.resolved, ["evt_1"]);
+        // The event is gone and an entry says so, at its own place in the
+        // device's counter.
+        let listed = |state: &mut State, after: u64| -> Vec<(u64, EntryType, String)> {
+            let answer = state.device_events(T0, DEV_A.as_str(), after).unwrap();
+            answer.events.into_iter().map(|e| (e.seq, e.entry, e.event_id)).collect()
+        };
+        let all = listed(&mut state, 0);
+        assert_eq!(all, [(2, EntryType::Event, "evt_2".to_owned()), (3, EntryType::Resolved, "evt_1".to_owned())]);
         // A phone that had seen both events still learns of the resolution.
-        let seen_both = state.device_events(T0, DEV_A.as_str(), 2).unwrap();
-        assert!(seen_both.events.is_empty());
-        assert_eq!(seen_both.resolved, ["evt_1"]);
-        // The next event moves the phone past it.
-        send(&mut state, T0, "wks_1", "evt_3", &[DEV_A.as_str()], T0 + 60_000);
-        let next = state.device_events(T0, DEV_A.as_str(), 2).unwrap();
-        let last = next.events.last().unwrap().seq;
-        assert!(state.device_events(T0, DEV_A.as_str(), last).unwrap().resolved.is_empty());
+        assert_eq!(listed(&mut state, 2), [(3, EntryType::Resolved, "evt_1".to_owned())]);
+        // Once the phone has moved past the entry, the relay drops it.
+        assert!(listed(&mut state, 3).is_empty());
+        assert_eq!(listed(&mut state, 0), [(2, EntryType::Event, "evt_2".to_owned())]);
         // A decision for a resolved event is refused.
         assert_eq!(state.decision(T0, DEV_A.as_str(), "evt_1", vec![1]).unwrap_err().code, ErrorCode::NotFound);
         // Resolving twice, or resolving another workstation's event, does nothing.
         let _rx2 = connect(&mut state, "wks_2", 2);
-        state.handle_frame(T0, "wks_2", WorkstationFrame::EventResolved { event_id: "evt_2".into() }, "");
-        assert_eq!(state.device_events(T0, DEV_A.as_str(), 0).unwrap().events.len(), 2);
+        state.handle_frame(
+            T0,
+            "wks_2",
+            WorkstationFrame::EventResolved { event_id: "evt_2".into(), deliveries: Vec::new() },
+            "",
+        );
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 0).unwrap().events.len(), 1);
     }
 
     #[test]
@@ -1541,7 +1762,7 @@ mod tests {
         frames
             .iter()
             .filter_map(|f| match f {
-                RelayFrame::Decision { event_id, device_id, ciphertext } => {
+                RelayFrame::Decision { event_id, device_id, ciphertext, .. } => {
                     Some((event_id.clone(), device_id.clone(), ciphertext.clone()))
                 }
                 _ => None,
@@ -1549,8 +1770,13 @@ mod tests {
             .collect()
     }
 
-    fn ack(state: &mut State, workstation: &str, event: &str, device: &str) {
-        let frame = WorkstationFrame::DecisionAck { event_id: event.to_owned(), device_id: device.to_owned() };
+    /// The relay's numbers of the `decision` frames among `frames`.
+    fn numbers_in(frames: &[RelayFrame]) -> Vec<u64> {
+        frames.iter().filter_map(|f| if let RelayFrame::Decision { seq, .. } = f { *seq } else { None }).collect()
+    }
+
+    fn ack(state: &mut State, workstation: &str, seq: u64) {
+        let frame = WorkstationFrame::DecisionAck { seq };
         assert!(state.handle_frame(T0, workstation, frame, "").is_empty(), "an acknowledgement has no answer");
     }
 
@@ -1567,8 +1793,9 @@ mod tests {
 
         state.decision(T0, DEV_A.as_str(), "evt_1", vec![9, 9]).unwrap();
         match rx.try_recv() {
-            Ok(RelayFrame::Decision { event_id, device_id, ciphertext }) => {
+            Ok(RelayFrame::Decision { event_id, device_id, seq, ciphertext }) => {
                 assert_eq!((event_id.as_str(), device_id.as_str(), ciphertext), ("evt_1", DEV_A.as_str(), vec![9, 9]));
+                assert_eq!(seq, Some(1), "the relay numbers the decisions it stores");
             }
             other => panic!("expected a decision frame, got {other:?}"),
         }
@@ -1587,7 +1814,7 @@ mod tests {
 
         let (tx, _rx) = mpsc::channel(16);
         let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
-        assert!(matches!(frames[0], RelayFrame::HelloAck { .. }), "hello_ack comes first");
+        assert!(matches!(frames[0], RelayFrame::HelloAck { backlog: 3, .. }), "hello_ack comes first and counts them");
         let events: Vec<String> = decisions_in(&frames).into_iter().map(|(event, _, _)| event).collect();
         assert_eq!(events, ["evt_1", "evt_2", "evt_3"], "every unacknowledged decision, oldest first");
     }
@@ -1614,23 +1841,29 @@ mod tests {
             assert_eq!(decisions_in(&frames), expected, "login {login}");
         }
 
-        // An acknowledgement names one device's decision for one event.
-        // One from another workstation, or for something the relay does not
+        // An acknowledgement names one decision by the relay's number. One
+        // from another workstation, or for a number the relay does not
         // hold, changes nothing.
-        ack(&mut state, "wks_other", "evt_1", DEV_A.as_str());
-        ack(&mut state, "wks_1", "evt_none", DEV_A.as_str());
-        ack(&mut state, "wks_1", "evt_1", "dev_none");
+        let (tx, _rx) = mpsc::channel(16);
+        let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
+        let numbers = numbers_in(&frames);
+        assert_eq!(numbers.len(), 2);
+        assert!(numbers[0] < numbers[1], "numbered in the order of arrival");
+        ack(&mut state, "wks_other", numbers[0]);
+        ack(&mut state, "wks_1", 999);
         let (tx, _rx) = mpsc::channel(16);
         let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
         assert_eq!(decisions_in(&frames), expected);
-        ack(&mut state, "wks_1", "evt_1", DEV_A.as_str());
-        ack(&mut state, "wks_1", "evt_1", DEV_A.as_str());
+        assert_eq!(numbers_in(&frames), numbers, "a decision keeps its number");
+        ack(&mut state, "wks_1", numbers[0]);
+        ack(&mut state, "wks_1", numbers[0]);
         let (tx, mut rx) = mpsc::channel(16);
         let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
         assert_eq!(decisions_in(&frames), expected[1..]);
+        assert!(matches!(frames[0], RelayFrame::HelloAck { backlog: 1, .. }));
 
         // Resolving the event ends the delivery of what is left.
-        let resolved = WorkstationFrame::EventResolved { event_id: "evt_1".into() };
+        let resolved = WorkstationFrame::EventResolved { event_id: "evt_1".into(), deliveries: Vec::new() };
         state.handle_frame(T0, "wks_1", resolved, "");
         let (tx, _rx2) = mpsc::channel(16);
         let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
@@ -1639,23 +1872,237 @@ mod tests {
     }
 
     #[test]
-    fn one_unacknowledged_decision_is_kept_for_a_device_and_an_event() {
+    fn a_few_different_decisions_of_a_device_for_an_event_are_kept() {
         let mut state = new_state(settings());
         let mut rx = connect(&mut state, "wks_1", 1);
         pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
         send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], T0 + 60_000);
 
         state.decision(T0, DEV_A.as_str(), "evt_1", vec![1]).unwrap();
-        assert_eq!(decisions_in(&[rx.try_recv().unwrap()]).len(), 1);
+        let first = numbers_in(&[rx.try_recv().unwrap()])[0];
         // The same request again: taken, and not passed on a second time.
         state.decision(T0, DEV_A.as_str(), "evt_1", vec![1]).unwrap();
         assert!(rx.try_recv().is_err());
-        // Another decision has to wait for the acknowledgement of the first.
-        assert_eq!(state.decision(T0, DEV_A.as_str(), "evt_1", vec![2]).unwrap_err().code, ErrorCode::RateLimited);
+        // A second, different decision is normal: the first may have been
+        // refused, which leaves the event open. Each is stored and passed on.
+        for other in 2..=MAX_UNACKNOWLEDGED_DECISIONS as u8 {
+            state.decision(T0, DEV_A.as_str(), "evt_1", vec![other]).unwrap();
+            assert_eq!(decisions_in(&[rx.try_recv().unwrap()]), [("evt_1".to_owned(), DEV_A.to_string(), vec![other])]);
+        }
+        // One more than the bound waits for an acknowledgement.
+        assert_eq!(state.decision(T0, DEV_A.as_str(), "evt_1", vec![99]).unwrap_err().code, ErrorCode::RateLimited);
         assert!(rx.try_recv().is_err());
-        ack(&mut state, "wks_1", "evt_1", DEV_A.as_str());
-        state.decision(T0, DEV_A.as_str(), "evt_1", vec![2]).unwrap();
-        assert_eq!(decisions_in(&[rx.try_recv().unwrap()]), [("evt_1".to_owned(), DEV_A.to_string(), vec![2])]);
+        // Still the same request for a decision that is stored.
+        state.decision(T0, DEV_A.as_str(), "evt_1", vec![3]).unwrap();
+        assert!(rx.try_recv().is_err());
+        ack(&mut state, "wks_1", first);
+        state.decision(T0, DEV_A.as_str(), "evt_1", vec![99]).unwrap();
+        assert_eq!(decisions_in(&[rx.try_recv().unwrap()]), [("evt_1".to_owned(), DEV_A.to_string(), vec![99])]);
+    }
+
+    fn resolve_with(state: &mut State, now: u64, workstation: &str, event: &str, devices: &[&str]) -> Vec<RelayFrame> {
+        let deliveries = devices
+            .iter()
+            .map(|d| Delivery { device_id: (*d).to_owned(), ciphertext: format!("result of {event}").into_bytes() })
+            .collect();
+        state.handle_frame(
+            now,
+            workstation,
+            WorkstationFrame::EventResolved { event_id: event.to_owned(), deliveries },
+            "",
+        )
+    }
+
+    /// Sends a message that lives for an hour.
+    fn message(state: &mut State, now: u64, workstation: &str, id: &str, device: &str, bytes: &[u8]) -> RelayFrame {
+        message_until(state, now, workstation, id, device, bytes, now + 3_600_000)
+    }
+
+    fn message_until(
+        state: &mut State,
+        now: u64,
+        workstation: &str,
+        id: &str,
+        device: &str,
+        bytes: &[u8],
+        expires_at_unix_ms: u64,
+    ) -> RelayFrame {
+        let frame = WorkstationFrame::MessageSend {
+            message_id: id.to_owned(),
+            device_id: device.to_owned(),
+            expires_at_unix_ms,
+            alert: false,
+            ciphertext: bytes.to_vec(),
+        };
+        let mut replies = state.handle_frame(now, workstation, frame, "");
+        assert_eq!(replies.len(), 1);
+        replies.remove(0)
+    }
+
+    /// The entries that are not events: (place, type, name, ciphertext).
+    fn others(state: &mut State, now: u64, device: &str, after: u64) -> Vec<(u64, EntryType, String, Vec<u8>)> {
+        let answer = state.device_events(now, device, after).unwrap();
+        answer
+            .events
+            .into_iter()
+            .filter(|e| e.entry != EntryType::Event)
+            .map(|e| (e.seq, e.entry, e.message_id.unwrap_or(e.event_id), e.ciphertext))
+            .collect()
+    }
+
+    #[test]
+    fn the_deliveries_of_a_resolved_event_are_kept_for_their_devices() {
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        pair(&mut state, &mut rx, "wks_1", DEV_B.as_str(), 8);
+        let mut rx2 = connect(&mut state, "wks_2", 2);
+        pair(&mut state, &mut rx2, "wks_2", DEV_C.as_str(), 9);
+        send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str(), DEV_B.as_str()], T0 + 60_000);
+        let used = state.workstations["wks_1"].pushes_used;
+
+        // A result for one of the event's two devices, and one for a device
+        // of another workstation, which is left out.
+        assert!(resolve_with(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str(), DEV_C.as_str()]).is_empty());
+        let result = b"result of evt_1".to_vec();
+        assert_eq!(
+            others(&mut state, T0, DEV_A.as_str(), 0),
+            [(2, EntryType::Resolved, "evt_1".to_owned(), result.clone())]
+        );
+        // The other device of the event learns that it is over, without a result.
+        assert_eq!(others(&mut state, T0, DEV_B.as_str(), 0), [(2, EntryType::Resolved, "evt_1".to_owned(), vec![])]);
+        assert!(others(&mut state, T0, DEV_C.as_str(), 0).is_empty());
+        assert_eq!(state.workstations["wks_1"].pushes_used, used, "a result counts against no quota");
+
+        // The same frame again stores nothing more.
+        assert!(resolve_with(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()]).is_empty());
+        assert_eq!(others(&mut state, T0, DEV_A.as_str(), 0).len(), 1);
+
+        // An event the relay does not hold any more, long after its expiry:
+        // the result still reaches the device.
+        send(&mut state, T0, "wks_1", "evt_2", &[DEV_A.as_str()], T0 + 1_000);
+        let late = T0 + 1_000 + 3_600_000;
+        assert!(resolve_with(&mut state, late, "wks_1", "evt_2", &[DEV_A.as_str()]).is_empty());
+        let kept = others(&mut state, late, DEV_A.as_str(), 2);
+        assert_eq!(kept, [(4, EntryType::Resolved, "evt_2".to_owned(), b"result of evt_2".to_vec())]);
+        // Kept for a day, or until the device has moved past it.
+        assert_eq!(others(&mut state, late + RESULT_LIFETIME_MS, DEV_A.as_str(), 2).len(), 1);
+        assert!(others(&mut state, late + RESULT_LIFETIME_MS + 1, DEV_A.as_str(), 2).is_empty());
+
+        // What a relay refuses: a device named twice, an empty result.
+        let twice = resolve_with(&mut state, T0, "wks_1", "evt_3", &[DEV_A.as_str(), DEV_A.as_str()]);
+        assert_eq!(error_code(&twice[0]), ErrorCode::BadRequest);
+        let empty = WorkstationFrame::EventResolved {
+            event_id: "evt_3".into(),
+            deliveries: vec![Delivery { device_id: DEV_A.to_string(), ciphertext: Vec::new() }],
+        };
+        assert_eq!(error_code(&state.handle_frame(T0, "wks_1", empty, "")[0]), ErrorCode::BadRequest);
+    }
+
+    #[test]
+    fn a_message_is_kept_until_it_is_fetched_or_its_time_is_over() {
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        let mut rx2 = connect(&mut state, "wks_2", 2);
+        pair(&mut state, &mut rx2, "wks_2", DEV_C.as_str(), 9);
+        let used = state.workstations["wks_1"].pushes_used;
+
+        let accepted = message(&mut state, T0, "wks_1", "msg_1", DEV_A.as_str(), b"one");
+        assert_eq!(accepted, RelayFrame::MessageAccepted { message_id: "msg_1".into() });
+        // The same frame again is accepted again and stored once.
+        let again = message(&mut state, T0, "wks_1", "msg_1", DEV_A.as_str(), b"one");
+        assert_eq!(again, RelayFrame::MessageAccepted { message_id: "msg_1".into() });
+        assert_eq!(
+            others(&mut state, T0, DEV_A.as_str(), 0),
+            [(1, EntryType::Message, "msg_1".to_owned(), b"one".to_vec())]
+        );
+        assert_eq!(state.workstations["wks_1"].pushes_used, used, "a message counts against no quota");
+
+        // Only for a device of this workstation; errors name the message.
+        let foreign = message(&mut state, T0, "wks_1", "msg_2", DEV_C.as_str(), b"x");
+        assert!(
+            matches!(&foreign, RelayFrame::Error { code: ErrorCode::NotFound, reference: Some(r), .. } if r == "msg_2"),
+            "{foreign:?}"
+        );
+        assert!(others(&mut state, T0, DEV_C.as_str(), 0).is_empty());
+        assert_eq!(error_code(&message(&mut state, T0, "wks_1", "msg 3", DEV_A.as_str(), b"x")), ErrorCode::BadRequest);
+        assert_eq!(error_code(&message(&mut state, T0, "wks_1", "msg_3", DEV_A.as_str(), b"")), ErrorCode::BadRequest);
+        // A message that is over already, and one that asks for too long.
+        let over = message_until(&mut state, T0, "wks_1", "msg_3", DEV_A.as_str(), b"x", T0);
+        assert_eq!(error_code(&over), ErrorCode::Expired);
+        let long =
+            message_until(&mut state, T0, "wks_1", "msg_3", DEV_A.as_str(), b"x", T0 + MAX_MESSAGE_LIFETIME_MS + 1);
+        assert_eq!(error_code(&long), ErrorCode::BadRequest);
+
+        // Asking with an `after` before the message leaves it in place;
+        // asking at or past it deletes it.
+        message(&mut state, T0, "wks_1", "msg_4", DEV_A.as_str(), b"two");
+        assert_eq!(others(&mut state, T0, DEV_A.as_str(), 0).len(), 2);
+        assert_eq!(others(&mut state, T0, DEV_A.as_str(), 1).len(), 1);
+        assert_eq!(
+            others(&mut state, T0, DEV_A.as_str(), 0),
+            [(2, EntryType::Message, "msg_4".to_owned(), b"two".to_vec())]
+        );
+        // The time the frame gave ends it.
+        let short = message_until(&mut state, T0, "wks_1", "msg_5", DEV_A.as_str(), b"three", T0 + 5_000);
+        assert_eq!(short, RelayFrame::MessageAccepted { message_id: "msg_5".into() });
+        assert_eq!(others(&mut state, T0 + 5_000, DEV_A.as_str(), 2).len(), 1);
+        assert!(others(&mut state, T0 + 5_001, DEV_A.as_str(), 2).is_empty());
+        // The frame of a message that was fetched, sent again, does not
+        // bring the message back.
+        message(&mut state, T0, "wks_1", "msg_4", DEV_A.as_str(), b"two");
+        assert!(others(&mut state, T0, DEV_A.as_str(), 2).iter().all(|(_, _, id, _)| id != "msg_4"));
+    }
+
+    #[test]
+    fn a_message_that_asks_for_it_is_announced_as_an_alert() {
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        let frame = WorkstationFrame::MessageSend {
+            message_id: "msg_1".into(),
+            device_id: DEV_A.to_string(),
+            expires_at_unix_ms: T0 + 60_000,
+            alert: true,
+            ciphertext: vec![1],
+        };
+        state.handle_frame(T0, "wks_1", frame, "");
+        message(&mut state, T0, "wks_1", "msg_2", DEV_A.as_str(), b"quiet");
+        let kinds: Vec<DeliveryKind> =
+            state.device_events(T0, DEV_A.as_str(), 0).unwrap().events.into_iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, [DeliveryKind::Alert, DeliveryKind::Background]);
+        let lines = state.log.snapshot();
+        assert!(
+            lines.iter().any(|l| l.contains("message msg_1") && l.contains("would send an alert push")),
+            "{lines:?}"
+        );
+        assert!(lines.iter().any(|l| l.contains("message msg_2") && l.contains("no push")), "{lines:?}");
+    }
+
+    #[test]
+    fn a_page_holds_the_lowest_places_of_every_type_together() {
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        // Events and messages in turn: 60 of each.
+        for i in 0..60 {
+            send(&mut state, T0, "wks_1", &format!("evt_{i}"), &[DEV_A.as_str()], T0 + 60_000);
+            message(&mut state, T0, "wks_1", &format!("msg_{i}"), DEV_A.as_str(), b"m");
+        }
+        let mut after = 0;
+        let mut seen = Vec::new();
+        loop {
+            let page = state.device_events(T0, DEV_A.as_str(), after).unwrap().events;
+            if page.is_empty() {
+                break;
+            }
+            assert!(page.len() <= EVENTS_PAGE);
+            assert!(page.windows(2).all(|w| w[0].seq < w[1].seq));
+            after = page.last().unwrap().seq;
+            seen.extend(page.into_iter().map(|e| e.seq));
+        }
+        assert_eq!(seen, (1..=120).collect::<Vec<u64>>(), "nothing is skipped and nothing comes twice");
     }
 
     #[test]

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence};
 use latch_proto::event::{Event, EventType, HunkEncoding, RiskLevel};
+use latch_proto::phone::{DecisionOutcome, EndedBy, RefusalReason};
 use latch_testphone::auto::{self, AutoOptions, Policy, Report, Verb};
 use latch_testphone::{DecideOptions, Error, Item, TestPhone};
 
@@ -68,8 +69,8 @@ enum Command {
         /// Wait up to this many seconds for an unanswered event.
         #[arg(long, value_name = "SECONDS")]
         wait: Option<u64>,
-        /// Print one JSON object with `pending`, `received`, `resolved` and
-        /// `failed`.
+        /// Print one JSON object with `pending`, `received`, `resolved`,
+        /// `results` and `failed`.
         #[arg(long)]
         json: bool,
     },
@@ -351,12 +352,13 @@ fn events_json(phone: &TestPhone, items: &[Item]) -> serde_json::Value {
             _ => None,
         })
         .collect();
-    let refused: Vec<serde_json::Value> = items
+    let results: Vec<serde_json::Value> = items
         .iter()
         .filter_map(|i| match i {
-            Item::DecisionRefused { event_id, reason } => {
-                Some(serde_json::json!({"event_id": event_id, "reason": reason}))
-            }
+            Item::DecisionResult { event_id, outcome, reason, event_over, decided_by } => Some(serde_json::json!({
+                "event_id": event_id, "outcome": outcome, "reason": reason, "event_over": event_over,
+                "decided_by": decided_by
+            })),
             _ => None,
         })
         .collect();
@@ -365,7 +367,7 @@ fn events_json(phone: &TestPhone, items: &[Item]) -> serde_json::Value {
         "pending": phone.pending(),
         "received": received,
         "resolved": resolved,
-        "refused": refused,
+        "results": results,
         "failed": failed,
         "forged": forged,
         "broken_since_unix_ms": phone.broken_since(),
@@ -472,6 +474,42 @@ fn print_report(report: Report<'_>) {
     }
 }
 
+/// One line for the result of a decision, or for how an event ended.
+fn describe_result(
+    event_id: &str,
+    outcome: &DecisionOutcome,
+    reason: Option<&RefusalReason>,
+    event_over: bool,
+    decided_by: Option<&EndedBy>,
+) -> String {
+    let id = clean(event_id);
+    let why = reason.map(|r| format!(": {}", clean(r.as_wire()))).unwrap_or_default();
+    let mut line = match outcome {
+        DecisionOutcome::Accepted => format!("the workstation accepted the decision for {id}"),
+        DecisionOutcome::Refused => format!("the workstation refused the decision for {id}{why}"),
+        DecisionOutcome::TooLate => format!("the decision for {id} came too late{why}"),
+        DecisionOutcome::Resolved => format!("{id} is over"),
+        DecisionOutcome::Unknown(other) => format!("the workstation answered {:?} for {id}{why}", clean(other)),
+    };
+    let by = match decided_by {
+        Some(EndedBy::ThisDevice) => "decided by this phone",
+        Some(EndedBy::OtherDevice) => "decided by another device",
+        Some(EndedBy::Workstation) => "decided at the workstation",
+        Some(EndedBy::Policy) => "decided by a rule of the workstation",
+        Some(EndedBy::Timeout) => "nobody answered in time",
+        Some(EndedBy::Withdrawn) => "the agent withdrew the request",
+        Some(EndedBy::Unknown(_)) | None => "",
+    };
+    if !by.is_empty() {
+        let _ = write!(line, " ({by})");
+    }
+    if !event_over {
+        line.push_str("; the event still waits for an answer");
+    }
+    line.push('\n');
+    line
+}
+
 fn describe_item(item: &Item) -> String {
     match item {
         Item::Paired { workstation_id, workstation_label } => {
@@ -479,8 +517,8 @@ fn describe_item(item: &Item) -> String {
         }
         Item::Event(event) => describe(event),
         Item::Resolved(id) => format!("resolved {}\n", clean(id)),
-        Item::DecisionRefused { event_id, reason } => {
-            format!("the workstation refused the decision for {}: {}\n", clean(event_id), reason.as_wire())
+        Item::DecisionResult { event_id, outcome, reason, event_over, decided_by } => {
+            describe_result(event_id, outcome, reason.as_ref(), *event_over, decided_by.as_ref())
         }
         Item::UnknownMessage { message_type } => {
             format!("a message of a type this version does not know ({}); ignored\n", clean(message_type))

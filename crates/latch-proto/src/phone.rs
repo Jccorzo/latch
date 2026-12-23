@@ -444,26 +444,69 @@ pub struct PairCompleteRequest {
     pub push: Option<PushRegistration>,
 }
 
-/// One event waiting for a device.
+/// What an entry of the events answer is.
+///
+/// An open enumeration: a phone skips an entry of a type it does not know,
+/// and still counts its `seq` as read.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EntryType {
+    /// An event. An entry without `type` is one.
+    #[default]
+    Event,
+    /// An envelope that is not an event: the workstation sent it with
+    /// `message.send`.
+    Message,
+    /// An event is over. The entry may carry the result for this device.
+    Resolved,
+    /// A type this version does not know.
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+impl EntryType {
+    /// Every type this version knows.
+    pub const ALL: [EntryType; 3] = [EntryType::Event, EntryType::Message, EntryType::Resolved];
+
+    fn is_event(&self) -> bool {
+        *self == EntryType::Event
+    }
+}
+
+/// One entry of the events answer: an event waiting for a device, a message
+/// that is not an event, or the word that an event is over.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct QueuedEvent {
     /// The relay's delivery counter for this device, starting at 1. It is not
     /// the envelope's sequence number.
     pub seq: u64,
+    /// What the entry is. Left out for an event.
+    #[serde(rename = "type", default, skip_serializing_if = "EntryType::is_event")]
+    pub entry: EntryType,
+    /// The event, or the event that is over. Left out for a message.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub event_id: String,
+    /// The message's identifier, for a message only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+    /// How the relay announced the entry. `background` for an entry that
+    /// was not announced as an alert.
     pub kind: DeliveryKind,
+    /// When the relay drops the entry.
     pub expires_at_unix_ms: u64,
-    #[serde(with = "crate::encoding::b64")]
-    #[schemars(with = "String")]
+    /// The envelope. Left out for an event that is over when the
+    /// workstation gave no result for this device.
+    #[serde(default, with = "crate::encoding::b64", skip_serializing_if = "Vec::is_empty")]
+    #[schemars(with = "Option<String>")]
     pub ciphertext: Vec<u8>,
 }
 
 /// Response of `GET /v1/devices/{device_id}/events?after={seq}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DeviceEventsResponse {
+    /// The entries with a counter above `after`, at most a page of them,
+    /// lowest first is not promised: a phone sorts by `seq`.
     pub events: Vec<QueuedEvent>,
-    /// Event identifiers resolved since `after`; the phone clears them.
-    pub resolved: Vec<String>,
     /// False until the workstation accepts the pairing.
     pub paired: bool,
     /// The value the workstation revealed for this device's pairing
@@ -488,9 +531,11 @@ pub struct SessionBrokenRequest {
     pub notice: SessionBrokenNotice,
 }
 
-/// Why a workstation did not accept a decision. One value for each check of
-/// `latch_crypto::decision::check`, in the order the checks run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// Why a workstation did not accept a decision.
+///
+/// An open enumeration: a phone that meets a reason it does not know shows
+/// the decision as refused without saying why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum RefusalReason {
     /// The decision names another event, workstation or device.
@@ -519,10 +564,22 @@ pub enum RefusalReason {
     /// A line comment names a path the event does not list, has no line or
     /// no text, or the comments are over a limit.
     InvalidComments,
+    /// The decision says it was made before the event was issued
+    /// (`decided_at_unix_ms`, with the allowance for clocks that differ).
+    DecidedBeforeIssued,
+    /// The decision passed every check, and a rule on the workstation
+    /// denies the action with the arguments the phone edited. The event is
+    /// over: the action was denied.
+    DeniedByPolicy,
+    /// A value this version does not know, kept as it was read.
+    #[serde(untagged)]
+    Unknown(String),
 }
 
 impl RefusalReason {
-    pub const ALL: [RefusalReason; 11] = [
+    /// The reasons `latch_crypto::decision::check` gives, in the order its
+    /// checks run. There is a test vector for each.
+    pub const CHECKS: [RefusalReason; 11] = [
         RefusalReason::WrongTarget,
         RefusalReason::BadSignature,
         RefusalReason::ActionChanged,
@@ -536,8 +593,25 @@ impl RefusalReason {
         RefusalReason::InvalidComments,
     ];
 
+    /// Every reason this version knows.
+    pub const ALL: [RefusalReason; 13] = [
+        RefusalReason::WrongTarget,
+        RefusalReason::BadSignature,
+        RefusalReason::ActionChanged,
+        RefusalReason::FilesChanged,
+        RefusalReason::Expired,
+        RefusalReason::NotAccepted,
+        RefusalReason::PresenceRequired,
+        RefusalReason::Incomplete,
+        RefusalReason::UnexpectedField,
+        RefusalReason::InvalidGrant,
+        RefusalReason::InvalidComments,
+        RefusalReason::DecidedBeforeIssued,
+        RefusalReason::DeniedByPolicy,
+    ];
+
     /// The name on the wire, which is also the name the vector files use.
-    pub fn as_wire(self) -> &'static str {
+    pub fn as_wire(&self) -> &str {
         match self {
             RefusalReason::WrongTarget => "wrong_target",
             RefusalReason::BadSignature => "bad_signature",
@@ -550,8 +624,75 @@ impl RefusalReason {
             RefusalReason::UnexpectedField => "unexpected_field",
             RefusalReason::InvalidGrant => "invalid_grant",
             RefusalReason::InvalidComments => "invalid_comments",
+            RefusalReason::DecidedBeforeIssued => "decided_before_issued",
+            RefusalReason::DeniedByPolicy => "denied_by_policy",
+            RefusalReason::Unknown(text) => text,
         }
     }
+}
+
+/// What became of a decision, or of an event, as one device is told it in a
+/// [`WorkstationMessage::DecisionResult`]. An open enumeration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionOutcome {
+    /// The decision this device sent passed every check and was carried
+    /// out.
+    Accepted,
+    /// The decision this device sent was not carried out. `reason` says
+    /// why.
+    Refused,
+    /// The decision this device sent came for an event that was not
+    /// waiting: it had its answer, it had ended, or the workstation no
+    /// longer knows it. The decision was not looked at further.
+    TooLate,
+    /// The event is over, and no decision of this device ended it.
+    Resolved,
+    /// A value this version does not know, kept as it was read.
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+impl DecisionOutcome {
+    /// Every outcome this version knows.
+    pub const ALL: [DecisionOutcome; 4] =
+        [DecisionOutcome::Accepted, DecisionOutcome::Refused, DecisionOutcome::TooLate, DecisionOutcome::Resolved];
+}
+
+/// Who or what ended an event, as a device is told it in a
+/// [`WorkstationMessage::DecisionResult`]. An open enumeration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EndedBy {
+    /// A decision of the device that reads the message.
+    ThisDevice,
+    /// A decision of another device paired with the workstation.
+    OtherDevice,
+    /// The user answered on the workstation itself.
+    Workstation,
+    /// A rule on the workstation.
+    Policy,
+    /// Nobody answered before the event's time ran out.
+    Timeout,
+    /// The request was taken back, or could no longer be answered: the
+    /// agent got its answer some other way, the program that asked went
+    /// away, or the workstation stopped. Nobody decided.
+    Withdrawn,
+    /// A value this version does not know, kept as it was read.
+    #[serde(untagged)]
+    Unknown(String),
+}
+
+impl EndedBy {
+    /// Every value this version knows.
+    pub const ALL: [EndedBy; 6] = [
+        EndedBy::ThisDevice,
+        EndedBy::OtherDevice,
+        EndedBy::Workstation,
+        EndedBy::Policy,
+        EndedBy::Timeout,
+        EndedBy::Withdrawn,
+    ];
 }
 
 /// Body of `POST /v1/events/{event_id}/decision`.
@@ -628,14 +769,28 @@ pub enum WorkstationMessage {
     Event {
         event: Box<Event>,
     },
-    /// The workstation read a decision from this device and did not accept
-    /// it. The event is still waiting unless something else ended it; the
-    /// phone may send another decision.
-    DecisionRefused {
-        /// The event the refused decision named.
+    /// The result of a decision, or the end of an event.
+    ///
+    /// A workstation sends it in two cases. When an event is over, every
+    /// device the event was sent to gets one, so that each can clear the
+    /// event and say how it ended. And when a decision was not carried out,
+    /// the device that sent it gets one, alone.
+    DecisionResult {
+        /// The event.
         event_id: String,
-        /// Why. One of a fixed list; there is no free text.
-        reason: RefusalReason,
+        /// What became of this device's decision, or of the event.
+        outcome: DecisionOutcome,
+        /// Why, for `refused`. Absent otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<RefusalReason>,
+        /// Whether the event is over. While it is not, the phone may send
+        /// another decision. A phone goes by this field and not by
+        /// `outcome`: an accepted decision need not end an event.
+        event_over: bool,
+        /// Who or what ended the event. Absent while the event is not over,
+        /// and when the workstation does not know.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decided_by: Option<EndedBy>,
     },
     /// A message of a type this version does not know. The phone ignores
     /// it, or says that the app is older than the workstation. The session
@@ -645,7 +800,7 @@ pub enum WorkstationMessage {
 }
 
 /// The `type` values of [`WorkstationMessage`] this version knows.
-pub const WORKSTATION_MESSAGE_TYPES: [&str; 3] = ["paired", "event", "decision_refused"];
+pub const WORKSTATION_MESSAGE_TYPES: [&str; 3] = ["paired", "event", "decision_result"];
 
 crate::unknown::unknown_typed!(
     /// A message from the workstation whose `type` this version does not know.
@@ -897,14 +1052,86 @@ mod tests {
     #[test]
     fn refusal_reasons_are_written_as_their_wire_names() {
         for reason in RefusalReason::ALL {
-            assert_eq!(serde_json::to_value(reason).unwrap(), reason.as_wire());
+            assert_eq!(serde_json::to_value(&reason).unwrap(), reason.as_wire());
         }
-        let message =
-            WorkstationMessage::DecisionRefused { event_id: "evt_1".into(), reason: RefusalReason::PresenceRequired };
+        assert!(RefusalReason::CHECKS.iter().all(|reason| RefusalReason::ALL.contains(reason)));
+        let message = WorkstationMessage::DecisionResult {
+            event_id: "evt_1".into(),
+            outcome: DecisionOutcome::Refused,
+            reason: Some(RefusalReason::PresenceRequired),
+            event_over: false,
+            decided_by: None,
+        };
         assert_eq!(
             serde_json::to_value(&message).unwrap(),
-            serde_json::json!({"type": "decision_refused", "event_id": "evt_1", "reason": "presence_required"})
+            serde_json::json!({
+                "type": "decision_result",
+                "event_id": "evt_1",
+                "outcome": "refused",
+                "reason": "presence_required",
+                "event_over": false
+            })
         );
+    }
+
+    #[test]
+    fn a_result_with_values_this_version_does_not_know_is_still_read() {
+        let text = r#"{"type":"decision_result","event_id":"evt_1","outcome":"held_for_review",
+            "reason":"quorum_pending","event_over":true,"decided_by":"second_approver","later_field":7}"#;
+        let message: WorkstationMessage = serde_json::from_str(text).unwrap();
+        let WorkstationMessage::DecisionResult { outcome, reason, event_over, decided_by, .. } = &message else {
+            panic!("{message:?}")
+        };
+        assert_eq!(outcome, &DecisionOutcome::Unknown("held_for_review".into()));
+        assert_eq!(reason, &Some(RefusalReason::Unknown("quorum_pending".into())));
+        assert_eq!(decided_by, &Some(EndedBy::Unknown("second_approver".into())));
+        assert!(*event_over);
+        // Written again, the values are the ones that were read.
+        let written = serde_json::to_value(&message).unwrap();
+        assert_eq!(written["outcome"], "held_for_review");
+        assert_eq!(written["decided_by"], "second_approver");
+        // The names of the known values.
+        let names = |values: Vec<serde_json::Value>| -> Vec<String> {
+            values.into_iter().map(|v| v.as_str().unwrap().to_owned()).collect()
+        };
+        assert_eq!(
+            names(DecisionOutcome::ALL.iter().map(|o| serde_json::to_value(o).unwrap()).collect()),
+            ["accepted", "refused", "too_late", "resolved"]
+        );
+        assert_eq!(
+            names(EndedBy::ALL.iter().map(|o| serde_json::to_value(o).unwrap()).collect()),
+            ["this_device", "other_device", "workstation", "policy", "timeout", "withdrawn"]
+        );
+        // `event_over` is not optional: a result that does not say whether
+        // the event is over is not a result.
+        assert!(serde_json::from_str::<WorkstationMessage>(
+            r#"{"type":"decision_result","event_id":"evt_1","outcome":"accepted"}"#
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn the_entries_of_an_events_answer_say_what_they_are() {
+        // An event is written as before: no `type`.
+        let text = r#"{"events":[{"seq":1,"event_id":"evt_1","kind":"alert","expires_at_unix_ms":9,"ciphertext":"AQID"}],"paired":true}"#;
+        let answer: DeviceEventsResponse = serde_json::from_str(text).unwrap();
+        assert_eq!(answer.events[0].entry, EntryType::Event);
+        assert_eq!(serde_json::to_string(&answer).unwrap(), text);
+
+        let text = r#"[
+            {"seq":2,"type":"message","message_id":"msg_1","kind":"background","expires_at_unix_ms":9,"ciphertext":"AQID"},
+            {"seq":3,"type":"resolved","event_id":"evt_1","kind":"background","expires_at_unix_ms":9},
+            {"seq":4,"type":"later","kind":"background","expires_at_unix_ms":9,"more":1}
+        ]"#;
+        let entries: Vec<QueuedEvent> = serde_json::from_str(text).unwrap();
+        assert_eq!(entries[0].entry, EntryType::Message);
+        assert_eq!((entries[0].message_id.as_deref(), entries[0].event_id.as_str()), (Some("msg_1"), ""));
+        assert_eq!(entries[1].entry, EntryType::Resolved);
+        assert!(entries[1].ciphertext.is_empty());
+        assert_eq!(entries[2].entry, EntryType::Unknown("later".into()));
+        let written = serde_json::to_value(&entries[..2]).unwrap();
+        let read: Vec<serde_json::Value> = serde_json::from_str(text).unwrap();
+        assert_eq!(written.as_array().unwrap()[..], read[..2]);
     }
 
     #[test]
