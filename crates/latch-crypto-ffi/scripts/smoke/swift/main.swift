@@ -5,9 +5,6 @@
 //
 // Run by scripts/check-bindings.sh on macOS. Argument: path of the
 // workstation program.
-//
-// To verify: this file has not been compiled or run. It was written on a
-// machine without a Swift compiler.
 
 import CryptoKit
 import Foundation
