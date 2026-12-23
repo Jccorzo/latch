@@ -442,7 +442,8 @@ answer.
 
 ### `pair.completed` (relay to workstation)
 
-A phone answered the slot.
+A phone answered the slot. A relay that is not sure that the frame arrived may
+send the same frame again.
 
 <!-- include: examples/relay/pair.completed.json -->
 ```json
@@ -465,7 +466,7 @@ A phone answered the slot.
 
 ### `pair.reveal` (workstation to relay)
 
-Sent once, after the workstation has read the handshake of `pair.completed`
+Sent after the workstation has read the handshake of `pair.completed`
 and found it sound. It carries the value that the pairing link committed to
 ([01-pairing.md](01-pairing.md#the-six-digit-code)). The phone needs it
 before it can show a code.
@@ -483,6 +484,12 @@ before it can show a code.
 |:--|:--|
 | `slot_id` | The slot |
 | `value` | The reveal value: exactly 32 bytes, base64url |
+
+The frame may be lost with a connection. So the workstation sends the same
+frame again after every new login, and for every `pair.completed` that is the
+same as the one it accepted, until the user has compared the codes. It does
+not read the handshake a second time, and an answer that differs in any byte
+gets no value.
 
 The relay keeps `value` for the device that answered the slot, and returns it
 to that device, byte for byte, as `pairing_reveal` in every answer to

@@ -204,9 +204,10 @@ pub enum WorkstationFrame {
     #[serde(rename = "pair.reject")]
     PairReject { slot_id: String },
     /// Hands the relay the value the pairing link committed to, for the
-    /// phone that answered the slot. Sent once, right after the workstation
-    /// has read that phone's handshake and found it sound, and never
-    /// before (`docs/protocol/01-pairing.md`, "The six-digit code").
+    /// phone that answered the slot. Sent right after the workstation has
+    /// read that phone's handshake and found it sound, and never before
+    /// (`docs/protocol/01-pairing.md`, "The six-digit code"). Sent again,
+    /// the same, when the first frame may have been lost.
     #[serde(rename = "pair.reveal")]
     PairReveal {
         slot_id: String,

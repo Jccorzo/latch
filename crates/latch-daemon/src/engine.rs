@@ -2663,6 +2663,10 @@ impl Engine {
                     kept.frame.clone()
                 }));
             }
+            // A phone that answered a pairing link shows no code before it
+            // has this value, and the first copy may be lost.
+            let answered = state.slots.iter().filter(|(_, slot)| now <= slot.expires_at_unix_ms);
+            frames.extend(answered.filter_map(|(slot_id, slot)| slot.reveal(slot_id)));
         }
         let resent = frames.len();
         for frame in frames {

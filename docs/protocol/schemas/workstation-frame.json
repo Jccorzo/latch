@@ -284,7 +284,7 @@
       "type": "object"
     },
     {
-      "description": "Hands the relay the value the pairing link committed to, for the\nphone that answered the slot. Sent once, right after the workstation\nhas read that phone's handshake and found it sound, and never\nbefore (`docs/protocol/01-pairing.md`, \"The six-digit code\").",
+      "description": "Hands the relay the value the pairing link committed to, for the\nphone that answered the slot. Sent right after the workstation has\nread that phone's handshake and found it sound, and never before\n(`docs/protocol/01-pairing.md`, \"The six-digit code\"). Sent again,\nthe same, when the first frame may have been lost.",
       "properties": {
         "slot_id": {
           "type": "string"

@@ -12,9 +12,11 @@
 //!    the device's request key gives.
 //!    When the answer passes, the value the link committed to is sent to
 //!    the relay for the phone (`pair.reveal`). The phone has no code to
-//!    show before it has checked that value. The value is sent at no
-//!    other time: not before a handshake was read, and not for an answer
-//!    that was refused.
+//!    show before it has checked that value. The value is not sent before
+//!    a handshake was read, and not for an answer that was refused. It is
+//!    sent again after a new login, and when the relay delivers the same
+//!    answer again: the first copy may have been lost with a connection,
+//!    and the relay keeps the first value it gets.
 //! 3. `pair.wait` returns the six-digit code for the user to compare.
 //! 4. `pair.confirm` stores the device, tells the relay (`pair.accept`) and
 //!    sends `Paired` as the first envelope of the new session. Only when the
@@ -49,7 +51,12 @@ enum Stage {
     /// No phone has answered yet.
     Waiting,
     /// A phone answered and passed the checks. The user compares the codes.
-    Answered(Box<AcceptedPairing>),
+    Answered {
+        accepted: Box<AcceptedPairing>,
+        /// The handshake that was read, to know the same answer when the
+        /// relay delivers it again.
+        handshake: Vec<u8>,
+    },
     /// `pair.confirm` is at work.
     Confirming,
     /// The attempt failed. The code and the text are for the caller.
@@ -81,6 +88,30 @@ impl Slot {
         self.offer = None;
         self.stage = Stage::Failed(code, why);
         self.changed.send_replace(());
+    }
+
+    /// The frame that gives the phone its value, while the codes are being
+    /// compared, and at no other time.
+    pub(crate) fn reveal(&self, slot_id: &str) -> Option<WorkstationFrame> {
+        match &self.stage {
+            Stage::Answered { accepted, .. } => {
+                Some(WorkstationFrame::PairReveal { slot_id: slot_id.to_owned(), value: accepted.reveal.to_vec() })
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this is the answer that was accepted before, delivered again.
+    /// It is only compared, never read: the offer was used once.
+    fn answered_with(&self, from_relay: &RelayDevice, again: &[u8]) -> bool {
+        match &self.stage {
+            Stage::Answered { accepted, handshake } => {
+                accepted.device.device_id == from_relay.device_id
+                    && accepted.device.auth_key == from_relay.auth_key
+                    && handshake == again
+            }
+            _ => false,
+        }
     }
 }
 
@@ -178,10 +209,18 @@ impl Engine {
 
     /// A phone answered a slot.
     pub(crate) fn on_pair_completed(&self, slot_id: String, from_relay: RelayDevice, handshake: Vec<u8>) {
-        let offer = match self.state().slots.get_mut(&slot_id) {
-            Some(Slot { offer, stage: Stage::Waiting, .. }) => offer.take(),
-            _ => None,
+        let (offer, again) = match self.state().slots.get_mut(&slot_id) {
+            Some(Slot { offer, stage: Stage::Waiting, .. }) => (offer.take(), None),
+            Some(slot) if slot.answered_with(&from_relay, &handshake) => (None, slot.reveal(&slot_id)),
+            _ => (None, None),
         };
+        if let Some(reveal) = again {
+            // The relay did not get the value, or is not sure that its
+            // frame arrived. The same answer gets the same value.
+            self.log.info("pair.revealed_again", &[("slot_id", json!(slot_id))]);
+            let _ = self.link.send(&reveal);
+            return;
+        }
         let Some(offer) = offer else {
             // Not a slot of ours, or one that was answered before. A second
             // answer never gets a second look.
@@ -197,34 +236,31 @@ impl Engine {
                 vet(&from_relay, &accepted, already, state.devices.len()).map(|()| accepted)
             }
         };
-        // The handshake is read and the offer is gone, so the value the
-        // link committed to can go to the phone now. Without it the phone
-        // shows no code, and there is nothing for the user to compare.
-        let checked = checked.and_then(|accepted| {
-            let reveal = WorkstationFrame::PairReveal { slot_id: slot_id.clone(), value: accepted.reveal.to_vec() };
-            match self.link.send(&reveal) {
-                Ok(()) => Ok(accepted),
-                Err(_) => Err("the relay connection was lost before the phone could be answered"),
-            }
-        });
         let mut state = self.state();
         let Some(slot) = state.slots.get_mut(&slot_id) else { return };
-        match checked {
+        let answer = match checked {
             Ok(accepted) => {
                 self.log.info(
                     "pair.answered",
                     &[("slot_id", json!(slot_id)), ("device_id", json!(accepted.device.device_id))],
                 );
-                slot.stage = Stage::Answered(Box::new(accepted));
+                slot.stage = Stage::Answered { accepted: Box::new(accepted), handshake };
                 slot.changed.send_replace(());
+                // The handshake is read and the offer is gone, so the value
+                // the link committed to can go to the phone now. Without it
+                // the phone shows no code, and there is nothing for the user
+                // to compare.
+                slot.reveal(&slot_id).expect("the slot was just answered")
             }
             Err(why) => {
                 self.log.warn("pair.refused", &[("slot_id", json!(slot_id)), ("why", json!(why))]);
                 slot.fail(why);
-                drop(state);
-                let _ = self.link.send(&WorkstationFrame::PairReject { slot_id });
+                WorkstationFrame::PairReject { slot_id }
             }
-        }
+        };
+        drop(state);
+        // A value that does not arrive goes out again after the next login.
+        let _ = self.link.send(&answer);
     }
 
     pub(crate) async fn pair_wait(&self, slot_id: &str) -> Outcome {
@@ -239,7 +275,7 @@ impl Engine {
                 let state = self.state();
                 match state.slots.get(slot_id).map(|slot| &slot.stage) {
                     None => return not_found(),
-                    Some(Stage::Answered(accepted)) => {
+                    Some(Stage::Answered { accepted, .. }) => {
                         // Only a device that is paired here can be replaced.
                         let replaces = accepted.device.replaces_device_id.as_ref();
                         let replaces = replaces.and_then(|id| state.devices.get(id)).map(|d| d.summary());
@@ -275,7 +311,7 @@ impl Engine {
                 return error(LocalErrorCode::NotFound, "no such pairing attempt");
             };
             match std::mem::replace(&mut slot.stage, Stage::Confirming) {
-                Stage::Answered(accepted) => *accepted,
+                Stage::Answered { accepted, .. } => *accepted,
                 other => {
                     let (code, message) = match &other {
                         Stage::Failed(code, why) => (*code, *why),

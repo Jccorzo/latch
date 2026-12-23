@@ -16,15 +16,17 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{Gate, World, STEP};
+use common::{Conn, Gate, World, STEP};
 use futures_util::{SinkExt, StreamExt};
 use latch_daemon::Daemon;
 use latch_proto::decision::{DecisionKind, UserPresence};
-use latch_proto::local::{DecidedBy, GateOutcome, Verdict};
+use latch_proto::local::{DecidedBy, GateOutcome, Operation, Outcome, Verdict};
+use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::relay::{hello_signing_input, Quota, RelayDevice, RelayFrame, WorkstationFrame};
 use latch_testphone::{AgentSession, DecideOptions};
 use serde_json::json;
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::Message;
@@ -44,12 +46,23 @@ enum Reply {
 /// copy, its second copy and so on. Past the end of a list: nothing.
 type Script = Vec<Vec<Reply>>;
 
+/// What a test tells the scripted relay to do by itself.
+enum Order {
+    Send(RelayFrame),
+    /// Drops the daemon's connection.
+    HangUp,
+}
+
+/// The slot the scripted relay gives for every `pair.init`.
+const SLOT: &str = "slot_scripted";
+
 struct ScriptedRelay {
     address: SocketAddr,
     /// Every frame the daemon sent after the login.
     received: Arc<Mutex<Vec<WorkstationFrame>>>,
     /// The host each login signature was valid for.
     logins: Arc<Mutex<Vec<String>>>,
+    orders: mpsc::UnboundedSender<Order>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -72,6 +85,7 @@ impl ScriptedRelay {
         let received = Arc::new(Mutex::new(Vec::new()));
         let logins = Arc::new(Mutex::new(Vec::new()));
         let (frames, hosts) = (received.clone(), logins.clone());
+        let (orders, mut ordered) = mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
             let mut messages = messages.into_iter();
             // One connection at a time is all these tests need.
@@ -124,7 +138,18 @@ impl ScriptedRelay {
                 if socket.send(send(&ack)).await.is_err() {
                     continue;
                 }
-                while let Some(Ok(message)) = socket.next().await {
+                loop {
+                    let message = tokio::select! {
+                        message = socket.next() => message,
+                        order = ordered.recv() => match order {
+                            Some(Order::Send(frame)) => match socket.send(send(&frame)).await {
+                                Ok(()) => continue,
+                                Err(_) => break,
+                            },
+                            Some(Order::HangUp) | None => break,
+                        },
+                    };
+                    let Some(Ok(message)) = message else { break };
                     let Message::Text(text) = message else { continue };
                     let Ok(frame) = serde_json::from_str::<WorkstationFrame>(text.as_str()) else { continue };
                     let ids = {
@@ -134,6 +159,12 @@ impl ScriptedRelay {
                     };
                     let answer = match &frame {
                         WorkstationFrame::Ping { t } => Some(json!({"type": "pong", "t": t})),
+                        WorkstationFrame::PairInit { request_id } => Some(json!({
+                            "type": "pair.slot",
+                            "request_id": request_id,
+                            "slot_id": SLOT,
+                            "expires_at_unix_ms": latch_proto::ids::unix_ms() + 300_000,
+                        })),
                         WorkstationFrame::EventSend { event_id, .. } => {
                             let mut first_seen: Vec<&String> = Vec::new();
                             for id in &ids {
@@ -172,7 +203,7 @@ impl ScriptedRelay {
                 }
             }
         });
-        ScriptedRelay { address, received, logins, task }
+        ScriptedRelay { address, received, logins, orders, task }
     }
 
     /// The identifier of every `event.send` so far, copies included.
@@ -195,6 +226,20 @@ impl ScriptedRelay {
         let frames = self.received.lock().unwrap();
         let messages = frames.iter().filter(|f| matches!(f, WorkstationFrame::MessageSend { .. }));
         messages.map(|f| serde_json::to_string(f).unwrap()).collect()
+    }
+
+    /// The value of every `pair.reveal` frame.
+    fn reveals(&self) -> Vec<Vec<u8>> {
+        let frames = self.received.lock().unwrap();
+        let reveals = frames.iter().filter_map(|frame| match frame {
+            WorkstationFrame::PairReveal { slot_id, value } if slot_id == SLOT => Some(value.clone()),
+            _ => None,
+        });
+        reveals.collect()
+    }
+
+    fn order(&self, order: Order) {
+        self.orders.send(order).expect("the scripted relay runs");
     }
 
     /// How often the daemon has said that this event is over.
@@ -426,5 +471,62 @@ async fn a_result_the_relay_puts_off_goes_out_again_and_is_not_told_twice() {
     // `tell_commands` runs once a second.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(scripted.messages().len(), 2);
+    world.stop().await;
+}
+
+/// The phone shows no digits before it has the value the pairing link
+/// committed to. The relay may lose the frame that brings it together with
+/// the connection: the daemon sends it again after the next login, and for
+/// every copy of the same answer, and never reads a second answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_reveal_value_goes_out_again_when_its_frame_may_be_lost() {
+    let mut world = World::start().await;
+    world.stop_daemon().await;
+    let scripted = ScriptedRelay::start(Vec::new(), Vec::new()).await;
+    let settings = common::settings(world.home.path(), Some(&format!("http://{}", scripted.address)));
+    world.daemon = Some(Daemon::start(settings).await.unwrap());
+    world.wait_connected(true).await;
+
+    let conn = Conn::open(&world.socket()).await;
+    let link = match conn.call(Operation::PairStart { referrer: None }).await {
+        Outcome::PairStarted { slot_id, app_url, .. } if slot_id == SLOT => PairingLink::parse(&app_url).unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let answer = |label: &str| {
+        let decision_key = latch_crypto::decision::SoftwareDecisionKey::generate().public_sec1();
+        let auth_key = latch_crypto::keys::SigningIdentity::generate().public();
+        let device = DeviceDescription::new(label, DevicePlatform::Test, decision_key, &auth_key);
+        let agreement = latch_crypto::keys::AgreementKeypair::generate();
+        let response = latch_crypto::pairing::respond(&link, &device, agreement.private()).unwrap();
+        let completed = RelayFrame::PairCompleted {
+            slot_id: SLOT.into(),
+            device: RelayDevice { device_id: device.device_id, auth_key: device.auth_key },
+            handshake: response.handshake,
+        };
+        (completed, response.pending_code)
+    };
+    let (completed, pending) = answer("Test phone");
+    assert!(scripted.reveals().is_empty(), "nothing is revealed before a phone answered");
+    scripted.order(Order::Send(completed.clone()));
+    scripted.wait_until("the value is sent", |relay| relay.reveals().len() == 1).await;
+
+    // The frame went down with the connection: the relay never read it.
+    scripted.order(Order::HangUp);
+    scripted.wait_until("it comes again with the login", |relay| relay.reveals().len() == 2).await;
+    // The relay delivers what it did not see answered.
+    scripted.order(Order::Send(completed));
+    scripted.wait_until("the same answer gets it again", |relay| relay.reveals().len() == 3).await;
+    // An answer of another phone gets nothing, and changes nothing.
+    scripted.order(Order::Send(answer("Other phone").0));
+    world.wait_for_log(&["pair.unexpected_answer"]).await;
+
+    let reveals = scripted.reveals();
+    assert_eq!(reveals.len(), 3);
+    assert!(reveals.iter().all(|value| *value == reveals[0]), "one pairing has one value");
+    let digits = pending.reveal(&reveals[2]).expect("the value is the one the link committed to");
+    match conn.call(Operation::PairWait { slot_id: SLOT.into() }).await {
+        Outcome::PairCode { code, device_label, .. } => assert_eq!((code, device_label), (digits, "Test phone".into())),
+        other => panic!("{other:?}"),
+    }
     world.stop().await;
 }

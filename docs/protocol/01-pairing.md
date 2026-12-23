@@ -581,7 +581,8 @@ The order is what makes the code worth comparing, so it is fixed.
    check does the workstation send the reveal value, in `pair.reveal`
    ([02-relay.md](02-relay.md#pairreveal-workstation-to-relay)). It MUST NOT send it before it has
    read a handshake, MUST NOT send it for a handshake it refused, and MUST
-   NOT read a second handshake with the same offer afterwards. It computes
+   NOT read a second handshake with the same offer afterwards. It sends the
+   same value again when the first frame may have been lost. It computes
    its own code and shows it.
 5. The relay hands the value to the phone in the answer to
    `GET /v1/devices/{device_id}/events`, as `pairing_reveal`
@@ -688,7 +689,7 @@ The workstation learns, from `PairingOffer::accept`:
 | The session | Sealing events and opening decisions |
 | The phone's agreement public key | Nothing in version 0 uses it after pairing |
 | The code | Shown once, not kept |
-| The reveal value | Sent once in `pair.reveal`, not kept |
+| The reveal value | Sent in `pair.reveal`, again after a new login, and forgotten when the user confirms or declines |
 
 The phone learns, from `respond`:
 
