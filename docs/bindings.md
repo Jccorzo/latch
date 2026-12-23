@@ -1798,7 +1798,7 @@ cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 \
 
 Put the generated `latch/crypto/latch_crypto_ffi.kt` in the app's Kotlin
 sources and add JNA as an Android library: `net.java.dev.jna:jna:<version>@aar`.
-The Kotlin smoke test ran with JNA 5.17.0 on a desktop JVM.
+The Kotlin smoke test ran with JNA 5.17.0 and 5.19.1 on a desktop JVM.
 
 To verify: the generated Kotlin has not been compiled against the Android
 SDK or run on Android.
@@ -1939,9 +1939,9 @@ headless Chromium 158 that Playwright 1.63 installs
   workstation's signed messages, approves an event with a decision WebCrypto
   signs, and the daemon lets the command run; it registers a browser's push
   registration, and the relay accepts it. It stops an agent whose request
-  waits, and is told what became of the stop and of the request. The refusals: a message signed by
-  nobody and one signed by another identity key (`ForgedMessage`, state
-  unchanged); a reveal changed on the way (`PairingRevealMismatch`, no
+  waits, and is told what became of the stop and of the request. The
+  refusals: a message signed by nobody and one signed by another identity key
+  (`ForgedMessage`, state unchanged); a reveal changed on the way (`PairingRevealMismatch`, no
   code); a decision signed by another key (`InvalidSignature` from the
   module, and `badSignature` from the daemon when the module's check is
   bypassed in the test); an approval of a high risk without a biometric
@@ -1955,13 +1955,6 @@ headless Chromium 158 that Playwright 1.63 installs
 
 Not run:
 
-- **The Kotlin smoke test since protocol version 1.** `Smoke.kt` and
-  `main.swift` were changed for the messages with results, the
-  `PresenceRequired` error and the rule that every decision needs an
-  unlocked device, and later for the forms of the push registration and the
-  functions about pushes. No Kotlin compiler was available for these
-  changes. Run `scripts/check-bindings.sh` with `KOTLINC` and `JNA_JAR`. The
-  Swift one is compiled and run on a Mac by the repository's CI.
 - **Any browser but Chromium.** Firefox and Safari have not run the
   package. What this guide says about them is read from compatibility
   tables, and marked so.
