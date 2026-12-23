@@ -223,7 +223,7 @@ decision carries exactly one of them, with nothing changed. The rules:
 4. The workstation accepts the grant only when it is, byte for byte, one of
    the event's suggestions. Two grants are the same when their encoded forms
    are the same; the encoded form is the one that is signed
-   ([Signing input](#signing-input)): the length-prefixed pattern, the
+   ([Signing input](#the-signing-input)): the length-prefixed pattern, the
    lifetime as four bytes, one byte for the scope. Nothing is trimmed,
    folded to one letter case or normalised before the comparison. Any other
    grant is refused (`invalid_grant`), and so is one outside the limits in
@@ -677,7 +677,7 @@ workstation sends none when it could not open the envelope or read a decision
 in it (it then does not know what to answer), and none when the decision was
 for an event that is no longer waiting: the phone learns that an event is
 over from the relay's `resolved` list
-([05-phone-api.md](05-phone-api.md#get-v1deviceevents)).
+([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq)).
 
 ### Two checks the caller must make
 

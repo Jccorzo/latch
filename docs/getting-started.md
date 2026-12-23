@@ -10,13 +10,14 @@ for the phone. This is enough to see how Latch behaves. It is not enough to be
 away from your desk.
 
 Latch works on Linux today. The tests are also set up to run on macOS, but
-nobody has tried it there on real hardware. The daemon does not start on
-Windows.
+nobody has tried it there on real hardware. On Windows the `latch` command
+refuses to run.
 
 The steps below use only commands that exist. The daemon's own tests
 (`crates/latch-daemon/tests/cli.rs` and `hook.rs`) run the same parts together:
 the real daemon, the reference relay, the test phone, the `latch` command and
-the Claude Code hook. No test runs a live Claude Code session.
+the Claude Code hook. No automated test runs a real Claude Code; a separate
+script does ([verify/](../verify/README.md)).
 
 ## 1. Build
 
@@ -94,9 +95,19 @@ latch-testphone pair '<the link>' --state "$PHONE_STATE"
 
 Keep the quotes: the link contains `&`.
 
-Both sides now show a six-digit code. Compare them. In terminal 2, answer the
+Both sides now show a six-digit code. The code exists only after the phone has
+answered, so the terminal shows the link first and the code a moment later.
+Compare the two. In terminal 2, answer the
 question "Does the phone show the same code?" with yes only if they match. The
 test phone then ends, and `latch devices` lists it.
+
+To pair the same phone again, for example after `latch devices` marks it as
+`BROKEN`, run both commands again and add `--replaces <device id>` to the test
+phone's. `latch pair` then says which device the new one replaces, and removes the
+old one when you confirm.
+
+The reference relay forgets every pairing when it stops. Requests then fail with
+`the relay does not know the paired phone`, and you have to pair again.
 
 ## 6. Send a request without an agent
 
@@ -135,13 +146,19 @@ latch-testphone steer <event id> 'Use the package we already have.' --state "$PH
 
 Both block the action. The text of `steer` goes to the agent as the reason.
 
-Three more things to try:
+More things to try:
+
+- Approve with `--grant 1`. `events` prints what the workstation suggests, here
+  `npm install left-pad` for 900 seconds in this working tree. The same command
+  then runs without a question until the time is over.
 
 - Change the command to `git push`. It has high risk, so an approval needs
-  `--presence biometric`. The test phone only claims that a biometric check
-  happened; see [the threat model](threat-model.md#a-stolen-or-compromised-phone).
+  `--presence biometric`, and no temporary permission is suggested. The test
+  phone only claims that a biometric check happened; see [the threat model](threat-model.md#a-stolen-or-compromised-phone).
 - Change it to `git status`. The hook answers `allow` at once and nothing is
   sent, because the default policy does not ask about low risk.
+- Change it to `latch approve`. The hook answers `deny` at once: Latch does not let
+  an agent use its commands.
 - Answer from the workstation instead: `latch approve` or `latch deny` in
   another terminal.
 
@@ -151,8 +168,9 @@ If the hook prints nothing, Latch had no decision. The reason is in
 
 ## 7. Connect Claude Code
 
-**This part has not been tried against a live session.** What the adapter
-relies on, and what is still to verify, is in the
+**What was tried:** ten checks, once each, with Claude Code 2.1.355 on Linux in
+runs without a screen. An answer from the phone in an interactive session was not
+tried. What the adapter relies on, and what is still to verify, is in the
 [Claude Code adapter notes](../crates/latch-adapters/docs/claude-code.md#to-verify).
 
 ```sh
@@ -173,18 +191,16 @@ Know these three things before you rely on it:
 
 - **Latch answers for you when it sees low risk.** The hook then prints
   `allow`, and Claude Code does not show its own prompt. This covers commands
-  such as `cargo test`, which run whatever the repository's tests contain. It
-  also covers the end of plan mode: with the default policy a plan is approved
-  without anyone being asked. To be asked, see
-  [the `ask_tools` example](configuration.md#ask-about-more).
+  such as `cargo test`, which run whatever the repository's tests contain. To be
+  asked, see [the example](configuration.md#ask-about-more).
 - **Without the daemon there is no Latch.** The hook then prints nothing and
   Claude Code behaves as before. In bypass mode that means the action runs.
 - **Latch is not a sandbox.** Read [threat-model.md](threat-model.md).
 
 `latch doctor` checks the set-up.
 
-Codex has hooks too, but `latch init` does not install them yet. See
-[adapters.md](adapters.md#a1-hooks).
+Codex has hooks too, but `latch init` does not install them. See
+[adapters.md](adapters.md#codex).
 
 ## 8. Clean up
 

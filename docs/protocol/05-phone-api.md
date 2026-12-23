@@ -734,7 +734,7 @@ The phone has already sealed the envelope when it learns that the request
 failed. A phone that gets no answer MUST send the same envelope again, not
 seal a new one: if both copies reach the workstation, the second is refused
 as a replay, which is harmless. What to do after each kind of refusal is in
-[03-envelope.md](03-envelope.md#a-message-that-was-sealed-and-not-sent).
+[03-envelope.md](03-envelope.md#when-to-commit).
 
 ## `GET /v1/blobs/{blob_id}`
 

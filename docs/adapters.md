@@ -1,50 +1,130 @@
 # Adapters
 
-An adapter is the piece that connects one kind of tool to `latchd`. The plan
-has eight types, A1 to A8. **Two have code today: A1 for Claude Code and Codex,
-and A2 as a library that no command starts yet.**
+An adapter connects one tool to `latchd`. This page says which adapters exist,
+what each one can do, and what was really run.
 
-**0 of 620 tools in the compatibility lab have been tested.** No adapter has
-run against a live agent. The count comes from
+**0 of 620 tools in the [compatibility lab](../compat/README.md) are tested.** The
+lab counts a tool only when a named person ran every scenario twice and published
+the evidence. Nothing below is such a result. The matrix of the lab lists the
+adapter each tool is *expected* to need; that is not a claim that it works.
 
-```sh
-cargo run -p latch-compat -- summary
-```
+- [What the words mean](#what-the-words-mean)
+- [Status](#status)
+- [What each adapter can do](#what-each-adapter-can-do)
+- [What you can use today](#what-you-can-use-today)
+- [Not built](#not-built)
 
-and the rules for earning a status are in the
-[lab's README](../compat/README.md). The matrix there lists which adapter each
-tool is *expected* to need. That is not a claim that it works.
+## What the words mean
 
-| Type | For | State |
-|:--|:--|:--|
-| A1 | Agents with hooks | Claude Code: built. Codex: built, installed by hand. Others: not built |
-| A2 | Codex app-server | Library built; the command is not |
-| A3 | Extensions for Pi and omp | Not built |
-| A4 | ACP and MCP | Not built |
-| A5 | Terminal multiplexers | Not built |
-| A6 | Terminal wrapper | Not built |
-| A7 | Containers and virtual machines | One flag exists |
-| A8 | Closed projects | Guides not written |
+| Status | Meaning |
+|:--|:--|
+| **Real tool, real model** | The adapter ran inside the real tool, with a real model, the real daemon and the test phone |
+| **Real tool, scripted model** | The same, but a small program gave fixed answers in place of the model. This shows that the tool calls the adapter and obeys it. It does not show how a model behaves |
+| **Built, never run** | Written from the tool's documentation, its source, or someone's notes. Tested with sample input. The tool has never used it |
+| **Not built** | There is no code |
 
-The daemon's side is the same for all: an adapter speaks the
-[local protocol](protocol/06-local.md). An application can do that today
-without waiting for one of these.
+All runs were on Linux, on 2026-12-22, and each check was done once unless the row
+says otherwise. No adapter has been run on macOS or Windows with a real tool.
 
-## A1: hooks
+## Status
 
-The agent runs a Latch program before a tool call and obeys its answer. This is
-the best kind of connection: it sits inside the agent, it can block, and a
-denial can carry text to the model.
+| Tool | Status | Version | How to connect it |
+|:--|:--|:--|:--|
+| [Claude Code](../crates/latch-adapters/docs/claude-code.md) | **Real tool, real model**: ten checks in runs without a screen ([list](../verify/README.md)). An answer from the phone in an interactive session was not tried | 2.1.355 | `latch init` |
+| [Codex](../crates/latch-adapters/docs/codex.md), hooks | **Real tool, scripted model** (`codex exec`). Approving the hooks inside Codex was skipped with an option | 0.179.0 | by hand, [see below](#codex) |
+| [OpenCode](../integrations/opencode/README.md) | **Real tool, scripted model** (`opencode run`) | 1.19.6 and 2.6.7 | its own installer |
+| [Pi](../integrations/pi/README.md) | **Real tool, scripted model** | 1.11.0 | its own installer |
+| [omp](../integrations/pi/README.md) | **Real tool, scripted model** | 19.8.9 | its own installer |
+| aider, through the [terminal wrapper](#terminal-wrapper) | **Real tool, scripted model**: approve and deny only | 0.86.2 | `latch-pty-run` |
+| [Gemini CLI](../crates/latch-adapters/docs/gemini.md) | **Real tool, scripted model**, with a test build | 0.74.1 | **no command** |
+| [Qwen Code](../crates/latch-adapters/docs/qwen.md) | **Real tool, scripted model**, with a test build. Its permission dialog was not reached | 0.31.0 | **no command** |
+| [GitHub Copilot CLI](../crates/latch-adapters/docs/copilot.md) | **Real tool, scripted model**, with a test build | 1.0.129 | **no command** |
+| [Crush](../crates/latch-adapters/docs/crush.md) | **Real tool, scripted model**, with a test build | 1.1.0 | **no command** |
+| [Goose](../crates/latch-adapters/docs/goose.md) | **Real tool, scripted model**, with a test build | 1.64.0 | **no command** |
+| [Factory Droid](../crates/latch-adapters/docs/droid.md) | **Built, never run**, from the documentation | | **no command** |
+| [Cursor](../crates/latch-adapters/docs/cursor.md) | **Built, never run**, from a third party's notes and partly from memory | | **no command** |
+| [Codex app-server](../crates/latch-adapters/docs/codex.md) proxy | **Built, never run** with a request. Only the first exchange of messages was seen, with 0.179.0 | | **no command** |
+| [ACP](../crates/latch-adapters/docs/acp.md) editors and agents, such as Zed | **Built, never run**, from the protocol's documents | | **no command** |
+| [MCP](../crates/latch-adapters/docs/mcp.md) servers | **Built, never run** with a real client. It ran in front of one real server with a script as the client, with a test build | | **no command** |
+| Everything else in the matrix | **Not built** as an adapter of its own. A tool that starts one of the agents above may get its hooks; not tested | | |
 
-**Claude Code** is built. `latch init` installs hooks for `PreToolUse`,
-`Notification`, `Stop` and `SubagentStop`. It gates every tool call except
-`AskUserQuestion`, and reports the end of a run. It has been tested with
-hand-written payloads only. Everything it assumes is in
-[claude-code.md](../crates/latch-adapters/docs/claude-code.md).
+**"No command"** means that the adapter is library code and that `latch` has no
+command that installs or starts it. You cannot use it without writing a program.
+`latch init` sets up Claude Code and nothing else. **"With a test build"** means
+that the run used a build of `latch` that connected the library code to a command.
+That build is not in this repository.
 
-**Codex** is built. `latch hook codex` works, but `latch init` does not
-install it and `latch doctor` does not check it. Add this to
-`~/.codex/hooks.json`, with the full path of your `latch`:
+The evidence is in [`compat/recipes/`](../compat/recipes) (one `recipe.toml` for
+each tool, under `[facts]`), in [`verify/`](../verify/README.md), and for the
+documentation that was read in the
+[hook survey](../crates/latch-adapters/docs/hook-survey.md).
+
+## What each adapter can do
+
+These columns come from the code. Whether the tool obeys was seen only as far as
+the status above says.
+
+- **Block**: hold the action until there is an answer, and refuse it.
+- **Skip the tool's prompt**: a yes in Latch is enough; the tool does not ask
+  again.
+- **Steer**: give the model your text with a denial.
+- **Edit**: run changed arguments.
+- **End the run**: end the turn when the daemon says so. **None of these was
+  checked against the real tool**, and today almost nothing makes the daemon say
+  so: see [stopping a run](how-it-works.md#stopping-a-run).
+- **Sub-agent**: say which sub-agent an action comes from.
+
+| Adapter | Block | Skip the tool's prompt | Steer | Edit | End the run | Sub-agent |
+|:--|:--|:--|:--|:--|:--|:--|
+| Claude Code | yes | yes | yes | yes | yes | yes |
+| Codex, hooks | yes | yes | yes | only in bypass mode | no | yes |
+| Codex app-server proxy | yes | yes | only for two older kinds of request | no | yes | no |
+| OpenCode | yes | yes | yes | yes, with exceptions | no | no |
+| Pi | yes | Pi has no prompt | yes | yes | no | no |
+| omp | yes | yes | yes | yes, not for every tool | no | no |
+| Terminal wrapper | only at a prompt it knows | types the answer | only at a prompt for text | no | yes, checked with a stand-in program | no |
+| Gemini CLI | yes | no | yes | yes, not run | yes | no |
+| Qwen Code | yes | yes | yes | yes | yes | yes |
+| GitHub Copilot CLI | yes | yes | yes | yes | no | yes |
+| Crush | yes | yes | yes | yes, merged into the call | yes | no |
+| Goose | yes | no | yes | no | no | no |
+| Factory Droid | yes | yes | yes | yes | yes | no |
+| Cursor | shell commands and MCP tools only | not relied on | yes | no | no | no |
+| ACP | yes | yes, when the agent offers "allow once" | no | no | yes | no |
+| MCP gate | yes | no: the client asks first | yes, as the result of the call | yes | no | no |
+
+An adapter that can only watch is possible in the
+[local protocol](protocol/06-local.md#observe-only-requests). The only one today is
+`latch-shim` without `--guard`.
+
+What the adapters do not see:
+
+- Claude Code: `AskUserQuestion`, file mentions, commands that a skill injects.
+- Codex, outside bypass mode: every action that Codex does not want approved. A
+  Latch deny rule does not stop those.
+- Codex app-server proxy: input to a running terminal, permission requests and
+  "human command" checkpoints.
+- ACP and MCP: every action that does not go over that connection.
+- Tools whose hooks do not say that prompts are switched off (Gemini CLI, Copilot
+  CLI, Crush, Goose, Cursor): Latch cannot tell, and does not deny when it gets no
+  answer.
+
+## What you can use today
+
+### Claude Code
+
+`latch init` installs hooks for `PreToolUse`, `Notification`, `Stop` and
+`SubagentStop`. Every tool call except `AskUserQuestion` goes to the daemon. The
+end of a run, the end of a sub-agent and "needs your attention" become notices.
+
+MCP tools that Claude Code calls are covered by the hook. They have medium risk,
+because Latch does not know what they do.
+
+### Codex
+
+`latch hook codex` works, but `latch init` does not install it and `latch doctor`
+does not check it. Add this to `~/.codex/hooks.json`, with the full path of your
+`latch`:
 
 ```json
 {
@@ -57,74 +137,62 @@ install it and `latch doctor` does not check it. Add this to
 }
 ```
 
-If you have hooks there already, add these to them. Codex skips a new hook
-until you approve it inside Codex. Outside bypass mode, Latch is asked only
-about actions that Codex itself wants approved, so a Latch deny rule does not
-see the rest. Details and open questions are in
-[codex.md](../crates/latch-adapters/docs/codex.md). That file says that
-`latch init` installs these hooks; it does not yet.
+If you have hooks there already, add these to them. Codex skips a new hook until
+you approve it inside Codex. To verify: that step; the runs skipped it.
 
-Hooks for other agents, such as OpenCode, are planned and not built.
+### OpenCode, Pi and omp
 
-## A2: Codex app-server proxy
+These are plugins in TypeScript. Build them, then run the installer in the
+plugin's directory:
 
-This sits between Codex's app-server and the program that drives it. Every line
-passes through unchanged. When Codex asks for approval, the question goes to
-the front end and to Latch, and the first answer wins. It is meant for a Codex
-where hooks cannot be used.
+```sh
+cd integrations
+npm ci --ignore-scripts && npm run build
+(cd opencode && node dist/install.js)
+(cd pi && node dist/install.js)                  # Pi
+(cd pi && node dist/install.js --harness omp)    # omp
+```
 
-The code is in
-[`crates/latch-adapters/src/codex/appserver`](../crates/latch-adapters/src/codex/appserver)
-and is tested against a stand-in for Codex. `latch codex-server` is not
-connected to it and prints that it is not built. The protocol gives a refused
-action no text for the model, so instructions do not reach the agent this way.
+omp blocks a call when an extension takes longer than 30 seconds, so the plugin
+gives up after 25. [Its page](../integrations/pi/README.md#more-time-in-omp) says how
+to raise both limits.
 
-## A3: extensions for Pi and omp
+Pi has no prompt of its own, and omp and OpenCode show few by default. When Latch
+has no answer because the daemon is stopped, the action runs.
 
-The plan is an extension that these agents load. It would see each tool call
-before it runs and could hold, stop or change it.
+### Terminal wrapper
 
-Nothing is built.
+For agents without hooks. `latch run` is not built; the separate program
+[`latch-pty-run`](commands.md#latch-pty-run) does the work. It reads the screen,
+which can be misread, so use a hook where there is one.
 
-## A4: ACP and MCP
+It tells the phone that the program waits, repeats itself or is silent for five
+minutes. With `--type-answers` it can also type your answer, but only for prompts
+that are marked for it. In the built-in table those are aider's.
 
-The plan is two commands. `latch acp-wrap` would sit between an editor and an
-agent that speak the Agent Client Protocol, and answer the agent's permission
-requests. `latch mcp-gate` would stand in front of MCP servers whose tools need
-approval. Actions that do not use that connection would not be seen.
+### PATH stand-ins
 
-Neither is built. MCP tools that Claude Code calls are already gated by its
-hook, with medium risk because Latch does not know what they do.
+[`latch-shim`](commands.md#latch-shim) puts stand-ins for chosen commands in front of
+an agent's `PATH`. They catch a careless agent, not one that calls a program by its
+path.
 
-## A5: terminal multiplexers
+### Your own application
 
-Agents that run in the panes of a multiplexer are covered by their own hooks
-(A1). The plan is a bridge that also sends the multiplexer's own alerts to the
-phone.
+Any program can speak the [local protocol](protocol/06-local.md). There is a Rust
+crate and a TypeScript package for that: [embed.md](embed.md).
 
-Nothing is built.
+## Not built
 
-## A6: terminal wrapper
+- Commands for the adapters marked "no command".
+- A bridge for terminal multiplexers that sends their own alerts to the phone.
+  Agents in the panes are covered by their own hooks.
+- Pairing a container with a token that works once. `latchd --headless` only makes
+  the daemon treat you as always away. `latch pair --accept-code` works without a
+  terminal, if you have a way to pass the link and the code.
+- An adapter for agents that run on somebody else's machines.
+- [Guides](migration/README.md) for people who leave a closed tool. One guide is
+  written, for Claude Code's own permission rules.
 
-The plan is `latch run -- <command>`. It would run a command-line agent in a
-terminal that Latch controls and look for questions on the screen. This would
-be the least exact adapter, because a screen can be misread.
-
-Nothing is built.
-
-## A7: containers and virtual machines
-
-The daemon would run next to an agent in a container, with no screen, paired by
-a token that works once.
-
-`latchd --headless` exists. It only makes the daemon treat you as always away,
-which is the default anyway. Pairing with a token is not built. `latch pair
---accept-code` works without a terminal, if you have a way to pass the link and
-the code.
-
-## A8: closed projects
-
-Some tools in the matrix are closed or archived. They get no adapter. The plan
-is a guide for people who move away from each.
-
-None is written. See [migration/README.md](migration/README.md).
+`cargo run -p latch-compat -- summary` prints the numbers of the lab. It groups
+tools by adapter types A1 to A8; [the protocol of the lab](../compat/PROTOCOL.md#adapters)
+says what those are.

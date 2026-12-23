@@ -40,27 +40,50 @@ Everything that runs on your workstation, and the protocol:
 | `docs/` | User documentation and the threat model; start at `docs/README.md` |
 | `docs/protocol/` | The written protocol specification, JSON Schemas and test vectors |
 
-What works today, on Linux, with the reference relay and the test phone: pair a
-device, gate a Claude Code tool call, and approve, deny or redirect it from the
-phone. It has not been run against a live Claude Code or Codex session yet, and
-no entry in the compatibility lab is marked as tested. macOS support is
-untested on real hardware; Windows is not supported yet.
+## What works
+
+"Works" means: tried on Linux with the reference relay and the command-line test
+phone from this repository.
+
+| State | What |
+|:--|:--|
+| Works end to end | Pair a phone. Hold a Claude Code tool call, and approve, deny, change or redirect it from the phone. Rules in a policy file. The Claude Code part was run with version 2.1.355 and a real model, each check once |
+| Works with a scripted stand-in for the model | Codex hooks (added by hand), the plugins for OpenCode, Pi and omp, and aider in the terminal wrapper |
+| Built, no command starts it | Hooks for Gemini CLI, Qwen Code, Copilot CLI, Crush, Goose, Factory Droid and Cursor; the Codex app-server proxy; the ACP and MCP proxies |
+| Built, not verified | macOS on real hardware. Most of the code for Windows; the `latch` command refuses to run there |
+| Not built | Stopping an agent from the phone at any time, review of diffs before they apply, a lasting record of decisions, a release |
+
+No entry of the [compatibility lab](compat/README.md) is tested: 0 of 620. What was
+run for each tool is in [docs/adapters.md](docs/adapters.md).
 
 The hosted relay and the phone apps are separate and not open source. The relay
-sees only ciphertext: it holds no key that can read an event or forge a
-decision. The phone decrypts what you are asked to approve.
+carries ciphertext: it holds no key that can read a request or forge an answer. It
+does see when, how often and between which devices. The phone decrypts what you are
+asked to approve.
 
-## Build and test
+## Try it
+
+You need Rust 1.88 or newer and a C compiler.
+
+```sh
+cargo build --release -p latch-cli -p latch-daemon -p latch-dev-relay -p latch-testphone
+```
+
+[docs/getting-started.md](docs/getting-started.md) goes on from there: start the
+relay and the daemon, pair the test phone, and approve a first request in a directory
+of its own. Only the last part, connecting Claude Code, changes your real Claude Code
+settings, and it asks first.
+
+## Test
 
 ```sh
 cargo test --workspace
 ```
 
-Rust 1.88 or newer.
-
 ## Security
 
-See [SECURITY.md](SECURITY.md).
+Latch is a guard against an agent's mistakes, not a sandbox. The known limits are in
+[SECURITY.md](SECURITY.md) and [docs/threat-model.md](docs/threat-model.md).
 
 ## Licence
 

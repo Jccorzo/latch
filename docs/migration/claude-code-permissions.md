@@ -13,8 +13,8 @@ critical risk.
 What gets worse, or is easy to miss:
 
 - **Latch allows low-risk calls itself, and Claude Code then does not ask.**
-  You may see fewer questions than before, for example for `cargo test`. Plans
-  are approved too; step 3 changes that.
+  You may see fewer questions than before, for example for `cargo test`; step 3
+  changes that. Plans are still asked about.
 - `acceptEdits` mode no longer means that edits go through. Latch asks about
   file changes in every mode except bypass, until you allow them.
 - One more program must run. When `latchd` is stopped, Claude Code's rules are
@@ -26,7 +26,10 @@ What gets worse, or is easy to miss:
 - What Claude Code does with a hook's answer comes from its documentation, read
   on 2026-12-22 and recorded in the
   [adapter notes](../../crates/latch-adapters/docs/claude-code.md).
-- To verify: all of it in a live session. None has been tried.
+- Allow, deny, instructions, changed arguments, a silent phone and bypass mode were
+  each seen once with Claude Code 2.1.355 on Linux, in runs without a screen.
+- To verify: everything else in a live session, above all an answer from the
+  phone while Claude Code's own screen is open.
 - To verify: the form of Claude Code's own rules. The adapter does not read
   them, so this repository has no checked description of them. This guide
   assumes lists named `allow`, `ask` and `deny` under `permissions` in
@@ -92,7 +95,7 @@ The full syntax is in [configuration.md](../configuration.md#rules).
 |:--|:--|
 | `default` | Low risk runs. From medium up, the phone is asked |
 | `acceptEdits` | The same as `default`. File changes are medium risk, so they are asked until you allow them |
-| `plan` | The same. The plan itself is approved without a question, unless you change it (step 3) |
+| `plan` | The same. The end of plan mode asks |
 | `auto`, `dontAsk` | The same. When Latch has no answer, Claude Code does what that mode does |
 | `bypassPermissions` | Low and medium risk runs. High and critical is asked. No answer means no. **With the daemon stopped, everything runs** |
 
@@ -109,12 +112,11 @@ over only the ones you still need after reading the table.
 auto_allow_bash_prefixes = ["cargo build", "pnpm run gen:*"]
 ```
 
-**3. Decide about plans and tests.** To keep being asked:
+**3. Decide about tests.** To keep being asked:
 
 ```toml
 [rules]
 auto_allow_bash_prefixes = ["cargo build", "pnpm run gen:*"]
-ask_tools = ["ExitPlanMode"]
 ask_bash_patterns = ["cargo test", "npm test"]
 ```
 
@@ -129,7 +131,7 @@ deny_paths = ["secrets/**"]
 
 **5. Check the file.** `latch doctor` says whether it is valid and names the
 line if it is not. Fix that first: with a broken file Latch asks about
-everything and your deny rules do not apply.
+everything, and only the deny rules that can still be read apply.
 
 **6. Check the rules** as described below.
 

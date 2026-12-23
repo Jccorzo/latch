@@ -28,6 +28,7 @@ start, and says why.
 | `away_override_min` | `720` | How long `latch away on` and `latch away off` last, in minutes. At least 1 |
 | `relay_accept_wait_ms` | `3000` | How long the relay may take to accept a request before Latch gives up on it. 100 to 60000 |
 | `relay_ca_file` | none | A PEM file with extra root certificates, for a relay with a private certificate |
+| `grant_ttl_seconds` | `900` | How long a temporary permission given on the phone lasts, in seconds. 28800 (8 hours) at most. `0` turns these permissions off: the phone is offered none |
 
 `latchd --headless` sets presence to "always away" whatever the file says.
 
@@ -74,7 +75,9 @@ Two limits of this rule:
 
 In both cases no allow rule and no temporary grant counts until the file is
 fixed, and the daemon log has `policy.config` with `locked_down: true` and the
-mistakes under `problems`. `latch status` shows one of them.
+mistakes under `problems`. `latch status` shows one of them, with the sentence
+"every action is asked about"; that is not exact, because deny rules still
+deny.
 `latch doctor` finds errors in `config.toml`. It does not look at
 `.latch.toml` or `daemon.toml`.
 
@@ -104,12 +107,21 @@ All lists are empty by default.
 | `high_risk_bash_patterns`, `high_risk_paths` | Always ask, with at least high risk |
 | `deny_tools`, `deny_bash_patterns`, `deny_paths` | Never run |
 
-The order is: deny rules, then temporary grants from the phone, then allow
-rules, then the threshold. An `ask` or `high_risk` rule wins over an allow
+The order is: the built-in rule that protects Latch, deny rules, then temporary
+permissions from the phone (grants), then allow rules, then the threshold. An `ask` or `high_risk` rule wins over an allow
 rule; a grant can answer an `ask` rule, because it is your later answer. No
 allow rule and no grant covers critical risk; a grant does not cover high risk
-either. In a line with several commands, each one needs its own
+either, nor more risk than the action it came from. In a line with several commands, each one needs its own
 permission.
+
+**Latch protects itself.** A tool call that reads or changes something in the
+Latch home directory, that runs a command such as `latch approve` or `latch
+away`, that ends `latchd` by name, or that writes the hook files of Claude Code,
+Codex, Gemini CLI or Cursor is denied. No key in these files changes that, and
+no grant does. The rule uses the real Latch home, also when `LATCH_HOME` moves
+it, and any directory named `.latch`. Other files that decide whether you are
+asked, such as `.latch.toml`, are critical and always ask. What the rule cannot
+see is in [threat-model.md](threat-model.md#the-coding-agent-itself).
 
 **Command patterns** are words separated by spaces, and match from the start:
 
@@ -141,13 +153,14 @@ the level of its most serious reason. An action with no reason has low risk.
 
 | Default | Reasons |
 |:--|:--|
-| critical | `unparsed_command`, `unresolved_command`, `network_pipe_to_shell`, `pipe_to_shell`, `secret_file_access`, `recursive_delete_broad`, `force_push`, `infrastructure_change`, `cluster_delete`, `iam_change`, `production_flag`, `file_upload`, `package_publish`, `system_damage`, `policy_tampering` |
-| high | `unresolved_target`, `recursive_delete`, `privilege_escalation`, `database_migration`, `production_flag_candidate`, `destructive_sql`, `git_push`, `discard_changes`, `outside_repository`, `remote_execution`, `remote_change`, `network_write`, `cluster_change`, `cloud_change`, `ci_workflow`, `container_config`, `auth_code`, `git_internals`, `persistence`, `environment_injection`, `inline_code`, `large_deletion`, `permission_change`, `high_risk_rule`, `second_approver_required` |
-| medium | `unresolved_argument`, `ask_rule`, `outside_repository_read`, `temporary_directory_write`, `file_change`, `file_delete`, `lockfile_change`, `package_install`, `package_runner`, `build`, `runs_script`, `repository_change`, `network_access`, `container_run`, `process_control`, `environment_read`, `database_client`, `unknown_command`, `unknown_tool` |
+| critical | `unparsed_command`, `unresolved_command`, `network_pipe_to_shell`, `pipe_to_shell`, `secret_file_access`, `recursive_delete_broad`, `force_push`, `infrastructure_change`, `cluster_delete`, `iam_change`, `production_flag`, `file_upload`, `package_publish`, `system_damage`, `latch_tampering` (always denied), `latch_home_exposed`, `policy_tampering` |
+| high | `unresolved_target`, `recursive_delete`, `privilege_escalation`, `database_migration`, `production_flag_candidate`, `destructive_sql`, `git_push`, `discard_changes`, `outside_repository`, `remote_execution`, `remote_change`, `network_write`, `cluster_change`, `cloud_change`, `ci_workflow`, `container_config`, `auth_code`, `git_internals`, `persistence`, `environment_injection`, `inline_code`, `large_deletion`, `permission_change`, `high_risk_rule`, `escalated_path`, `wider_permissions` |
+| medium | `unresolved_argument`, `answers_for_user`, `ask_rule`, `outside_repository_read`, `temporary_directory_write`, `file_change`, `file_delete`, `lockfile_change`, `package_install`, `package_runner`, `build`, `runs_script`, `repository_change`, `network_access`, `container_run`, `process_control`, `environment_read`, `database_client`, `unknown_command`, `unknown_tool` |
 
 These cannot be lowered, and trying is an error: `unparsed_command`,
-`unresolved_command`, `policy_tampering`, `high_risk_rule`,
-`second_approver_required`, `ask_rule`.
+`unresolved_command`, `latch_tampering`, `latch_home_exposed`,
+`policy_tampering`, `high_risk_rule`, `escalated_path`, `ask_rule`.
+`second_approver_required` is the old name of `escalated_path` and still works.
 
 What each reason means is in
 [`latch-policy/src/rules.rs`](../crates/latch-policy/src/rules.rs).
@@ -159,7 +172,8 @@ those run code from the repository.
 ### `[loop_detection]`
 
 **No effect yet.** The keys are read and checked, and the daemon does not
-detect loops.
+detect loops. The terminal wrapper `latch-pty-run` does, with limits of its own
+that these keys do not change.
 
 | Key | Default |
 |:--|:--|
@@ -175,7 +189,8 @@ detect loops.
 
 ### `[shim]`
 
-**No effect yet.** `latch shim` is not built. Keys: `mode` (`"observe"` or
+**No effect yet.** `latch shim` is not built, and the program `latch-shim`, which
+is, does not read this file. Keys: `mode` (`"observe"` or
 `"guard"`, default `"observe"`) and `guard_tools` (default empty). Your file
 only.
 
@@ -183,10 +198,9 @@ only.
 
 | Key | Default | Meaning |
 |:--|:--|:--|
-| `escalate_paths` | empty | Actions on these paths always ask, with the reason `second_approver_required` and high risk |
+| `escalate_paths` | empty | Actions on these paths always ask, with the reason `escalated_path` and high risk |
 
-**There is no second approver yet.** One approval is enough, whatever the name
-of the reason says.
+**There is no second approver.** One approval is enough.
 
 ## Examples
 
@@ -208,15 +222,15 @@ git_push = "critical"
 ### Ask about more
 
 By default Latch allows low-risk calls itself, and the harness then does not
-ask. For Claude Code this includes `ExitPlanMode`, the call that ends plan mode:
-the plan is approved without anyone seeing the question. To be asked about
-plans and about test runs:
+ask. This includes test runs. To be asked about them:
 
 ```toml
 [rules]
-ask_tools = ["ExitPlanMode"]
 ask_bash_patterns = ["cargo test", "npm test"]
 ```
+
+A tool that puts a question to you, such as `ExitPlanMode`, which ends plan mode,
+always asks. If you name it in `auto_allow_tools`, Latch answers yes for you.
 
 To be asked about everything, set `ask_threshold = "low"` and
 `bypass_ask_threshold = "low"`.
