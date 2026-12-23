@@ -176,6 +176,11 @@ pub enum WorkstationFrame {
     /// The event was decided; clear it on every device.
     #[serde(rename = "event.resolved")]
     EventResolved { event_id: String },
+    /// The workstation is done with the decision the relay passed it for
+    /// this event from this device: the relay stops delivering it. It says
+    /// nothing about whether the decision was accepted.
+    #[serde(rename = "decision.ack")]
+    DecisionAck { event_id: String, device_id: String },
     /// Asks for somewhere to upload an encrypted diff.
     #[serde(rename = "blob.request")]
     BlobRequest {
@@ -202,7 +207,7 @@ pub enum WorkstationFrame {
 }
 
 /// The `type` values of [`WorkstationFrame`] this version knows.
-pub const WORKSTATION_FRAME_TYPES: [&str; 11] = [
+pub const WORKSTATION_FRAME_TYPES: [&str; 12] = [
     "hello",
     "pair.init",
     "pair.accept",
@@ -210,6 +215,7 @@ pub const WORKSTATION_FRAME_TYPES: [&str; 11] = [
     "pair.reveal",
     "event.send",
     "event.resolved",
+    "decision.ack",
     "blob.request",
     "device.revoke",
     "session.broken.send",

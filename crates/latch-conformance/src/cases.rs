@@ -158,6 +158,16 @@ pub(crate) const CASES: &[Case] = &[
         "A decision made while the workstation is away arrives on reconnect",
         decision_held_while_offline
     ),
+    case!(
+        "decision.redelivered_until_acknowledged",
+        "A decision the workstation has not acknowledged is delivered again after every login",
+        decision_redelivered_until_acknowledged
+    ),
+    case!(
+        "decision.acknowledged_not_redelivered",
+        "After decision.ack, or event.resolved, a decision is not delivered again",
+        decision_acknowledged_not_redelivered
+    ),
     case!("decision.unknown_event", "A decision for an unknown event is refused", decision_unknown_event),
     case!("phone.unsigned_refused", "Requests without the Latch-* headers are refused", phone_unsigned),
     case!("phone.bad_signature_refused", "Requests with a wrong signature are refused", phone_bad_signature),
@@ -1143,6 +1153,90 @@ async fn decision_held_while_offline(context: Context) -> CaseResult {
     latch_crypto::decision::check(&event, &opened, &device_id, &decision_key, workstation.relay_now())
         .map_err(|e| format!("latch_crypto::decision::check refused the held decision: {e}"))?;
     Ok("a DENY posted while the workstation was disconnected arrived after it reconnected".to_owned())
+}
+
+/// A paired workstation and phone, an event the phone has read, and a
+/// decision for it that the relay took. Returns the event's identifier and
+/// the decision's ciphertext.
+async fn posted_decision(workstation: &mut Workstation, phone: &mut Phone) -> Result<(String, Vec<u8>), String> {
+    let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Medium);
+    workstation.deliver(&phone.device_id, &event).await?;
+    let queue = phone.events(0).await?.events;
+    let queued = queue.iter().find(|e| e.event_id == event.event_id).ok_or("the event was not queued")?;
+    let WorkstationMessage::Event { event: received } = phone.open(&queued.ciphertext)? else {
+        return Err("the queued message is not an event".into());
+    };
+    let (_, ciphertext) = phone.seal_decision(&received, DecisionKind::Approve, UserPresence::DeviceUnlocked)?;
+    let response = phone.post_decision(&event.event_id, ciphertext.clone()).await?;
+    if !response.ok() {
+        return Err(format!("the decision was refused: {}", response.describe()));
+    }
+    Ok((event.event_id, ciphertext))
+}
+
+/// The `decision` frames for `event` among `frames`.
+fn decisions_for(frames: &[RelayFrame], event: &str) -> usize {
+    frames.iter().filter(|f| matches!(f, RelayFrame::Decision { event_id, .. } if event_id == event)).count()
+}
+
+async fn decision_redelivered_until_acknowledged(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    let (event_id, ciphertext) = posted_decision(&mut workstation, &mut phone).await?;
+
+    // The workstation reads the frame and then loses its connection before
+    // it has saved anything: it never acknowledges.
+    let (_, first) = workstation.wait_decision(&event_id).await?;
+    ensure!(first == ciphertext, "the decision ciphertext was changed in transit");
+    for login in 1..=2 {
+        workstation.reconnect().await?;
+        let seen = workstation.frames_until_pong().await?;
+        ensure!(
+            decisions_for(&seen, &event_id) == 1,
+            "after login {login} an unacknowledged decision was delivered {} time(s), not once",
+            decisions_for(&seen, &event_id)
+        );
+        let same = seen.iter().any(|f| {
+            matches!(f, RelayFrame::Decision { device_id, ciphertext: again, .. }
+                if *device_id == phone.device_id && *again == ciphertext)
+        });
+        ensure!(same, "the decision delivered again after login {login} is not the one the phone sent");
+    }
+
+    // The phone repeats its request, as it does when it saw no answer. The
+    // relay holds the decision already and does not pass it on twice.
+    let response = phone.post_decision(&event_id, ciphertext.clone()).await?;
+    ensure!(response.ok(), "the same decision posted again was refused: {}", response.describe());
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(decisions_for(&seen, &event_id) == 0, "a decision posted twice was passed on twice on one connection");
+    Ok("an unacknowledged decision came again after each of two logins, unchanged".to_owned())
+}
+
+async fn decision_acknowledged_not_redelivered(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    let (acknowledged, _) = posted_decision(&mut workstation, &mut phone).await?;
+    let (resolved, _) = posted_decision(&mut workstation, &mut phone).await?;
+    let (open, _) = posted_decision(&mut workstation, &mut phone).await?;
+    workstation.wait_decision(&open).await?;
+
+    workstation.ack_decision(&acknowledged, &phone.device_id).await?;
+    // An acknowledgement may be sent twice, and one for a decision the relay
+    // does not hold changes nothing.
+    workstation.ack_decision(&acknowledged, &phone.device_id).await?;
+    workstation.ack_decision(&new_id(EVENT_PREFIX), &phone.device_id).await?;
+    workstation.send(&WorkstationFrame::EventResolved { event_id: resolved.clone() }).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(errors(&seen).is_empty(), "decision.ack or event.resolved was refused: {:?}", errors(&seen));
+
+    workstation.reconnect().await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(decisions_for(&seen, &acknowledged) == 0, "an acknowledged decision was delivered again");
+    ensure!(decisions_for(&seen, &resolved) == 0, "the decision of a resolved event was delivered again");
+    ensure!(
+        decisions_for(&seen, &open) == 1,
+        "the acknowledgement of one decision stopped the delivery of another ({} delivered)",
+        decisions_for(&seen, &open)
+    );
+    Ok("decision.ack and event.resolved each end the delivery of one decision and of no other".to_owned())
 }
 
 async fn decision_unknown_event(context: Context) -> CaseResult {

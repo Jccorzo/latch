@@ -1,0 +1,5 @@
+{
+  "type": "decision.ack",
+  "event_id": "evt_00000000000000000000000004",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8"
+}

@@ -95,7 +95,7 @@ What each one means for a phone request:
 | **Unknown**: the slot, event or blob named in the path does not exist for this caller. This includes an event that was resolved, an event that was not delivered to this device, a blob of a workstation the device is not paired with, and a blob that has not been uploaded | 404 | `not_found` |
 | **Gone**: the slot was already answered; or a push registration older than the one the relay holds ([below](#a-late-request-does-not-put-an-old-registration-back)) | 410 | `expired` |
 | **Too large**: the body is over the relay's limit for the request | 413 | `too_large` |
-| **Rate limited**: too many requests, or the relay cannot hold another decision for a workstation that is not connected | 429 | `rate_limited` |
+| **Rate limited**: too many requests; the relay cannot hold another decision for the workstation; or the workstation has not yet acknowledged an earlier decision of this device for the same event | 429 | `rate_limited` |
 | **Quota**: the account's quota is used up. No phone request of the reference relay gives this answer today; the status is fixed so that one can | 429 | `quota_exceeded` |
 | The relay failed | 500 | `internal` |
 
@@ -722,13 +722,28 @@ the `event_id` from the path and the `device_id` of the signer. The relay
 cannot check that the envelope really answers that event; the workstation
 does ([04-decisions.md](04-decisions.md)).
 
-Answers: 204 when the relay took the decision, whether it forwarded it at
-once or holds it for a workstation that is not connected. 204 does **not**
-mean the workstation accepted the decision; the phone learns the outcome when
-the event is resolved. An event that is unknown, resolved, expired, or was
-not delivered to the signing device is 404 `not_found`, the same answer in
-each case. 429 `rate_limited` means the relay did not take the decision and
-the phone should send it again later.
+Answers: 204 when the relay took the decision. The relay has stored it by
+then, and delivers it to the workstation until the workstation acknowledges
+it, the event ends or the device is revoked
+([02-relay.md](02-relay.md#decision-relay-to-workstation)); it makes no
+difference whether the workstation was connected. 204 does **not** mean the
+workstation accepted the decision: the phone learns that from the
+workstation ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)).
+An event that is unknown, resolved, expired, or was not delivered to the
+signing device is 404 `not_found`, the same answer in each case. 429
+`rate_limited` means the relay did not take the decision and the phone
+should send it again later.
+
+The relay holds one decision for each device and event until the workstation
+has acknowledged it:
+
+- The same envelope again, byte for byte, is answered 204 and changes
+  nothing. This is what a phone sends when it saw no answer.
+- A different envelope for the same event, while the first is not
+  acknowledged, is answered 429 `rate_limited`. A workstation that is
+  connected acknowledges within moments, and always before it sends the
+  result of the first decision, so a phone that waits for that result
+  before it lets the user answer again does not meet this.
 
 The phone has already sealed the envelope when it learns that the request
 failed. A phone that gets no answer MUST send the same envelope again, not

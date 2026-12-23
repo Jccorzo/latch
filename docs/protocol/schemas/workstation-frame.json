@@ -163,6 +163,7 @@
               "pair.reveal",
               "event.send",
               "event.resolved",
+              "decision.ack",
               "blob.request",
               "device.revoke",
               "session.broken.send",
@@ -363,6 +364,27 @@
       "required": [
         "type",
         "event_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The workstation is done with the decision the relay passed it for\nthis event from this device: the relay stops delivering it. It says\nnothing about whether the decision was accepted.",
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "event_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "decision.ack",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "event_id",
+        "device_id"
       ],
       "type": "object"
     },

@@ -96,7 +96,9 @@ pub struct Limits {
     pub max_deliveries_per_event: usize,
     /// Most events waiting for one device.
     pub max_queue_per_device: usize,
-    /// Most frames held for a workstation that is not connected.
+    /// Most frames held for a workstation that is not connected. Also the
+    /// most decisions kept for a workstation that has not acknowledged them,
+    /// counted apart from the held frames.
     pub max_held_frames: usize,
     /// Most pairing slots one workstation may have open.
     pub max_open_slots: usize,

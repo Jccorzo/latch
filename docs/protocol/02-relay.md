@@ -566,6 +566,71 @@ The workstation opens the envelope with its session for `device_id` and then
 applies every check in [04-decisions.md](04-decisions.md). The outer `event_id`
 is only a hint; the signed decision names its own event.
 
+**A relay stores a decision before it answers the phone**, and delivers it
+until the workstation has it:
+
+- The relay sends the `decision` frame at once when the workstation is
+  connected.
+- It sends the frame again, the same bytes, **after every `hello_ack`**,
+  whether or not an earlier connection was handed it. A frame written to a
+  connection that broke may never have arrived, and the relay cannot tell.
+  Decisions of one workstation are sent oldest first.
+- It stops, and forgets the decision, at the first of: a `decision.ack` for
+  it (below), `event.resolved` for its event, the event's expiry, and the
+  revocation of the device that sent it.
+- It holds at most one decision for each device and event. The same
+  envelope posted again is the same request again: it is taken (204) and is
+  not stored or sent a second time. A different envelope from the same
+  device for the same event is refused with 429 `rate_limited` until the
+  first is acknowledged
+  ([05-phone-api.md](05-phone-api.md#post-v1eventsevent_iddecision)).
+
+### `decision.ack` (workstation to relay)
+
+The workstation is done with a decision. The relay stops delivering it.
+
+<!-- include: examples/relay/decision.ack.json -->
+```json
+{
+  "type": "decision.ack",
+  "event_id": "evt_00000000000000000000000004",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8"
+}
+```
+
+| Field | Value |
+|:--|:--|
+| `event_id` | The `event_id` of the `decision` frame |
+| `device_id` | The `device_id` of the `decision` frame |
+
+The acknowledgement says "do not deliver this again". It does **not** say
+that the decision was accepted: the phone learns that from the workstation,
+inside an envelope ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)).
+
+Rules for a workstation:
+
+- It MUST acknowledge only after everything the decision changed is saved:
+  the session state that opening the envelope moved, and the outcome. A
+  workstation that acknowledges first and then stops has lost the decision.
+- It MUST acknowledge a decision it refused, and one it cannot use at all (an
+  envelope that will never open, a message it cannot read, a device it does
+  not hold). Otherwise the relay delivers it after every login until the
+  event ends.
+- It MUST acknowledge a repeat, and MUST NOT act on it twice. A repeat is the
+  same envelope: its sequence number is used up, so it does not open a
+  second time ([03-envelope.md](03-envelope.md#sequence-numbers-late-messages-and-limits)),
+  and nothing more is needed to tell it from a new decision.
+- It does not acknowledge a decision it could not save its state for. That
+  one has to come again.
+
+Rules for a relay:
+
+- The frame has no answer.
+- A `decision.ack` for a decision the relay does not hold (already
+  acknowledged, the event resolved or expired, the device revoked, an event
+  of another workstation) changes nothing and is not an error. A workstation
+  may send the same acknowledgement twice.
+
 ### `event.resolved` (workstation to relay)
 
 The event was decided. The relay clears it on every device that received it.
@@ -862,6 +927,7 @@ say what `t` means, whether the relay echoes it, or how often to ping.
 | `event.send` | workstation | Deliver an encrypted event |
 | `event.accepted` | relay | The event was taken for delivery |
 | `decision` | relay | A phone's encrypted answer |
+| `decision.ack` | workstation | The workstation is done with a decision; stop delivering it |
 | `event.resolved` | workstation | Clear the event on every device |
 | `blob.request` | workstation | Ask where to upload an encrypted blob |
 | `blob.ticket` | relay | Where to upload it |

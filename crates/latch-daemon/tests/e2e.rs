@@ -641,6 +641,64 @@ async fn a_lost_relay_connection_does_not_lose_the_event_or_the_decision() {
     world.stop().await;
 }
 
+/// The relay's log lines that say the workstation acknowledged a decision
+/// for `event_id`.
+fn acknowledged(world: &World, event_id: &str) -> usize {
+    let wanted = format!("decision for event {event_id} from device");
+    world.relay.log_lines().iter().filter(|line| line.contains(&wanted) && line.ends_with("acknowledged")).count()
+}
+
+async fn wait_acknowledged(world: &World, event_id: &str, times: usize) {
+    let give_up = std::time::Instant::now() + common::STEP;
+    while acknowledged(world, event_id) < times {
+        assert!(std::time::Instant::now() < give_up, "the relay saw fewer than {times} acknowledgement(s)");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_decision_is_acknowledged_and_a_repeat_is_not_acted_on_twice() {
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let gate = world.gate(Gate::bash(HIGH));
+    let event = phone.next_event().await;
+
+    // A decision the workstation refuses is acknowledged all the same: the
+    // acknowledgement says "do not deliver it again", not "accepted".
+    let (unlocked, event_for_phone) = (DecideOptions::default(), event.clone());
+    let (_, envelope) =
+        phone.with(move |p| p.seal_decision(&event_for_phone, DecisionKind::Approve, unlocked)).await.unwrap();
+    let (first, id) = (envelope.clone(), event.event_id.clone());
+    phone.with(move |p| p.send_envelope(&id, first)).await.unwrap();
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::PresenceRequired);
+    wait_acknowledged(&world, &event.event_id, 1).await;
+    assert_eq!(count_in_log(&world, "decision.refused"), 1);
+
+    // The same bytes come again, as they do when the relay delivers a
+    // decision a second time. The envelope's sequence number is used up, so
+    // the workstation does nothing with it, and it acknowledges it so that
+    // the relay stops.
+    let (again, id) = (envelope, event.event_id.clone());
+    phone.with(move |p| p.send_envelope(&id, again)).await.unwrap();
+    wait_acknowledged(&world, &event.event_id, 2).await;
+    world.wait_for_log(&["decision.unreadable", &event.event_id]).await;
+    assert_eq!(count_in_log(&world, "decision.refused"), 1, "the repeat was not checked a second time");
+    assert!(
+        phone.poll().await.unwrap().iter().all(|item| !matches!(item, Item::DecisionRefused { .. })),
+        "the repeat was not answered a second time"
+    );
+    assert!(!gate.is_finished());
+    assert_eq!(world.status().await.pending.len(), 1);
+
+    // The pairing still works, and nothing waits at the relay: a new login
+    // brings no decision.
+    phone.decide(&event, DecisionKind::Approve, biometric()).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    assert_eq!(count_in_log(&world, "session.broken.sent"), 0);
+
+    world.stop().await;
+}
+
 /// An envelope from the phone's side that names `session_id` and a sequence
 /// number far past anything the workstation expects. Nobody needs a key to
 /// build it: the header is not secret.

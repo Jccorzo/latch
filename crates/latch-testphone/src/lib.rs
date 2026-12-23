@@ -471,12 +471,16 @@ impl TestPhone {
         Ok(())
     }
 
-    /// Signs, seals and sends a decision, and returns what was signed.
-    ///
-    /// The decision goes out even when the workstation will refuse it, for
-    /// example a high-risk approval without biometric presence, so that tests
-    /// can check the refusal.
-    pub fn decide(&mut self, event: &Event, kind: DecisionKind, options: DecideOptions) -> Result<SignedDecision> {
+    /// Signs and seals a decision without sending it, and returns what was
+    /// signed and the envelope. The session moves on and is saved.
+    /// [`TestPhone::send_envelope`] sends the envelope; sending the same one
+    /// twice is how a test repeats a request.
+    pub fn seal_decision(
+        &mut self,
+        event: &Event,
+        kind: DecisionKind,
+        options: DecideOptions,
+    ) -> Result<(SignedDecision, Vec<u8>)> {
         let decision = Decision {
             event_id: event.event_id.clone(),
             workstation_id: event.workstation.id.clone(),
@@ -495,7 +499,20 @@ impl TestPhone {
         let signed = self.decision_key.sign(decision);
         let message = PhoneMessage::Decision { decision: Box::new(signed.clone()) };
         let plaintext = serde_json::to_vec(&message).map_err(|e| Error::BadState(e.to_string()))?;
-        self.send_plaintext(&event.event_id, &plaintext)?;
+        let mut session = self.session.clone();
+        let envelope = session.seal(&plaintext)?;
+        self.commit(self.state.clone(), session)?;
+        Ok((signed, envelope))
+    }
+
+    /// Signs, seals and sends a decision, and returns what was signed.
+    ///
+    /// The decision goes out even when the workstation will refuse it, for
+    /// example a high-risk approval without biometric presence, so that tests
+    /// can check the refusal.
+    pub fn decide(&mut self, event: &Event, kind: DecisionKind, options: DecideOptions) -> Result<SignedDecision> {
+        let (signed, envelope) = self.seal_decision(event, kind, options)?;
+        self.send_envelope(&event.event_id, envelope)?;
 
         let mut state = self.state.clone();
         if let Some(pending) = state.pending.iter_mut().find(|p| p.event.event_id == event.event_id) {

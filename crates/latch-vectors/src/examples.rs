@@ -378,6 +378,10 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     );
     out.json("relay/event.resolved.json", &WorkstationFrame::EventResolved { event_id: fixtures::event_id() });
     out.json(
+        "relay/decision.ack.json",
+        &WorkstationFrame::DecisionAck { event_id: fixtures::event_id(), device_id: fixtures::device_id() },
+    );
+    out.json(
         "relay/blob.request.json",
         &WorkstationFrame::BlobRequest {
             request_id: "req_2".into(),

@@ -60,12 +60,12 @@ must pass it.
 
 ## Decisions
 
-- A decision is forwarded as a `decision` frame at once when the workstation is connected. Otherwise it is held and sent right after `hello_ack` on the next connection, oldest first. **[suite]**
-- At most 256 frames are held per workstation. When the hold queue is full a new decision is refused with 429 `rate_limited`, so the phone knows it was not taken. A held decision is dropped when its event expires.
+- A decision is stored before the phone is answered, and sent as a `decision` frame at once when the workstation is connected. Every decision the workstation has not acknowledged is sent again right after `hello_ack` on every later connection, after the held frames, oldest first. **[suite]**
+- A stored decision is dropped at `decision.ack`, at `event.resolved`, when its event expires, and when its device is revoked. **[suite]** checks the first two. A `decision.ack` for anything else is ignored.
+- One unacknowledged decision is kept for each device and event. The same bytes again are answered 204 and not stored or sent twice **[suite]**; other bytes are refused with 429 `rate_limited` until the first is acknowledged.
+- At most 256 unacknowledged decisions are kept per workstation (the same number as held frames, counted apart from them). Beyond that a new decision is refused with 429 `rate_limited`, so the phone knows it was not taken.
 - A decision is refused with 404 `not_found` when the event is unknown, resolved, expired, or was not delivered to the device that signed the request. The same answer is given in each case, so a device learns nothing about other devices' events. **[suite]** checks 4xx and that nothing reaches the workstation.
-- There is no acknowledgement from the workstation. A `decision` frame written to a socket that breaks before the workstation reads it is lost, and the phone was already told 204. Open question for the specification.
-- The relay does not limit a device to one decision per event. Each one is forwarded; the workstation enforces single use.
-- A successful decision request answers 204 with no body, whether it was forwarded or held.
+- A successful decision request answers 204 with no body, whether or not the workstation was connected.
 
 ## Session broken notices
 

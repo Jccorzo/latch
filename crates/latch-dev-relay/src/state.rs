@@ -130,6 +130,19 @@ struct EventRecord {
     workstation_id: String,
     device_ids: Vec<String>,
     expires_at_unix_ms: u64,
+    /// Decisions the workstation has not acknowledged: at most one for each
+    /// device. They go with the record, so resolving or expiring the event
+    /// drops them.
+    decisions: Vec<StoredDecision>,
+}
+
+/// A decision the relay took from a phone and keeps until the workstation
+/// says it is done with it (`decision.ack`).
+struct StoredDecision {
+    device_id: String,
+    ciphertext: Vec<u8>,
+    /// The order in which decisions were taken, over the whole relay.
+    order: u64,
 }
 
 struct Blob {
@@ -145,11 +158,21 @@ pub(crate) struct State {
     log: Arc<Log>,
     period_ends_unix_ms: u64,
     next_connection_id: u64,
+    next_decision_order: u64,
     workstations: HashMap<String, Workstation>,
     slots: HashMap<String, Slot>,
     devices: HashMap<String, Device>,
     events: HashMap<String, EventRecord>,
     blobs: HashMap<String, Blob>,
+}
+
+/// The `decision` frame for a stored decision.
+fn decision_frame(event_id: &str, stored: &StoredDecision) -> RelayFrame {
+    RelayFrame::Decision {
+        event_id: event_id.to_owned(),
+        device_id: stored.device_id.clone(),
+        ciphertext: stored.ciphertext.clone(),
+    }
 }
 
 fn error(code: ErrorCode, message: &str, reference: &str) -> RelayFrame {
@@ -169,6 +192,7 @@ impl State {
             log,
             period_ends_unix_ms: now + QUOTA_PERIOD_MS,
             next_connection_id: 1,
+            next_decision_order: 1,
             workstations: HashMap::new(),
             slots: HashMap::new(),
             devices: HashMap::new(),
@@ -253,6 +277,8 @@ impl State {
         }
         for record in self.events.values_mut() {
             record.device_ids.retain(|id| id != device_id);
+            // A decision of a device that is gone is not delivered again.
+            record.decisions.retain(|d| d.device_id != device_id);
         }
         self.log.line(format!("device {device_id}: forgotten, push registration dropped"));
     }
@@ -263,7 +289,8 @@ impl State {
     /// the hello signature against `identity_key`.
     ///
     /// Returns the connection number and the frames to send first:
-    /// `hello_ack`, then anything held while the workstation was away.
+    /// `hello_ack`, then anything held while the workstation was away, then
+    /// every decision it has not acknowledged, oldest first.
     pub(crate) fn hello(
         &mut self,
         now: u64,
@@ -317,6 +344,20 @@ impl State {
         workstation.connection = Some(Connection { id: connection_id, tx });
         let mut frames = vec![ack];
         frames.extend(workstation.held.drain(..).map(|h| h.frame));
+        // Every decision that was not acknowledged goes out again, whether
+        // or not an earlier connection was handed it: a frame written to a
+        // socket that broke may never have arrived.
+        let mut unacknowledged: Vec<(u64, RelayFrame)> = self
+            .events
+            .iter()
+            .filter(|(_, record)| record.workstation_id == workstation_id)
+            .flat_map(|(event_id, record)| {
+                record.decisions.iter().map(move |stored| (stored.order, decision_frame(event_id, stored)))
+            })
+            .collect();
+        unacknowledged.sort_by_key(|(order, _)| *order);
+        let decisions = unacknowledged.len();
+        frames.extend(unacknowledged.into_iter().map(|(_, frame)| frame));
         // Notices that devices sent while the workstation was away.
         let mut waiting: Vec<(&String, &mut Device)> =
             self.devices.iter_mut().filter(|(_, d)| d.workstation_id == workstation_id).collect();
@@ -326,7 +367,11 @@ impl State {
                 frames.push(RelayFrame::SessionBroken { device_id: device_id.clone(), notice });
             }
         }
-        self.log.line(format!("workstation {workstation_id}: connected, {} held frame(s) delivered", frames.len() - 1));
+        self.log.line(format!(
+            "workstation {workstation_id}: connected, {} held frame(s) and {decisions} unacknowledged decision(s) \
+             delivered",
+            frames.len() - 1 - decisions
+        ));
         Ok((connection_id, frames))
     }
 
@@ -420,6 +465,10 @@ impl State {
             }
             WorkstationFrame::EventResolved { event_id } => {
                 self.event_resolved(workstation_id, &event_id);
+                Vec::new()
+            }
+            WorkstationFrame::DecisionAck { event_id, device_id } => {
+                self.decision_ack(workstation_id, &event_id, &device_id);
                 Vec::new()
             }
             WorkstationFrame::BlobRequest { request_id, size, ciphertext_sha256 } => {
@@ -688,7 +737,12 @@ impl State {
         }
         self.events.insert(
             event_id.to_owned(),
-            EventRecord { workstation_id: workstation_id.to_owned(), device_ids, expires_at_unix_ms },
+            EventRecord {
+                workstation_id: workstation_id.to_owned(),
+                device_ids,
+                expires_at_unix_ms,
+                decisions: Vec::new(),
+            },
         );
         if let Some(workstation) = self.workstations.get_mut(workstation_id) {
             workstation.pushes_used = used.saturating_add(pushes);
@@ -865,7 +919,18 @@ impl State {
         })
     }
 
-    /// Passes a sealed decision to the workstation that sent the event.
+    /// Takes a sealed decision for the workstation that sent the event.
+    ///
+    /// The decision is stored first and then handed to the workstation's
+    /// socket, if there is one. It stays stored, and is delivered again
+    /// after every login, until the workstation acknowledges it
+    /// (`decision.ack`), the event is resolved or expires, or the device is
+    /// revoked. So an answer of "taken" to the phone never rests on a frame
+    /// that may have been written to a dead socket.
+    ///
+    /// The relay keeps one unacknowledged decision for each device and
+    /// event. The same bytes again are the same request again and change
+    /// nothing; other bytes are refused until the first is acknowledged.
     pub(crate) fn decision(
         &mut self,
         now: u64,
@@ -889,14 +954,57 @@ impl State {
             .filter(|e| e.device_ids.iter().any(|id| id == device_id))
             .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no such event for this device"))?;
         let workstation_id = record.workstation_id.clone();
-        let expires_at = record.expires_at_unix_ms;
-        self.forward(
-            &workstation_id,
-            RelayFrame::Decision { event_id: event_id.to_owned(), device_id: device_id.to_owned(), ciphertext },
-            expires_at,
-        )?;
-        self.log.line(format!("decision for event {event_id} from device {device_id}: passed on"));
+        if let Some(stored) = record.decisions.iter().find(|d| d.device_id == device_id) {
+            if stored.ciphertext == ciphertext {
+                // The phone sent its request again. The decision is held
+                // already and goes out at the workstation's next login.
+                return Ok(());
+            }
+            return Err(Refusal::new(
+                ErrorCode::RateLimited,
+                "the workstation has not yet acknowledged an earlier decision of this device for this event",
+            ));
+        }
+        let stored_for_workstation: usize =
+            self.events.values().filter(|e| e.workstation_id == workstation_id).map(|e| e.decisions.len()).sum();
+        if stored_for_workstation >= self.settings.limits.max_held_frames {
+            return Err(Refusal::new(
+                ErrorCode::RateLimited,
+                "too many decisions are waiting for the workstation to acknowledge them",
+            ));
+        }
+        let stored = StoredDecision { device_id: device_id.to_owned(), ciphertext, order: self.next_decision_order };
+        self.next_decision_order += 1;
+        let frame = decision_frame(event_id, &stored);
+        // Stored before anything is sent, and before the phone is answered.
+        self.events.get_mut(event_id).expect("looked up above").decisions.push(stored);
+        let delivered = self.workstations.get_mut(&workstation_id).is_some_and(|workstation| {
+            let sent = workstation.connection.as_ref().is_some_and(|connection| connection.tx.try_send(frame).is_ok());
+            if !sent {
+                // The socket is gone or not reading. Treat it as disconnected.
+                workstation.connection = None;
+            }
+            sent
+        });
+        self.log.line(format!(
+            "decision for event {event_id} from device {device_id}: stored; {}",
+            if delivered { "passed on" } else { "the workstation is not connected" }
+        ));
         Ok(())
+    }
+
+    /// The workstation is done with a decision: it is not delivered again.
+    /// An acknowledgement for a decision the relay does not hold changes
+    /// nothing, so a workstation may send one twice.
+    fn decision_ack(&mut self, workstation_id: &str, event_id: &str, device_id: &str) {
+        let Some(record) = self.events.get_mut(event_id).filter(|e| e.workstation_id == workstation_id) else {
+            return;
+        };
+        let before = record.decisions.len();
+        record.decisions.retain(|d| d.device_id != device_id);
+        if record.decisions.len() != before {
+            self.log.line(format!("decision for event {event_id} from device {device_id}: acknowledged"));
+        }
     }
 
     // ----- blobs -----
@@ -1428,10 +1536,28 @@ mod tests {
         assert_eq!(error_code(&stale), ErrorCode::Expired);
     }
 
+    /// The `decision` frames among `frames`, as (event, device, ciphertext).
+    fn decisions_in(frames: &[RelayFrame]) -> Vec<(String, String, Vec<u8>)> {
+        frames
+            .iter()
+            .filter_map(|f| match f {
+                RelayFrame::Decision { event_id, device_id, ciphertext } => {
+                    Some((event_id.clone(), device_id.clone(), ciphertext.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn ack(state: &mut State, workstation: &str, event: &str, device: &str) {
+        let frame = WorkstationFrame::DecisionAck { event_id: event.to_owned(), device_id: device.to_owned() };
+        assert!(state.handle_frame(T0, workstation, frame, "").is_empty(), "an acknowledgement has no answer");
+    }
+
     #[test]
     fn decisions_reach_the_socket_or_wait_for_it() {
         let mut state =
-            new_state(Settings { limits: Limits { max_held_frames: 2, ..Limits::default() }, ..settings() });
+            new_state(Settings { limits: Limits { max_held_frames: 3, ..Limits::default() }, ..settings() });
         let mut rx = connect(&mut state, "wks_1", 1);
         pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
         pair(&mut state, &mut rx, "wks_1", DEV_B.as_str(), 8);
@@ -1452,7 +1578,8 @@ mod tests {
         assert_eq!(state.decision(T0, "dev_zzz", "evt_1", vec![1]).unwrap_err().code, ErrorCode::Unauthorized);
         assert!(rx.try_recv().is_err(), "nothing was passed on for the refused decisions");
 
-        // Workstation away: held, up to the bound, then refused.
+        // Workstation away: stored, up to the bound (the unacknowledged one
+        // for evt_1 counts), then refused.
         drop(rx);
         state.decision(T0, DEV_A.as_str(), "evt_2", vec![2]).unwrap();
         state.decision(T0, DEV_A.as_str(), "evt_3", vec![3]).unwrap();
@@ -1460,15 +1587,90 @@ mod tests {
 
         let (tx, _rx) = mpsc::channel(16);
         let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
-        let held: Vec<&str> = frames
-            .iter()
-            .filter_map(|f| match f {
-                RelayFrame::Decision { event_id, .. } => Some(event_id.as_str()),
-                _ => None,
-            })
-            .collect();
         assert!(matches!(frames[0], RelayFrame::HelloAck { .. }), "hello_ack comes first");
-        assert_eq!(held, ["evt_2", "evt_3"]);
+        let events: Vec<String> = decisions_in(&frames).into_iter().map(|(event, _, _)| event).collect();
+        assert_eq!(events, ["evt_1", "evt_2", "evt_3"], "every unacknowledged decision, oldest first");
+    }
+
+    #[test]
+    fn a_decision_is_delivered_again_at_every_login_until_it_is_acknowledged() {
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        pair(&mut state, &mut rx, "wks_1", DEV_B.as_str(), 8);
+        send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str(), DEV_B.as_str()], T0 + 60_000);
+        send(&mut state, T0, "wks_2nd", "evt_other", &[DEV_A.as_str()], T0 + 60_000);
+
+        // Handed to a socket that is open. Whether it arrived, the relay
+        // cannot know: the decision stays stored.
+        state.decision(T0, DEV_A.as_str(), "evt_1", vec![1]).unwrap();
+        state.decision(T0, DEV_B.as_str(), "evt_1", vec![2]).unwrap();
+        assert_eq!(decisions_in(&[rx.try_recv().unwrap(), rx.try_recv().unwrap()]).len(), 2);
+        let expected =
+            vec![("evt_1".to_owned(), DEV_A.to_string(), vec![1]), ("evt_1".to_owned(), DEV_B.to_string(), vec![2])];
+        for login in 0..2 {
+            let (tx, _rx) = mpsc::channel(16);
+            let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
+            assert_eq!(decisions_in(&frames), expected, "login {login}");
+        }
+
+        // An acknowledgement names one device's decision for one event.
+        // One from another workstation, or for something the relay does not
+        // hold, changes nothing.
+        ack(&mut state, "wks_other", "evt_1", DEV_A.as_str());
+        ack(&mut state, "wks_1", "evt_none", DEV_A.as_str());
+        ack(&mut state, "wks_1", "evt_1", "dev_none");
+        let (tx, _rx) = mpsc::channel(16);
+        let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
+        assert_eq!(decisions_in(&frames), expected);
+        ack(&mut state, "wks_1", "evt_1", DEV_A.as_str());
+        ack(&mut state, "wks_1", "evt_1", DEV_A.as_str());
+        let (tx, mut rx) = mpsc::channel(16);
+        let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
+        assert_eq!(decisions_in(&frames), expected[1..]);
+
+        // Resolving the event ends the delivery of what is left.
+        let resolved = WorkstationFrame::EventResolved { event_id: "evt_1".into() };
+        state.handle_frame(T0, "wks_1", resolved, "");
+        let (tx, _rx2) = mpsc::channel(16);
+        let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
+        assert!(decisions_in(&frames).is_empty());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn one_unacknowledged_decision_is_kept_for_a_device_and_an_event() {
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], T0 + 60_000);
+
+        state.decision(T0, DEV_A.as_str(), "evt_1", vec![1]).unwrap();
+        assert_eq!(decisions_in(&[rx.try_recv().unwrap()]).len(), 1);
+        // The same request again: taken, and not passed on a second time.
+        state.decision(T0, DEV_A.as_str(), "evt_1", vec![1]).unwrap();
+        assert!(rx.try_recv().is_err());
+        // Another decision has to wait for the acknowledgement of the first.
+        assert_eq!(state.decision(T0, DEV_A.as_str(), "evt_1", vec![2]).unwrap_err().code, ErrorCode::RateLimited);
+        assert!(rx.try_recv().is_err());
+        ack(&mut state, "wks_1", "evt_1", DEV_A.as_str());
+        state.decision(T0, DEV_A.as_str(), "evt_1", vec![2]).unwrap();
+        assert_eq!(decisions_in(&[rx.try_recv().unwrap()]), [("evt_1".to_owned(), DEV_A.to_string(), vec![2])]);
+    }
+
+    #[test]
+    fn a_stored_decision_of_a_revoked_device_is_not_delivered_again() {
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        pair(&mut state, &mut rx, "wks_1", DEV_B.as_str(), 8);
+        send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str(), DEV_B.as_str()], T0 + 60_000);
+        state.decision(T0, DEV_A.as_str(), "evt_1", vec![1]).unwrap();
+        state.decision(T0, DEV_B.as_str(), "evt_1", vec![2]).unwrap();
+        state.handle_frame(T0, "wks_1", WorkstationFrame::DeviceRevoke { device_id: DEV_A.to_string() }, "");
+        let (tx, _rx) = mpsc::channel(16);
+        let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
+        assert_eq!(decisions_in(&frames), [("evt_1".to_owned(), DEV_B.to_string(), vec![2])]);
     }
 
     #[test]

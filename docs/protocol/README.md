@@ -1,8 +1,9 @@
 # Latch protocol specification
 
-**Status: version 0, draft. Not reviewed.** Nothing here has had an external
-security review. The protocol will change before a first release. Do not rely
-on it to protect anything yet.
+**Status: version 1, draft. Not reviewed.** Nothing here has had an external
+security review. Version 1 is a draft: it can still change, in ways that are
+not compatible, until the first release without a pre-release label
+([Versioning](#versioning)). Do not rely on it to protect anything yet.
 
 This directory describes how the three parts of Latch talk to each other. It is
 written for people who build a relay or a phone app without reading the Rust
@@ -215,8 +216,11 @@ Several version numbers exist. All are listed in
   will not change: a workstation never acts on a decision it does not
   understand.
 - Version 1 is not compatible with version 0; what changed is in
-  [CHANGELOG.md](CHANGELOG.md). Until a first release, nothing is promised
-  between two commits. The rule
+  [CHANGELOG.md](CHANGELOG.md). **Version 1 is a draft.** Until the first
+  release without a pre-release label (a version such as `0.1.0-alpha.1` has
+  one), version 1 can change without a new number, also in ways that are
+  not compatible, and nothing is promised between two commits. Each such
+  change is listed in [CHANGELOG.md](CHANGELOG.md). The rule
   for contributors is in `CONTRIBUTING.md`: a change to `latch-proto`,
   `latch-crypto` or this directory updates the text, regenerates the vectors,
   and bumps `PROTOCOL_VERSION` when it is incompatible.
