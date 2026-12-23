@@ -91,6 +91,13 @@ pub fn slot_id() -> String {
     id(latch_proto::ids::SLOT_PREFIX, 3)
 }
 
+/// The identifier of the example message that is not an event.
+pub fn message_id() -> String {
+    // The other identifiers here are a prefix and 26 digits; the prefix of
+    // a message is its own.
+    format!("msg_{:026}", 21)
+}
+
 /// The main event in every example.
 pub fn event_id() -> String {
     id(latch_proto::ids::EVENT_PREFIX, 4)

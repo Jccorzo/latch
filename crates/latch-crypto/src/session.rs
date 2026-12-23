@@ -1535,15 +1535,18 @@ pub(crate) mod tests {
         assert_eq!(push::envelope_len(1), HEADER_LEN + NONCE_LEN + PAD_BLOCK + TAG_LEN);
     }
 
-    /// The whole APNs payload for `envelope`, with every other member of
-    /// the body at its longest and an `aps` object of the largest size a
-    /// relay may write.
-    fn longest_apns_payload(envelope: &[u8]) -> String {
-        use latch_proto::push::{PushBody, PushKind, PUSH_APS_MAX_BYTES, PUSH_KIND_MAX_LEN};
+    /// What each service carries for `envelope` when every other member of
+    /// the body is at its longest: the length of the whole APNs payload with
+    /// an `aps` object of the largest size a relay may write, the bytes of
+    /// the keys and values of the FCM data, and the length of the Web Push
+    /// plaintext. With them, the APNs payload itself.
+    fn longest_push(envelope: &[u8]) -> (usize, usize, usize, String) {
+        use latch_proto::push::{fcm_data, web_push_body, PushBody, PushKind, PUSH_APS_MAX_BYTES, PUSH_KIND_MAX_LEN};
         let body = PushBody {
             version: "1".into(),
             kind: PushKind::Unknown("k".repeat(PUSH_KIND_MAX_LEN)),
-            event_id: "e".repeat(latch_proto::ids::MAX_ID_LEN),
+            event_id: Some("e".repeat(latch_proto::ids::MAX_ID_LEN)),
+            message_id: None,
             device_id: "d".repeat(latch_proto::ids::MAX_ID_LEN),
             seq: u64::MAX,
             expires_at_unix_ms: u64::MAX,
@@ -1552,13 +1555,18 @@ pub(crate) mod tests {
         // An `aps` object of exactly the largest size: `{"alert":"…"}`.
         let aps = format!(r#"{{"alert":"{}"}}"#, "t".repeat(PUSH_APS_MAX_BYTES - r#"{"alert":""}"#.len()));
         assert_eq!(aps.len(), PUSH_APS_MAX_BYTES);
-        let body = body.to_json();
-        format!(r#"{{"aps":{aps},{}"#, &body[1..])
+        let text = web_push_body(&body);
+        let apns = format!(r#"{{"aps":{aps},{}"#, &text[1..]);
+        let fcm = fcm_data(&body).iter().map(|(key, value)| key.len() + value.len()).sum();
+        (apns.len(), fcm, text.len(), apns)
     }
 
     #[test]
     fn a_message_of_exactly_the_push_limit_fits_a_push_and_one_byte_more_does_not() {
-        use latch_proto::push::{PushBody, PUSH_ENVELOPE_MAX_BYTES, PUSH_PAYLOAD_MAX_BYTES, PUSH_PLAINTEXT_MAX_BYTES};
+        use latch_proto::push::{
+            PushBody, PushKind, PushSubject, APNS_PAYLOAD_MAX_BYTES, FCM_DATA_MAX_BYTES, PUSH_ENVELOPE_MAX_BYTES,
+            PUSH_PLAINTEXT_MAX_BYTES, WEB_PUSH_PLAINTEXT_MAX_BYTES,
+        };
         let (wks, mut phone) = pair();
         let id = identity();
         let sign = |input: &[u8]| id.sign(input);
@@ -1566,22 +1574,27 @@ pub(crate) mod tests {
         let fits = vec![b'm'; PUSH_PLAINTEXT_MAX_BYTES];
         let envelope = wks.prepare_seal_signed(&fits, &sign).unwrap().envelope;
         assert_eq!(envelope.len(), PUSH_ENVELOPE_MAX_BYTES);
-        let payload = longest_apns_payload(&envelope);
-        assert!(payload.len() <= PUSH_PAYLOAD_MAX_BYTES, "{} bytes", payload.len());
+        assert_eq!(envelope.len(), signed_envelope_len(fits.len()));
+        let (apns, fcm, web_push, payload) = longest_push(&envelope);
+        assert!(apns <= APNS_PAYLOAD_MAX_BYTES, "{apns} bytes");
+        assert!(fcm <= FCM_DATA_MAX_BYTES, "{fcm} bytes");
+        assert!(web_push <= WEB_PUSH_PLAINTEXT_MAX_BYTES, "{web_push} bytes");
         // What the phone reads from that payload opens to the message.
         let read = PushBody::from_json(payload.as_bytes()).unwrap();
         assert_eq!(phone.open_signed(&read.envelope.unwrap(), &id.public()).unwrap(), fits);
 
+        // One byte more is one padding block more, and too much for each of
+        // the three services.
         let over = vec![b'm'; PUSH_PLAINTEXT_MAX_BYTES + 1];
         let envelope = wks.prepare_seal_signed(&over, &sign).unwrap().envelope;
         assert_eq!(envelope.len(), PUSH_ENVELOPE_MAX_BYTES + PAD_BLOCK);
-        assert!(longest_apns_payload(&envelope).len() > PUSH_PAYLOAD_MAX_BYTES);
+        let (apns, fcm, web_push, _) = longest_push(&envelope);
+        assert!(apns > APNS_PAYLOAD_MAX_BYTES && fcm > FCM_DATA_MAX_BYTES && web_push > WEB_PUSH_PLAINTEXT_MAX_BYTES);
         // A relay leaves such an envelope out of the body.
-        assert_eq!(
-            PushBody::new(latch_proto::push::PushKind::Alert, "evt_1", "dev_1", 1, 2, Some(&envelope)).envelope,
-            None
-        );
+        let body = PushBody::new(PushKind::Alert, PushSubject::Event("evt_1"), "dev_1", 1, 2, Some(&envelope));
+        assert_eq!(body.envelope, None);
     }
+
     /// A message that compresses well: a small unified diff, repeated.
     fn compressible(len: usize) -> Vec<u8> {
         let unit = b"@@ -1,4 +1,4 @@\n fn main() {\n-    println!(\"old\");\n+    println!(\"new\");\n }\n";
