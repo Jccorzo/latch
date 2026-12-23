@@ -410,7 +410,7 @@ and each form has its own members:
 | `service` | Members | Meaning |
 |:--|:--|:--|
 | `apns` | `token`, `live_activity_token`, `environment` | Apple Push Notification service |
-| `fcm` | `token` | Firebase Cloud Messaging |
+| `fcm` | `token` | Firebase Cloud Messaging. The value is whatever identifier the relay's push gateway addresses the app installation by, for example a Firebase installation ID; the workstation and this specification treat it as opaque text |
 | `web_push` | `endpoint`, `p256dh`, `auth` | A browser's push subscription (RFC 8030) |
 | `none` | none | No push. The device polls |
 

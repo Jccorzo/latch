@@ -68,7 +68,10 @@ impl RelayClient {
             format!("{}{path}", self.base).parse().map_err(|e| Error::Network(format!("bad relay URL: {e}")))?;
         // Sign what goes on the wire, including any path in the relay's URL.
         let path_and_query = uri.path_and_query().map(|p| p.as_str().to_owned()).unwrap_or_default();
-        let mut request = Request::builder().method(method).uri(uri);
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("user-agent", concat!("latch-testphone/", env!("CARGO_PKG_VERSION")));
         if let Some(signer) = signer {
             let timestamp = unix_ms();
             let input = request_signing_input(method, &path_and_query, timestamp, signer.device_id, body);

@@ -25,6 +25,8 @@ use latch_proto::relay::{hello_signing_input, Quota, RelayDevice, RelayFrame, Wo
 use latch_testphone::DecideOptions;
 use serde_json::json;
 use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
+use tokio_tungstenite::tungstenite::http::StatusCode;
 use tokio_tungstenite::tungstenite::Message;
 
 /// What the scripted relay does with one copy of an `event.send`.
@@ -62,7 +64,18 @@ impl ScriptedRelay {
             // One connection at a time is all these tests need.
             loop {
                 let Ok((stream, _)) = listener.accept().await else { return };
-                let Ok(mut socket) = tokio_tungstenite::accept_async(stream).await else { continue };
+                // Like a host that challenges a client with no user agent:
+                // the daemon must name itself in the handshake.
+                let named = |request: &Request, response: Response| {
+                    let agent = request.headers().get("user-agent").and_then(|value| value.to_str().ok());
+                    if agent.is_some_and(|agent| agent.starts_with("latchd/")) {
+                        return Ok(response);
+                    }
+                    let mut refusal = ErrorResponse::new(Some("no user agent".to_owned()));
+                    *refusal.status_mut() = StatusCode::FORBIDDEN;
+                    Err(refusal)
+                };
+                let Ok(mut socket) = tokio_tungstenite::accept_hdr_async(stream, named).await else { continue };
                 let send = |frame: &RelayFrame| Message::text(serde_json::to_string(frame).unwrap());
                 let nonce = latch_crypto::keys::random_bytes::<32>().to_vec();
                 let challenge = RelayFrame::Challenge {

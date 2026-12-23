@@ -30,6 +30,9 @@ use tokio::net::TcpStream;
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 use tokio_rustls::rustls;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::header::USER_AGENT;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
@@ -345,7 +348,13 @@ impl Task {
         let address = url
             .websocket_url(&self.config.workstation_id)
             .ok_or_else(|| "the workstation identifier cannot be written into the relay address".to_owned())?;
-        let handshake = tokio_tungstenite::client_async_with_config(address, stream, Some(ws));
+        // Some hosts challenge a client that names no user agent.
+        let mut request =
+            address.into_client_request().map_err(|e| format!("the relay address cannot be used: {e}"))?;
+        request
+            .headers_mut()
+            .insert(USER_AGENT, HeaderValue::from_static(concat!("latchd/", env!("CARGO_PKG_VERSION"))));
+        let handshake = tokio_tungstenite::client_async_with_config(request, stream, Some(ws));
         let (socket, _response) = tokio::time::timeout(limit, handshake)
             .await
             .map_err(|_| "timed out in the WebSocket handshake".to_owned())?

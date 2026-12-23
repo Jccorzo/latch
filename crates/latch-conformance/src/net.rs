@@ -9,6 +9,9 @@ use hyper::body::Bytes;
 use latch_proto::relay::{RelayFrame, WorkstationFrame};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::http::header::USER_AGENT;
+use tokio_tungstenite::tungstenite::http::HeaderValue;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
@@ -245,6 +248,7 @@ impl Net {
             .method(method)
             .uri(url.path_and_query.as_str())
             .header(hyper::header::HOST, url.authority())
+            .header(hyper::header::USER_AGENT, concat!("latch-conformance/", env!("CARGO_PKG_VERSION")))
             .header(hyper::header::CONNECTION, "close");
         if !body.is_empty() {
             request = request.header(hyper::header::CONTENT_TYPE, "application/octet-stream");
@@ -290,7 +294,12 @@ impl Net {
         // Generous read limits: the suite must be able to read whatever a
         // relay answers.
         let config = WebSocketConfig::default();
-        let handshake = tokio_tungstenite::client_async_with_config(uri, stream, Some(config));
+        // Some hosts challenge a client that names no user agent.
+        let mut request = uri.into_client_request().map_err(|e| format!("the relay address cannot be used: {e}"))?;
+        request
+            .headers_mut()
+            .insert(USER_AGENT, HeaderValue::from_static(concat!("latch-conformance/", env!("CARGO_PKG_VERSION"))));
+        let handshake = tokio_tungstenite::client_async_with_config(request, stream, Some(config));
         let opened = tokio::time::timeout(self.timeout, handshake)
             .await
             .map_err(|_| "timed out in the WebSocket handshake".to_owned())?;
