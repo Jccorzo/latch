@@ -1151,8 +1151,9 @@ repository that was given in another session no longer counts for this one.
 Otherwise the agent would go on half a minute later, and nobody would be
 asked. The other sessions keep their grants. What a phone allows in this
 session after the stop counts again. Allow rules of the workstation's own
-configuration are not touched: no phone gave them. The answer `KILL` to an
-event ends the grants of its session in the same way.
+configuration are not touched: no phone gave them. The answer `KILL` to a
+loop notice, the only event that takes it, ends the grants of its session in
+the same way.
 
 Four rules hold for every implementation:
 
@@ -1200,9 +1201,11 @@ MUST NOT show it as that. The workstation says what happened, in a
 | `refused` | The command was not carried out | "Not stopped", with the reason |
 
 A `kept` stop has a second result, `stopped` or `told`, when a request got
-it. It has none when the hour passes: the phone goes by `until_unix_ms`. **The
-newest result counts, and `stopped` and `told` are final**: a `kept` that a
-phone reads after one of them is old.
+it. It has none when the hour passes: the phone goes by `until_unix_ms`, and
+after that time it says "The agent asked for nothing in that time. It was not
+stopped." A second result that comes later still counts. **The newest result
+counts, and `stopped` and `told` are final**: a `kept` that a phone reads
+after one of them is old.
 
 <!-- include: examples/phone/workstation-message-command-stopped.json -->
 ```json

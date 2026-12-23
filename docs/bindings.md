@@ -922,7 +922,7 @@ send(sealed.request)                                      // signRequest, then s
   |:--|:--|
   | `stopped` | The agent was stopped |
   | `told` | The agent was told to stop, and refused what it asked for. Its program gives Latch no way to end the run |
-  | `kept` | The agent asks for nothing right now. It is stopped at the next thing it asks for, until `untilUnixMs`. A second result then says so |
+  | `kept` | The agent asks for nothing right now. It is stopped at the next thing it asks for, until `untilUnixMs`. A second result then says so. Without one by that time: the agent asked for nothing in that time, and was not stopped |
   | `refused` | The stop was not carried out, and why (`reason`). The agent goes on |
   | `unknown` | Nothing about the agent |
 

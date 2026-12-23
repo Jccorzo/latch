@@ -98,7 +98,7 @@ going by the field names and comments; the code does not enforce it.
 ### Accepted decisions
 
 The decisions an event accepts are the list for its type, narrowed by
-`capabilities` in two steps.
+`capabilities` in three steps.
 
 **Step 1.** Some kinds need a capability:
 
