@@ -577,6 +577,128 @@ fn the_envelope_header_carries_the_session_identifier() {
 }
 
 /// A length-prefixed field, or the four bytes that stand for an absent one.
+/// The rule for a browser's push endpoint, written from
+/// `docs/protocol/05-phone-api.md` with string operations only.
+fn endpoint_is_valid(endpoint: &str) -> bool {
+    let plain = |b: u8| (0x21..=0x7e).contains(&b) && !b"\"<>\\^`{|}".contains(&b);
+    if endpoint.len() > 2048 || !endpoint.bytes().all(plain) {
+        return false;
+    }
+    let Some(rest) = endpoint.strip_prefix("https://") else { return false };
+    if rest.contains('#') {
+        return false;
+    }
+    let host = rest.split(['/', '?']).next().unwrap_or("");
+    let labels: Vec<&str> = host.split('.').collect();
+    let label_ok = |label: &&str| {
+        !label.is_empty()
+            && label.len() <= 63
+            && label.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    let number = |label: &&str| {
+        let label = label.to_ascii_lowercase();
+        label.bytes().all(|b| b.is_ascii_digit())
+            || label.strip_prefix("0x").is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    // Two labels or more, each a DNS label: this leaves out a port, a user
+    // name, an IPv6 address and a single name. A last label that is a
+    // number leaves out an IPv4 address in any spelling.
+    labels.len() >= 2 && host.len() <= 253 && labels.iter().all(label_ok) && !labels.last().is_some_and(number)
+}
+
+/// Base64url without padding, decoded by hand. `None` for anything else.
+fn b64url(text: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'-' => 62,
+            b'_' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let mut out = Vec::new();
+    for chunk in text.as_bytes().chunks(4) {
+        let mut bits = 0u32;
+        for &c in chunk {
+            bits = bits << 6 | value(c)?;
+        }
+        match chunk.len() {
+            4 => out.extend_from_slice(&bits.to_be_bytes()[1..]),
+            // The bits that do not fill a byte must be zero.
+            3 if bits & 0b11 == 0 => out.extend_from_slice(&(bits >> 2).to_be_bytes()[2..]),
+            2 if bits & 0b1111 == 0 => out.push((bits >> 4) as u8),
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+/// A push registration read as the specification's table says, from the
+/// JSON alone: `service` names the form, the form's members are the only
+/// known members allowed, and a browser's three are all there and well
+/// formed.
+fn registration_is_valid(json: &str) -> bool {
+    let Ok(serde_json::Value::Object(object)) = serde_json::from_str::<serde_json::Value>(json) else { return false };
+    let present: Vec<&str> = ["token", "live_activity_token", "environment", "endpoint", "p256dh", "auth"]
+        .into_iter()
+        .filter(|name| object.get(*name).is_some_and(|value| !value.is_null()))
+        .collect();
+    let text = |name: &str| object.get(name).and_then(|value| value.as_str());
+    let allowed: &[&str] = match text("service") {
+        Some("apns") => &["token", "live_activity_token", "environment"],
+        Some("fcm") => &["token"],
+        Some("web_push") => &["endpoint", "p256dh", "auth"],
+        Some("none") => &[],
+        _ => return false,
+    };
+    if !present.iter().all(|name| allowed.contains(name)) {
+        return false;
+    }
+    if text("service") != Some("web_push") {
+        return true;
+    }
+    let bytes = |name: &str| text(name).and_then(b64url);
+    text("endpoint").is_some_and(endpoint_is_valid)
+        && bytes("p256dh").is_some_and(|key| key.len() == 65 && key[0] == 4)
+        && bytes("auth").is_some_and(|secret| secret.len() == 16)
+}
+
+#[test]
+fn push_registrations_follow_the_documented_forms_and_order() {
+    let file = Vectors::load(&docs_dir()).unwrap().push;
+    for case in &file.registrations {
+        assert!(registration_is_valid(&case.json), "{}", case.name);
+    }
+    for rejection in &file.rejections {
+        assert!(!registration_is_valid(&rejection.json), "{}", rejection.name);
+    }
+    for endpoint in &file.endpoints {
+        assert!(endpoint_is_valid(endpoint), "{endpoint}");
+    }
+    for refused in &file.endpoint_rejections {
+        assert!(!endpoint_is_valid(&refused.text), "{:?}", refused.text);
+    }
+    // The order rule: a greater timestamp replaces; the same timestamp with
+    // the same registration is the same request again; anything else is
+    // stale.
+    for case in &file.order {
+        let value = |json: &str| serde_json::from_str::<serde_json::Value>(json).unwrap();
+        let held = case.held.as_deref().map(value);
+        let expected = if case.timestamp_unix_ms > case.held_timestamp_unix_ms {
+            "newer"
+        } else if case.timestamp_unix_ms == case.held_timestamp_unix_ms && held == Some(value(&case.registration)) {
+            "same"
+        } else {
+            "stale"
+        };
+        assert_eq!(case.expected, expected, "{}", case.description);
+    }
+}
+
 fn opt_field(out: &mut Vec<u8>, bytes: Option<&[u8]>) {
     match bytes {
         Some(bytes) => {

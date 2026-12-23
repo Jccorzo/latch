@@ -296,6 +296,52 @@ fn phone_request_vectors_hold() {
 }
 
 #[test]
+fn push_registration_vectors_hold() {
+    use latch_vectors::vectors::push;
+    let file = committed().push;
+    push::verify(&file).unwrap();
+    // Every service is read, and every answer of the order rule appears.
+    for service in ["apns", "fcm", "web_push", "none"] {
+        assert!(file.registrations.iter().any(|c| c.service == service), "{service}");
+    }
+    for outcome in ["newer", "same", "stale"] {
+        assert!(file.order.iter().any(|c| c.expected == outcome), "{outcome}");
+    }
+    assert!(file.rejections.len() >= 20 && file.endpoint_rejections.len() >= 20);
+    // The request vector that registers push carries the example
+    // registration of this file.
+    let request = committed().phone_request;
+    let put = request.vectors.iter().find(|v| v.name == "put_push_token").expect("a push-token request vector");
+    let web_push = file.registrations.iter().find(|c| c.name == "web_push").unwrap();
+    assert_eq!(put.body, web_push.json);
+
+    // `verify` notices a file that is wrong.
+    let mut wrong = file.clone();
+    wrong.rejections[0].json = wrong.registrations[0].json.clone();
+    assert!(push::verify(&wrong).unwrap_err().contains("must be refused"));
+    let mut wrong = file.clone();
+    wrong.registrations[0].json = wrong.rejections[2].json.clone();
+    assert!(push::verify(&wrong).unwrap_err().contains("refused"));
+    let mut wrong = file.clone();
+    wrong.registrations[0].service = "fcm".into();
+    assert!(push::verify(&wrong).unwrap_err().contains("another service"));
+    let mut wrong = file.clone();
+    wrong.endpoint_rejections[0].text = wrong.endpoints[0].clone();
+    assert!(push::verify(&wrong).unwrap_err().contains("must be refused"));
+    let mut wrong = file.clone();
+    wrong.endpoints[0] = wrong.endpoint_rejections[2].text.clone();
+    assert!(push::verify(&wrong).is_err());
+    let mut wrong = file.clone();
+    let stale = wrong.order.iter_mut().find(|c| c.expected == "stale").unwrap();
+    stale.expected = "newer".into();
+    assert!(push::verify(&wrong).unwrap_err().contains("expected newer"));
+    let mut wrong = file.clone();
+    let same = wrong.order.iter_mut().find(|c| c.expected == "same").unwrap();
+    same.timestamp_unix_ms -= 1;
+    assert!(push::verify(&wrong).unwrap_err().contains("expected same"));
+}
+
+#[test]
 fn blob_vectors_hold() {
     blob::verify(&committed().blob).unwrap();
 }
@@ -471,6 +517,7 @@ fn committed_vectors_equal_generated_vectors() {
     assert_eq!(committed.blob, generated.blob, "blob.json");
     assert_eq!(committed.identifiers, generated.identifiers, "identifiers.json");
     assert_eq!(committed.notice, generated.notice, "notice.json");
+    assert_eq!(committed.push, generated.push, "push-registration.json");
 }
 
 /// A phone-side session at position 0 with the envelope file's chain keys.

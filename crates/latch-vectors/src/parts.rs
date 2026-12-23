@@ -159,6 +159,7 @@ pub fn proto_error_name(error: &ProtoError) -> String {
         ProtoError::Encoding(_) => "encoding".into(),
         ProtoError::RelayUrl(detail) => format!("relay_url: {detail}"),
         ProtoError::WebSocketAddress(detail) => format!("websocket_address: {detail}"),
+        ProtoError::PushRegistration(detail) => format!("push_registration: {detail}"),
     }
 }
 

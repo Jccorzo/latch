@@ -68,16 +68,32 @@ pub fn sign_session_broken(
     session_id: [u8; SESSION_ID_LEN],
     sent_at_unix_ms: u64,
 ) -> SessionBrokenNotice {
-    let mut notice = SessionBrokenNotice {
+    let mut notice = unsigned_session_broken(sender, workstation_id, device_id, session_id, sent_at_unix_ms);
+    notice.signature = signer.sign(&notice.signing_input()).to_vec();
+    notice
+}
+
+/// A notice with an empty signature, for a sender whose key signs outside
+/// this process (a browser's key that page code cannot read).
+///
+/// The caller has [`SessionBrokenNotice::signing_input`] signed by the
+/// sender's long-lived key, verifies the result with [`verify_signature`],
+/// and puts it into `signature`. Until then the notice counts for nobody.
+pub fn unsigned_session_broken(
+    sender: Role,
+    workstation_id: &str,
+    device_id: &str,
+    session_id: [u8; SESSION_ID_LEN],
+    sent_at_unix_ms: u64,
+) -> SessionBrokenNotice {
+    SessionBrokenNotice {
         workstation_id: workstation_id.to_owned(),
         device_id: device_id.to_owned(),
         sender: sender_of(sender),
         session_id,
         sent_at_unix_ms,
         signature: Vec::new(),
-    };
-    notice.signature = signer.sign(&notice.signing_input()).to_vec();
-    notice
+    }
 }
 
 /// Checks a received notice against the session it claims to be about.

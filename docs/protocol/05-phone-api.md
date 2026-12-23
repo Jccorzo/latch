@@ -9,7 +9,7 @@ Schemas: `schemas/pair-complete-request.json`, `schemas/push-registration.json`,
 `schemas/device-events-response.json`, `schemas/decision-request.json`,
 `schemas/workstation-message.json`, `schemas/phone-message.json`,
 `schemas/live-activity-state.json`, `schemas/error-body.json`. Vectors:
-`vectors/phone-request.json`.
+`vectors/phone-request.json`, `vectors/push-registration.json`.
 
 ## Endpoints
 
@@ -19,7 +19,7 @@ pairing link (parameter `r`).
 | Request | Signed | Body | Answer on success | Purpose |
 |:--|:--|:--|:--|:--|
 | `POST /v1/pair/{slot_id}/complete` | no | `PairCompleteRequest` | 204, no body | Finish pairing: hand the handshake message to the workstation |
-| `PUT /v1/devices/{device_id}/push-token` | yes | `PushRegistration` | 204, no body | Replace the device's push registration |
+| `PUT /v1/devices/{device_id}/push-token` | yes | `PushRegistration` | 204, no body | Replace the device's push registration, unless the relay holds a newer one |
 | `GET /v1/devices/{device_id}/events?after={seq}` | yes | none | 200, `DeviceEventsResponse` | Fetch events that a push did not deliver; learn whether pairing was accepted; receive the workstation's "session broken" notice |
 | `POST /v1/devices/{device_id}/session-broken` | yes | `SessionBrokenRequest` | 204, no body | Tell the workstation that the phone cannot use the session |
 | `POST /v1/events/{event_id}/decision` | yes | `DecisionRequest` | 204, no body | Return a sealed decision |
@@ -93,7 +93,7 @@ What each one means for a phone request:
 | **Not authenticated**: a signed request without its three headers, a `Latch-Timestamp` that is not plain digits or is more than five minutes off, a signature that does not verify, a `Latch-Device` that differs from the device in the path | 401 | `unauthorized` |
 | **Not allowed, or revoked**: the device is unknown to the relay, was revoked, or its pairing was rejected | 401 | `unauthorized` |
 | **Unknown**: the slot, event or blob named in the path does not exist for this caller. This includes an event that was resolved, an event that was not delivered to this device, a blob of a workstation the device is not paired with, and a blob that has not been uploaded | 404 | `not_found` |
-| **Gone**: the slot was already answered | 410 | `expired` |
+| **Gone**: the slot was already answered; or a push registration older than the one the relay holds ([below](#a-late-request-does-not-put-an-old-registration-back)) | 410 | `expired` |
 | **Too large**: the body is over the relay's limit for the request | 413 | `too_large` |
 | **Rate limited**: too many requests, or the relay cannot hold another decision for a workstation that is not connected | 429 | `rate_limited` |
 | **Quota**: the account's quota is used up. No phone request of the reference relay gives this answer today; the status is fixed so that one can | 429 | `quota_exceeded` |
@@ -114,7 +114,9 @@ Rules that follow from the table:
   device". Both are 404 `not_found`.
 - **An expired slot or event is 404, not 410.** The relay forgets expired
   things, so it cannot tell them from things that never existed. 410 is used
-  only for a slot that is still remembered and was already answered.
+  for a slot that is still remembered and was already answered, and for a
+  push registration that is older than the one the relay holds. In both the
+  request was sound and came too late, and sending it again does not help.
 - **The two 429 codes differ in what the phone does.** After `rate_limited`
   it tries again later. After `quota_exceeded` trying again does not help
   until the period ends.
@@ -252,7 +254,7 @@ per-request nonce: a request captured in transit could be sent again within
 the five-minute window. TLS is what prevents the capture
 ([open-items.md](open-items.md#r-6-signed-requests-can-be-repeated-for-five-minutes)).
 
-`vectors/phone-request.json` holds three signed requests and seven that MUST
+`vectors/phone-request.json` holds four signed requests and seven that MUST
 be refused, and two lists of `Latch-Timestamp` texts: `timestamps`, which a
 relay accepts with the stated value, and `timestamp_rejections`, which it
 refuses.
@@ -285,7 +287,7 @@ the relay.
 | `device.device_id` | yes | The device identifier, the same as in the handshake payload: the identifier that `device.auth_key` gives ([00-conventions.md](00-conventions.md#device-identifiers)) |
 | `device.auth_key` | yes | The device's Ed25519 request key, 32 bytes, base64url; the same as in the handshake payload |
 | `handshake` | yes | The Noise handshake message ([01-pairing.md](01-pairing.md)), base64url |
-| `push` | no | A `PushRegistration` |
+| `push` | no | A [`PushRegistration`](#pushregistration). It is checked as in the push-token request: one that is not valid makes the whole request 400 `bad_request`. It has no timestamp and counts as registered at time 0, so the device's first signed registration replaces it. Left out, the device has no registration, as with `service: none` |
 
 The relay MUST check the two values against each other before it does
 anything else with the request: it computes the device identifier from
@@ -322,12 +324,126 @@ the slot up.
 
 ## `PUT /v1/devices/{device_id}/push-token`
 
-Signed. The body is a `PushRegistration`, described next. It replaces the
-whole registration of the device: a field left out is cleared, not kept. The
-answer is 204 with no body. The first registration travels in the pairing
-request (`push`); this request is for a token that changed later.
+Signed. The body is a `PushRegistration`, described below. It replaces the
+whole registration of the device: nothing of the earlier one is kept. The
+first registration travels in the pairing request (`push`); this request is
+for one that changed later, and for turning push off (`service: none`).
+
+### A late request does not put an old registration back
+
+Requests can arrive in another order than they were made: a retry that was
+held up, a request from an app extension that runs next to the app, a page
+and its service worker. Without a rule, the last one to arrive would win,
+and a device could end up registered under a token or a subscription that no
+longer works. A captured request sent again within five minutes would do the
+same.
+
+The relay therefore orders registrations by the time in the signed request,
+and keeps the newest.
+
+- With a device's registration the relay keeps the `Latch-Timestamp` of the
+  request that set it. For the registration that came in the pairing request,
+  and for a device that has none, that value is 0.
+- The relay verifies the request as it verifies every signed request, and
+  reads the body. A body that is not a valid `PushRegistration` is 400
+  `bad_request`, whatever its timestamp, and changes nothing: neither the
+  registration nor the timestamp kept with it.
+- Then, with `t` the request's `Latch-Timestamp` and `held` the kept value:
+
+| Case | The relay | Answer |
+|:--|:--|:--|
+| `t` is greater than `held` | replaces the registration and keeps `t` | 204 |
+| `t` equals `held`, and the body is the registration the relay holds | changes nothing | 204 |
+| anything else: `t` is less than `held`, or `t` equals `held` with another registration | changes nothing | 410 `expired` |
+
+Two registrations are the same when they name the same service and hold the
+same values; how the JSON was written does not matter. The timestamp is
+compared as a number, in milliseconds. The relay MUST apply the comparison
+and the replacement as one step, so that two requests that arrive together
+cannot both be taken as the newer one.
+
+What a device does:
+
+- It signs each registration when it sends it, with its clock at that
+  moment, and signs again for a retry, as for every request.
+- When its registration changes while an earlier request is still being
+  retried, it stops retrying the earlier one.
+- **410 for this request means "the relay holds a newer registration from
+  this device".** The device MUST NOT send that request again. If what it
+  holds now differs from what it last had confirmed with 204, it sends its
+  current registration in a new request.
+- The same request sent twice is answered 204 twice.
+
+A device whose clock was ahead when it registered and was corrected
+afterwards is answered 410 until its clock passes the kept time. That is at
+most five minutes, because the relay refuses a request whose time is further
+than that from its own ([What the relay checks](#what-the-relay-checks)).
+
+Reference: `latch_proto::phone::push_registration_order`.
+`vectors/push-registration.json` (`order`) holds one case for each row of
+the table, and `vectors/phone-request.json` a signed request of this kind.
+
+Notes on the choice.
+
+- *Why the request's time and not a counter in the body.* The time is
+  already signed and already checked, so nothing is added to the request and
+  no signing input changes. A counter would have to be stored by the device
+  and shared by every process that can register (an app and its
+  notification extension, a page and its service worker), and a device
+  restored from a backup would come back with an old counter and be refused
+  until it was paired again. A clock needs none of that.
+- *Why 410.* The request is correctly signed and well formed, so it is not
+  401 or 400, and it is not a conflict to retry. It is out of date, which is
+  what `expired` says. No new error code is needed
+  ([open-items.md](open-items.md#c-10-to-confirm-the-details-of-push-registration)).
+- *What this does not cover.* The other signed requests can still be sent
+  again within five minutes
+  ([open-items.md](open-items.md#r-6-signed-requests-can-be-repeated-for-five-minutes)).
+  A registration with a time up to five minutes ahead of the relay's clock
+  is taken, as any request is.
 
 ### `PushRegistration`
+
+A registration is one JSON object. `service` says which of four forms it is,
+and each form has its own members:
+
+| `service` | Members | Meaning |
+|:--|:--|:--|
+| `apns` | `token`, `live_activity_token`, `environment` | Apple Push Notification service |
+| `fcm` | `token` | Firebase Cloud Messaging |
+| `web_push` | `endpoint`, `p256dh`, `auth` | A browser's push subscription (RFC 8030) |
+| `none` | none | No push. The device polls |
+
+**A member of another form is refused, not ignored.** An `apns` registration
+with an `endpoint`, an `fcm` registration with an `environment`, a `none`
+registration with a `token`: each is 400 `bad_request`. A registration is
+then exactly one way to reach the device, and a relay never has to choose
+between two. A member this version does not define at all is ignored, as
+everywhere in the protocol, and a member whose value is `null` counts as
+left out. `service` is a closed enumeration
+([00-conventions.md](00-conventions.md#open-enumerations)): a relay cannot
+deliver to a service it does not know, so a registration that names one is
+refused.
+
+`apns`:
+
+<!-- include: examples/phone/push-registration-apns.json -->
+```json
+{
+  "service": "apns",
+  "token": "0000000000000000000000000000000000000000000000000000000000000000",
+  "live_activity_token": "1111111111111111111111111111111111111111111111111111111111111111",
+  "environment": "production"
+}
+```
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `token` | no | The device token for alerts and background pushes |
+| `live_activity_token` | no | The token for Live Activity updates |
+| `environment` | no | `sandbox` or `production`: which of Apple's two services the tokens belong to |
+
+`fcm`:
 
 <!-- include: examples/phone/push-registration.json -->
 ```json
@@ -339,10 +455,103 @@ request (`push`); this request is for a token that changed later.
 
 | Field | Required | Value |
 |:--|:--|:--|
-| `service` | yes | `apns`, `fcm`, or `none` (no push; the device polls. Used by the test phone) |
-| `token` | no | The push token for alerts and background pushes |
-| `live_activity_token` | no | The token for Live Activity updates |
-| `environment` | no | `sandbox` or `production` |
+| `token` | no | The registration token |
+
+A registration of these two services with no token is valid and reaches
+nothing. What the tokens look like is the service's business; the relay
+passes them on and does not check their form.
+
+`web_push`:
+
+<!-- include: examples/phone/push-registration-web-push.json -->
+```json
+{
+  "service": "web_push",
+  "endpoint": "https://push.example.net/wpush/v2/example-subscription-0123456789",
+  "p256dh": "BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8",
+  "auth": "oKGio6SlpqeoqaqrrK2urw"
+}
+```
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `endpoint` | yes | The subscription's push endpoint: the URL the relay sends to. See the rule below |
+| `p256dh` | yes | The subscription's public key: a P-256 point in uncompressed form, **65 bytes of which the first is `0x04`**, as base64url without padding (87 characters). RFC 8291 names it `p256dh` |
+| `auth` | yes | The subscription's authentication secret: **16 bytes**, as base64url without padding (22 characters). RFC 8291 |
+
+All three are required. A browser gives them as the `endpoint` of its
+`PushSubscription` and as `getKey("p256dh")` and `getKey("auth")`, which
+are bytes, or through `toJSON()`, whose `keys` are already base64url without
+padding. Padding (`=`), the standard alphabet (`+`, `/`), hex, another
+length, or a compressed key is 400 `bad_request`.
+
+To verify: that every browser's `toJSON()` writes the keys without padding
+was not checked here. A web app that encodes the bytes of `getKey` itself
+does not depend on it.
+
+`none`:
+
+<!-- include: examples/phone/push-registration-none.json -->
+```json
+{
+  "service": "none"
+}
+```
+
+#### The endpoint
+
+The relay will send HTTPS requests to `endpoint`, and the device chose it.
+The rule is therefore narrow. An endpoint MUST be:
+
+- at most 2048 bytes, all of them printable ASCII (`0x21` to `0x7e`) and
+  none of them one of ``" < > \ ^ ` { | }``;
+- a URL that starts with `https://` in lower case;
+- with a host that is a DNS name of two labels or more. Each label is 1 to
+  63 letters, digits and hyphens and does not start or end with a hyphen;
+  the whole name is at most 253 characters; the last label is not a
+  number (all digits, or `0x` and then hex digits). This leaves out IPv4 and IPv6 addresses, `localhost` and other
+  single names, and names that some resolvers read as numbers;
+- without a port (not even `:443`), without a user name or password, and
+  without a fragment. A path and a query are allowed and are kept as they
+  are.
+
+Anything else is 400 `bad_request`. Reference:
+`latch_proto::phone::validate_push_endpoint`; accepted and refused texts are
+in `vectors/push-registration.json` (`endpoints`, `endpoint_rejections`).
+
+This rule makes an endpoint well formed. It does not make it safe to call:
+a name can resolve to an address inside the relay's own network. A relay
+that sends Web Push:
+
+- MUST NOT follow a redirect from a push endpoint;
+- MUST NOT send to an address that is loopback, private, link-local or
+  otherwise not public, checked on the address it actually connects to and
+  not only on a lookup made before;
+- SHOULD send only to hosts it has listed as push services of browsers. To
+  verify: this specification holds no such list; which hosts the browsers
+  use was not checked here;
+- MUST NOT put anything in the request but what RFC 8030, RFC 8291 and RFC
+  8292 define, and treats the answer as untrusted.
+
+The endpoint is a capability: whoever knows it can send requests to the
+push service for that subscription, though not readable ones without the
+keys. A relay keeps all three values out of its logs.
+
+What the relay sends to the endpoint (the payload inside the RFC 8291
+encryption, and the application server key a browser needs before it can
+subscribe at all, RFC 8292) is not defined here
+([open-items.md](open-items.md#n-7-the-push-payload)).
+
+`p256dh` is checked for its length and first byte only. Whether the 65
+bytes are a point on the curve is found by whoever encrypts to it; a relay
+that cannot use the key treats the registration as one that reaches
+nothing.
+
+Reference type: `latch_proto::phone::PushRegistration`, with
+`PushRegistration::check`, which a relay and a device both apply. Schema:
+`schemas/push-registration.json`. `vectors/push-registration.json` holds
+registrations a relay MUST read (`registrations`) and ones it MUST refuse
+(`rejections`).
 
 ## `GET /v1/devices/{device_id}/events?after={seq}`
 

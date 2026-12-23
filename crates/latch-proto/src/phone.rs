@@ -21,6 +21,7 @@ use crate::encoding::put_field;
 use crate::event::Event;
 use crate::notice::SessionBrokenNotice;
 use crate::relay::{DeliveryKind, ErrorCode, RelayDevice};
+use crate::ProtoError;
 
 pub const HEADER_DEVICE: &str = "latch-device";
 pub const HEADER_TIMESTAMP: &str = "latch-timestamp";
@@ -105,15 +106,25 @@ pub fn request_signing_input(
     out
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// A way to wake a device: the value of `service` in a
+/// [`PushRegistration`]. A closed enumeration: a relay cannot deliver to a
+/// service it does not know, so a registration that names one is refused.
+// No `JsonSchema`: the names are in the schema of `PushRegistration`, one
+// per form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PushService {
+    /// Apple's push service.
     Apns,
+    /// Firebase Cloud Messaging.
     Fcm,
+    /// The push service of a browser (RFC 8030).
+    WebPush,
     /// No push service. The device polls. Used by the test phone.
     None,
 }
 
+/// Which of Apple's two push services a token belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PushEnvironment {
@@ -121,15 +132,302 @@ pub enum PushEnvironment {
     Production,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct PushRegistration {
-    pub service: PushService,
+/// Longest `endpoint` of a browser's push subscription, in bytes.
+pub const PUSH_ENDPOINT_MAX_BYTES: usize = 2048;
+/// Length of `p256dh`: a P-256 public key as an uncompressed point.
+pub const WEB_PUSH_P256DH_LEN: usize = 65;
+/// Length of `auth`, the authentication secret of a push subscription.
+pub const WEB_PUSH_AUTH_LEN: usize = 16;
+
+/// How the relay reaches a device: one service, with that service's fields
+/// and no others.
+///
+/// On the wire it is one JSON object. `service` says which form it is, and
+/// the other members are the fields of that form:
+///
+/// - `apns`: `token`, `live_activity_token`, `environment`, each optional;
+/// - `fcm`: `token`, optional;
+/// - `web_push`: `endpoint`, `p256dh`, `auth`, all required;
+/// - `none`: nothing.
+///
+/// A field of another service is refused, not ignored, so that a
+/// registration never means two things. Reading one from JSON applies
+/// [`PushRegistration::check`]; a value built in code must be checked by
+/// its maker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "PushFields", into = "PushFields")]
+pub enum PushRegistration {
+    /// Apple's push service.
+    Apns {
+        /// The device token, for alerts and background pushes.
+        token: Option<String>,
+        /// The token for Live Activity updates.
+        live_activity_token: Option<String>,
+        /// Which of Apple's two services the tokens belong to.
+        environment: Option<PushEnvironment>,
+    },
+    /// Firebase Cloud Messaging.
+    Fcm {
+        /// The registration token.
+        token: Option<String>,
+    },
+    /// A browser's push subscription (RFC 8030, RFC 8291).
+    WebPush {
+        /// The subscription's `endpoint`: where the relay sends a push. See
+        /// [`validate_push_endpoint`].
+        endpoint: String,
+        /// The subscription's `p256dh` key: [`WEB_PUSH_P256DH_LEN`] bytes.
+        p256dh: Vec<u8>,
+        /// The subscription's `auth` secret: [`WEB_PUSH_AUTH_LEN`] bytes.
+        auth: Vec<u8>,
+    },
+    /// No push. The device polls.
+    None,
+}
+
+impl PushRegistration {
+    /// The service of this registration.
+    pub fn service(&self) -> PushService {
+        match self {
+            PushRegistration::Apns { .. } => PushService::Apns,
+            PushRegistration::Fcm { .. } => PushService::Fcm,
+            PushRegistration::WebPush { .. } => PushService::WebPush,
+            PushRegistration::None => PushService::None,
+        }
+    }
+
+    /// Checks the values. The form itself cannot be wrong: the type has no
+    /// place for a field of another service.
+    ///
+    /// For `web_push`: `endpoint` passes [`validate_push_endpoint`],
+    /// `p256dh` is 65 bytes that start with `0x04`, and `auth` is 16 bytes.
+    /// Whether `p256dh` is a point on the curve is not checked here; the
+    /// relay learns that when it encrypts a push for it.
+    pub fn check(&self) -> Result<(), ProtoError> {
+        if let PushRegistration::WebPush { endpoint, p256dh, auth } = self {
+            validate_push_endpoint(endpoint)?;
+            if p256dh.len() != WEB_PUSH_P256DH_LEN || p256dh[0] != 0x04 {
+                return Err(ProtoError::PushRegistration("p256dh is not a 65-byte uncompressed P-256 point"));
+            }
+            if auth.len() != WEB_PUSH_AUTH_LEN {
+                return Err(ProtoError::PushRegistration("auth is not 16 bytes"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Checks the `endpoint` of a browser's push subscription.
+///
+/// The relay sends requests to this address, and a device chooses it, so the
+/// rule is narrow:
+///
+/// - at most [`PUSH_ENDPOINT_MAX_BYTES`] bytes of printable ASCII;
+/// - `https://`, in lower case, and no other scheme;
+/// - the host is a DNS name with at least two labels: not an IP address in
+///   either form, and not a single name such as `localhost`;
+/// - no port, no user name or password, no fragment.
+///
+/// This does not make an address safe to call. A relay still decides which
+/// hosts it sends to (`docs/protocol/05-phone-api.md`).
+pub fn validate_push_endpoint(endpoint: &str) -> Result<(), ProtoError> {
+    use crate::url::UrlError;
+    let err = ProtoError::PushRegistration;
+    if endpoint.len() > PUSH_ENDPOINT_MAX_BYTES {
+        return Err(err("endpoint is too long"));
+    }
+    let url = crate::url::parse(endpoint, &["https"]).map_err(|e| {
+        err(match e {
+            UrlError::Scheme => "endpoint must be an https URL",
+            UrlError::Characters => "endpoint has a character a URL may not hold",
+            UrlError::UserInfo => "endpoint must not have a user name or password",
+            UrlError::Host => "endpoint has no usable host",
+            UrlError::Port => "endpoint must not name a port",
+        })
+    })?;
+    if url.port.is_some() {
+        return Err(err("endpoint must not name a port"));
+    }
+    if url.has_fragment {
+        return Err(err("endpoint must not have a fragment"));
+    }
+    let is_address = url.host.starts_with('[') || url.host.parse::<std::net::Ipv4Addr>().is_ok();
+    // A name whose last label is all digits is read as an address by some
+    // resolvers, whatever its other labels are.
+    let numeric_end = url.host.rsplit('.').next().is_some_and(|label| label.bytes().all(|b| b.is_ascii_digit()));
+    if is_address || numeric_end || url.loopback || !url.host.contains('.') {
+        return Err(err("endpoint host must be a DNS name, not an address or a local name"));
+    }
+    Ok(())
+}
+
+/// The members of a [`PushRegistration`] as they are on the wire, before
+/// the form is checked.
+#[derive(Serialize, Deserialize)]
+struct PushFields {
+    service: PushService,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub token: Option<String>,
+    token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub live_activity_token: Option<String>,
+    live_activity_token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub environment: Option<PushEnvironment>,
+    environment: Option<PushEnvironment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    endpoint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    p256dh: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auth: Option<String>,
+}
+
+impl TryFrom<PushFields> for PushRegistration {
+    type Error = ProtoError;
+
+    fn try_from(f: PushFields) -> Result<Self, ProtoError> {
+        let err = ProtoError::PushRegistration;
+        let browser_field = f.endpoint.is_some() || f.p256dh.is_some() || f.auth.is_some();
+        let apple_field = f.live_activity_token.is_some() || f.environment.is_some();
+        let registration = match f.service {
+            PushService::Apns if browser_field => {
+                return Err(err("an apns registration takes token, live_activity_token and environment only"))
+            }
+            PushService::Apns => PushRegistration::Apns {
+                token: f.token,
+                live_activity_token: f.live_activity_token,
+                environment: f.environment,
+            },
+            PushService::Fcm if browser_field || apple_field => {
+                return Err(err("an fcm registration takes token only"))
+            }
+            PushService::Fcm => PushRegistration::Fcm { token: f.token },
+            PushService::WebPush if f.token.is_some() || apple_field => {
+                return Err(err("a web_push registration takes endpoint, p256dh and auth only"))
+            }
+            PushService::WebPush => {
+                let key = |text: Option<String>, missing| {
+                    let text = text.ok_or(err(missing))?;
+                    crate::encoding::b64_decode(&text).map_err(|_| err("p256dh and auth are base64url without padding"))
+                };
+                PushRegistration::WebPush {
+                    endpoint: f.endpoint.ok_or(err("a web_push registration needs endpoint"))?,
+                    p256dh: key(f.p256dh, "a web_push registration needs p256dh")?,
+                    auth: key(f.auth, "a web_push registration needs auth")?,
+                }
+            }
+            PushService::None if f.token.is_some() || browser_field || apple_field => {
+                return Err(err("a registration with service none takes no other field"))
+            }
+            PushService::None => PushRegistration::None,
+        };
+        registration.check()?;
+        Ok(registration)
+    }
+}
+
+impl From<PushRegistration> for PushFields {
+    fn from(registration: PushRegistration) -> Self {
+        let mut fields = PushFields {
+            service: registration.service(),
+            token: None,
+            live_activity_token: None,
+            environment: None,
+            endpoint: None,
+            p256dh: None,
+            auth: None,
+        };
+        match registration {
+            PushRegistration::Apns { token, live_activity_token, environment } => {
+                fields.token = token;
+                fields.live_activity_token = live_activity_token;
+                fields.environment = environment;
+            }
+            PushRegistration::Fcm { token } => fields.token = token,
+            PushRegistration::WebPush { endpoint, p256dh, auth } => {
+                fields.endpoint = Some(endpoint);
+                fields.p256dh = Some(crate::encoding::b64_encode(&p256dh));
+                fields.auth = Some(crate::encoding::b64_encode(&auth));
+            }
+            PushRegistration::None => {}
+        }
+        fields
+    }
+}
+
+// The JSON forms of a `PushRegistration`, for the schema only. The text
+// below is the schema's description.
+/// How the relay reaches a device: one object per service, told apart by
+/// `service`. A member that belongs to another service is refused.
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+#[serde(tag = "service", rename_all = "snake_case")]
+#[schemars(rename = "PushRegistration")]
+enum PushRegistrationForms {
+    Apns {
+        token: Option<String>,
+        live_activity_token: Option<String>,
+        environment: Option<PushEnvironment>,
+    },
+    Fcm {
+        token: Option<String>,
+    },
+    WebPush {
+        /// An https URL.
+        endpoint: String,
+        /// 65 bytes, base64url without padding.
+        p256dh: String,
+        /// 16 bytes, base64url without padding.
+        auth: String,
+    },
+    None,
+}
+
+impl JsonSchema for PushRegistration {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        PushRegistrationForms::schema_name()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        PushRegistrationForms::json_schema(generator)
+    }
+}
+
+/// What a relay does with a push registration that came in a signed
+/// request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushRegistrationOrder {
+    /// The request is newer than the registration the relay holds: the new
+    /// one replaces it. Answer 204.
+    Newer,
+    /// The request is the one that set the registration the relay holds,
+    /// sent again. Nothing changes. Answer 204.
+    Same,
+    /// The relay holds a registration from a later request, or from another
+    /// request with the same timestamp. Nothing changes. Answer 410
+    /// `expired`.
+    Stale,
+}
+
+/// Decides whether a push registration replaces the one a relay holds, so
+/// that a request that arrives late cannot put an old registration back.
+///
+/// A relay keeps, with a device's registration, the `Latch-Timestamp` of
+/// the signed request that set it. `held_timestamp_unix_ms` is that value;
+/// it is 0 for a registration that came with the pairing request, and for a
+/// device that has none. `timestamp_unix_ms` is the timestamp of the
+/// request at hand, after its signature was verified.
+pub fn push_registration_order(
+    held_timestamp_unix_ms: u64,
+    held: Option<&PushRegistration>,
+    timestamp_unix_ms: u64,
+    registration: &PushRegistration,
+) -> PushRegistrationOrder {
+    if timestamp_unix_ms > held_timestamp_unix_ms {
+        PushRegistrationOrder::Newer
+    } else if timestamp_unix_ms == held_timestamp_unix_ms && held == Some(registration) {
+        PushRegistrationOrder::Same
+    } else {
+        PushRegistrationOrder::Stale
+    }
 }
 
 /// Body of `POST /v1/pair/{slot_id}/complete`. Not signed: the slot
@@ -384,6 +682,187 @@ crate::unknown::unknown_typed!(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn web_push_json(change: impl Fn(&mut serde_json::Value)) -> serde_json::Value {
+        let mut value = serde_json::json!({
+            "service": "web_push",
+            "endpoint": "https://push.example.net/wpush/v2/abc-DEF_123",
+            "p256dh": crate::encoding::b64_encode(&[&[4u8][..], &[7u8; 64]].concat()),
+            "auth": crate::encoding::b64_encode(&[9u8; 16]),
+        });
+        change(&mut value);
+        value
+    }
+
+    fn read(value: serde_json::Value) -> Result<PushRegistration, String> {
+        serde_json::from_value(value).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn a_registration_holds_the_fields_of_one_service_only() {
+        // Every valid form reads, and writes back to the same JSON.
+        let valid = [
+            serde_json::json!({"service": "none"}),
+            serde_json::json!({"service": "fcm", "token": "t"}),
+            serde_json::json!({"service": "fcm"}),
+            serde_json::json!({"service": "apns"}),
+            serde_json::json!({"service": "apns", "token": "t", "live_activity_token": "l", "environment": "sandbox"}),
+            web_push_json(|_| {}),
+        ];
+        for value in valid {
+            let registration = read(value.clone()).unwrap_or_else(|e| panic!("{value}: {e}"));
+            assert_eq!(serde_json::to_value(&registration).unwrap(), value);
+        }
+        // A field of another service is refused, whatever its value.
+        let browser = [("endpoint", "https://push.example.net/x"), ("p256dh", "BA"), ("auth", "AA")];
+        for service in ["apns", "fcm", "none"] {
+            for (field, text) in browser {
+                let mut value = serde_json::json!({"service": service});
+                value[field] = text.into();
+                assert!(read(value.clone()).is_err(), "{value}");
+            }
+        }
+        for service in ["fcm", "none", "web_push"] {
+            for (field, text) in [("live_activity_token", "l"), ("environment", "production")] {
+                let mut value =
+                    if service == "web_push" { web_push_json(|_| {}) } else { serde_json::json!({"service": service}) };
+                value[field] = text.into();
+                assert!(read(value.clone()).is_err(), "{value}");
+            }
+        }
+        assert!(read(serde_json::json!({"service": "none", "token": "t"})).is_err());
+        assert!(read(web_push_json(|v| v["token"] = "t".into())).is_err());
+        // A service this version does not know cannot be delivered to.
+        assert!(read(serde_json::json!({"service": "carrier_pigeon"})).is_err());
+        assert!(read(serde_json::json!({"token": "t"})).is_err());
+    }
+
+    #[test]
+    fn a_browser_registration_needs_all_three_fields_in_their_exact_form() {
+        let ok = read(web_push_json(|_| {})).unwrap();
+        assert_eq!(ok.service(), PushService::WebPush);
+        let PushRegistration::WebPush { p256dh, auth, .. } = &ok else { panic!("{ok:?}") };
+        assert_eq!((p256dh.len(), auth.len()), (WEB_PUSH_P256DH_LEN, WEB_PUSH_AUTH_LEN));
+
+        let b64 = |bytes: &[u8]| serde_json::Value::from(crate::encoding::b64_encode(bytes));
+        let refused: Vec<(&str, serde_json::Value)> = vec![
+            (
+                "no endpoint",
+                web_push_json(|v| {
+                    v.as_object_mut().unwrap().remove("endpoint");
+                }),
+            ),
+            (
+                "no p256dh",
+                web_push_json(|v| {
+                    v.as_object_mut().unwrap().remove("p256dh");
+                }),
+            ),
+            (
+                "no auth",
+                web_push_json(|v| {
+                    v.as_object_mut().unwrap().remove("auth");
+                }),
+            ),
+            ("null auth", web_push_json(|v| v["auth"] = serde_json::Value::Null)),
+            ("64-byte key", web_push_json(|v| v["p256dh"] = b64(&[&[4u8][..], &[7u8; 63]].concat()))),
+            ("66-byte key", web_push_json(|v| v["p256dh"] = b64(&[&[4u8][..], &[7u8; 65]].concat()))),
+            ("compressed key", web_push_json(|v| v["p256dh"] = b64(&[&[2u8][..], &[7u8; 32]].concat()))),
+            ("65 bytes that do not start with 04", web_push_json(|v| v["p256dh"] = b64(&[7u8; 65]))),
+            ("15-byte secret", web_push_json(|v| v["auth"] = b64(&[9u8; 15]))),
+            ("17-byte secret", web_push_json(|v| v["auth"] = b64(&[9u8; 17]))),
+            ("empty secret", web_push_json(|v| v["auth"] = "".into())),
+            ("padded base64", web_push_json(|v| v["auth"] = "CQkJCQkJCQkJCQkJCQkJCQ==".into())),
+            ("standard base64", web_push_json(|v| v["auth"] = "/+kJCQkJCQkJCQkJCQkJCQ".into())),
+            ("hex", web_push_json(|v| v["auth"] = "09090909090909090909090909090909".into())),
+            ("key as an array", web_push_json(|v| v["auth"] = serde_json::json!([9, 9]))),
+        ];
+        for (name, value) in refused {
+            assert!(read(value).is_err(), "{name}");
+        }
+        // A value built in code is checked by `check`.
+        let built = PushRegistration::WebPush {
+            endpoint: "http://push.example.net/x".into(),
+            p256dh: vec![4; 65],
+            auth: vec![0; 16],
+        };
+        assert!(built.check().is_err());
+    }
+
+    #[test]
+    fn a_push_endpoint_is_a_plain_https_address_of_a_named_host() {
+        for good in [
+            "https://push.example.net/wpush/v2/abc-DEF_123",
+            "https://updates.push.example.org/wpush/v1/gAAAA?x=1&y=2",
+            "https://a.b/c",
+            "https://PUSH.Example.net/x",
+        ] {
+            assert!(validate_push_endpoint(good).is_ok(), "{good}");
+        }
+        let long = format!("https://push.example.net/{}", "a".repeat(PUSH_ENDPOINT_MAX_BYTES));
+        let fits = &long[..PUSH_ENDPOINT_MAX_BYTES];
+        assert!(validate_push_endpoint(fits).is_ok());
+        for bad in [
+            "",
+            "push.example.net/x",
+            "http://push.example.net/x",
+            "HTTPS://push.example.net/x",
+            "wss://push.example.net/x",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "https://",
+            "https:///x",
+            "https://user@push.example.net/x",
+            "https://user:pass@push.example.net/x",
+            "https://push.example.net:443/x",
+            "https://push.example.net:8443/x",
+            "https://push.example.net/x#frag",
+            "https://localhost/x",
+            "https://relay/x",
+            "https://127.0.0.1/x",
+            "https://10.0.0.1/x",
+            "https://169.254.169.254/latest/meta-data",
+            "https://[::1]/x",
+            "https://[fd00::1]/x",
+            "https://example.0x7f.1/x",
+            "https://1.2.3/x",
+            "https://push.example.net/a b",
+            "https://push.example.net/\u{e9}",
+            "https://push.example.net/x\n",
+            " https://push.example.net/x",
+            "https://push..example.net/x",
+            "https://-push.example.net/x",
+            &long[..PUSH_ENDPOINT_MAX_BYTES + 1],
+        ] {
+            assert!(matches!(validate_push_endpoint(bad), Err(ProtoError::PushRegistration(_))), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_late_request_cannot_put_an_old_registration_back() {
+        use PushRegistrationOrder::*;
+        let old = PushRegistration::Fcm { token: Some("old".into()) };
+        let new = PushRegistration::Fcm { token: Some("new".into()) };
+        let none = PushRegistration::None;
+        // After pairing the relay holds a registration with timestamp 0:
+        // any signed request replaces it.
+        assert_eq!(push_registration_order(0, Some(&none), 1, &new), Newer);
+        assert_eq!(push_registration_order(0, None, 1_800_000_000_000, &new), Newer);
+        // The newest request wins, whatever order they arrive in.
+        assert_eq!(push_registration_order(2_000, Some(&new), 1_999, &old), Stale);
+        assert_eq!(push_registration_order(2_000, Some(&new), 2_001, &old), Newer);
+        // The same request again changes nothing and is not an error.
+        assert_eq!(push_registration_order(2_000, Some(&new), 2_000, &new), Same);
+        // Another registration under the same timestamp is not taken.
+        assert_eq!(push_registration_order(2_000, Some(&new), 2_000, &old), Stale);
+        // Turning push off is a registration like any other: an older
+        // request does not turn it on again.
+        assert_eq!(push_registration_order(3_000, Some(&none), 2_999, &new), Stale);
+        assert_eq!(push_registration_order(3_000, Some(&none), 3_000, &none), Same);
+        // A timestamp of 0 never replaces anything.
+        assert_eq!(push_registration_order(0, Some(&none), 0, &new), Stale);
+        assert_eq!(push_registration_order(0, None, 0, &new), Stale);
+    }
 
     #[test]
     fn a_message_signature_fits_one_message_session_and_position() {

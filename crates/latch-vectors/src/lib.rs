@@ -57,13 +57,18 @@ pub struct Vectors {
     pub unknown: vectors::unknown::UnknownFile,
     /// `vectors/notice.json`.
     pub notice: vectors::notice::NoticeFile,
+    /// `vectors/push-registration.json`.
+    pub push: vectors::push::PushFile,
 }
 
 impl Vectors {
     /// Builds every vector file.
     pub fn generate() -> Self {
         let pairing = vectors::pairing::generate();
-        let phone_request = vectors::signing::generate_phone_request(&examples::decision_request_body(&pairing));
+        let phone_request = vectors::signing::generate_phone_request(
+            &examples::decision_request_body(&pairing),
+            &vectors::push::web_push_example().to_string(),
+        );
         Vectors {
             envelope: vectors::envelope::generate(),
             decision: vectors::decision::generate(),
@@ -73,6 +78,7 @@ impl Vectors {
             identifiers: vectors::identifiers::generate(),
             unknown: vectors::unknown::generate(),
             notice: vectors::notice::generate(),
+            push: vectors::push::generate(),
             phone_request,
             pairing,
         }
@@ -90,6 +96,7 @@ impl Vectors {
         vectors::identifiers::verify(&self.identifiers).map_err(|e| format!("identifiers.json: {e}"))?;
         vectors::unknown::verify(&self.unknown).map_err(|e| format!("unknown-values.json: {e}"))?;
         vectors::notice::verify(&self.notice).map_err(|e| format!("notice.json: {e}"))?;
+        vectors::push::verify(&self.push).map_err(|e| format!("push-registration.json: {e}"))?;
         Ok(())
     }
 
@@ -111,6 +118,7 @@ impl Vectors {
             identifiers: read(dir, "identifiers.json")?,
             unknown: read(dir, "unknown-values.json")?,
             notice: read(dir, "notice.json")?,
+            push: read(dir, "push-registration.json")?,
         })
     }
 
@@ -126,6 +134,7 @@ impl Vectors {
             ("vectors/identifiers.json".into(), json::pretty(&self.identifiers)),
             ("vectors/unknown-values.json".into(), json::pretty(&self.unknown)),
             ("vectors/notice.json".into(), json::pretty(&self.notice)),
+            ("vectors/push-registration.json".into(), json::pretty(&self.push)),
         ]
     }
 }

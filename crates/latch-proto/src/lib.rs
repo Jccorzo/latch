@@ -38,4 +38,9 @@ pub enum ProtoError {
     /// ([`relay::workstation_id_from_query`]).
     #[error("invalid WebSocket address: {0}")]
     WebSocketAddress(&'static str),
+    /// A push registration that mixes the fields of two services, lacks a
+    /// field its service needs, or holds a value that is not valid
+    /// ([`phone::PushRegistration::check`]).
+    #[error("invalid push registration: {0}")]
+    PushRegistration(&'static str),
 }

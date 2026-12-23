@@ -1,60 +1,108 @@
 {
   "$defs": {
     "PushEnvironment": {
+      "description": "Which of Apple's two push services a token belongs to.",
       "enum": [
         "sandbox",
         "production"
       ],
       "type": "string"
-    },
-    "PushService": {
-      "oneOf": [
-        {
-          "enum": [
-            "apns",
-            "fcm"
-          ],
-          "type": "string"
-        },
-        {
-          "const": "none",
-          "description": "No push service. The device polls. Used by the test phone.",
-          "type": "string"
-        }
-      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "properties": {
-    "environment": {
-      "anyOf": [
-        {
-          "$ref": "#/$defs/PushEnvironment"
+  "description": "How the relay reaches a device: one object per service, told apart by\n`service`. A member that belongs to another service is refused.",
+  "oneOf": [
+    {
+      "properties": {
+        "environment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PushEnvironment"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
-        {
-          "type": "null"
+        "live_activity_token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "service": {
+          "const": "apns",
+          "type": "string"
+        },
+        "token": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
-      ]
+      },
+      "required": [
+        "service"
+      ],
+      "type": "object"
     },
-    "live_activity_token": {
-      "type": [
-        "string",
-        "null"
-      ]
+    {
+      "properties": {
+        "service": {
+          "const": "fcm",
+          "type": "string"
+        },
+        "token": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "service"
+      ],
+      "type": "object"
     },
-    "service": {
-      "$ref": "#/$defs/PushService"
+    {
+      "properties": {
+        "auth": {
+          "description": "16 bytes, base64url without padding.",
+          "type": "string"
+        },
+        "endpoint": {
+          "description": "An https URL.",
+          "type": "string"
+        },
+        "p256dh": {
+          "description": "65 bytes, base64url without padding.",
+          "type": "string"
+        },
+        "service": {
+          "const": "web_push",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service",
+        "endpoint",
+        "p256dh",
+        "auth"
+      ],
+      "type": "object"
     },
-    "token": {
-      "type": [
-        "string",
-        "null"
-      ]
+    {
+      "properties": {
+        "service": {
+          "const": "none",
+          "type": "string"
+        }
+      },
+      "required": [
+        "service"
+      ],
+      "type": "object"
     }
-  },
-  "required": [
-    "service"
   ],
-  "title": "PushRegistration",
-  "type": "object"
+  "title": "PushRegistration"
 }

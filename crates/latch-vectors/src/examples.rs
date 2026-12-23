@@ -18,7 +18,7 @@ use latch_proto::local::{
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
     http_status, DecisionRequest, DeviceEventsResponse, ErrorBody, PairCompleteRequest, PhoneMessage, PushEnvironment,
-    PushRegistration, PushService, QueuedEvent, SessionBrokenRequest, WorkstationMessage,
+    PushRegistration, QueuedEvent, SessionBrokenRequest, WorkstationMessage,
 };
 use latch_proto::relay::{
     Delivery, DeliveryKind, ErrorCode, LiveActivityState, LiveActivityStatus, Quota, RelayDevice, RelayFrame, Urgency,
@@ -550,8 +550,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         &PairCompleteRequest {
             device: relay_device(),
             handshake,
-            push: Some(PushRegistration {
-                service: PushService::Apns,
+            push: Some(PushRegistration::Apns {
                 token: Some("00".repeat(32)),
                 live_activity_token: Some("11".repeat(32)),
                 environment: Some(PushEnvironment::Production),
@@ -560,13 +559,22 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     );
     out.json(
         "phone/push-registration.json",
-        &PushRegistration {
-            service: PushService::Fcm,
-            token: Some("example-fcm-registration-token".into()),
-            live_activity_token: None,
-            environment: None,
+        &PushRegistration::Fcm { token: Some("example-fcm-registration-token".into()) },
+    );
+    out.json(
+        "phone/push-registration-apns.json",
+        &PushRegistration::Apns {
+            token: Some("00".repeat(32)),
+            live_activity_token: Some("11".repeat(32)),
+            environment: Some(PushEnvironment::Production),
         },
     );
+    out.json(
+        "phone/push-registration-web-push.json",
+        &serde_json::from_value::<PushRegistration>(crate::vectors::push::web_push_example())
+            .expect("the example registration is valid"),
+    );
+    out.json("phone/push-registration-none.json", &PushRegistration::None);
     out.json(
         "phone/device-events-response.json",
         &DeviceEventsResponse {

@@ -95,6 +95,15 @@ for an envelope that does not fit.
 [05-phone-api.md](05-phone-api.md#push-payloads) states only the constraints
 that follow from the envelope format.
 
+The same is open for a browser (`service: web_push`): what the relay puts
+inside the RFC 8291 encryption, which headers of RFC 8030 it sets (`TTL`,
+`Urgency`, `Topic`), and how a web app learns the relay's application server
+key (RFC 8292), which a browser needs before it can subscribe at all. The
+registration itself is defined
+([05-phone-api.md](05-phone-api.md#pushregistration)); so is what a relay
+must not do with an endpoint. A list of the hosts browsers use as push
+services is not part of this specification.
+
 ### N-8. Phone requests that are not defined
 
 Settled since the first draft: the answers and status codes of every phone
@@ -410,10 +419,13 @@ to say more.
 
 A phone request is signed over method, path, time, device and body hash. There
 is no nonce and no counter, so the same request is valid again until its
-timestamp is five minutes old. The three defined requests are harmless to
-repeat (a poll, and a decision envelope the workstation will refuse the second
-time). A future request that changes state, such as replacing a push token,
-would not be.
+timestamp is five minutes old. Repeating one is harmless for each request
+defined so far: a poll and a blob download change nothing; a decision
+envelope and a "session broken" notice are refused or ignored the second
+time by the workstation; and a push registration is ordered by its
+timestamp, so that an old one sent again cannot replace a newer one (see
+[Settled](#settled)). A future request that changes state would need its
+own rule.
 
 The host is not signed either, unlike the workstation login. A request signed
 for one relay is valid at any relay that knows the same device and key.
@@ -714,6 +726,51 @@ were chosen with it
   case go to six blocks, which is delivered by the fetch and not in the
   push, was the other choice.
 
+### C-10. To confirm: the details of push registration
+
+The decision was: a new service `web_push` whose registration carries
+`endpoint`, `p256dh` and `auth` in place of a token; a tagged form, so that
+the fields of two services cannot be mixed; and a replacement that is safe
+against a late retry, by a counter or a timestamp in the signed request.
+These details were chosen with it
+([05-phone-api.md](05-phone-api.md#put-v1devicesdevice_idpush-token)):
+
+- **The timestamp, and the one already in the request.** The order is by
+  `Latch-Timestamp`, which every signed request has and the signature
+  covers. Nothing was added to the body and no signing input changed. A
+  counter was the other choice; it needs state on the device that every
+  process which can register must share, and it breaks after a restore
+  from a backup.
+- **410 `expired` for an older registration**, an existing code, in place
+  of a new one. A phone that does not know the rule reads 410 as "do not
+  send this again", which is right.
+- **The same timestamp.** The same registration under the same timestamp is
+  the same request again and is answered 204; another registration under
+  the same timestamp is refused. Two different registrations made in the
+  same millisecond are therefore not both taken; the device sends the one
+  it wants again, a millisecond later.
+- **A clock that was ahead.** A device that registered with a clock up to
+  five minutes ahead is refused until its clock passes that time. The other
+  choice, comparing with the relay's time of arrival, would not order two
+  requests that swap places on the way.
+- **The registration in the pairing request counts as time 0.** It is not
+  signed and has no timestamp. Any signed registration replaces it.
+- **A member of another service is refused**, not ignored. A member that no
+  version defines is still ignored.
+- **The endpoint rule**: `https` only, a DNS name of two labels or more, no
+  address, no port at all, no user name, no fragment, at most 2048 bytes.
+  No port is stricter than the browsers' push services need today (to
+  verify: that none of them uses a port was not checked). A list of allowed
+  hosts is left to the relay.
+- **`p256dh` is checked for length and first byte, not for being on the
+  curve.** `latch-proto` has no elliptic-curve code, and a relay finds a
+  bad point when it encrypts.
+- **`apns` and `fcm` keep optional tokens**, as before: a registration of
+  those services with no token is valid and reaches nothing. Making `token`
+  required would be the stricter choice.
+- **A missing `push` in the pairing request** still means "no
+  registration".
+
 ---
 
 ## Settled
@@ -758,3 +815,4 @@ it is written.
 | R-1 (part). The six-digit code cannot be searched for | The pairing link (now version 1) carries a commitment, `c`, to a random value of the workstation. The workstation reveals the value (`pair.reveal`) only after it has read the phone's one handshake; the code is a hash of the handshake's code key and that value; the phone checks the value against the commitment before it shows a code and stops the pairing on a mismatch (`reveal_mismatch`). Labels `latch/v1/pair`, `latch/v1/sas`, `latch/v1/pair-commit`, `latch/v1/pair-code`. The user's comparison of the codes is still required | [01-pairing.md](01-pairing.md#the-six-digit-code), [02-relay.md](02-relay.md#pairreveal-workstation-to-relay), `vectors/pairing.json` |
 | The WebSocket address names the workstation | A workstation opens `<relay>/v1/ws?workstation_id=<id>`. The relay reads the name without decoding, refuses an address that does not name exactly one workstation (HTTP 400), uses the name only to place the connection until a `hello` for the same workstation is verified, and refuses a `hello` that names another one (`bad_request`, close code 4001). The path and the query are not in the login signing input, which already holds the identifier | [02-relay.md](02-relay.md#the-websocket-address), `vectors/relay-hello.json` |
 | N-4, D-1. Messages from the workstation are signed | In the direction workstation to phone the payload of every envelope is a 64-byte Ed25519 signature by the workstation's identity key, then the message. The signature covers the label `latch/v1/workstation-message`, both identifiers, the session identifier, the epoch, the envelope's sequence number and the message, so it fits one message in one place. A phone verifies before it parses and before its session changes; on a failure (`message_signature`) it shows nothing, keeps its session as it was and reports a possible attack. Every message type is covered, known or not. The longest message is 65,472 bytes. The details chosen with it are in C-9 | [03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed), [05-phone-api.md](05-phone-api.md#messages-inside-envelopes), `vectors/envelope.json` (`signed_messages`), `vectors/pairing.json` (`envelopes`) |
+| R-6 (part), N-8 (part). Push registration | A registration is one of four forms, told apart by `service`: `apns`, `fcm`, `web_push` (a browser: `endpoint`, `p256dh`, `auth`) and `none`. A member of another form is refused. A relay orders registrations by the timestamp of the signed request and keeps the newest: a request that arrives late is answered 410 `expired` and changes nothing, and the same request again is answered 204. The endpoint of a browser's subscription is an `https` URL of a named host, and a relay does not follow redirects from it. The details chosen with it are in C-10 | [05-phone-api.md](05-phone-api.md#put-v1devicesdevice_idpush-token), `vectors/push-registration.json`, `vectors/phone-request.json` (`put_push_token`) |

@@ -634,7 +634,7 @@ itself (method, headers, how it is authorised) is not defined yet
 ```
 
 Tells the relay to stop serving the device. The code does not list what the
-relay deletes; a relay SHOULD delete the device's push tokens, its queued
+relay deletes; a relay SHOULD delete the device's push registration, its queued
 events and its request key. A workstation also sends it for the earlier
 device when a phone has paired again and named that device in
 `replaces_device_id` ([01-pairing.md](01-pairing.md#pairing-again)). The workstation also deletes its own session and

@@ -37,7 +37,9 @@ event the workstation issued.
 
 - the workstation's identifier, identity public key and client name, and when
   it is connected;
-- each device's identifier, Ed25519 request key and push tokens;
+- each device's identifier, Ed25519 request key and push registration: its
+  push tokens or, for a browser, its push endpoint and the two keys of the
+  subscription;
 - for each event: its identifier, delivery kind, urgency, expiry time, which
   devices it goes to, and the size of the ciphertext rounded up to 512 bytes;
 - the cleartext envelope header: direction, epoch and sequence number, so it
@@ -127,6 +129,7 @@ with no pattern or length, and no schema forbids extra properties.
 | `vectors/action-digest.json` | JSON text: texts that are accepted and kept byte for byte, and texts that are refused (`not_json`, `duplicate_key`, `too_deep`). Action digests, with one value of the arguments written in several ways and a different digest for each; actions that are not read |
 | `vectors/relay-hello.json` | The workstation login signature; relay URLs and the host that is signed for each |
 | `vectors/phone-request.json` | The phone request signature; accepted and refused texts of the timestamp header |
+| `vectors/push-registration.json` | Push registrations of each service, and ones that must be refused; accepted and refused push endpoints of a browser; the rule that orders registrations, case by case |
 | `vectors/blob.json` | Blob encryption |
 | `vectors/identifiers.json` | Identifiers built from stated inputs; texts that are and are not identifiers; device identifiers with the key each comes from, and pairs of identifier and key that must be refused |
 | `vectors/unknown-values.json` | One text for each open enumeration with a value this version does not know, which a receiver must read and write back unchanged; a decision of an unknown kind, which must be refused |
@@ -160,10 +163,12 @@ vector must fail, using the names in the table below.
 | `pairing_link: <detail>`, `encoding` | The pairing link was refused |
 | `relay_url: <detail>` | A relay URL has no host that can be signed ([02-relay.md](02-relay.md#the-relay-host)) |
 | `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant`, `invalid_comments` | The decision check that failed ([04-decisions.md](04-decisions.md)) |
+| `push_registration` | The JSON is not a push registration: no service or an unknown one, a member of another service, a browser's registration without one of its three members, or a value that is not in its exact form ([05-phone-api.md](05-phone-api.md#pushregistration)) |
 | `not_json`, `duplicate_key`, `too_deep` | Why a text is not JSON text ([00-conventions.md](00-conventions.md#json-text)) |
 
 Lists of texts that must be accepted or refused (`link_acceptances`,
-`signing_hosts`, `timestamps`, `accepted` and their counterparts) need no
+`signing_hosts`, `timestamps`, `accepted`, `endpoints` and their
+counterparts) need no
 error name: an implementation passes when it accepts every text in the first
 list, with the stated result, and refuses every text in the second.
 
