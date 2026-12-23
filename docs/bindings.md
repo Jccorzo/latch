@@ -1269,7 +1269,11 @@ fails.
 
 To verify: Web Locks and IndexedDB were run in Chromium only. Read from
 `@mdn/browser-compat-data`: Web Locks since Chrome 69, Firefox 96, Safari
-15.4; module service workers since Chrome 91, Safari 15, Firefox 147.
+15.4; module service workers since Chrome 91, Safari 15, Firefox 147. By
+the same source every browser version that has Ed25519 in WebCrypto has Web
+Locks too, so an app that can make its keys can take the lock. Without such
+a lock there is no safe way for two contexts to use one session: one of
+them alone would have to.
 
 ### What a browser cannot protect
 
