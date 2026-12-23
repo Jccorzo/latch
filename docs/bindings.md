@@ -913,10 +913,10 @@ if envelope == nil, push.kind != .clear, let eventId = push.eventId {
   answer to `eventsRequest` moves it.
 - **So the list brings some envelopes a second time.** `openEnvelope` answers
   `Replay`, which here means "I have this one". It is not an error to show.
-- `envelope` is absent when it was too large for a push, and in a `clear`
-  when the workstation did not say how the event ended. `eventRequest`
-  fetches an event; a push with a `messageId` and no envelope leads to
-  `eventsRequest`.
+- `envelope` is absent when it was too large for a push, which is usual for a
+  request with a diff of more than about 6 KB, and in a `clear` when the
+  workstation did not say how the event ended. `eventRequest` fetches an
+  event; a push with a `messageId` and no envelope leads to `eventsRequest`.
 - An alert with a `messageId` is the refusal of a decision or of a stop: the
   user believes something that is not so, and has to see it.
 - `PushKind` can be `unknown`. Treat it like `background`: open the envelope

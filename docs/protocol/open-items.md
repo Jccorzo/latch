@@ -879,20 +879,28 @@ ordinary size arrives inside its push. Chosen here
   chosen, because the signature would then depend on how the message was
   sent. The limit that holds while unpacking is what protects the receiver.
 
-### C-14. To confirm: what gives way when an event does not fit
+### C-14. To confirm: how long a phone may take to fetch an event
 
-A workstation tries an event as it is, then compressed, then without its
-inline patch, and sends it whole when none of these fits
-([05-phone-api.md](05-phone-api.md#size)).
+Decided: **nothing is left out of an event to make it fit in a push.** An
+event that does not fit, compressed or not, is sent whole; its push comes
+without the envelope and the phone fetches it
+([05-phone-api.md](05-phone-api.md#size)). The reason: a person never approves
+something they could not see, and a diff that only the workstation has is
+exactly that. The price is that the phone has to ask the relay before it can
+show such an event. In the history of this repository, most diffs of up to
+about 6 KB would fit compressed, next to a short command, and few longer ones.
 
-- **The patch gives way before the push does.** An event that would fit
-  without its patch loses the patch (`patch_omitted`), and the phone does not
-  fetch it. So for a small command with a large diff, the user sees the
-  command at once and the diff only at the workstation. The other choice is
-  to send the event whole and let the phone fetch it: the diff is there, a
-  moment later, and only when the phone has a connection. In the reference
-  daemon that is one function, `display::fit_event`.
-- **Nothing else gives way.** A command is never shortened to fit in a push.
+To confirm, by measuring it on phones: how long the fetch takes on a slow
+connection, and how long the system lets the app's code run before the
+notification has to appear with its generic text. A phone that did not finish
+in time shows the generic text and fetches the event when it is opened.
+
+Chosen here:
+
+- **Above the limit of an envelope the patch goes first**, and alone when that
+  is enough. Only then do the arguments and most of the command give way to
+  notes. A patch in a blob would leave the event whole; the reference daemon
+  sends none yet.
 - **An inline patch may be up to 8,192 bytes**, where the limit was 896. It
   is no longer derived from what a push carries, but from what an envelope
   does.

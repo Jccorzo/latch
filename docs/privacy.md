@@ -28,7 +28,7 @@ away.
 | Tool name | cut to size |
 | Command | scrubbed, at most 4000 characters |
 | Tool arguments | scrubbed, at most 16 KiB. This includes file content that the agent is about to write |
-| Diff, when an adapter sends one. No adapter that you can start today does | scrubbed, left out when larger than 8192 bytes, and when leaving it out is what makes the request fit in a push message; the file paths are scrubbed too |
+| Diff, when an adapter sends one. No adapter that you can start today does | scrubbed, left out when larger than 8192 bytes, or when the whole request would be larger than 64 KiB with it; the file paths are scrubbed too |
 | Working directory | scrubbed |
 | Repository name, branch or worktree, session identifier, harness and version | **not scrubbed** |
 | A SHA-256 digest of the real action | computed before scrubbing, without a salt |

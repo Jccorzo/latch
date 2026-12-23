@@ -160,9 +160,8 @@ pub struct Settings {
     pub grant_ttl_seconds: u32,
     /// Whether an event that does not fit in its push is compressed when
     /// that makes it fit. On by default. The length of a compressed envelope
-    /// tells the relay a little about its content; with this off such an
-    /// event is sent without its patch, or fetched by the phone. See
-    /// [`crate::push_fit`].
+    /// tells the relay a little about its content; with this off the phone
+    /// fetches such an event. See [`crate::push_fit`].
     pub compress_events: bool,
 }
 
