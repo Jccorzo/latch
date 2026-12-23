@@ -18,11 +18,12 @@ must pass it.
 - A connection that sends no hello within ten seconds gets `error` with `unauthorized` and is closed.
 - A second `hello` on an authenticated connection gets `error` with `bad_request`; the connection stays open. **[suite]** checks only that it is not accepted again.
 - A second connection for the same workstation replaces the first, which is closed without a frame.
-- `hello_ack`: `account_id` is `dev_<workstation_id>` (every workstation is its own account), `tier` is `dev`, `features` is whatever `--feature` listed (empty by default), `devices` lists paired devices only, not pending ones. **[suite]** checks `devices`.
+- `hello_ack`: `account_id` is `dev_<workstation_id>` (every workstation is its own account), `tier` is `dev`, `features` is `decision_ack`, `results`, `messages` and `commands` **[suite]**, then whatever `--feature` listed, `devices` lists paired devices only, not pending ones. **[suite]** checks `devices`.
 - `quota.update` is never sent.
 - An authenticated connection has no idle timeout. The relay does not send pings of its own.
 - Text that is not a known frame, and any binary message, gets `error` with `bad_request`; the connection stays open.
-- `error.reference` is the `request_id`, `event_id` or `slot_id` of the frame that was refused, and absent for errors about the connection itself.
+- `Config::new_frames: false` gives a relay as it was before those four features: it names none, answers their frames with `bad_request`, takes no message of a phone (404) and sends no `seq` and no `backlog`. For tests of a workstation.
+- `error.reference` is the `request_id`, `event_id`, `slot_id`, `message_id` or `device_id` of the frame that was refused, and absent for errors about the connection itself.
 - Identifiers (`workstation_id`, `device_id`, `event_id`, `blob_id`) must pass the shared rule `latch_proto::ids::is_valid_id`: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, and not `.` or `..`.
 
 ## Pairing
@@ -45,27 +46,36 @@ must pass it.
 
 ## Events
 
-- `seq` is per device, starts at 1 and rises by one for each event queued and each event resolved for that device, so `seq` values of events can have gaps. **[suite]** checks that the first event has `seq` 1 and that `seq` strictly increases.
-- `events?after=N` returns events with `seq` greater than N, oldest first, at most 50 per response; a phone pages by asking again with the last `seq` it received. `after` defaults to 0. Reading does not remove anything. **[suite]**
+- `seq` is per device, starts at 1 and rises by one for each entry of any type stored for that device: an event, a message, an event that is over. The `seq` values of one type can have gaps. **[suite]** checks that the first event has `seq` 1, that `seq` strictly increases, and that events and messages share it.
+- `events?after=N` returns entries with `seq` greater than N, lowest first, at most 50 per response, of all types together; a phone pages by asking again with the highest `seq` it received. `after` defaults to 0. Asking removes the entries of type `message` and `resolved` with a `seq` up to N, and no event. **[suite]**
 - An event leaves the queue only when it is resolved, when it expires, or when the device is revoked. There is no acknowledgement from the phone.
 - `event.send` is all or nothing: if any named device is not paired with this workstation, nothing is queued and the answer is `error` with `not_found`. **[suite]** checks refusal for unknown, pending, foreign and revoked devices.
 - `event.send` needs 1 to 16 deliveries, each device named once, each ciphertext 1 byte to 96 KiB; otherwise `bad_request` or `too_large`.
 - An `event.send` whose `expires_at_unix_ms` has already passed gets `error` with `expired`. **[suite]** checks only that it is never served.
 - A repeated `event.send` with an `event_id` this workstation already sent, and that is still live, is answered with `event.accepted` again and is not queued or counted twice. An `event_id` in use by another workstation is `bad_request`.
 - An event is expired when the relay's clock is past `expires_at_unix_ms`. Expired events are dropped from queues, and decisions for them are refused. **[suite]**
-- `event.resolved` removes the event from every device's queue and lists its identifier in `resolved`. **[suite]** It has no answer frame; an unknown, expired or foreign event is ignored.
-- `resolved` lists events resolved at a `seq` greater than `after`. A phone cannot learn that `seq`, so it may be told of the same resolution again until a later event moves its `after` forward; clearing must be idempotent. A resolution is forgotten when the event would have expired, and at most 256 are kept per device.
+- `event.resolved` removes the event from every device's queue and leaves each of these devices, and each device named in `deliveries`, an entry of type `resolved` with its result, for 24 hours. **[suite]** It has no answer frame when it was taken. An unknown or expired event is taken all the same, however old; a foreign event is ignored. The same frame again stores nothing a second time.
+- At most a fixed number of entries that are not events is kept per device (`MAX_OTHER_ENTRIES_PER_DEVICE`); the oldest goes first. The frames already taken are remembered up to a fixed number too (`MAX_TAKEN_REMEMBERED`).
 - `urgency` and `live_activity` are only logged. Every `kind` is queued the same way.
 - A device's queue holds at most 1000 events; `event.send` is refused with `rate_limited` beyond that.
 
 ## Decisions
 
-- A decision is stored before the phone is answered, and sent as a `decision` frame at once when the workstation is connected. Every decision the workstation has not acknowledged is sent again right after `hello_ack` on every later connection, after the held frames, oldest first. **[suite]**
+- A decision is stored before the phone is answered, and sent as a `decision` frame at once when the workstation is connected. Every decision and message the workstation has not acknowledged is sent again right after `hello_ack` on every later connection, before the other held frames, in the order of arrival, and `backlog` says how many. **[suite]**
 - A stored decision is dropped at `decision.ack`, at `event.resolved`, when its event expires, and when its device is revoked. **[suite]** checks the first two. A `decision.ack` for anything else is ignored.
-- One unacknowledged decision is kept for each device and event. The same bytes again are answered 204 and not stored or sent twice **[suite]**; other bytes are refused with 429 `rate_limited` until the first is acknowledged.
+- Five unacknowledged decisions are kept for each device and event. The same bytes again are answered 204 and not stored or sent twice **[suite]**; a sixth is refused with 429 `rate_limited`. **[suite]**
+- `decision.seq` comes from one counter of the whole relay, which also orders the messages of phones. It starts again at 1 with the relay, which forgets everything else at the same time.
 - At most 256 unacknowledged decisions are kept per workstation (the same number as held frames, counted apart from them). Beyond that a new decision is refused with 429 `rate_limited`, so the phone knows it was not taken.
 - A decision is refused with 404 `not_found` when the event is unknown, resolved, expired, or was not delivered to the device that signed the request. The same answer is given in each case, so a device learns nothing about other devices' events. **[suite]** checks 4xx and that nothing reaches the workstation.
 - A successful decision request answers 204 with no body, whether or not the workstation was connected.
+
+## Messages
+
+- `message.send` is stored for its device and answered `message.accepted`. A `message_id` that was taken is accepted again and stored once, for as long as the message could have lived. **[suite]** The other answers are the specification's.
+- `alert` is logged ("would send an alert push"); without it no push is logged.
+- A message of a phone (`POST /v1/devices/{device_id}/messages`) is stored before the phone is answered. After `message.ack` only its identifier and the SHA-256 of its bytes are kept, until its time is over, so that the same request again is 204 and is not delivered again. **[suite]**
+- At most 10 unacknowledged messages per device, and 1000 messages for each device and direction in a day of UTC (`Limits::max_messages_per_day`); beyond that `rate_limited`.
+- Neither direction counts against the push quota. **[suite]**
 
 ## Session broken notices
 
@@ -111,7 +121,7 @@ must pass it.
 ## Size and rate limits
 
 - A WebSocket message over 1 MiB closes the connection; the relay tries to send `error` `too_large` first. **[suite]** sends 4 MiB and accepts an error frame or a closed socket.
-- Body caps: `pair/complete` 16 KiB, `push-token` and `session-broken` 4 KiB, `decision` 128 KiB, `GET` requests no body, blob upload exactly the announced size. Larger is 413. **[suite]** sends 4 MiB and accepts any 4xx or a closed connection.
+- Body caps: `pair/complete` 16 KiB, `push-token` and `session-broken` 4 KiB, `decision` and `messages` 128 KiB, `GET` requests no body, blob upload exactly the announced size. Larger is 413. **[suite]** sends 4 MiB and accepts any 4xx or a closed connection.
 - An oversized body is read and thrown away (up to 32 MiB) before the 413 is sent, so the client can read the answer.
 - Each WebSocket may send 100 frames a second with a burst of 200. A frame over the limit is dropped and answered with `error` `rate_limited`; the connection stays open.
 - Each HTTP connection may make 100 requests a second with a burst of 200; over that is 429. The limit is per TCP connection, so it does not slow a client that opens many connections.
