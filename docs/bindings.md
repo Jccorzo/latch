@@ -959,8 +959,9 @@ send(sealed.request)                                      // signRequest, then s
 - When the relay does not take the request, the rule is that of a decision,
   above, with `finishCommand` in place of `finishDecision`. Never seal the
   same stop twice; a new stop is a new command and does no harm.
-- A relay that does not know this request answers 404 to it. Say that this
-  relay cannot stop agents, and not that the session is unknown.
+- A relay that does not know this request answers 404 to it, and so does one
+  for which this phone is not paired (any more). Say that this relay did not
+  take the stop, and not that the session is unknown.
 
 ### 4. Open a diff stored on the relay
 
@@ -1138,7 +1139,7 @@ The requests, as `docs/protocol/05-phone-api.md` defines them:
 | `unauthorized` | 401, and 403 from a proxy | A signature that does not verify, a clock more than five minutes off, or a device the relay does not know or has revoked. The relay does not say which | Check the clock and try once more. To verify: the protocol does not yet say how a phone learns that it was revoked |
 | `unsupportedVersion` | 400 | The relay does not speak this protocol version | Update the app |
 | `notFound` | 404 | The slot, event or blob does not exist for this phone: it never did, has expired, was resolved, or belongs to someone else | Drop the event from the screen, or scan a new link |
-| `expired` | 410 | The pairing slot was already answered | If this phone answered it, carry on; otherwise scan a new link |
+| `expired` | 410 | The pairing slot was already answered, or the time of a stop is over | For a slot: if this phone answered it, carry on; otherwise scan a new link. For a stop: seal a new one if the user still wants it |
 | `quotaExceeded` | 429 | The account's quota is used up | Trying again does not help until the period ends |
 | `rateLimited` | 429 | Too many requests, or too many decisions or stops that the workstation has not read yet | Try again later |
 | `tooLarge` | 413 | The body is over the relay's limit | Shorten the steer text or the arguments |

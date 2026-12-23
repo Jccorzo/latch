@@ -240,8 +240,5 @@ Where this is in the code: `run_hook` in
 - A local notification and grace period before the phone is asked.
 - Loop, hang and budget detection in the daemon. Only the terminal wrapper looks
   for repeated output and long silence.
-- Stopping an agent from the phone at any time.
 - New session keys while a pairing lasts. The keys move forward by hashing
   only, so a copied key stays useful until you pair again.
-- A lasting record of who decided what. The daemon's log is for finding faults;
-  it is rotated and can drop lines.

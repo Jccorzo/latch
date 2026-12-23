@@ -600,8 +600,8 @@ What reaches a phone outside of envelopes is not covered by this signature:
 | A blob | A blob is not a message | The signed event names the blob's key and the SHA-256 of its bytes, and the phone checks both ([Blobs](#blobs)) |
 | The cleartext state of a Live Activity | The relay writes it | A phone treats it as a hint from the relay ([05-phone-api.md](05-phone-api.md#live-activity-state-is-cleartext)) |
 
-Nothing changes in the direction phone to workstation. Its one message, a
-decision, is signed by the device's decision key
+Nothing changes in the direction phone to workstation. Its two messages, a
+decision and a command, are signed by the device's decision key
 ([04-decisions.md](04-decisions.md)), and the workstation acts on nothing
 else from a phone.
 
@@ -693,8 +693,10 @@ figure for the machine it runs on.
 
 The limit of 65536 exists only to bound that cost. A session whose peer got
 more than 65536 envelopes ahead without one of them arriving cannot continue.
-The receiver says so with a notice, and the two sides pair again. At one event a minute that is 45 days of
-events with not one delivered.
+The receiver says so with a notice, and the two sides pair again. An event
+takes two numbers, one for itself and one for its result, so at one event a
+minute that is about 22 days with not one envelope delivered. The 256 keys
+that are kept for late envelopes cover about 128 events.
 
 `vectors/envelope.json`, `sequences`, shows the session state after each step
 of several delivery orders: jumps of exactly 256, 257, 10000, 65536 and 65537
@@ -754,8 +756,8 @@ key**:
 A party sends a notice when all of this holds:
 
 1. It received an envelope in the other side's sending direction, through the
-   relay, for one pairing: a workstation in a `decision` frame, which names
-   the device; a phone in the queue or the push of one of its device
+   relay, for one pairing: a workstation in a `decision` or a `message`
+   frame, which name the device; a phone in the queue or the push of one of its device
    identifiers.
 2. It cannot use the session the envelope names:
    - opening failed with `unknown_session` or with `too_far_ahead`; or

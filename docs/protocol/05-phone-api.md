@@ -1006,14 +1006,16 @@ until the workstation acknowledges it
 ([02-relay.md](02-relay.md#message-relay-to-workstation)). What became of it
 comes from the workstation as a `command_result`. A phone that has none when
 the command's time is over, with five minutes added for the clocks, says that
-the workstation did not answer.
+it is not known whether the agent was stopped
+([04-decisions.md](04-decisions.md#when-no-result-comes)).
 
 - **The same request again**, with the same `message_id`, time and envelope,
   is answered 204 and stored once, also when the workstation has acknowledged
   the message meanwhile, or its time is over since it was taken. A relay
   remembers the message until ten minutes after its time at least; the
-  reference relay for 24 hours. A phone that gets no answer MUST send the
-  same request again, and not seal a new envelope.
+  reference relay for 24 hours, and 8192 messages and as many decisions at
+  the most. A phone that gets no answer MUST send the same request again, and
+  not seal a new envelope.
 - The same `message_id` with another envelope or another time is 400
   `bad_request`.
 - A time that is over is 410 `expired`; one more than 24 hours ahead is 400

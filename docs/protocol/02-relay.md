@@ -344,7 +344,6 @@ addresses of [The WebSocket address](#the-websocket-address).
 | `features` | Names of features: what this relay can do ([Features of a relay](#features-of-a-relay)), and what is switched on for the account. A workstation MUST ignore names it does not know |
 | `server_time_unix_ms` | The relay's clock |
 | `devices` | The devices the relay has registered for this workstation: identifier and request key. The workstation's own list of paired devices is the one that decides whom it trusts; this list only tells it what the relay will deliver to |
-
 | `backlog` | How many stored decisions and messages of phones the relay sends right after this frame ([What a relay sends again after a login](#what-a-relay-sends-again-after-a-login)). Left out when there is none, which means 0 |
 
 All fields but `backlog` are required.
@@ -376,7 +375,9 @@ The reference workstation behaves like this with a relay that lacks one:
   identifier of its own. A result that says an event is over is not sent.
 
 A feature is a promise for as long as the connection lasts. A relay that
-names one implements all of it.
+names one implements all of it. A relay that names `commands` MUST name
+`messages` too: without it the workstation could not tell a phone what became
+of its stop.
 
 ### What a relay sends again after a login
 
@@ -631,6 +632,13 @@ This says the relay accepted the event, not that a phone received it. A relay
 that refuses an event is expected to send `error` with `reference` set to the
 event identifier.
 
+An `event.send` that comes again while the relay holds the event is accepted
+again, and queued and counted once. After `event.resolved` a relay need not
+remember the event. The reference relay does not: when the `event.accepted`
+was lost and the workstation sends the frame again after the event is over,
+the relay takes it for a new one, with a second alert and a second count. The
+workstation answers that `event.accepted` with another `event.resolved`.
+
 ### `decision` (relay to workstation)
 
 A phone answered an event.
@@ -779,7 +787,10 @@ What a relay does with it:
 - It forgets the decisions it still holds for the event. `event.resolved`
   **acknowledges them all**.
 - It keeps the entry for 24 hours for a device that does not fetch it
-  (`RESULT_LIFETIME_MS`).
+  (`RESULT_LIFETIME_MS`). A relay may also limit how many entries that are not
+  events it keeps for a device. The reference relay keeps 512, and drops the
+  oldest without a word, so a phone that was away for long can miss a result
+  ([04-decisions.md](04-decisions.md#when-no-result-comes)).
 - It takes the frame for at least **ten minutes after the event's expiry**
   (`RESULT_GRACE_MS`). An event that ends because its time ran out ends at
   the workstation after its expiry, by which time the relay may have
@@ -873,7 +884,9 @@ A refusal is an `error` with the `message_id` in `reference`:
 
 The workstation keeps the frame until it has one of these answers, and sends
 the same frame again after a login. A `message_id` the relay has taken is
-accepted again and stored once, whatever the rest of the frame says. After
+accepted again and stored once. The relay need not compare the rest of the
+frame; the reference relay checks the size and the time first, so the frame
+of a message that is over by now can be answered `expired`. After
 `rate_limited` and `internal` the reference workstation sends the frame again
 on the same connection: after two seconds, then after twice as long each
 time, up to ten minutes apart. Every other code is final. When the relay
