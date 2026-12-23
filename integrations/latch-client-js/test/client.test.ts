@@ -175,15 +175,22 @@ describe("client", { skip: NO_UNIX_SOCKET }, () => {
     const key = newWithdrawKey();
     assert.match(key, /^[A-Za-z0-9_-]{43}$/);
     assert.notEqual(key, newWithdrawKey());
+    // As the real daemon does: the gate is held, and the withdrawal ends it.
+    let end: (reply: object) => void = () => {};
+    daemon.onGate = () => new Promise((resolve) => (end = resolve));
     const client = await connect();
     const waiting = client.gate(request(), { timeoutMs: 10_000, withdrawKey: key });
-    daemon.onGate = () => undefined;
+    await until(() => daemon.requests.length === 1, "the request");
     assert.equal(await client.withdraw(key, { timeoutMs: 1000 }), true);
     assert.deepEqual(daemon.requests, [
       { id: "2", op: "gate", ...request(), max_wait_ms: 8000, withdraw_key: key },
       { id: "3", op: "withdraw", withdraw_key: key },
     ]);
-    assert.deepEqual(await waiting, { verdict: "allow", decided_by: "policy" });
+    end(FakeDaemon.outcome("ask", "withdrawn"));
+    assert.deepEqual(await waiting, { verdict: "ask", decided_by: "withdrawn" });
+    // The connection is still good for the next request.
+    daemon.onGate = () => FakeDaemon.outcome("deny", "phone");
+    assert.equal((await client.gate(request(), { timeoutMs: 1000 })).verdict, "deny");
     client.close();
   });
 
