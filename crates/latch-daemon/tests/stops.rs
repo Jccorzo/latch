@@ -93,6 +93,19 @@ async fn wait_until(what: &str, condition: impl Fn() -> bool) {
     }
 }
 
+/// Breaks the daemon's connection and waits for the next login. Returns how
+/// many stored decisions and messages the relay announced.
+async fn log_in_again(world: &World, proxy: &Proxy) -> u64 {
+    let logins = count_in_log(world, "relay.synced");
+    proxy.cut_and_block();
+    world.wait_connected(false).await;
+    proxy.unblock();
+    wait_until("another login", || count_in_log(world, "relay.synced") > logins).await;
+    let log = world.log();
+    let last = log.lines().rfind(|line| line.contains("relay.synced")).unwrap();
+    serde_json::from_str::<serde_json::Value>(last).unwrap()["backlog"].as_u64().unwrap()
+}
+
 /// The wishes in the daemon's file.
 fn stored_wishes(world: &World) -> Vec<serde_json::Value> {
     let Ok(bytes) = std::fs::read(world.home.path().join("stops.json")) else { return Vec::new() };
@@ -243,13 +256,7 @@ async fn an_approval_does_not_overtake_a_later_stop() {
     assert_eq!(count_in_log(&world, "event.ended"), 1);
 
     // Both were acknowledged: the next login brings nothing.
-    let logins = count_in_log(&world, "relay.synced");
-    proxy.cut_and_block();
-    world.wait_connected(false).await;
-    proxy.unblock();
-    wait_until("a second login", || count_in_log(&world, "relay.synced") > logins).await;
-    let last = world.log().lines().rfind(|line| line.contains("relay.synced")).unwrap().to_owned();
-    assert!(last.contains("\"backlog\":0"), "{last}");
+    assert_eq!(log_in_again(&world, &proxy).await, 0);
     world.stop().await;
 }
 
@@ -307,6 +314,48 @@ async fn an_approval_that_could_not_be_saved_comes_again_and_counts_once() {
     assert_eq!(verdict(&answer(waiting).await), (Verdict::Allow, DecidedBy::Phone, false));
     assert_eq!(phone.wait_result(&event.event_id).await.0, DecisionOutcome::Accepted);
     assert_eq!(count_in_log(&world, "event.ended"), 1);
+    world.stop().await;
+}
+
+/// "Stop" as the answer to a loop notice waits for the session's next
+/// request. The phone is told `accepted` only when a restart does not lose
+/// it, and the relay keeps the answer until then.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_that_answers_a_notice_is_accepted_when_it_is_saved() {
+    let (mut world, proxy) = world_behind_a_proxy().await;
+    let phone = world.pair("Test phone").await;
+    let Operation::Gate { agent, capabilities, .. } = Gate::bash(LOW).can_cancel().operation() else { unreachable!() };
+    let info = latch_proto::event::LoopInfo {
+        kind: latch_proto::event::LoopKind::Repeat,
+        detail: "The same command failed five times.".into(),
+        repeat_count: Some(5),
+    };
+    let notice = latch_proto::local::Notice::LoopDetected { info };
+    assert_eq!(world.call(Operation::Notify { agent, notice, capabilities }).await, Outcome::Ok);
+    let event = phone.next_event().await;
+
+    let home = world.home.path().to_owned();
+    let mode = |bits: u32| std::fs::set_permissions(&home, std::fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o500);
+    phone.decide(&event, DecisionKind::Kill, DecideOptions::default()).await.unwrap();
+    world.wait_for_log(&["event.not_settled"]).await;
+    assert!(stored_wishes(&world).is_empty());
+    // The relay delivers the answer again after every login: it was not
+    // acknowledged, also not as a repeat.
+    for _ in 0..2 {
+        assert_eq!(log_in_again(&world, &proxy).await, 1);
+    }
+    let told = phone.poll().await.unwrap();
+    assert!(told.is_empty(), "the phone was told something that is not so yet: {told:?}");
+    assert_eq!(count_in_log(&world, "event.ended"), 0);
+
+    mode(0o700);
+    let accepted = (DecisionOutcome::Accepted, None, true, Some(EndedBy::ThisDevice));
+    assert_eq!(phone.wait_result(&event.event_id).await, accepted);
+    assert_eq!(stored_wishes(&world).len(), 1);
+    restart(&mut world).await;
+    let next = answer(world.gate(Gate::bash(LOW).can_cancel())).await;
+    assert_eq!(verdict(&next), (Verdict::Deny, DecidedBy::Phone, true));
     world.stop().await;
 }
 

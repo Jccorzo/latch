@@ -734,7 +734,11 @@ action was denied and the event is over: `refused` with the reason
 
 `accepted` says that the workstation took the decision as the answer to the
 request. It does not say that the action succeeded, or that the agent has run
-it by now.
+it by now. For an answer to a loop notice (`KILL`, `PAUSE`, `STEER`) it says
+that the answer is saved and is given to the session's next request within an
+hour, as `kept` does for a stop command. A workstation MUST NOT say it before
+the answer is saved: a restart would lose it, and the phone would show a stop
+that never happened.
 
 **When a decision is refused and its event goes on waiting, the device that
 sent it gets a result, alone**, with `event_over` false. The user believes

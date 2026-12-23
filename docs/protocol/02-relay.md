@@ -705,8 +705,11 @@ Rules for a workstation:
   same envelope: its sequence number is used up, so it does not open a
   second time ([03-envelope.md](03-envelope.md#sequence-numbers-late-messages-and-limits)),
   and nothing more is needed to tell it from a new decision.
-- It does not acknowledge a decision it could not save its state for. That
-  one has to come again.
+- It does not acknowledge a decision when it could not save its session, or
+  what the decision asks of the agent's next request (a stop as the answer
+  to a loop notice). The first has to come again. For the second the
+  reference workstation tries the write again, and `event.resolved`
+  acknowledges the decision when it has worked.
 
 Rules for a relay:
 

@@ -145,6 +145,9 @@ fn unreachable_timeout(general: &General, harness: &str, wait_ms: u64) -> Option
 const NOT_JUDGED: &str = "Latch could not finish checking this call. Make it smaller or simpler, or ask the user.";
 /// How long one write to the state directory may take.
 const SAVE_LIMIT: Duration = Duration::from_secs(5);
+/// How long after a failed write of the grants or the wishes the next try
+/// follows.
+const SAVE_AGAIN: Duration = Duration::from_secs(5);
 /// How long a `Paired` message and a notice stay on the relay.
 const NOTICE_LIFETIME_MS: u64 = 30 * 60 * 1000;
 /// After the relay says the quota is used up, nothing is sent for this long
@@ -452,6 +455,12 @@ pub(crate) struct State {
     /// What phones asked for whole sessions: stops, and answers to loop
     /// notices. Also on disk.
     wishes: Wishes,
+    /// Events that ended with something for the session's next request,
+    /// which could not be written to disk. Their phones are told how they
+    /// ended when it is: until then a restart would lose it.
+    unsettled: Vec<Resolution>,
+    /// When to try again to write what could not be written.
+    save_again_at: Option<Instant>,
     /// What the relay sends again after the login, while it comes in.
     backlog: Option<Backlog>,
     /// The repository policy file of the last request whose policy files
@@ -506,12 +515,24 @@ impl State {
             slots: HashMap::new(),
             slot_requests: HashMap::new(),
             wishes,
+            unsettled: Vec::new(),
+            save_again_at: None,
             backlog: None,
             troubled_repo_file: None,
             notes_said: HashSet::new(),
             caller_waits: BTreeMap::new(),
             notice_times: HashMap::new(),
         }
+    }
+
+    /// Whether the event ended here and its end is not settled yet.
+    fn is_unsettled(&self, event_id: &str) -> bool {
+        self.unsettled.iter().any(|resolution| resolution.event_id == event_id)
+    }
+
+    /// Whether the relay has yet to hear how the event ends.
+    fn is_open(&self, event_id: &str) -> bool {
+        self.core.is_pending(event_id) || self.is_unsettled(event_id)
     }
 
     /// Counts a `decision` or `message` frame that came in, and returns the
@@ -613,8 +634,7 @@ impl State {
     /// broken keeps its grants: the daemon still takes that device's signed
     /// decisions, so its earlier ones count as well.
     fn end_grants_of(&mut self, device_id: &str, now_unix_ms: u64) -> usize {
-        let given_by_it =
-            |record: &GrantRecord| record.device_id.as_deref().is_none_or(|giver| giver == device_id);
+        let given_by_it = |record: &GrantRecord| record.device_id.as_deref().is_none_or(|giver| giver == device_id);
         let ended = self.grant_records.iter().filter(|record| given_by_it(record)).count();
         if ended > 0 {
             self.change_grants(now_unix_ms, |records| records.retain(|record| !given_by_it(record)));
@@ -629,8 +649,7 @@ impl State {
     fn end_grants_for(&mut self, session: &SessionName, now_unix_ms: u64) -> usize {
         let given_in_it = |record: &GrantRecord| SessionName::of(&record.harness, &record.session_id) == *session;
         let concerns = |record: &GrantRecord| {
-            given_in_it(record)
-                || (record.grant.scope != GrantScope::Session && !record.not_for.contains(session))
+            given_in_it(record) || (record.grant.scope != GrantScope::Session && !record.not_for.contains(session))
         };
         let changed = self.grant_records.iter().filter(|record| concerns(record)).count();
         if changed > 0 {
@@ -1314,7 +1333,10 @@ impl Engine {
         // Read before the grants are: a stop that comes in between is not in
         // this file yet.
         let wishes = self.state().wishes.records();
-        self.write_grants().await && self.save("stops", move |store| store.save_wishes(&wishes)).await.is_some()
+        let saved =
+            self.write_grants().await && self.save("stops", move |store| store.save_wishes(&wishes)).await.is_some();
+        self.state().save_again_at = (!saved).then(|| Instant::now() + SAVE_AGAIN);
+        saved
     }
 
     /// For [`Engine::save_grants`] and [`Engine::save_wishes`], which hold
@@ -1328,8 +1350,11 @@ impl Engine {
             (state.grants_version, state.grant_records.clone())
         };
         let saved = self.save("grants", move |store| store.save_grants(&grants)).await.is_some();
+        let mut state = self.state();
         if saved {
-            self.state().grants_saved = version;
+            state.grants_saved = version;
+        } else {
+            state.save_again_at = Some(Instant::now() + SAVE_AGAIN);
         }
         saved
     }
@@ -1459,20 +1484,53 @@ impl Engine {
     }
 
     /// As [`Engine::settle`], and writes to disk what the answer changed.
-    async fn finish(&self, mut resolution: Resolution) {
+    /// Returns false when the end of the event is not settled yet, because
+    /// what it asks of the session's next request could not be written: it
+    /// is settled when that has worked ([`Engine::save_again`]).
+    async fn finish(&self, mut resolution: Resolution) -> bool {
         let now = unix_ms();
-        let ended = match resolution.stops.take() {
-            Some(session) => self.state().end_grants_for(&session, now) > 0,
-            None => false,
+        let directive = resolution.directive.take();
+        let ended = {
+            let mut state = self.state();
+            let ended = resolution.stops.take().is_some_and(|session| state.end_grants_for(&session, now) > 0);
+            // The right to ask something of a session ends with the pairing,
+            // which may have ended since the decision was checked.
+            if let Some(Directive { session, device_id, stop_run, reason }) =
+                directive.clone().filter(|directive| state.devices.contains_key(&directive.device_id))
+            {
+                state.wishes.keep(session, &device_id, stop_run, reason, now);
+            }
+            ended
         };
-        if let Some(directive) = resolution.directive.take() {
-            // Kept and written before the phones are told that the answer
-            // was accepted.
-            let Directive { session, device_id, stop_run, reason } = directive;
-            self.state().wishes.keep(session, &device_id, stop_run, reason, now);
-            self.save_wishes().await;
+        if directive.is_some() && !self.save_wishes().await {
+            // It holds for as long as the daemon runs. The phones are told
+            // that the answer was accepted when it also holds after that.
+            self.log.warn("event.not_settled", &[("event_id", json!(resolution.event_id))]);
+            self.state().unsettled.push(resolution);
+            return false;
         }
         if self.settle(resolution) || ended {
+            self.save_grants().await;
+        }
+        true
+    }
+
+    /// Tries again to write the grants and the wishes, and settles the
+    /// events that waited for it.
+    async fn save_again(&self) {
+        // Taken before the write: what is added meanwhile was not in it.
+        let waiting = std::mem::take(&mut self.state().unsettled);
+        if !self.save_wishes().await {
+            let mut state = self.state();
+            let newer = std::mem::replace(&mut state.unsettled, waiting);
+            state.unsettled.extend(newer);
+            return;
+        }
+        let mut granted = false;
+        for resolution in waiting {
+            granted |= self.settle(resolution);
+        }
+        if granted {
             self.save_grants().await;
         }
     }
@@ -1735,7 +1793,7 @@ impl Engine {
 
     pub(crate) async fn revoke(&self, device_id: &str) -> Outcome {
         let now = unix_ms();
-        let (device, ended, saved, grants, had_wishes) = {
+        let (device, ended, saved, grants_ended, had_wishes) = {
             let mut state = self.state();
             let Some(device) = state.devices.remove(device_id) else {
                 return error(LocalErrorCode::NotFound, "no such device is paired");
@@ -2520,13 +2578,14 @@ impl Engine {
         let mut resend = Vec::new();
         let mut restart = false;
         let commands_to_tell;
+        let save_again;
         let overdue = {
             let mut state = self.state();
             let expired: Vec<String> =
                 state.outbox.iter().filter(|(_, o)| now > o.expires_at_unix_ms).map(|(id, _)| id.clone()).collect();
             for id in expired {
                 // An event a hook waits on is ended by its own timer.
-                if !state.core.is_pending(&id) {
+                if !state.is_open(&id) {
                     state.outbox.remove(&id);
                     state.acks.remove(&id);
                 }
@@ -2571,6 +2630,7 @@ impl Engine {
             }
             state.wishes.forget_done(now);
             commands_to_tell = !state.wishes.untold().is_empty();
+            save_again = state.save_again_at.is_some_and(|at| at <= Instant::now());
             state.resolved.retain(|_, kept| now <= kept.keep_until_unix_ms);
             state.messages.retain(|_, kept| now <= kept.keep_until_unix_ms);
             state.slots.retain(|_, slot| now <= slot.expires_at_unix_ms.saturating_add(60_000));
@@ -2593,6 +2653,9 @@ impl Engine {
         }
         for resolution in overdue {
             self.finish(resolution).await;
+        }
+        if save_again {
+            self.save_again().await;
         }
         if commands_to_tell {
             self.tell_commands().await;
@@ -2617,7 +2680,7 @@ impl Engine {
                         let mut state = self.state();
                         state.quota = Some(quota);
                         state.quota_refused_until_unix_ms = 0;
-                        let ended_meanwhile = if state.core.is_pending(&event_id) {
+                        let ended_meanwhile = if state.is_open(&event_id) {
                             if let Some(sent) = state.outbox.get_mut(&event_id) {
                                 sent.accepted = true;
                                 sent.unanswered = false;
@@ -2856,6 +2919,12 @@ impl Engine {
         };
         let plaintext = match self.open_one(&device, ciphertext).await {
             Ok(plaintext) => plaintext,
+            // The decision that ended this event may be the one that comes
+            // again here. Until what it asked for is on disk, the relay has
+            // to keep it. The end of the event acknowledges it.
+            Err(OpenFailed::ForGood) if self.state().is_unsettled(frame_event_id) => {
+                return None;
+            }
             Err(OpenFailed::ForGood) => {
                 self.log.warn("decision.unreadable", &ids);
                 return Some(None);
@@ -2903,10 +2972,7 @@ impl Engine {
             })
         };
         match result {
-            Ok(resolution) => {
-                self.finish(resolution).await;
-                Some(None)
-            }
+            Ok(resolution) => self.finish(resolution).await.then_some(None),
             // The event keeps waiting. A later valid decision can answer it.
             Err(refusal) => {
                 self.log.warn(
@@ -3307,6 +3373,8 @@ fn shown_agent(agent: &AgentInfo) -> AgentInfo {
 
 #[cfg(test)]
 mod tests {
+    use latch_proto::decision::DecisionKind;
+
     use super::*;
 
     /// A runtime with one thread for blocking work. Every policy check and
@@ -3325,7 +3393,9 @@ mod tests {
     impl Held {
         fn queue() -> Held {
             let (release, released) = std::sync::mpsc::channel::<()>();
-            tokio::task::spawn_blocking(move || drop(released.recv()));
+            tokio::task::spawn_blocking(move || {
+                let _ = released.recv();
+            });
             Held(release)
         }
     }
@@ -3477,6 +3547,39 @@ mod tests {
             // The stop was given. The next call waits.
             assert!(start().is_ok());
             assert_eq!(engine.state().core.len(), 1);
+            daemon.shutdown().await;
+        });
+    }
+
+    /// What a phone gave works only as long as the phone is paired. A
+    /// decision can be checked a moment before its device is revoked, and
+    /// carried out a moment after.
+    #[test]
+    fn a_decision_of_a_device_that_was_just_revoked_leaves_nothing_behind() {
+        with_one_blocking_thread(async {
+            let home = tempfile::tempdir().unwrap();
+            let daemon = daemon(home.path()).await;
+            let engine = &daemon.engine;
+            let session = SessionName::of("claude-code", "s1");
+            let grant = PatternGrant { pattern: "npm test".into(), ttl_seconds: 600, scope: GrantScope::Session };
+            let context = Context { harness: "claude-code".into(), session_id: "s1".into(), ..Context::default() };
+            let decided = |kind| Resolution {
+                event_id: "evt_1".into(),
+                outcome: GateOutcome::new(Verdict::Allow, DecidedBy::Phone),
+                ending: Ending::Decision { device_id: "dev_gone".into(), kind },
+                had_waiter: false,
+                devices: Vec::new(),
+                grant: None,
+                directive: None,
+                stops: None,
+            };
+            let similar = Some((grant, context, RiskLevel::Medium));
+            engine.finish(Resolution { grant: similar, ..decided(DecisionKind::ApprovePattern) }).await;
+            let directive =
+                Directive { session, device_id: "dev_gone".into(), stop_run: true, reason: Some("stop".into()) };
+            engine.finish(Resolution { directive: Some(directive), ..decided(DecisionKind::Kill) }).await;
+            assert_eq!(engine.state().grant_records, []);
+            assert_eq!(engine.state().wishes.records(), []);
             daemon.shutdown().await;
         });
     }
