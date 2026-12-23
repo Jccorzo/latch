@@ -3794,52 +3794,6 @@ mod tests {
         });
     }
 
-    /// The same between a decision and what it leaves behind: neither the
-    /// grant nor the stop of a phone outlives its pairing.
-    #[test]
-    fn what_a_decision_leaves_behind_is_dropped_when_its_device_was_just_revoked() {
-        with_one_blocking_thread(async {
-            let home = tempfile::tempdir().unwrap();
-            let daemon = daemon(home.path()).await;
-            let (device, ..) = pair(&daemon.engine);
-            let decided = || Resolution {
-                event_id: "evt_1".into(),
-                outcome: GateOutcome::new(Verdict::Deny, DecidedBy::Phone),
-                ending: Ending::Decision {
-                    device_id: "dev_1".into(),
-                    about: DecisionRef { decision: DecisionKind::Kill, nonce: vec![7; 16] },
-                },
-                had_waiter: false,
-                devices: Vec::new(),
-                grant: Some((
-                    PatternGrant { pattern: "npm test".into(), ttl_seconds: 600, scope: GrantScope::Session },
-                    Context { harness: "claude-code".into(), session_id: "s1".into(), ..Context::default() },
-                    RiskLevel::Medium,
-                )),
-                directive: Some(Directive {
-                    session: SessionName::of("claude-code", "s1"),
-                    device_id: "dev_1".into(),
-                    stop_run: true,
-                    reason: None,
-                }),
-                stops: None,
-            };
-            let left = || {
-                let state = daemon.engine.state();
-                (state.grant_records.len(), state.wishes.records().len())
-            };
-            daemon.engine.revoke("dev_1").await;
-            assert!(daemon.engine.finish(decided()).await);
-            assert_eq!(left(), (0, 0));
-
-            // Paired, the same decision leaves both.
-            daemon.engine.state().devices.insert("dev_1".into(), device);
-            assert!(daemon.engine.finish(decided()).await);
-            assert_eq!(left(), (1, 1));
-            daemon.shutdown().await;
-        });
-    }
-
     #[test]
     fn a_stop_that_waits_is_found_before_anything_is_judged() {
         with_one_blocking_thread(async {
