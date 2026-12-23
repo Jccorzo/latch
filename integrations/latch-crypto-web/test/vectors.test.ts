@@ -311,6 +311,9 @@ test("envelope.json: the workstation's signed messages open, in order, and only 
           eventOver: sent.event_over,
           ...(sent.reason === undefined ? {} : { reason: camel(sent.reason) }),
           ...(sent.decided_by === undefined ? {} : { decidedBy: camel(sent.decided_by) }),
+          ...(sent.about === undefined
+            ? {}
+            : { about: { decision: camel(sent.about.decision), decisionNonce: sent.about.nonce } }),
         });
         break;
       case "command_result":

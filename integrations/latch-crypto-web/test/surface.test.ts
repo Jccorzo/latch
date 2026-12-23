@@ -140,6 +140,7 @@ test("the module asks its environment for the time and for random bytes, and for
     "isArray",
     "keys",
     "length",
+    "__wbindgen_boolean_get",
     "new",
     "new_from_slice",
     "now",
