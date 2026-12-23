@@ -2939,6 +2939,23 @@ impl Engine {
         self.save_wishes().await.then_some(None)
     }
 
+    /// The relay refused `reference`. When that is a message this daemon
+    /// keeps: how long until the same bytes go out again, or `Some(None)`
+    /// when the answer is for good, as the same bytes would get it again.
+    fn put_off_message(&self, reference: &str, code: Option<&ErrorCode>) -> Option<Option<Duration>> {
+        let mut state = self.state();
+        let kept = state.messages.get_mut(reference)?;
+        if !matches!(code, Some(ErrorCode::RateLimited | ErrorCode::Internal)) {
+            return Some(None);
+        }
+        // "Later". It can be a long while, when the day's messages are used
+        // up.
+        let wait = RETRY_MIN.saturating_mul(1 << kept.put_off.min(16)).min(MESSAGE_RETRY_MAX);
+        kept.put_off = kept.put_off.saturating_add(1);
+        kept.retry_at = Some(Instant::now() + wait);
+        Some(Some(wait))
+    }
+
     /// The relay refused something. `reference` says what.
     async fn on_refusal(&self, reference: Option<String>, code: Option<ErrorCode>) {
         let code_name = code.as_ref().map(|c| json!(c)).unwrap_or(json!("unknown"));
@@ -2946,6 +2963,18 @@ impl Engine {
             return self.log.warn("relay.error", &[("code", code_name)]);
         };
         self.log.debug("relay.error", &[("reference", json!(reference)), ("code", code_name.clone())]);
+        match self.put_off_message(&reference, code.as_ref()) {
+            Some(Some(wait)) => {
+                let retry = ("retry_in_ms", json!(wait.as_millis() as u64));
+                return self.log.warn("relay.later", &[("message_id", json!(reference)), ("code", code_name), retry]);
+            }
+            Some(None) => {
+                self.log.warn("relay.refused_message", &[("message_id", json!(reference)), ("code", code_name)]);
+                self.message_settled(&reference).await;
+                return;
+            }
+            None => {}
+        }
         let now = unix_ms();
         let (rollback, refused) = {
             let mut state = self.state();
@@ -2960,30 +2989,6 @@ impl Engine {
                     }
                     _ => slot.fail("the relay refused the pairing"),
                 }
-                return;
-            }
-            if let Some(kept) = state.messages.get_mut(&reference) {
-                // "Later": the same bytes again after a while. It can be a
-                // long while, when the day's messages are used up.
-                if matches!(code, Some(ErrorCode::RateLimited | ErrorCode::Internal)) {
-                    let wait = RETRY_MIN.saturating_mul(1 << kept.put_off.min(16)).min(MESSAGE_RETRY_MAX);
-                    kept.put_off = kept.put_off.saturating_add(1);
-                    kept.retry_at = Some(Instant::now() + wait);
-                    self.log.warn(
-                        "relay.later",
-                        &[
-                            ("message_id", json!(reference)),
-                            ("code", code_name),
-                            ("retry_in_ms", json!(wait.as_millis() as u64)),
-                        ],
-                    );
-                    return;
-                }
-                drop(state);
-                // Any other answer is for good: the same bytes would get it
-                // again.
-                self.log.warn("relay.refused_message", &[("message_id", json!(reference)), ("code", code_name)]);
-                self.message_settled(&reference).await;
                 return;
             }
             // An error about an event the relay had accepted is about

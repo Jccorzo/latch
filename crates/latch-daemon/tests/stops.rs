@@ -254,7 +254,7 @@ async fn a_stop_ends_with_the_pairing_of_the_phone_that_sent_it() {
     let phone = world.pair("Test phone").await;
     let command = stop(&phone).await;
     assert_eq!(phone.wait_command(&command).await.0, CommandOutcome::Kept);
-    let revoke = Operation::DeviceRevoke { device_id: phone.device_id.clone() };
+    let revoke = Operation::DevicesRevoke { device_id: phone.device_id.clone() };
     assert_eq!(world.call(revoke).await, Outcome::Ok);
     assert!(stored_wishes(&world).is_empty());
     assert_eq!(verdict(&answer(world.gate(Gate::bash(LOW))).await), (Verdict::Allow, DecidedBy::Policy, false));

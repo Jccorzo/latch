@@ -19,10 +19,10 @@ use std::time::{Duration, Instant};
 use common::{Gate, World, STEP};
 use futures_util::{SinkExt, StreamExt};
 use latch_daemon::Daemon;
-use latch_proto::decision::DecisionKind;
+use latch_proto::decision::{DecisionKind, UserPresence};
 use latch_proto::local::{DecidedBy, GateOutcome, Verdict};
 use latch_proto::relay::{hello_signing_input, Quota, RelayDevice, RelayFrame, WorkstationFrame};
-use latch_testphone::DecideOptions;
+use latch_testphone::{AgentSession, DecideOptions};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -55,12 +55,25 @@ struct ScriptedRelay {
 
 impl ScriptedRelay {
     async fn start(devices: Vec<RelayDevice>, script: Script) -> ScriptedRelay {
+        ScriptedRelay::start_with(devices, script, &[], Vec::new()).await
+    }
+
+    /// As `start`, for a relay that names `features` and answers the first
+    /// `message.send` frame, copies included, with the first of `messages`,
+    /// and so on.
+    async fn start_with(
+        devices: Vec<RelayDevice>,
+        script: Script,
+        features: &'static [&'static str],
+        messages: Vec<Reply>,
+    ) -> ScriptedRelay {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let received = Arc::new(Mutex::new(Vec::new()));
         let logins = Arc::new(Mutex::new(Vec::new()));
         let (frames, hosts) = (received.clone(), logins.clone());
         let task = tokio::spawn(async move {
+            let mut messages = messages.into_iter();
             // One connection at a time is all these tests need.
             loop {
                 let Ok((stream, _)) = listener.accept().await else { return };
@@ -103,7 +116,7 @@ impl ScriptedRelay {
                     account_id: "acct_test".into(),
                     tier: "test".into(),
                     quota,
-                    features: vec![],
+                    features: features.iter().map(|&name| name.to_owned()).collect(),
                     server_time_unix_ms: latch_proto::ids::unix_ms(),
                     devices: devices.clone(),
                     backlog: 0,
@@ -142,6 +155,13 @@ impl ScriptedRelay {
                                 Some(Reply::Silence) | None => None,
                             }
                         }
+                        WorkstationFrame::MessageSend { message_id, .. } => match messages.next() {
+                            Some(Reply::Refuse(code)) => Some(json!({
+                                "type": "error", "code": code, "message": "scripted", "reference": message_id,
+                            })),
+                            Some(Reply::Accept) => Some(json!({"type": "message.accepted", "message_id": message_id})),
+                            Some(Reply::Silence) | None => None,
+                        },
                         _ => None,
                     };
                     if let Some(answer) = answer {
@@ -168,6 +188,13 @@ impl ScriptedRelay {
             .filter(|f| matches!(f, WorkstationFrame::EventSend { event_id: named, .. } if named == event_id))
             .map(|f| serde_json::to_string(f).unwrap())
             .collect()
+    }
+
+    /// Every `message.send` frame, copies included, as it was received.
+    fn messages(&self) -> Vec<String> {
+        let frames = self.received.lock().unwrap();
+        let messages = frames.iter().filter(|f| matches!(f, WorkstationFrame::MessageSend { .. }));
+        messages.map(|f| serde_json::to_string(f).unwrap()).collect()
     }
 
     /// How often the daemon has said that this event is over.
@@ -346,5 +373,58 @@ async fn a_refusing_or_silent_relay_never_holds_the_hook_and_never_breaks_the_se
     let outcome = tokio::time::timeout(STEP, gate).await.unwrap().unwrap();
     assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Deny, DecidedBy::Phone));
 
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_the_relay_puts_off_goes_out_again_and_is_not_told_twice() {
+    // A stop that is kept, and whose phone has been told so.
+    let mut world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let session = AgentSession { harness: "claude-code".into(), session_id: "session-9".into() };
+    let command = phone.with(move |p| p.stop(&session, UserPresence::DeviceUnlocked)).await.unwrap().command;
+    phone.wait_command(&command.command_id).await;
+    let file = world.home.path().join("stops.json");
+    let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&file).unwrap()).unwrap();
+    let give_up = Instant::now() + STEP;
+    while read()["wishes"][0]["command"]["told"] != json!(true) {
+        assert!(Instant::now() < give_up, "the daemon never noted that the relay has the result");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    world.stop_daemon().await;
+
+    // The daemon goes down before it notes that: its file says so.
+    let mut wishes = read();
+    wishes["wishes"][0]["command"]["told"] = json!(false);
+    std::fs::write(&file, serde_json::to_vec(&wishes).unwrap()).unwrap();
+    let auth_key = stored_device(&world, &phone.device_id)["auth_key"].as_str().unwrap().to_owned();
+    let device = RelayDevice {
+        device_id: phone.device_id.clone(),
+        auth_key: latch_proto::encoding::b64_decode(&auth_key).unwrap(),
+    };
+    let answers = vec![Reply::Refuse("rate_limited"), Reply::Accept];
+    let scripted = ScriptedRelay::start_with(vec![device], Vec::new(), &["messages", "commands"], answers).await;
+    let settings = common::settings(world.home.path(), Some(&format!("http://{}", scripted.address)));
+    world.daemon = Some(Daemon::start(settings).await.unwrap());
+    world.wait_connected(true).await;
+
+    // "Later" is not "no": the same envelope goes out again.
+    scripted.wait_until("a second copy after \"later\"", |relay| relay.messages().len() == 2).await;
+    let copies = scripted.messages();
+    assert_eq!(copies[0], copies[1], "the result was sealed again");
+    // Now the relay has it. That is noted, and nothing is sent any more,
+    // also not after a new start.
+    let give_up = Instant::now() + STEP;
+    while read()["wishes"][0]["command"]["told"] != json!(true) {
+        assert!(Instant::now() < give_up, "the daemon never noted that the relay took the result");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    world.stop_daemon().await;
+    let settings = common::settings(world.home.path(), Some(&format!("http://{}", scripted.address)));
+    world.daemon = Some(Daemon::start(settings).await.unwrap());
+    world.wait_connected(true).await;
+    // `tell_commands` runs once a second.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert_eq!(scripted.messages().len(), 2);
     world.stop().await;
 }
