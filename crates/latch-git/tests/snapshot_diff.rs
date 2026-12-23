@@ -5,7 +5,8 @@ mod common;
 
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
 
 use common::{diff, git_dir_content, git_in, names, Repo};
 use latch_git::{After, Delivery, Error, Limits, Workspace, MAX_INLINE_BYTES, MAX_PATCH_BYTES};
@@ -433,16 +434,27 @@ fn a_slow_git_is_stopped() {
     assert!(start.elapsed() < Duration::from_secs(10));
 }
 
+/// The file called `name`, somewhere under `dir`.
+fn find(dir: &Path, name: &str) -> Option<PathBuf> {
+    fs::read_dir(dir).unwrap().map(|entry| entry.unwrap()).find_map(|entry| match entry.file_type().unwrap().is_dir() {
+        true => find(&entry.path(), name),
+        false => (entry.file_name() == name).then(|| entry.path()),
+    })
+}
+
 #[test]
 fn old_snapshots_can_be_forgotten() {
     let repo = Repo::new();
     let ws = repo.open();
     repo.write("a.txt", "only in the old one\n");
     let old = ws.take_snapshot().unwrap();
-    std::thread::sleep(Duration::from_millis(600));
+    // Made old, and not waited for: how long a snapshot takes must not matter.
+    let hour = Duration::from_secs(3600);
+    let record = find(&repo.settings().state_dir, old.id()).expect("the snapshot's record");
+    fs::File::options().write(true).open(record).unwrap().set_modified(SystemTime::now() - 2 * hour).unwrap();
     repo.write("a.txt", "in the new one\n");
     let new = ws.take_snapshot().unwrap();
-    ws.forget_older_than(Duration::from_millis(400)).unwrap();
+    ws.forget_older_than(hour).unwrap();
     assert!(matches!(ws.snapshot(old.id()), Err(Error::UnknownSnapshot(_))));
     assert!(ws.diff(&old, After::WorkTree).is_err());
     repo.write("a.txt", "later\n");
