@@ -63,14 +63,16 @@ pub use notice::{
 };
 pub use pairing::{
     pairing_code, parse_pairing_link, respond_to_pairing, respond_to_pairing_with_public_auth_key, DeviceInfo,
-    PairingLinkInfo, PairingResponse, Platform, PushEnvironment, PushRegistration,
+    LiveActivityTokens, LiveActivityUpdate, PairingLinkInfo, PairingResponse, Platform, PushEnvironment,
+    PushRegistration,
 };
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use relay::sign_request;
 pub use relay::{
-    decode_base64url, events_request, finish_request, parse_error_response, parse_events_response, push_token_request,
-    request_signing_input, sign_request_at, DeliveryKind, EventsResponse, HttpHeader, HttpRequest, QueuedEnvelope,
-    RelayErrorCode, RelayRefusal, RelayRequest, SealedEnvelopeRule,
+    decode_base64url, event_request, events_request, finish_request, parse_error_response, parse_event_response,
+    parse_events_response, parse_push_body, parse_web_push_key, push_token_request, request_signing_input,
+    sign_request_at, web_push_key_request, DeliveryKind, EventsResponse, HttpHeader, HttpRequest, PushBody, PushKind,
+    QueuedEnvelope, RelayErrorCode, RelayRefusal, RelayRequest, SealedEnvelopeRule, WebPushKey,
 };
 pub use signature::{p256_signature_der_to_raw, p256_signature_raw_to_der, P256_RAW_SIGNATURE_LEN};
 pub use state::{session_info, SessionInfo};

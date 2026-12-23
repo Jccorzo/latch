@@ -17,12 +17,14 @@
 //! sent at all: [`ShowError::CannotScrub`].
 
 use latch_crypto::session::MAX_PAYLOAD;
-use latch_proto::event::{is_listable_path, DiffSummary, Event, HunkEncoding, InlineHunks, DIFF_PATHS_MAX};
+use latch_proto::event::{is_listable_path, DiffSummary, Event, InlineHunks, DIFF_PATHS_MAX};
 use latch_proto::json_text::JsonText;
 use latch_proto::local::ActionInput;
 use latch_proto::phone::WorkstationMessage;
 use latch_scrub::{scrub, Options, ScrubError};
 use serde_json::Value;
+
+use crate::push_fit::form_for;
 
 /// Longest command shown, in characters.
 pub const MAX_COMMAND_CHARS: usize = 4000;
@@ -248,12 +250,9 @@ pub fn show_name(text: &str) -> String {
 pub fn show_diff(diff: &DiffSummary, options: Option<&Options>) -> DiffSummary {
     let mut counter = Counter { options, altered: false, redactions: 0 };
     let hunks = diff.inline_hunks.as_ref().and_then(|hunks| {
-        // A patch in an encoding this version does not know cannot be
-        // checked for secrets, so it is not sent.
-        if hunks.encoding != HunkEncoding::Plain {
-            return None;
-        }
-        let text = std::str::from_utf8(&hunks.data).ok()?;
+        // A patch in an encoding this version does not know, or that is not
+        // text, cannot be checked for secrets, so it is not sent.
+        let text = hunks.patch()?;
         let before = counter.redactions;
         let scrubbed = counter.scrub(text).ok()?;
         if scrubbed.len() > MAX_HUNK_BYTES {
@@ -261,7 +260,7 @@ pub fn show_diff(diff: &DiffSummary, options: Option<&Options>) -> DiffSummary {
             counter.redactions = before;
             return None;
         }
-        Some(InlineHunks { encoding: HunkEncoding::Plain, data: scrubbed.into_bytes() })
+        Some(InlineHunks::Text(scrubbed))
     });
     // A name that cannot be checked for secrets is not sent.
     let nested: Vec<String> = diff
@@ -314,15 +313,44 @@ pub fn event_plaintext(event: &Event) -> Vec<u8> {
     serde_json::to_vec(&WorkstationMessage::Event { event: Box::new(event.clone()) }).expect("an event serialises")
 }
 
-/// Makes an event fit in one envelope, leaving out what is least needed
-/// first: the inline diff, then the arguments, then most of the command.
-/// Returns the plaintext to seal, or `None` when the event cannot be made to
-/// fit in `max_bytes` (which is at most the envelope's own limit). When
-/// anything was left out, sets `capabilities.can_edit_args` to false and
-/// marks the event, and the parts that changed, as redacted.
-pub fn fit_event(event: &mut Event, max_bytes: usize) -> Option<Vec<u8>> {
+/// The event without its inline patch, which it then says it left out.
+/// `None` when it has none.
+fn without_patch(event: &Event) -> Option<Event> {
+    let mut event = event.clone();
+    let diff = event.diff_summary.as_mut()?;
+    diff.inline_hunks.take()?;
+    diff.patch_omitted = true;
+    event.redacted = true;
+    Some(event)
+}
+
+/// Shapes an event so that, if possible, it travels inside its push, and in
+/// any case fits in one envelope. Returns the plaintext to seal with
+/// [`crate::push_fit::seal`], or `None` when the event cannot be made to fit
+/// in `max_bytes` (which is at most the envelope's own limit).
+///
+/// The first of these that works:
+///
+/// 1. the event as it is fits in a push;
+/// 2. it fits when it is compressed (unless `compress` is false);
+/// 3. it fits, either way, without its inline patch;
+/// 4. it stays whole, and the phone fetches it;
+/// 5. it is larger than an envelope: it loses the patch, then the
+///    arguments, then most of the command. Its arguments can then not be
+///    edited, and the parts that changed are marked as redacted.
+pub fn fit_event(event: &mut Event, max_bytes: usize, compress: bool) -> Option<Vec<u8>> {
     let max_bytes = max_bytes.min(MAX_PAYLOAD);
     let plaintext = event_plaintext(event);
+    if form_for(&plaintext, compress).in_push() {
+        return Some(plaintext);
+    }
+    if let Some(smaller) = without_patch(event) {
+        let plaintext = event_plaintext(&smaller);
+        if form_for(&plaintext, compress).in_push() {
+            *event = smaller;
+            return Some(plaintext);
+        }
+    }
     if plaintext.len() <= max_bytes {
         return Some(plaintext);
     }
@@ -498,7 +526,7 @@ mod tests {
             files_changed: 2,
             insertions: 1,
             deletions: 1,
-            inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: hunk.into_bytes() }),
+            inline_hunks: Some(InlineHunks::Text(hunk.clone())),
             external_blob: Some(blob),
             // What an adapter that scrubbed on its own would report.
             secrets_hidden: 3,
@@ -518,20 +546,28 @@ mod tests {
         assert_eq!(shown.nested_repositories[0], "vendor/sdk");
         assert!(!shown.nested_repositories[1].contains(&secret));
         assert!(shown.nested_repositories[2].chars().count() < 400);
-        let text = String::from_utf8(shown.inline_hunks.unwrap().data).unwrap();
+        let Some(InlineHunks::Text(text)) = &shown.inline_hunks else { panic!("{:?}", shown.inline_hunks) };
         assert!(text.starts_with("@@ -1,1 +1,1 @@\n-DB_PASSWORD="), "{text}");
         assert!(!text.contains(&secret));
+        // An adapter of the first version still sends base64url. The phone
+        // gets the same text.
+        let older = DiffSummary { inline_hunks: Some(InlineHunks::Plain(hunk.into_bytes())), ..diff.clone() };
+        assert_eq!(show_diff(&older, Some(&options())), shown);
 
         let binary = DiffSummary {
-            inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: vec![0xff, 0xfe, 0x00] }),
+            inline_hunks: Some(InlineHunks::Plain(vec![0xff, 0xfe, 0x00])),
             ..diff.clone()
         };
         let shown = show_diff(&binary, Some(&options()));
         assert_eq!(shown.inline_hunks, None);
         // The reader is told that there was a patch.
         assert!(shown.patch_omitted);
+        let later = json!({"encoding": "zstd", "data": "KLUv"});
+        let unknown = DiffSummary { inline_hunks: serde_json::from_value(later).unwrap(), ..diff.clone() };
+        let shown = show_diff(&unknown, Some(&options()));
+        assert!(shown.inline_hunks.is_none() && shown.patch_omitted);
         let large = DiffSummary {
-            inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: vec![b'+'; MAX_HUNK_BYTES + 1] }),
+            inline_hunks: Some(InlineHunks::Text("+".repeat(MAX_HUNK_BYTES + 1))),
             ..diff
         };
         let shown = show_diff(&large, Some(&options()));
@@ -583,7 +619,7 @@ mod tests {
         // its line comments.
         let mut large = event("x".repeat(70_000), json!({}));
         large.diff_summary = Some(DiffSummary { paths: vec!["src/a.rs".into()], ..DiffSummary::default() });
-        assert!(fit_event(&mut large, MAX_PAYLOAD).is_some());
+        assert!(fit_event(&mut large, MAX_PAYLOAD, false).is_some());
         assert!(large.diff_summary.unwrap().paths.is_empty());
     }
 
@@ -624,7 +660,7 @@ mod tests {
     fn an_event_that_fits_is_left_alone() {
         let mut small = event("ls".into(), json!({"command": "ls"}));
         let before = small.clone();
-        let plaintext = fit_event(&mut small, MAX_PAYLOAD).unwrap();
+        let plaintext = fit_event(&mut small, MAX_PAYLOAD, true).unwrap();
         assert_eq!(small, before);
         assert_eq!(plaintext, event_plaintext(&before));
     }
@@ -640,11 +676,11 @@ mod tests {
             files_changed: 1,
             insertions: 1,
             deletions: 0,
-            inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: vec![b'+'; MAX_HUNK_BYTES] }),
+            inline_hunks: Some(InlineHunks::Text("+".repeat(MAX_HUNK_BYTES))),
             ..DiffSummary::default()
         });
         assert!(event_plaintext(&large).len() > MAX_PAYLOAD);
-        let plaintext = fit_event(&mut large, MAX_PAYLOAD).unwrap();
+        let plaintext = fit_event(&mut large, MAX_PAYLOAD, false).unwrap();
         assert!(plaintext.len() <= MAX_PAYLOAD);
         assert!(!large.capabilities.can_edit_args);
         assert_eq!(large.diff_summary.as_ref().unwrap().inline_hunks, None);
@@ -661,10 +697,79 @@ mod tests {
         // Something that no reduction can fix is not sent.
         let mut hopeless = event("ls".into(), json!({}));
         hopeless.workstation.label = "x".repeat(MAX_PAYLOAD);
-        assert_eq!(fit_event(&mut hopeless, MAX_PAYLOAD), None);
+        assert_eq!(fit_event(&mut hopeless, MAX_PAYLOAD, false), None);
         // A smaller limit, as used when the event goes to many devices.
-        let mut small = event("x".repeat(3000), json!({}));
-        assert!(event_plaintext(&small).len() > 2048);
-        assert!(fit_event(&mut small, 2048).unwrap().len() <= 2048);
+        let mut small = event("x".repeat(9000), json!({}));
+        assert!(event_plaintext(&small).len() > 8192);
+        assert!(fit_event(&mut small, 8192, false).unwrap().len() <= 8192);
+    }
+
+    /// Lines of a patch that hardly compress, `len` bytes of them.
+    fn dense_patch(len: usize) -> String {
+        use sha2::{Digest, Sha256};
+        let line = |n: u32| {
+            let hash = Sha256::digest(n.to_be_bytes());
+            format!("+{}\n", latch_proto::encoding::b64_encode(&hash))
+        };
+        (0u32..).map(line).collect::<Vec<_>>().iter().flat_map(|l| l.chars()).take(len).collect()
+    }
+
+    /// The first of the four steps that works is the one that is taken.
+    #[test]
+    fn an_event_is_shaped_to_travel_inside_its_push() {
+        use latch_proto::push::PUSH_PLAINTEXT_MAX_BYTES;
+
+        use crate::push_fit::Form;
+
+        let with_patch = |command: &str, patch: String| {
+            let mut event = event(command.into(), json!({"command": command}));
+            event.diff_summary = Some(DiffSummary {
+                files_changed: 1,
+                insertions: 9,
+                paths: vec!["src/a.rs".into()],
+                inline_hunks: Some(InlineHunks::Text(patch)),
+                ..DiffSummary::default()
+            });
+            event
+        };
+        let fit = |event: &Event, compress: bool| {
+            let mut fitted = event.clone();
+            let plaintext = fit_event(&mut fitted, MAX_PAYLOAD, compress).unwrap();
+            assert_eq!(plaintext, event_plaintext(&fitted), "what is sealed is what was kept");
+            let form = form_for(&plaintext, compress);
+            (fitted, form)
+        };
+
+        // 1. As it is.
+        let small = with_patch("cargo test", "+a\n".repeat(100));
+        assert_eq!(fit(&small, true), (small.clone(), Form::Plain));
+        // 2. Compressed. Without the setting it loses its patch instead.
+        let lines: String = (0..160).map(|n| format!("+    let value_{n} = read(input)?;\n")).collect();
+        let medium = with_patch("cargo test", lines);
+        assert!(event_plaintext(&medium).len() > PUSH_PLAINTEXT_MAX_BYTES);
+        assert_eq!(fit(&medium, true), (medium.clone(), Form::Deflated));
+        let (reduced, form) = fit(&medium, false);
+        assert_eq!((form, reduced), (Form::Plain, without_patch(&medium).unwrap()));
+        // 3. Without its patch, as it is or compressed.
+        let large = with_patch("cargo test", dense_patch(MAX_HUNK_BYTES));
+        let (reduced, form) = fit(&large, true);
+        assert_eq!(form, Form::Plain);
+        let diff = reduced.diff_summary.as_ref().unwrap();
+        assert!(diff.inline_hunks.is_none() && diff.patch_omitted && reduced.redacted);
+        // Nothing else changed: the action is the real one and can be
+        // edited, and the files are still named.
+        assert_eq!((&reduced.action, &reduced.capabilities), (&large.action, &large.capabilities));
+        assert_eq!((&diff.paths[..], diff.insertions), (&["src/a.rs".to_owned()][..], 9));
+        let long_command = "cargo test --package latch ".repeat(120);
+        let (reduced, form) = fit(&with_patch(&long_command, dense_patch(MAX_HUNK_BYTES)), true);
+        assert_eq!(form, Form::Deflated);
+        assert!(reduced.diff_summary.unwrap().patch_omitted);
+        // 4. Whole, patch and all: it has to be fetched either way.
+        let whole = with_patch(&dense_patch(3900), dense_patch(MAX_HUNK_BYTES));
+        assert_eq!(fit(&whole, true), (whole.clone(), Form::Fetched));
+        assert_eq!(fit(&whole, false), (whole.clone(), Form::Fetched));
+        // An event without a patch has nothing to lose.
+        let no_patch = event(dense_patch(3900), json!({}));
+        assert_eq!(fit(&no_patch, true), (no_patch.clone(), Form::Fetched));
     }
 }

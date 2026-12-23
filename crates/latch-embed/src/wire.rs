@@ -344,7 +344,7 @@ mod tests {
         // This crate withdraws by closing the connection, so it sends no key.
         assert_eq!(withdraw_key, None);
         let hunks = diff.unwrap().inline_hunks.unwrap();
-        assert_eq!((hunks.encoding, hunks.data), (HunkEncoding::Plain, "+é\n-b\n".as_bytes().to_vec()));
+        assert_eq!(hunks, InlineHunks::Plain("+é\n-b\n".as_bytes().to_vec()));
     }
 
     #[test]

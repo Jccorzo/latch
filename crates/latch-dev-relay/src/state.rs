@@ -11,9 +11,9 @@ use latch_proto::ids::{device_id_matches_key, is_valid_id, new_id, BLOB_PREFIX, 
 use latch_proto::notice::{NoticeSender, SessionBrokenNotice};
 use latch_proto::phone::{
     push_registration_order, DeviceEventsResponse, PairCompleteRequest, PushRegistration, PushRegistrationOrder,
-    QueuedEvent,
+    QueuedEvent, WebPushKey,
 };
-use latch_proto::relay::{Delivery, ErrorCode, Quota, RelayDevice, RelayFrame, WorkstationFrame};
+use latch_proto::relay::{Delivery, DeliveryKind, ErrorCode, Quota, RelayDevice, RelayFrame, WorkstationFrame};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
@@ -53,6 +53,7 @@ pub(crate) struct Settings {
     pub features: Vec<String>,
     pub slot_ttl_ms: u64,
     pub blob_ttl_ms: u64,
+    pub web_push_key: Option<WebPushKey>,
     pub limits: Limits,
 }
 
@@ -499,6 +500,11 @@ impl State {
         if request.handshake.is_empty() || request.handshake.len() > MAX_HANDSHAKE_BYTES {
             return Err(Refusal::new(ErrorCode::BadRequest, "handshake is empty or too long"));
         }
+        // The slot stays open: the web app reads the key again and answers
+        // once more.
+        if request.push.as_ref().is_some_and(|push| !self.fits_web_push_key(push)) {
+            return Err(Refusal::new(ErrorCode::BadRequest, "the push subscription was made for another key"));
+        }
         // An identifier belongs to one pairing: a phone makes a new key,
         // and so a new identifier, each time it pairs. The entry of a device
         // that is known is never touched from here, so its key, its queue
@@ -615,7 +621,7 @@ impl State {
         now: u64,
         workstation_id: &str,
         event_id: &str,
-        kind: latch_proto::relay::DeliveryKind,
+        kind: DeliveryKind,
         expires_at_unix_ms: u64,
         deliveries: Vec<Delivery>,
     ) -> Result<Vec<(String, usize, String)>, Refusal> {
@@ -671,7 +677,8 @@ impl State {
             let service = match device.push.as_ref().map(PushRegistration::service) {
                 Some(latch_proto::phone::PushService::Apns) => "apns",
                 Some(latch_proto::phone::PushService::Fcm) => "fcm",
-                Some(latch_proto::phone::PushService::WebPush) => "web_push",
+                Some(latch_proto::phone::PushService::WebPush) if kind == DeliveryKind::Alert => "web_push",
+                Some(latch_proto::phone::PushService::WebPush) => "no push service (a browser is sent alerts only)",
                 Some(latch_proto::phone::PushService::None) | None => "no push service (the device polls)",
             };
             pushed.push((delivery.device_id.clone(), delivery.ciphertext.len(), service.to_owned()));
@@ -717,7 +724,11 @@ impl State {
                 event_id: event_id.to_owned(),
                 expires_at_unix_ms: record.expires_at_unix_ms,
             });
-            self.log.line(format!("would send a background push to {device_id}: event {event_id} resolved"));
+            let silent = match device.push {
+                Some(PushRegistration::WebPush { .. }) => "no silent push for a browser:",
+                _ => "would send a background push to",
+            };
+            self.log.line(format!("{silent} {device_id}: event {event_id} resolved"));
         }
     }
 
@@ -817,6 +828,19 @@ impl State {
     /// The registration replaces the one held only when the request is
     /// newer, so a request that arrives late cannot put an old registration
     /// back. The rule is `latch_proto::phone::push_registration_order`.
+    /// The relay's Web Push key, for `GET /v1/push/web-key`.
+    pub(crate) fn web_push_key(&self) -> Result<WebPushKey, Refusal> {
+        let none = || Refusal::new(ErrorCode::NotFound, "this relay sends no pushes to browsers");
+        self.settings.web_push_key.clone().ok_or_else(none)
+    }
+
+    fn fits_web_push_key(&self, push: &PushRegistration) -> bool {
+        push.fits_web_push_key(self.settings.web_push_key.as_ref().map(|key| key.key_id.as_str()))
+    }
+
+    /// Replaces a device's push registration, or refuses and changes
+    /// nothing: neither the registration nor the timestamp the next request
+    /// is compared with.
     pub(crate) fn set_push(
         &mut self,
         now: u64,
@@ -825,7 +849,11 @@ impl State {
         push: PushRegistration,
     ) -> Result<(), Refusal> {
         self.prune(now);
+        let fits_key = self.fits_web_push_key(&push);
         let device = self.device_mut(device_id)?;
+        if !fits_key {
+            return Err(Refusal::new(ErrorCode::NotFound, "the push subscription was made for another key"));
+        }
         match push_registration_order(device.push_set_at_unix_ms, device.push.as_ref(), timestamp, &push) {
             PushRegistrationOrder::Newer => {
                 let line = describe_push(device_id, &push);
@@ -850,19 +878,37 @@ impl State {
     ) -> Result<DeviceEventsResponse, Refusal> {
         self.prune(now);
         let device = self.device_mut(device_id)?;
+        // The queue is in the order of `seq`.
+        let mut waiting = device.queue.iter().filter(|q| q.event.seq > after).map(|q| &q.event);
         Ok(DeviceEventsResponse {
-            events: device
-                .queue
-                .iter()
-                .filter(|q| q.event.seq > after)
-                .take(EVENTS_PAGE)
-                .map(|q| q.event.clone())
-                .collect(),
+            events: waiting.by_ref().take(EVENTS_PAGE).cloned().collect(),
+            more: waiting.next().is_some(),
             resolved: device.resolved.iter().filter(|r| r.seq > after).map(|r| r.event_id.clone()).collect(),
             paired: device.link == Link::Paired,
             pairing_reveal: device.pairing_reveal.clone(),
             session_broken: device.broken_from_workstation.clone(),
         })
+    }
+
+    /// One event that waits for the device, for a phone whose push came
+    /// without the envelope. Reading it changes nothing.
+    ///
+    /// One answer for an event that is unknown, resolved, expired or another
+    /// device's, so a device learns nothing about other devices' events.
+    pub(crate) fn device_event(
+        &mut self,
+        now: u64,
+        device_id: &str,
+        event_id: &str,
+    ) -> Result<QueuedEvent, Refusal> {
+        self.prune(now);
+        let device = self.device_mut(device_id)?;
+        if !is_valid_id(event_id) {
+            return Err(Refusal::new(ErrorCode::BadRequest, "event_id is not a valid identifier"));
+        }
+        let held = device.queue.iter().find(|q| q.event.event_id == event_id);
+        held.map(|q| q.event.clone())
+            .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no such event for this device"))
     }
 
     /// Passes a sealed decision to the workstation that sent the event.
@@ -978,18 +1024,23 @@ impl State {
 /// A log line for a push registration. Tokens are not written out.
 fn describe_push(device_id: &str, push: &PushRegistration) -> String {
     let present = |token: &Option<String>| if token.is_some() { "present" } else { "absent" };
+    let app = |app_id: &Option<String>| app_id.clone().unwrap_or_else(|| "absent".into());
     let fields = match push {
-        PushRegistration::Apns { token, live_activity_token, environment } => format!(
-            "service=apns token={} live_activity_token={} environment={environment:?}",
+        PushRegistration::Apns { token, app_id, live_activity, environment } => format!(
+            "service=apns token={} app_id={} start_token={} updates={} environment={environment:?}",
             present(token),
-            present(live_activity_token)
+            app(app_id),
+            present(&live_activity.start_token),
+            live_activity.updates.len()
         ),
-        PushRegistration::Fcm { token } => format!("service=fcm token={}", present(token)),
+        PushRegistration::Fcm { token, app_id } => {
+            format!("service=fcm token={} app_id={}", present(token), app(app_id))
+        }
         // The endpoint holds the subscription's capability: only its host
         // is written.
-        PushRegistration::WebPush { endpoint, .. } => {
+        PushRegistration::WebPush { endpoint, key_id, .. } => {
             let host = endpoint.trim_start_matches("https://").split(['/', '?']).next().unwrap_or("");
-            format!("service=web_push endpoint host={host} keys=present")
+            format!("service=web_push endpoint host={host} keys=present key_id={key_id}")
         }
         PushRegistration::None => "service=none".to_owned(),
     };
@@ -998,11 +1049,12 @@ fn describe_push(device_id: &str, push: &PushRegistration) -> String {
 
 #[cfg(test)]
 mod tests {
-    use latch_proto::relay::{DeliveryKind, Urgency};
+    use latch_proto::relay::Urgency;
 
     use std::sync::LazyLock;
 
     use latch_proto::ids::device_id_for_key;
+    use latch_proto::phone::{LiveActivityTokens, LiveActivityUpdate};
 
     use super::*;
 
@@ -1014,6 +1066,7 @@ mod tests {
             features: Vec::new(),
             slot_ttl_ms: 300_000,
             blob_ttl_ms: 3_600_000,
+            web_push_key: Some(crate::development_web_push_key()),
             limits: Limits::default(),
         }
     }
@@ -1298,7 +1351,7 @@ mod tests {
         // key is for one pairing.
         let mut with_push = complete(DEV_A.as_str(), 7);
         with_push.push =
-            Some(PushRegistration::Apns { token: Some("other".into()), live_activity_token: None, environment: None });
+            Some(PushRegistration::Fcm { token: Some("other".into()), app_id: None });
         assert_eq!(state.pair_complete(T0, &slot, with_push.clone()).unwrap_err().code, ErrorCode::BadRequest);
         let other = open_slot(&mut state, T0, "wks_2");
         assert_eq!(state.pair_complete(T0, &other, with_push).unwrap_err().code, ErrorCode::BadRequest);
@@ -1774,7 +1827,7 @@ mod tests {
 
     #[test]
     fn a_late_request_cannot_put_an_old_push_registration_back() {
-        let fcm = |token: &str| PushRegistration::Fcm { token: Some(token.into()) };
+        let fcm = |token: &str| PushRegistration::Fcm { token: Some(token.into()), app_id: None };
         let mut state = new_state(settings());
         let mut rx = connect(&mut state, "wks_1", 1);
         // The pairing request registers "none". It carries no timestamp.
@@ -1818,6 +1871,7 @@ mod tests {
             endpoint: "https://push.example.net/wpush/v2/abc".into(),
             p256dh: [&[4u8][..], &[7u8; 64]].concat(),
             auth: vec![9; 16],
+            key_id: crate::development_web_push_key().key_id,
         };
         state.set_push(T0, DEV_A.as_str(), T0 + 40, web.clone()).unwrap();
         assert_eq!(held(&state), (Some(web), T0 + 40));
@@ -1831,14 +1885,117 @@ mod tests {
             endpoint: "https://push.example.net/wpush/v2/capability-part?x=1".into(),
             p256dh: [&[4u8][..], &[7u8; 64]].concat(),
             auth: vec![9; 16],
+            key_id: crate::development_web_push_key().key_id,
         };
         let line = describe_push("dev_1", &web);
         assert!(line.contains("service=web_push") && line.contains("push.example.net"), "{line}");
         assert!(!line.contains("capability-part") && !line.contains("x=1"), "{line}");
         let apns =
-            PushRegistration::Apns { token: Some("secret-token".into()), live_activity_token: None, environment: None };
+            PushRegistration::Apns {
+                token: Some("secret-token".into()),
+                app_id: Some("com.example.app".into()),
+                live_activity: LiveActivityTokens {
+                    start_token: Some("secret-start".into()),
+                    updates: vec![LiveActivityUpdate { activity_id: "act_1".into(), token: "secret-update".into() }],
+                },
+                environment: None,
+            };
         let line = describe_push("dev_1", &apns);
-        assert!(line.contains("token=present") && !line.contains("secret-token"), "{line}");
+        assert!(line.contains("token=present") && line.contains("com.example.app"), "{line}");
+        assert!(line.contains("start_token=present") && line.contains("updates=1"), "{line}");
+        assert!(!line.contains("secret-"), "{line}");
+    }
+
+    fn web_push(key_id: &str) -> PushRegistration {
+        PushRegistration::WebPush {
+            endpoint: "https://push.example.net/wpush/v2/abc".into(),
+            p256dh: [&[4u8][..], &[7u8; 64]].concat(),
+            auth: vec![9; 16],
+            key_id: key_id.into(),
+        }
+    }
+
+    #[test]
+    fn a_subscription_for_another_key_is_refused_and_changes_nothing() {
+        let current = crate::development_web_push_key().key_id;
+        let fcm = PushRegistration::Fcm { token: Some("t".into()), app_id: None };
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+
+        // In the pairing request it makes the whole request invalid, and
+        // the slot can still be answered.
+        let slot = open_slot(&mut state, T0, "wks_1");
+        let mut request = complete(DEV_A.as_str(), 7);
+        request.push = Some(web_push("wpk_old"));
+        assert_eq!(state.pair_complete(T0, &slot, request.clone()).unwrap_err().code, ErrorCode::BadRequest);
+        assert!(rx.try_recv().is_err(), "the workstation is told nothing");
+        request.push = Some(web_push(&current));
+        state.pair_complete(T0, &slot, request).unwrap();
+
+        // In a signed request: 404, and neither the registration nor its
+        // timestamp moves. An older request is still judged by the one the
+        // relay holds.
+        state.set_push(T0, DEV_A.as_str(), T0 + 10, fcm.clone()).unwrap();
+        let refused = state.set_push(T0, DEV_A.as_str(), T0 + 30, web_push("wpk_old")).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::NotFound);
+        let device = &state.devices[DEV_A.as_str()];
+        assert_eq!((device.push.as_ref(), device.push_set_at_unix_ms), (Some(&fcm), T0 + 10));
+        state.set_push(T0, DEV_A.as_str(), T0 + 20, web_push(&current)).unwrap();
+
+        // A relay without a key takes no browser at all.
+        let mut state = new_state(Settings { web_push_key: None, ..settings() });
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        assert_eq!(state.web_push_key().unwrap_err().code, ErrorCode::NotFound);
+        let refused = state.set_push(T0, DEV_A.as_str(), T0 + 10, web_push(&current)).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::NotFound);
+        state.set_push(T0, DEV_A.as_str(), T0 + 10, fcm).unwrap();
+    }
+
+    #[test]
+    fn an_answer_with_a_full_page_says_whether_there_is_more() {
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        assert!(!state.device_events(T0, DEV_A.as_str(), 0).unwrap().more);
+        for n in 0..EVENTS_PAGE + 1 {
+            send(&mut state, T0, "wks_1", &format!("evt_{n}"), &[DEV_A.as_str()], T0 + 60_000);
+        }
+        let first = state.device_events(T0, DEV_A.as_str(), 0).unwrap();
+        assert_eq!((first.events.len(), first.more), (EVENTS_PAGE, true));
+        assert!(first.events.windows(2).all(|pair| pair[0].seq < pair[1].seq), "in the order of seq");
+        let last = first.events.last().unwrap().seq;
+        let second = state.device_events(T0, DEV_A.as_str(), last).unwrap();
+        assert_eq!((second.events.len(), second.more), (1, false));
+        // Exactly a full page is all there is.
+        assert!(!state.device_events(T0, DEV_A.as_str(), 1).unwrap().more);
+    }
+
+    #[test]
+    fn one_event_is_served_to_its_device_while_it_waits() {
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        pair(&mut state, &mut rx, "wks_1", DEV_B.as_str(), 8);
+        send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], T0 + 60_000);
+        send(&mut state, T0, "wks_1", "evt_2", &[DEV_A.as_str()], T0 + 30_000);
+
+        let listed = state.device_events(T0, DEV_A.as_str(), 0).unwrap().events;
+        assert_eq!(state.device_event(T0, DEV_A.as_str(), "evt_1").unwrap(), listed[0]);
+        // Again: reading takes nothing away.
+        assert_eq!(state.device_event(T0, DEV_A.as_str(), "evt_1").unwrap(), listed[0]);
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 0).unwrap().events, listed);
+
+        // The same words for everything that is not there for this device.
+        let nothing = state.device_event(T0, DEV_A.as_str(), "evt_9").unwrap_err();
+        assert_eq!(nothing.code, ErrorCode::NotFound);
+        assert_eq!(state.device_event(T0, DEV_B.as_str(), "evt_1").unwrap_err(), nothing);
+        assert_eq!(state.device_event(T0 + 30_001, DEV_A.as_str(), "evt_2").unwrap_err(), nothing);
+        state.handle_frame(T0, "wks_1", WorkstationFrame::EventResolved { event_id: "evt_1".into() }, "");
+        assert_eq!(state.device_event(T0, DEV_A.as_str(), "evt_1").unwrap_err(), nothing);
+
+        assert_eq!(state.device_event(T0, DEV_A.as_str(), "a b").unwrap_err().code, ErrorCode::BadRequest);
+        assert_eq!(state.device_event(T0, DEV_C.as_str(), "evt_1").unwrap_err().code, ErrorCode::Unauthorized);
     }
 
     #[test]

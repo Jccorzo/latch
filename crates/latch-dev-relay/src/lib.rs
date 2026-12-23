@@ -70,6 +70,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use latch_proto::ids::unix_ms;
+use latch_proto::phone::WebPushKey;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
@@ -117,8 +118,10 @@ impl Default for Limits {
     fn default() -> Self {
         Limits {
             max_frame_bytes: 1024 * 1024,
-            max_pair_body_bytes: 16 * 1024,
-            max_push_body_bytes: 4 * 1024,
+            // Both may hold a push registration, whose tokens alone can be
+            // ten times 4096 bytes.
+            max_pair_body_bytes: 64 * 1024,
+            max_push_body_bytes: 64 * 1024,
             max_decision_body_bytes: 128 * 1024,
             max_ciphertext_bytes: 96 * 1024,
             max_blob_bytes: 8 * 1024 * 1024,
@@ -159,6 +162,10 @@ pub struct Config {
     pub blob_ttl: Duration,
     /// How long a new connection has to send `hello`. Ten seconds.
     pub hello_timeout: Duration,
+    /// The key this relay names in `GET /v1/push/web-key`. A `web_push`
+    /// registration made for another key is refused; without a key every one
+    /// is. The default is [`development_web_push_key`].
+    pub web_push_key: Option<WebPushKey>,
     /// Size and count limits.
     pub limits: Limits,
     /// Print log lines to standard error. They are kept in memory either way;
@@ -176,10 +183,20 @@ impl Default for Config {
             slot_ttl: Duration::from_secs(5 * 60),
             blob_ttl: Duration::from_secs(60 * 60),
             hello_timeout: Duration::from_secs(10),
+            web_push_key: Some(development_web_push_key()),
             limits: Limits::default(),
             log_to_stderr: false,
         }
     }
+}
+
+/// A key for development: a browser takes it, so a web app can subscribe
+/// and register. This relay sends no pushes, so it needs no private half and
+/// has none: the point is the example of RFC 8292, section 2.4.
+pub fn development_web_push_key() -> WebPushKey {
+    const POINT: &str = "BA1Hxzyi1RUM1b5wjxsn7nGxAszw2u61m164i3MrAIxHF6YK5h4SDYic-dRuU_RCPCfA5aq9ojSwk5Y2EmClBPs";
+    let public_key = latch_proto::encoding::b64_decode(POINT).expect("valid base64url");
+    WebPushKey::new("wpk_development".into(), public_key).expect("a valid key")
 }
 
 /// What every connection shares.
@@ -238,6 +255,7 @@ impl Relay {
             features: config.features.clone(),
             slot_ttl_ms: config.slot_ttl.as_millis() as u64,
             blob_ttl_ms: config.blob_ttl.as_millis() as u64,
+            web_push_key: config.web_push_key.clone(),
             limits: config.limits.clone(),
         };
         let (shutdown, mut stop) = watch::channel(false);

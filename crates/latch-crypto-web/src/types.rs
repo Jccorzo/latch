@@ -31,7 +31,11 @@ record!(both RelayRequest { method, path, body });
 record!(out HttpHeader { name, value });
 record!(out HttpRequest { method, url, headers, body });
 record!(out QueuedEnvelope { seq, event_id, kind, expires_at_unix_ms, envelope });
-record!(out EventsResponse { paired, envelopes, resolved, pairing_reveal, session_broken });
+record!(out EventsResponse { paired, envelopes, more, resolved, pairing_reveal, session_broken });
+record!(out WebPushKey { key_id, public_key });
+record!(out PushBody { kind, event_id, message_id, device_id, seq, expires_at_unix_ms, envelope });
+record!(in LiveActivityTokens { start_token, updates });
+record!(in LiveActivityUpdate { activity_id, token });
 record!(out RelayRefusal { code, message, sealed_envelope });
 record!(both PatternGrant { pattern, ttl_seconds, scope });
 record!(in LineComment { path, side, line, text });
@@ -71,6 +75,7 @@ record!(out SessionBroken { workstation_id, device_id, sent_at_unix_ms });
 cases!(in Platform { Ios, Android, Web });
 cases!(in PushEnvironment { Sandbox, Production });
 cases!(out DeliveryKind { Alert, Background, LiveActivity });
+cases!(out PushKind { Alert, Background, Clear, Unknown });
 cases!(out RelayErrorCode {
     BadRequest,
     Unauthorized,
@@ -117,7 +122,7 @@ cases!(out RefusalReason {
 });
 
 list_of!(out String, HttpHeader, QueuedEnvelope, DecisionKind, PatternGrant);
-list_of!(in LineComment);
+list_of!(in LineComment, LiveActivityUpdate);
 
 // `comments` may be left out, as in Swift and Kotlin, where it has the
 // default of an empty list. Every other field follows the rule for records.
@@ -148,28 +153,33 @@ fn case(name: &str) -> Out {
 
 impl FromJs for PushRegistration {
     fn from_js(value: &Value) -> Option<Self> {
-        let case: String =
-            In::new(value, &[], &[TYPE, "token", "liveActivityToken", "environment", "endpoint", "p256dh", "auth"])?
-                .get(TYPE)?;
+        let every =
+            [TYPE, "token", "appId", "liveActivity", "environment", "endpoint", "p256dh", "auth", "keyId"];
+        let case: String = In::new(value, &[], &every)?.get(TYPE)?;
         // Each case takes its own fields and no others, as the protocol
         // has it: a field of another service is refused.
         let fields = |fields: &[&str]| In::new(value, fields, &[TYPE]);
         match case.as_str() {
             "apns" => {
-                let object = fields(&["token", "live_activity_token", "environment"])?;
+                let object = fields(&["token", "app_id", "live_activity", "environment"])?;
                 Some(PushRegistration::Apns {
                     token: object.field("token")?,
-                    live_activity_token: object.field("live_activity_token")?,
+                    app_id: object.field("app_id")?,
+                    live_activity: object.field("live_activity")?,
                     environment: object.field("environment")?,
                 })
             }
-            "fcm" => Some(PushRegistration::Fcm { token: fields(&["token"])?.field("token")? }),
+            "fcm" => {
+                let object = fields(&["token", "app_id"])?;
+                Some(PushRegistration::Fcm { token: object.field("token")?, app_id: object.field("app_id")? })
+            }
             "webPush" => {
-                let object = fields(&["endpoint", "p256dh", "auth"])?;
+                let object = fields(&["endpoint", "p256dh", "auth", "key_id"])?;
                 Some(PushRegistration::WebPush {
                     endpoint: object.field("endpoint")?,
                     p256dh: object.field("p256dh")?,
                     auth: object.field("auth")?,
+                    key_id: object.field("key_id")?,
                 })
             }
             "noPush" => fields(&[]).map(|_| PushRegistration::NoPush),

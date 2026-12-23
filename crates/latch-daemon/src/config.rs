@@ -14,6 +14,7 @@
 //! away_override_min = 720           # how long `latch away on|off` lasts
 //! relay_accept_wait_ms = 3000       # how long the relay may take to accept an event
 //! relay_ca_file = "/path/ca.pem"    # extra root certificates for the relay
+//! compress_events = true            # compress an event when that makes it fit in its push
 //! decision_record_keep_files = 20   # closed files of the decision record to keep; without it, all
 //! ```
 //!
@@ -85,6 +86,7 @@ struct File {
     relay_ca_file: Option<PathBuf>,
     grant_ttl_seconds: Option<u32>,
     decision_record_keep_files: Option<u32>,
+    compress_events: Option<bool>,
 }
 
 /// Everything the daemon needs to know to run. Tests build one directly and
@@ -156,6 +158,12 @@ pub struct Settings {
     /// suggested, so no phone can give one. Only this file sets it; a
     /// repository's `.latch.toml` cannot.
     pub grant_ttl_seconds: u32,
+    /// Whether an event that does not fit in its push is compressed when
+    /// that makes it fit. On by default. The length of a compressed envelope
+    /// tells the relay a little about its content; with this off such an
+    /// event is sent without its patch, or fetched by the phone. See
+    /// [`crate::push_fit`].
+    pub compress_events: bool,
 }
 
 impl Settings {
@@ -186,6 +194,7 @@ impl Settings {
             record_max_bytes: 8 * 1024 * 1024,
             record_keep_files: None,
             grant_ttl_seconds: latch_proto::decision::DEFAULT_GRANT_TTL_SECONDS,
+            compress_events: true,
         }
     }
 
@@ -246,6 +255,7 @@ impl Settings {
             settings.grant_ttl_seconds = seconds;
         }
         settings.record_keep_files = file.decision_record_keep_files;
+        settings.compress_events = file.compress_events.unwrap_or(settings.compress_events);
         Ok(settings)
     }
 }
@@ -465,6 +475,8 @@ mod tests {
         assert!(grant_ttl("grant_ttl_seconds = -1").is_err());
 
         let defaults = Settings::from_text(home, None, &path).unwrap();
+        assert!(defaults.compress_events);
+        assert!(!Settings::from_text(home, Some("compress_events = false"), &path).unwrap().compress_events);
         assert!(defaults.relay.is_none());
         assert_eq!(defaults.presence, FixedPresence::Away);
 

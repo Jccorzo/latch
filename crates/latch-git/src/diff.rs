@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fmt;
 
-use latch_proto::event::{BlobRef, DiffSummary, HunkEncoding, InlineHunks};
+use latch_proto::event::{BlobRef, DiffSummary, InlineHunks};
 
 use crate::patch::make_safe;
 use crate::workspace::{file_paths, files_hash, shared, split_nul, Snapshot, Workspace};
@@ -206,7 +206,7 @@ impl Diff {
         match self.patch() {
             None => Delivery::TooLarge(DiffSummary { patch_omitted: true, ..counts }),
             Some(patch) if patch.len() <= MAX_INLINE_BYTES => {
-                let hunks = InlineHunks { encoding: HunkEncoding::Plain, data: patch.into() };
+                let hunks = InlineHunks::Text(patch.into());
                 Delivery::Inline(DiffSummary { inline_hunks: Some(hunks), ..counts })
             }
             Some(patch) => {

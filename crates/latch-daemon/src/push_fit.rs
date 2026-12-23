@@ -1,0 +1,89 @@
+//! Whether a message travels inside its push, and how it is sealed for it.
+//!
+//! An envelope longer than [`PUSH_ENVELOPE_MAX_BYTES`] does not fit in a
+//! push: the phone then has to fetch it from the relay. The daemon cannot
+//! know which push service reaches a device, so there is one limit for all.
+//!
+//! A message is sealed as it is whenever that fits. It is compressed only
+//! where compression is what makes it fit, because the length of a
+//! compressed envelope says a little about its content, and because there is
+//! nothing to win once the phone has to fetch it anyway
+//! (`docs/protocol/03-envelope.md`, "When a workstation compresses").
+//! [`form_for`] is the one place that decides, for the code that shapes an
+//! event and for the code that seals it.
+
+use latch_crypto::session::{deflated_envelope_len, Session, MAX_PAYLOAD};
+use latch_crypto::CryptoError;
+use latch_proto::push::{PUSH_ENVELOPE_MAX_BYTES, PUSH_PLAINTEXT_MAX_BYTES};
+
+/// How a message is sealed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// As it is. It fits in a push.
+    Plain,
+    /// Compressed. It fits in a push, and would not without that.
+    Deflated,
+    /// As it is. It does not fit in a push: the phone fetches it.
+    Fetched,
+}
+
+impl Form {
+    /// Whether the envelope travels inside its push.
+    pub fn in_push(self) -> bool {
+        self != Form::Fetched
+    }
+}
+
+/// The form of one message. `compress` is the setting `compress_events`.
+pub fn form_for(message: &[u8], compress: bool) -> Form {
+    if message.len() <= PUSH_PLAINTEXT_MAX_BYTES {
+        Form::Plain
+    } else if compress && message.len() < MAX_PAYLOAD && deflated_envelope_len(message) <= PUSH_ENVELOPE_MAX_BYTES {
+        Form::Deflated
+    } else {
+        Form::Fetched
+    }
+}
+
+/// Signs and seals one message in the form [`form_for`] gives.
+pub fn seal(
+    session: &mut Session,
+    message: &[u8],
+    compress: bool,
+    sign: &dyn Fn(&[u8]) -> [u8; 64],
+) -> Result<Vec<u8>, CryptoError> {
+    match form_for(message, compress) {
+        Form::Deflated => session.seal_signed_deflated(message, sign),
+        Form::Plain | Form::Fetched => session.seal_signed(message, sign),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use latch_crypto::session::signed_envelope_len;
+
+    use super::*;
+
+    /// Text that does not compress: hexadecimal digits of a counter's hash
+    /// would, by half, so this uses all of base64's alphabet.
+    fn noise(len: usize) -> Vec<u8> {
+        use sha2::{Digest, Sha256};
+        let blocks = (0u32..).flat_map(|n| Sha256::digest(n.to_be_bytes()).to_vec()).take(len);
+        latch_proto::encoding::b64_encode(&blocks.collect::<Vec<_>>()).into_bytes()[..len].to_vec()
+    }
+
+    #[test]
+    fn compression_is_used_only_where_it_makes_a_message_fit() {
+        let text = |len: usize| b"approve this ".iter().copied().cycle().take(len).collect::<Vec<u8>>();
+        // The largest message that fits as it is, and one byte more.
+        assert_eq!(form_for(&text(PUSH_PLAINTEXT_MAX_BYTES), true), Form::Plain);
+        assert_eq!(signed_envelope_len(PUSH_PLAINTEXT_MAX_BYTES), PUSH_ENVELOPE_MAX_BYTES);
+        assert_eq!(form_for(&text(PUSH_PLAINTEXT_MAX_BYTES + 1), true), Form::Deflated);
+        // Turned off, and where it does not help.
+        assert_eq!(form_for(&text(PUSH_PLAINTEXT_MAX_BYTES + 1), false), Form::Fetched);
+        assert_eq!(form_for(&noise(PUSH_PLAINTEXT_MAX_BYTES * 2), true), Form::Fetched);
+        // A message that is mostly repetition fits at any length an
+        // envelope can carry.
+        assert_eq!(form_for(&text(60_000), true), Form::Deflated);
+    }
+}

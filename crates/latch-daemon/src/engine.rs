@@ -79,6 +79,7 @@ use crate::display::{self, Shown};
 use crate::log::Logger;
 use crate::pairing::Slot;
 use crate::presence::{AwayState, Presence, Whereabouts};
+use crate::push_fit;
 use crate::record::{command_label, Entry, Recorder, RECORD_FAILED};
 use crate::relay::{Link, LinkEvent, SendError, Welcome, MAX_FRAME_BYTES};
 use crate::store::{DaemonState, DeviceRecord, GrantRecord, Identity, Store, StoreError};
@@ -718,6 +719,12 @@ impl Engine {
         }
     }
 
+    /// Shapes an event that goes to `devices` devices. See
+    /// [`display::fit_event`].
+    fn fit_event(&self, event: &mut Event, devices: usize) -> Option<Vec<u8>> {
+        display::fit_event(event, payload_limit(devices), self.settings.compress_events)
+    }
+
     /// Signs `plaintext` with the workstation's identity key and seals it
     /// for one device: the session is saved first, then the envelope is
     /// returned. Everything the daemon sends to a phone goes through here,
@@ -729,7 +736,7 @@ impl Engine {
         }
         let before = chain.session.clone();
         let mut next = before.clone();
-        let envelope = match next.seal_signed(plaintext, &|input| self.identity.key.sign(input)) {
+        let envelope = match push_fit::seal(&mut next, plaintext, self.settings.compress_events, &|i| self.identity.key.sign(i)) {
             Ok(envelope) => envelope,
             Err(e) => {
                 let id = &device.record.device_id;
@@ -1668,7 +1675,7 @@ impl Engine {
             attention: None,
             redacted,
         };
-        let Some(plaintext) = display::fit_event(&mut event, payload_limit(devices.len())) else {
+        let Some(plaintext) = self.fit_event(&mut event, devices.len()) else {
             return local(DecidedBy::Offline, "the request is too large to send");
         };
 
@@ -1901,7 +1908,7 @@ impl Engine {
             attention,
             redacted,
         };
-        let Some(plaintext) = display::fit_event(&mut event, payload_limit(devices.len())) else {
+        let Some(plaintext) = self.fit_event(&mut event, devices.len()) else {
             return dropped("the notice is too large to send");
         };
         let count = devices.len();

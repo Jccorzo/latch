@@ -90,7 +90,9 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route("/v1/devices/{device_id}/push-token", put(push_token))
         .route("/v1/devices/{device_id}/events", get(device_events))
         .route("/v1/devices/{device_id}/session-broken", post(session_broken))
+        .route("/v1/events/{event_id}", get(device_event))
         .route("/v1/events/{event_id}/decision", post(decision))
+        .route("/v1/push/web-key", get(web_push_key))
         .route("/v1/blobs/{blob_id}", get(blob_download).put(blob_upload))
         .fallback(|| async { refuse(ErrorCode::NotFound, "no such route") })
         .with_state(shared)
@@ -289,6 +291,31 @@ async fn device_events(
         .map_err(|_| refuse(ErrorCode::BadRequest, "after must be a whole number"))?;
     let events = shared.state().device_events(unix_ms(), &device_id, query.after)?;
     Ok(Json(events).into_response())
+}
+
+async fn device_event(
+    State(shared): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(event_id): Path<String>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    check_rate(&shared, peer)?;
+    let (parts, body) = request.into_parts();
+    let body = read_body(body, 0).await?;
+    let device_id = signed_device(&shared, &parts, &body, None)?;
+    let event = shared.state().device_event(unix_ms(), &device_id, &event_id)?;
+    Ok(Json(event).into_response())
+}
+
+/// Not signed: a web app needs the key before it is paired, and it is
+/// public.
+async fn web_push_key(
+    State(shared): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+) -> Result<Response, ApiError> {
+    check_rate(&shared, peer)?;
+    let key = shared.state().web_push_key()?;
+    Ok(Json(key).into_response())
 }
 
 async fn decision(

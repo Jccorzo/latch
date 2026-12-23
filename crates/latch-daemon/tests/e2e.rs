@@ -1129,11 +1129,11 @@ async fn line_comments_reach_the_hook_with_the_steering_text() {
 /// protocol's inline limit, with what was hidden or left out named.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_diff_says_what_the_phone_does_not_see() {
-    use latch_proto::event::{DiffSummary, HunkEncoding, InlineHunks, INLINE_PATCH_MAX_BYTES};
+    use latch_proto::event::{DiffSummary, InlineHunks, INLINE_PATCH_MAX_BYTES};
     let world = World::start().await;
     let phone = world.pair("Test phone").await;
     let secret = fake_secret();
-    let hunks = |text: String| Some(InlineHunks { encoding: HunkEncoding::Plain, data: text.into_bytes() });
+    let hunks = |text: String| Some(InlineHunks::Text(text));
 
     // A small patch with a secret: sent, scrubbed and counted.
     let mut request = Gate::bash(MEDIUM);
@@ -1148,7 +1148,7 @@ async fn a_diff_says_what_the_phone_does_not_see() {
     let gate = world.gate(request);
     let event = phone.next_event().await;
     let diff = event.diff_summary.as_ref().unwrap();
-    let patch = String::from_utf8(diff.inline_hunks.as_ref().unwrap().data.clone()).unwrap();
+    let Some(InlineHunks::Text(patch)) = &diff.inline_hunks else { panic!("{:?}", diff.inline_hunks) };
     assert!(patch.contains("[REDACTED") && !patch.contains(&secret), "{patch}");
     assert!(diff.secrets_hidden >= 1 && !diff.patch_omitted);
     assert_eq!(diff.nested_repositories, ["vendor/payments-sdk"]);
@@ -1185,7 +1185,7 @@ async fn a_diff_says_what_the_phone_does_not_see() {
     let gate = world.gate(request);
     let event = phone.next_event().await;
     let diff = event.diff_summary.as_ref().unwrap();
-    assert_eq!(diff.inline_hunks.as_ref().unwrap().data.len(), INLINE_PATCH_MAX_BYTES);
+    assert_eq!(diff.inline_hunks.as_ref().unwrap().patch().unwrap().len(), INLINE_PATCH_MAX_BYTES);
     assert!(!diff.patch_omitted && !event.redacted);
     phone.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
     assert_eq!(verdict(&answer(gate).await), (Verdict::Deny, DecidedBy::Phone));
