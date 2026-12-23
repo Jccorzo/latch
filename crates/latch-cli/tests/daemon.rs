@@ -51,7 +51,7 @@ fn status_shows_what_the_daemon_reports_about_its_troubles() {
     troubled.relay_connected = false;
     troubled.relay_disconnect_reason = Some(RelayDisconnectReason::LoginRefused);
     troubled.relay_disconnected_since_unix_ms = Some(now - 3 * 3_600_000 - 5_000);
-    troubled.relay_problems = vec![RelayProblem::BacklogUnfinished];
+    troubled.relay_problems = vec![RelayProblem::BacklogUnfinished, RelayProblem::ClockDiffers];
     troubled.away_mode = AwayMode::On;
     troubled.away = true;
     troubled.away_reason = AwayReason::ManualOn;
@@ -64,6 +64,7 @@ fn status_shows_what_the_daemon_reports_about_its_troubles() {
     for line in [
         "Relay        https://relay.example (not connected: the relay refused the login, for 3h)",
         "             the relay does not send everything it announced. A stop from a phone may be missing, so answers from phones are refused. Answer here, with `latch approve` or `latch deny`",
+        "             the relay's clock and this computer's are more than five minutes apart, so requests and answers can count as too old. Check the time of this computer",
         "Away mode    on (requests go to the phone, back to auto in 2h)",
         "Config       config.toml, line 3, column 1: unknown key. Until this is fixed, every action that a deny rule does not deny is asked about",
         "Quota        1000 of 1000 pushes used, starts again in 1d",
