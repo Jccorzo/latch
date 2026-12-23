@@ -177,7 +177,7 @@ The functions that take or return a private key, and what to use instead:
 |:--|:--|:--|
 | `createDeviceKeys` | returns the auth key and the agreement key | make the auth key where it will live; make the agreement key any way that gives 32 random bytes (see below) |
 | `respondToPairing` | takes both, in `DeviceKeys` | `respondToPairingWithPublicAuthKey` |
-| `signRequest` | takes the auth key | `requestSigningInput`, `finishRequest` |
+| `signRequest`, `signRequestAt` | take the auth key | `requestSigningInput`, `finishRequest` |
 | `sessionBrokenRequest` | takes the auth key | `prepareSessionBroken`, `finishSessionBroken` |
 
 The agreement key is the one secret the library must be given: the handshake
@@ -1081,6 +1081,8 @@ relay's base URL), the timestamp, the device identifier and the body.
 five minutes off its own clock, so sign just before sending and sign again for
 each retry. `requestSigningInput` and `finishRequest` build the same request
 with a signature made outside the library, and take the time as an argument.
+`signRequestAt` is `signRequest` with a time as its last argument, for one
+case only: [After a 401](#after-a-401).
 
 The relay URL has to pass the protocol's rule
 (`latch_proto::pairing::validate_relay_url`): `https`, or `http` for a host on
@@ -1119,7 +1121,7 @@ The requests, as `docs/protocol/05-phone-api.md` defines them:
 | `code` | Status | Meaning | What the app does |
 |:--|:--|:--|:--|
 | `badRequest` | 400 | The request is malformed | A bug in the app or in this library |
-| `unauthorized` | 401, and 403 from a proxy | A signature that does not verify, a clock more than five minutes off, or a device the relay does not know or has revoked. The relay does not say which | Check the clock and try again, signed anew. When the clock is right, offer to pair again. To verify: the protocol does not yet say how a phone learns that it was revoked |
+| `unauthorized` | 401 | A clock more than five minutes off, or a device the relay does not know any more. The relay does not say which | [After a 401](#after-a-401) |
 | `unsupportedVersion` | 400 | The relay does not speak this protocol version | Update the app |
 | `notFound` | 404 | The slot, event or blob does not exist for this phone: it never did, has expired, was resolved, or belongs to someone else | Drop the event from the screen, or scan a new link. An answer that was sent still waits for its result |
 | `expired` | 410 | The pairing slot was already answered, or the time of a stop is over | For a slot: if this phone answered it, carry on; otherwise scan a new link. For a stop: seal a new one if the user still wants it |
@@ -1127,11 +1129,64 @@ The requests, as `docs/protocol/05-phone-api.md` defines them:
 | `rateLimited` | 429 | Too many requests, or too many decisions or stops that the workstation has not read yet | Try again later |
 | `tooLarge` | 413 | The body is over the relay's limit | Shorten the steer text or the arguments |
 | `internal` | 5xx | The relay failed | Try again later |
-| `unrecognized` | any other | Not an answer of the protocol: a redirect, a success status the request does not expect, a status with no code | Treat it as a failure of the relay |
+| `unrecognized` | any other | Not an answer of the protocol: a redirect, a success status the request does not expect, a status with no code, a 401 or 403 without the protocol's error body (a proxy) | Treat it as a failure of the relay |
 
 A status of 400 without a readable body is read as `badRequest`, and 429 as
 `rateLimited`, the one of its two codes that says "try again". A body with a
 code this version does not know is not read; the status decides then.
+
+#### After a 401
+
+`unauthorized` means that the phone's clock is wrong, or that the relay does
+not know this device any more. The relay's time tells them apart: every
+answer carries it in the header `Date`. The rule is in
+`docs/protocol/05-phone-api.md`, "After a 401":
+
+1. The code is `unauthorized`, and the answer has a `Date`: sign the same
+   `RelayRequest` once more with that time, and send it at once.
+   `signRequestAt` takes the time. In a browser, `requestSigningInput` and
+   `finishRequest` do.
+2. The relay takes it: the clock is wrong. Ask the user to set it. Until then
+   sign with this device's time plus the difference.
+3. `unauthorized` again: **this relay does not know this phone any more.**
+   Store that with the pairing, send nothing more for it, and offer to pair
+   again. Do not say that the computer removed the phone: only the relay says
+   so.
+
+After any other answer to the second try, or none, nothing is known: begin
+again with step 1 later. Give the relay's time to no other call, and do not
+use it for `expiresAtUnixMs` or for how long to wait for a result.
+
+```swift
+// Sketch, not compiled. `relayAhead` is 0 until a 401 has shown otherwise.
+func sendSigned(_ request: RelayRequest) async throws -> Answer {
+    let first = try await http.send(sign(request, at: now() + relayAhead))
+    guard let relayTime = try relayTimeOf401(first) else { return first }
+    let second = try await http.send(sign(request, at: relayTime))          // signRequestAt
+    if try relayTimeOf401(second) != nil {
+        try markRemovedAtRelay()                                            // stored; nothing more is sent
+    } else if second.isSuccess {
+        relayAhead = relayTime - now()
+        askToSetTheClock()
+    }
+    return second
+}
+
+// The relay's time, when the answer is its own 401.
+func relayTimeOf401(_ answer: Answer) throws -> Int64? {
+    guard answer.status == 401,
+          try parseErrorResponse(status: answer.status, body: answer.body).code == .unauthorized,
+          let text = answer.header("Date") else { return nil }
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")                       // not the user's language
+    format.timeZone = TimeZone(identifier: "GMT")
+    format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss 'GMT'"
+    return format.date(from: text).map { Int64($0.timeIntervalSince1970 * 1000) }
+}
+```
+
+In Kotlin, `ZonedDateTime.parse(text, DateTimeFormatter.RFC_1123_DATE_TIME)`
+reads the same text. To verify: the Kotlin line was not run here.
 
 ## In a browser
 
@@ -1316,7 +1371,8 @@ const authPublicKey = new Uint8Array(await crypto.subtle.exportKey("raw", auth.p
   memory for that long.
 
 **The functions that take a private signing key** (`createDeviceKeys`,
-`respondToPairing`, `signRequest`, `sessionBrokenRequest`) are not in
+`respondToPairing`, `signRequest`, `signRequestAt`, `sessionBrokenRequest`)
+are not in
 `@latch/crypto-web`. They are in `@latch/crypto-web/testing`, **for tests
 only**. They are exported at all for two reasons: the tests that compare
 this module with the native library need them, and the rule that JavaScript
@@ -1361,6 +1417,17 @@ import * as latch from "@latch/crypto-web";
 
 await latch.init();
 
+// The relay did not take a request.
+class Refused extends Error {
+  readonly refusal: latch.RelayRefusal;
+  readonly relayTime: number;                       // from `Date`; NaN when it cannot be read
+  constructor(refusal: latch.RelayRefusal, relayTime: number) {
+    super(refusal.code);
+    this.refusal = refusal;
+    this.relayTime = relayTime;
+  }
+}
+
 // Send a request the module built. Do not follow redirects.
 async function send(request: latch.HttpRequest): Promise<Uint8Array<ArrayBuffer>> {
   const response = await fetch(request.url, {
@@ -1371,17 +1438,40 @@ async function send(request: latch.HttpRequest): Promise<Uint8Array<ArrayBuffer>
     credentials: "omit",
   });
   const body = new Uint8Array(await response.arrayBuffer());
-  if (!response.ok) throw latch.parseErrorResponse(response.status, body);   // a RelayRefusal
-  return body;
+  if (response.ok) return body;
+  const relayTime = Date.parse(response.headers.get("date") ?? "");
+  throw new Refused(latch.parseErrorResponse(response.status, body), relayTime);
 }
 
-// Sign a request with the auth key, in the browser. A new time for every
-// request and every retry.
-async function sendSigned(request: latch.RelayRequest): Promise<Uint8Array<ArrayBuffer>> {
-  const time = BigInt(Date.now());
+// Sign a request with the auth key, in the browser.
+async function signAt(request: latch.RelayRequest, unixMs: number): Promise<latch.HttpRequest> {
+  const time = BigInt(unixMs);
   const input = latch.requestSigningInput(deviceId, relayUrl, request, time);
   const signature = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, auth.privateKey, input));
-  return send(latch.finishRequest(authPublicKey, relayUrl, request, time, signature));
+  return latch.finishRequest(authPublicKey, relayUrl, request, time, signature);
+}
+
+let relayAhead = 0;                                 // until a 401 has shown otherwise
+const isThe401 = (error: unknown): error is Refused =>
+  error instanceof Refused && error.refusal.code === "unauthorized" && !Number.isNaN(error.relayTime);
+
+// A new time for every request and every retry. After a 401 once more, with
+// the relay's time ("After a 401", above).
+async function sendSigned(request: latch.RelayRequest): Promise<Uint8Array<ArrayBuffer>> {
+  try {
+    return await send(await signAt(request, Date.now() + relayAhead));
+  } catch (first) {
+    if (!isThe401(first)) throw first;
+    try {
+      const body = await send(await signAt(request, first.relayTime));
+      relayAhead = first.relayTime - Date.now();
+      show("The clock of this device is wrong");
+      return body;
+    } catch (second) {
+      if (isThe401(second)) show("This relay does not know this browser any more");   // store it; send nothing more
+      throw second;
+    }
+  }
 }
 
 // 1. Pair. `link` is the scanned or pasted text, as it is.
@@ -1492,6 +1582,7 @@ async function onPush(text: string): Promise<latch.IncomingMessage | undefined> 
   `latch-signature`, and `content-type: application/json` when there is a
   body. The relay must answer the browser's preflight and allow these
   headers and the methods `GET`, `POST` and `PUT` for the web app's origin.
+  It must also let the page read `Date` ([After a 401](#after-a-401)).
   The reference relay does not: the browser tests reach it through their
   own server, as the same origin. To verify: that the hosted relay does.
 
@@ -1662,6 +1753,7 @@ Names are as Swift, Kotlin and JavaScript spell them.
 | `webPushKeyRequest` | the finished request, not signed, that asks for the relay's Web Push key | `InvalidArgument` |
 | `parseWebPushKey` | the name and the 65 bytes of the relay's Web Push key | `InvalidArgument` |
 | `signRequest` | the request with URL and signature headers | `InvalidKey`, `InvalidArgument` |
+| `signRequestAt` | the same, signed with a given time instead of the device's clock | `InvalidKey`, `InvalidArgument` |
 | `requestSigningInput` | the bytes the auth key signs for a request at a given time | `InvalidArgument` |
 | `finishRequest` | the request with URL and signature headers, once the signature made outside is verified | `InvalidKey`, `InvalidSignature`, `InvalidArgument` |
 | `parseEventsResponse` | one page of entries in order (events, messages, events that are over), whether there are more, whether paired, the workstation's revealed value during pairing | `InvalidArgument` |

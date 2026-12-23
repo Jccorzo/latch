@@ -231,7 +231,7 @@ fun main(args: Array<String>) {
     check(refusal.code == RelayErrorCode.NOT_FOUND && refusal.message == "no such event")
     check(refusal.sealedEnvelope == SealedEnvelopeRule.GIVE_UP)
     val fromProxy = parseErrorResponse(403u.toUShort(), "<html>".toByteArray())
-    check(fromProxy.code == RelayErrorCode.UNAUTHORIZED && fromProxy.message == null)
+    check(fromProxy.code == RelayErrorCode.UNRECOGNIZED && fromProxy.message == null)
     check(fromProxy.sealedEnvelope == SealedEnvelopeRule.SEND_AGAIN)
     check(parseErrorResponse(302u.toUShort(), ByteArray(0)).code == RelayErrorCode.UNRECOGNIZED)
 
@@ -240,6 +240,9 @@ fun main(args: Array<String>) {
     check(request.method == "POST")
     check(request.url == "https://relay.example/v1/events/${medium.summary.eventId}/decision")
     check(request.headers.map { it.name } == listOf("content-type", "latch-device", "latch-timestamp", "latch-signature"))
+    val atRelayTime =
+        signRequestAt(keys.authKey, pairing.deviceId, pairing.relayUrl, sealedSteer.request, 1_800_000_000_000uL)
+    check(atRelayTime.headers.any { it.name == "latch-timestamp" && it.value == "1800000000000" })
     check(eventsRequest(pairing.deviceId, 7uL).path == "/v1/devices/${pairing.deviceId}/events?after=7")
 
     workstation.close()

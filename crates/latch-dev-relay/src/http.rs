@@ -8,9 +8,10 @@ use std::time::{Duration, Instant};
 use axum::body::Body;
 use axum::extract::ws::WebSocketUpgrade;
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
-use axum::http::header::{CONTENT_TYPE, HOST};
+use axum::http::header::{ACCESS_CONTROL_EXPOSE_HEADERS, CONTENT_TYPE, HOST};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
+use axum::middleware::map_response;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{any, get, post, put};
 use axum::{Json, Router};
@@ -96,7 +97,15 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route("/v1/push/web-key", get(web_push_key))
         .route("/v1/blobs/{blob_id}", get(blob_download).put(blob_upload))
         .fallback(|| async { refuse(ErrorCode::NotFound, "no such route") })
+        .layer(map_response(expose_date))
         .with_state(shared)
+}
+
+/// Lets a page of another origin read `Date`. After a 401 a phone needs the
+/// relay's time. The HTTP library writes `Date` itself into every answer.
+async fn expose_date(mut response: Response) -> Response {
+    response.headers_mut().insert(ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("date"));
+    response
 }
 
 /// The host the client believes it is talking to, lower-cased, as it wrote

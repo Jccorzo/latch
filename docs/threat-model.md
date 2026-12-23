@@ -127,7 +127,8 @@ There is no boundary between Latch and other programs of the same user.
 - **Choose what arrives, and when.** This matters most for stops and approvals:
   see [below](#what-a-dishonest-relay-can-do-with-answers-and-stops).
 - **Claim that a phone is revoked, or that the quota is used up.** That stops
-  delivery. It never adds a phone.
+  delivery. It never adds a phone. The phone says that this relay does not know
+  it any more, and not that the computer removed it.
 - **See the metadata** in [privacy.md](privacy.md#what-the-relay-can-observe).
 - Keep the ciphertext. It becomes readable only with keys stolen from the
   workstation or phone, and then only messages from after the theft, unless old
@@ -530,7 +531,7 @@ limit of the approach, and the default only makes a person see it.
 | [N-6](protocol/open-items.md#n-6-blobs-associated-data-upload-and-download) | Blobs show their exact size and are not bound to their event by the encryption | Open. The daemon sends none |
 | N-7 | The push payload was not defined | [Closed](protocol/open-items.md#settled). It carries ciphertext and what the relay knows anyway: identifiers, the kind of delivery and times, which Apple's and Google's services can read too. The relay here sends no push messages, and no push was tried |
 | R-11 | A diff barely fitted in a push | [Closed](protocol/open-items.md#settled). A diff of up to 8,192 bytes can be inside a request. A request that does not fit in a push is fetched by the phone, whole. The limits of the push services are still to verify |
-| [N-8](protocol/open-items.md#n-8-phone-requests-that-are-not-defined) | A phone cannot tell that it was revoked | Open |
+| [N-8](protocol/open-items.md#n-8-phone-requests-that-are-not-defined) | A phone cannot tell that it was revoked | [Closed](protocol/open-items.md#settled). It learns that the relay does not know it any more ([how](protocol/05-phone-api.md#after-a-401)). That is the relay's word only |
 | [N-9](protocol/open-items.md#n-9-delivery-of-the-paired-message), [N-12](protocol/open-items.md#n-12-relay-policy-with-no-numbers) | Relay limits are not specified: slots, sizes, how long events are kept | Open. The reference relay has its own numbers |
 | N-13 | The relay can tell a phone that a request is resolved when it is not | Reduced. The workstation's signed result comes with the relay's word. A relay can still leave the result out, or not deliver the request at all |
 | [N-14](protocol/open-items.md#n-14-pattern-grants) | A grant is one tap that allows many actions | Reduced. The workstation proposes each grant and accepts it back only unchanged. None is offered for high or critical risk, and none covers more than medium |

@@ -224,6 +224,11 @@ pub(crate) const CASES: &[Case] = &[
     case!("phone.unsigned_refused", "Requests without the Latch-* headers are refused", phone_unsigned),
     case!("phone.bad_signature_refused", "Requests with a wrong signature are refused", phone_bad_signature),
     case!("phone.stale_timestamp_refused", "A timestamp more than five minutes off is refused", phone_stale_timestamp),
+    case!(
+        "phone.time_after_401",
+        "Every answer has a Date, and with that time a phone whose clock is wrong is let in",
+        phone_time_after_401
+    ),
     case!("phone.push_token", "A device can register its push token", push_token),
     case!(
         "phone.push_registration_order",
@@ -2135,6 +2140,36 @@ async fn phone_stale_timestamp(context: Context) -> CaseResult {
     let response = phone.signed_with("GET", &path, Vec::new(), Tamper::ClockOffsetMs(-120_000)).await?;
     ensure!(response.ok(), "a timestamp two minutes old was refused: {}", response.describe());
     Ok("six minutes off refused in both directions, two minutes off accepted".to_owned())
+}
+
+/// The way of a phone after a 401: it takes the relay's time and signs once
+/// more. A phone that the relay does not know gets a second 401.
+async fn phone_time_after_401(context: Context) -> CaseResult {
+    let (_workstation, phone) = paired(&context).await?;
+    let path = phone.events_path(0);
+    let an_hour = 3_600_000;
+    for offset in [-an_hour, an_hour] {
+        let first = phone.signed_with("GET", &path, Vec::new(), Tamper::ClockOffsetMs(offset)).await?;
+        ensure!(first.status == 401, "a clock an hour off was not answered with 401: {}", first.describe());
+        let time = first.date_unix_ms().map_err(|e| format!("a 401: {e}"))?;
+        let second = phone.signed_at("GET", &path, Vec::new(), time).await?;
+        ensure!(second.ok(), "a request signed with the time in Date was refused: {}", second.describe());
+        second.date_unix_ms().map_err(|e| format!("a 200: {e}"))?;
+    }
+
+    // Never paired. A device that was revoked gets the same answer.
+    let stranger = Phone::new(&context.net, &context.relay);
+    let path = stranger.events_path(0);
+    let first = stranger.signed("GET", &path, Vec::new()).await?;
+    ensure!(first.status == 401, "an unknown device was not answered with 401: {}", first.describe());
+    let time = first.date_unix_ms().map_err(|e| format!("a 401 for an unknown device: {e}"))?;
+    let second = stranger.signed_at("GET", &path, Vec::new(), time).await?;
+    ensure!(second.status == 401, "an unknown device was not answered with 401: {}", second.describe());
+
+    let missing = phone.signed("GET", "/v1/events/evt_conformance_none", Vec::new()).await?;
+    ensure!(missing.status == 404, "an unknown event was not answered with 404: {}", missing.describe());
+    missing.date_unix_ms().map_err(|e| format!("a 404: {e}"))?;
+    Ok("let in with the relay's time; an unknown device refused twice".to_owned())
 }
 
 async fn push_token(context: Context) -> CaseResult {

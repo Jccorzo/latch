@@ -388,7 +388,7 @@ is what they mean for the bytes that were refused:
 | No answer: a broken connection, a time limit, the app ended | Yes | It is being sent |
 | `rate_limited` | Yes | The relay does not take it now; the phone tries again |
 | `internal` | Yes | The same |
-| `unauthorized` | Yes, in a request that is signed anew with the time of that moment. A workstation gets this answer to its login, and logs in again | The relay does not accept this phone. The user checks the phone's clock. When it is right, the pairing may have been ended: pair again |
+| `unauthorized` | Yes, once and at once, in a request that is signed anew with the relay's time ([After a 401](05-phone-api.md#after-a-401)). After a second one the phone sends nothing more to this relay. A workstation gets this answer to its login, and logs in again | After the second: this relay does not know this phone any more. Pair again |
 | `unsupported_version` | No | The relay did not take it, because the app is too old for this relay |
 | `bad_request` | No | The relay did not take it |
 | `not_found` | No | The same |
@@ -400,10 +400,11 @@ is what they mean for the bytes that were refused:
   as if the answer had no body. A workstation has no status to go by: it does
   not send the bytes again.
 - **An HTTP answer without the protocol's error body**, for example of a
-  proxy in front of the relay. The status decides: 400 is `bad_request`, 401
-  and 403 are `unauthorized`, 404 is `not_found`, 410 is `expired`, 413 is
-  `too_large`, 429 is `rate_limited`. Every other status is `internal`, a
-  redirect and an unexpected 2xx included.
+  proxy in front of the relay. The status decides: 400 is `bad_request`, 404
+  is `not_found`, 410 is `expired`, 413 is `too_large`, 429 is
+  `rate_limited`. Every other status is `internal`, a redirect and an
+  unexpected 2xx included, and also 401 and 403: they are not the relay's
+  word about this phone, and the phone tries again later.
 
 **"The relay did not take it" says no more than that.** It never means that
 the message did not arrive, that nothing ran, or that the agent goes on: an

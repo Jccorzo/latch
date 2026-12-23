@@ -91,6 +91,7 @@ must pass it.
 
 - The signed path is the request target exactly as sent: path and query, such as `/v1/devices/dev_1/events?after=3`. **[suite]** checks that a signature over another path or query is refused.
 - Missing headers, an unknown device, a bad timestamp, a timestamp more than five minutes from the relay's clock, and a signature that does not verify are all 401 `unauthorized`. **[suite]** accepts 401 or 403. Exactly five minutes off is accepted.
+- Every answer has `Date` (the HTTP library writes it) and `Access-Control-Expose-Headers: date`, so that a phone can sign once more with the relay's time after a 401. **[suite]** The relay answers no preflight and allows no other origin.
 - `Latch-Timestamp` must be plain decimal digits (`latch_proto::phone::parse_timestamp`): a sign, a leading zero, white space or a fraction is 401, even when the signature would verify for the number.
 - For `/v1/devices/{device_id}/...` the `Latch-Device` header must equal the path's device; otherwise 401. **[suite]** checks 4xx.
 - The relay does not remember signatures, so a captured request can be replayed until its timestamp is five minutes old. Open question for the specification.
@@ -126,7 +127,7 @@ must pass it.
 - A WebSocket message over 1 MiB closes the connection; the relay tries to send `error` `too_large` first. **[suite]** sends 4 MiB and accepts an error frame or a closed socket.
 - Body caps: `pair/complete`, `push-token` and `session-broken` 64 KiB (the largest valid registration is about 42 KB), `decision` and `messages` 128 KiB, `GET` requests no body, blob upload exactly the announced size. Larger is 413. **[suite]** sends 4 MiB and accepts any 4xx or a closed connection.
 - An oversized body is read and thrown away (up to 32 MiB) before the 413 is sent, so the client can read the answer.
-- Each WebSocket may send 100 frames a second with a burst of 200. A frame over the limit is dropped and answered with `error` `rate_limited`; the connection stays open.
+- Each WebSocket may send 100 frames a second with a burst of 200. A frame over the limit is dropped and answered with `error` `rate_limited`; the connection stays open, however many come. **[suite]** checks that 200 at once are taken, and that 1000 at once close nothing.
 - Each HTTP connection may make 100 requests a second with a burst of 200; over that is 429. The limit is per TCP connection, so it does not slow a client that opens many connections.
 - At most 1024 workstations and 4096 devices are registered; beyond that, new ones get `rate_limited`.
 

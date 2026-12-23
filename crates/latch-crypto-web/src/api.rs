@@ -180,6 +180,24 @@ pub fn sign_request(auth_key: JsValue, device_id: JsValue, relay_url: JsValue, r
     ))
 }
 
+#[wasm_bindgen(js_name = signRequestAt)]
+pub fn sign_request_at(
+    auth_key: JsValue,
+    device_id: JsValue,
+    relay_url: JsValue,
+    request: JsValue,
+    timestamp_unix_ms: JsValue,
+) -> Answer {
+    start_call();
+    answer(ffi::sign_request_at(
+        arg(&auth_key, "authKey")?,
+        arg(&device_id, "deviceId")?,
+        arg(&relay_url, "relayUrl")?,
+        arg(&request, "request")?,
+        arg(&timestamp_unix_ms, "timestampUnixMs")?,
+    ))
+}
+
 #[wasm_bindgen(js_name = requestSigningInput)]
 pub fn request_signing_input(
     device_id: JsValue,

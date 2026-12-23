@@ -41,7 +41,7 @@ test("the entry points export nothing the phones do not have", () => {
 });
 
 test("no function that takes a private signing key is in the main entry point", () => {
-  assert.deepEqual(Object.keys(testing).sort(), ["createDeviceKeys", "respondToPairing", "sessionBrokenRequest", "signRequest"]);
+  assert.deepEqual(Object.keys(testing).sort(), ["createDeviceKeys", "respondToPairing", "sessionBrokenRequest", "signRequest", "signRequestAt"]);
   for (const declared of surface.functions.filter((f) => f.entry === "main")) {
     for (const arg of declared.args) {
       assert.notEqual(arg.name, "authKey", declared.name);

@@ -284,7 +284,7 @@ let refusal = try parseErrorResponse(status: 404, body: notFound)
 check(refusal.code == .notFound && refusal.message == "no such event")
 check(refusal.sealedEnvelope == .giveUp)
 let fromProxy = try parseErrorResponse(status: 403, body: Data("<html>".utf8))
-check(fromProxy.code == .unauthorized && fromProxy.message == nil)
+check(fromProxy.code == .unrecognized && fromProxy.message == nil)
 check(fromProxy.sealedEnvelope == .sendAgain)
 check(try parseErrorResponse(status: 302, body: Data()).code == .unrecognized)
 
@@ -294,6 +294,10 @@ let request = try signRequest(
 check(request.method == "POST")
 check(request.url == "https://relay.example/v1/events/\(mediumSummary.eventId)/decision")
 check(request.headers.map { $0.name } == ["content-type", "latch-device", "latch-timestamp", "latch-signature"])
+let atRelayTime = try signRequestAt(
+    authKey: keys.authKey, deviceId: pairing.deviceId, relayUrl: pairing.relayUrl, request: sealedSteer.request,
+    timestampUnixMs: 1_800_000_000_000)
+check(atRelayTime.headers.contains { $0.name == "latch-timestamp" && $0.value == "1800000000000" })
 check(try eventsRequest(deviceId: pairing.deviceId, afterSeq: 7).path == "/v1/devices/\(pairing.deviceId)/events?after=7")
 
 workstation.close()

@@ -108,6 +108,8 @@ impl Url {
 pub struct HttpResponse {
     /// The status code.
     pub status: u16,
+    /// The headers.
+    pub headers: hyper::HeaderMap,
     /// The whole body.
     pub body: Vec<u8>,
 }
@@ -121,6 +123,26 @@ impl HttpResponse {
     /// True for a 4xx status: the relay refused the request.
     pub fn refused(&self) -> bool {
         (400..500).contains(&self.status)
+    }
+
+    /// The time in `Date`, in Unix milliseconds, as a page of another origin
+    /// reads it: only when `Access-Control-Expose-Headers` names it.
+    pub fn date_unix_ms(&self) -> Result<u64, String> {
+        let text = |name| self.headers.get(name).and_then(|value| value.to_str().ok());
+        let date = text(hyper::header::DATE).ok_or("the answer has no Date")?;
+        let time = httpdate::parse_http_date(date).map_err(|_| format!("Date is not an HTTP date: {date:?}"))?;
+        let exposed = self
+            .headers
+            .get_all(hyper::header::ACCESS_CONTROL_EXPOSE_HEADERS)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(','))
+            .any(|name| name.trim() == "*" || name.trim().eq_ignore_ascii_case("date"));
+        if !exposed {
+            return Err("Access-Control-Expose-Headers does not name Date, so a web app cannot read it".to_owned());
+        }
+        let since_1970 = time.duration_since(std::time::UNIX_EPOCH).map_err(|_| "Date is before 1970".to_owned())?;
+        Ok(since_1970.as_millis() as u64)
     }
 
     /// Status and the start of the body, for failure messages.
@@ -260,13 +282,14 @@ impl Net {
         let result = async {
             let response = sender.send_request(request).await.map_err(|e| format!("connection failed: {e}"))?;
             let status = response.status().as_u16();
+            let headers = response.headers().clone();
             let body = http_body_util::Limited::new(response.into_body(), MAX_RESPONSE_BYTES)
                 .collect()
                 .await
                 .map_err(|e| format!("cannot read the response body: {e}"))?
                 .to_bytes()
                 .to_vec();
-            Ok(HttpResponse { status, body })
+            Ok(HttpResponse { status, headers, body })
         }
         .await;
         driver.abort();

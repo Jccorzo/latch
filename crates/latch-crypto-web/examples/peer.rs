@@ -98,6 +98,7 @@ mod native {
             )),
             "pairingCode" => answer(ffi::pairing_code(arg(a, 0)?, arg(a, 1)?)),
             "signRequest" => answer(ffi::sign_request_at(arg(a, 0)?, arg(a, 1)?, arg(a, 2)?, arg(a, 3)?, now()?)),
+            "signRequestAt" => answer(ffi::sign_request_at(arg(a, 0)?, arg(a, 1)?, arg(a, 2)?, arg(a, 3)?, arg(a, 4)?)),
             "requestSigningInput" => answer(ffi::request_signing_input(arg(a, 0)?, arg(a, 1)?, arg(a, 2)?, arg(a, 3)?)),
             "finishRequest" => answer(ffi::finish_request(arg(a, 0)?, arg(a, 1)?, arg(a, 2)?, arg(a, 3)?, arg(a, 4)?)),
             "eventsRequest" => answer(ffi::events_request(arg(a, 0)?, arg(a, 1)?)),

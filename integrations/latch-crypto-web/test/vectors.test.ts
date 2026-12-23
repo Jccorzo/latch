@@ -235,6 +235,9 @@ test("phone-request.json: the bytes to sign, and the signed request", () => {
       testing.signRequest(hex(requests.auth_secret_hex), vector.device_id, RELAY, request),
     );
     assert.deepEqual(direct, signed, vector.name);
+    const time = BigInt(vector.timestamp_unix_ms);
+    const at = testing.signRequestAt(hex(requests.auth_secret_hex), vector.device_id, RELAY, request, time);
+    assert.deepEqual(at, signed, vector.name);
   }
 });
 

@@ -173,7 +173,7 @@ pub(crate) fn http_request(
 /// and `latch-signature`, and `content-type` when there is a body. The
 /// timestamp is this device's clock; the relay refuses a request more than
 /// five minutes off its own, so sign just before sending and sign again for
-/// every retry.
+/// every retry. After a 401 use [`sign_request_at`] with the relay's time.
 ///
 /// This call takes the private key. Where the key cannot be read (a
 /// browser), use [`request_signing_input`] and [`finish_request`], which
@@ -200,13 +200,16 @@ pub fn sign_request(
 }
 
 /// As [`sign_request`], with the time given by the caller instead of read
-/// from the system clock: `timestamp_unix_ms` is the device's clock now.
+/// from the system clock.
 ///
-/// [`sign_request`] is this call with the system clock. This form is not
-/// exported to Swift and Kotlin. It is what the JavaScript binding calls,
-/// with the browser's clock: `wasm32-unknown-unknown` has no system clock.
+/// It is for one case. When the relay answered 401 this device's clock may
+/// be wrong: sign the same request once more with the relay's time, which
+/// every answer of a relay carries in the header `Date`
+/// (`docs/protocol/05-phone-api.md`, "After a 401"). Use that time for
+/// nothing else.
 ///
 /// Errors: as [`sign_request`].
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn sign_request_at(
     auth_key: Vec<u8>,
     device_id: String,
@@ -637,8 +640,9 @@ pub enum RelayErrorCode {
     BadRequest,
     /// Not authenticated, or not allowed: a signature that does not verify,
     /// a clock more than five minutes off, or a device the relay does not
-    /// know or has revoked. The relay does not say which. A 403 from a proxy
-    /// is read as this.
+    /// know any more. The relay does not say which; what a phone does is in
+    /// `docs/protocol/05-phone-api.md`, "After a 401". This is always the
+    /// relay's own word: a 401 or 403 of a proxy is `Unrecognized`.
     Unauthorized,
     /// The relay does not speak this protocol version.
     UnsupportedVersion,
@@ -658,8 +662,8 @@ pub enum RelayErrorCode {
     Internal,
     /// The answer is not one the protocol defines: no error body this
     /// library reads, and a status with no code of its own. This includes a
-    /// redirect and an unexpected 2xx status. Treat it as a failure of the
-    /// relay.
+    /// redirect, an unexpected 2xx status, and a 401 or 403 without the
+    /// error body. Treat it as a failure of the relay.
     Unrecognized,
 }
 
@@ -700,11 +704,11 @@ pub struct RelayRefusal {
 
 /// The code for a status when the body says nothing. 429 is read as
 /// `RateLimited`, the one of its two codes that says "try again". None for a
-/// status that is no answer of the protocol.
+/// status that is no answer of the protocol, and for 401: without the
+/// relay's own body nobody can say that it is about this phone.
 fn code_for_status(status: u16) -> Option<ErrorCode> {
     match status {
         400 => Some(ErrorCode::BadRequest),
-        401 | 403 => Some(ErrorCode::Unauthorized),
         404 => Some(ErrorCode::NotFound),
         410 => Some(ErrorCode::Expired),
         413 => Some(ErrorCode::TooLarge),
@@ -867,17 +871,16 @@ mod tests {
         for code in ErrorCode::ALL {
             let status = http_status(&code);
             let read = code_for_status(status);
-            assert_eq!(read.as_ref().map(http_status), Some(status), "{code:?} is read as {read:?}");
+            let wanted = (code != ErrorCode::Unauthorized).then_some(status);
+            assert_eq!(read.as_ref().map(http_status), wanted, "{code:?} is read as {read:?}");
         }
         // The two statuses that stand for two codes each.
         assert_eq!(code_for_status(400), Some(ErrorCode::BadRequest));
         assert_eq!(code_for_status(429), Some(ErrorCode::RateLimited));
-        // A proxy's 403 is a 401.
-        assert_eq!(code_for_status(403), Some(ErrorCode::Unauthorized));
         for status in [502, 503, 599] {
             assert_eq!(code_for_status(status), Some(ErrorCode::Internal));
         }
-        for status in [0, 200, 204, 301, 302, 307, 405, 418, 600] {
+        for status in [0, 200, 204, 301, 302, 307, 401, 403, 405, 418, 600] {
             assert_eq!(code_for_status(status), None, "{status}");
         }
     }

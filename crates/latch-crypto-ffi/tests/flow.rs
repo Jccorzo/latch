@@ -1372,8 +1372,9 @@ fn a_refused_answer_is_read_into_a_code() {
     for body in [&b""[..], b"<html>Bad gateway</html>", b"{}", br#"{"code":"teapot","message":"x"}"#, b"null"] {
         for (status, code, rule) in [
             (400, BadRequest, GiveUp),
-            (401, Unauthorized, SendAgain),
-            (403, Unauthorized, SendAgain),
+            // Without the relay's own body: a proxy's word, not the relay's.
+            (401, Unrecognized, SendAgain),
+            (403, Unrecognized, SendAgain),
             (404, NotFound, GiveUp),
             (410, Expired, GiveUp),
             (413, TooLarge, GiveUp),

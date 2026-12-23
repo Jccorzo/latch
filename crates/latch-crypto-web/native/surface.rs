@@ -21,10 +21,11 @@ use uniffi_meta::{EnumShape, Metadata, Type};
 /// Functions that take or return a private signing key. They are exported
 /// from the package's `testing` entry point and not from its main one, with
 /// the reason for each.
-pub const TESTING_ONLY: [(&str, &str); 4] = [
+pub const TESTING_ONLY: [(&str, &str); 5] = [
     ("createDeviceKeys", "returns the auth key as bytes; a web app makes its keys with WebCrypto, not extractable"),
     ("respondToPairing", "takes the auth key as bytes; a web app calls respondToPairingWithPublicAuthKey"),
     ("signRequest", "takes the auth key as bytes; a web app calls requestSigningInput and finishRequest"),
+    ("signRequestAt", "takes the auth key as bytes; a web app calls requestSigningInput and finishRequest"),
     (
         "sessionBrokenRequest",
         "takes the auth key as bytes; a web app calls prepareSessionBroken and finishSessionBroken",

@@ -114,12 +114,11 @@ Rules that follow from the table:
 
 - **There is no 403.** A revoked or unknown device gets the same 401 as a bad
   signature or a wrong clock. The relay does not tell a caller which it was,
-  so a device identifier cannot be probed. The price is that a phone cannot
-  tell from this answer alone that it was revoked; how a phone learns that is
-  still open
-  ([open-items.md](open-items.md#n-8-phone-requests-that-are-not-defined)).
-  A proxy in front of a relay may answer 403; a phone MUST treat 403 as it
-  treats 401.
+  so a device identifier cannot be probed, and it does not have to remember
+  the phones that were removed. A phone finds out with the relay's time
+  ([After a 401](#after-a-401)).
+  A proxy in front of a relay may answer 403. It says nothing about the
+  phone, and the phone tries again later.
 - **Unknown and not-yours are the same answer.** A relay MUST NOT answer 404
   for "does not exist" and something else for "exists, but belongs to another
   device". Both are 404 `not_found`.
@@ -147,8 +146,52 @@ A later version may add error codes: `code` is an open enumeration
 The relay conformance suite (`latch-conformance`) checks these answers only as
 far as it did before this table was written: it requires 401 or 403 where
 authentication fails, accepts any 4xx status for the other refusals, and
-does not check the error body. It was not made stricter. A relay SHOULD
+does not check the error body. One case is stricter: a wrong clock and an
+unknown device are 401, with the relay's time. A relay SHOULD
 follow the table exactly; the reference relay (`latch-dev-relay`) does.
+
+### After a 401
+
+A relay does not say why it answers 401. A phone meets it for two reasons:
+its clock is wrong, or the relay does not know the device any more. The time
+tells them apart.
+
+**Every answer of a relay MUST carry the header `Date`** with the relay's time
+([RFC 9110, section 6.6.1](https://www.rfc-editor.org/rfc/rfc9110#section-6.6.1)),
+also a refusal. **It MUST also carry `Access-Control-Expose-Headers: Date`**,
+whatever the origin of the request: without it a browser does not show the
+time to a page of another origin.
+
+1. **The first 401.** The phone reads `Date` and sends the same request once
+   more, at once, signed anew with that time in `Latch-Timestamp`.
+2. **The relay takes it.** The phone's clock is wrong. The phone asks the user
+   to set it. Until then it signs its requests to this relay with its own
+   time plus the difference.
+3. **A second 401.** This relay does not know the device any more. The phone
+   stores that with the pairing, sends nothing more for this pairing, not even
+   an answer or a stop that waits, and offers to pair again
+   ([01-pairing.md](01-pairing.md#pairing-again)). A phone that is waiting for
+   its first `paired` says that the pairing did not come about.
+
+- **It is the relay's word only.** The phone says "This relay does not know
+  this phone any more". It does not say that the computer removed it: a relay
+  may have lost its data, or may not tell the truth.
+- **Only the relay's own 401 counts**: one with the error body, the code
+  `unauthorized` and a `Date`. After a 403, or a 401 without one of these, a
+  proxy may have answered. The phone concludes nothing and tries again later.
+- **When the second try has no answer, or another refusal**, the phone
+  concludes nothing. It does what the refusal asks for
+  ([03-envelope.md](03-envelope.md#when-the-relay-refuses)), and begins with
+  step 1 again when it next meets a 401.
+- **The relay's time is for `Latch-Timestamp` and nothing else.** A phone MUST
+  NOT use it for the time in a decision or a command, for the expiry of an
+  event, or for how long it waits for a result. A dishonest relay could
+  otherwise choose these times.
+- **What was sent before and has no result stays open**, by the phone's own
+  time: "not known", as in
+  [04-decisions.md](04-decisions.md#when-no-result-comes).
+- The keys and the session stay until a new pairing is confirmed. The phone
+  names its old identifier in it (`replaces_device_id`).
 
 ## Request signing
 
@@ -262,7 +305,8 @@ offset  length  field                        bytes
    signed.
 
 A request that fails any step is answered with 401 `unauthorized`
-([Errors](#errors)). There is no
+([Errors](#errors)); what a phone does then is in
+[After a 401](#after-a-401). There is no
 per-request nonce: a request captured in transit could be sent again within
 the five-minute window. TLS is what prevents the capture
 ([open-items.md](open-items.md#r-6-signed-requests-can-be-repeated-for-five-minutes)).

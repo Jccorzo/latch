@@ -225,6 +225,7 @@ export const VALID: Record<string, unknown[]> = {
   sessionBrokenRequest: [noticeState, hex(notice.auth_secret_hex), stray, 5n, 1_800_000_000_000n],
   sessionInfo: [envelopeState],
   signRequest: [hex(requests.auth_secret_hex), postDecision.device_id, RELAY, relayRequest],
+  signRequestAt: [hex(requests.auth_secret_hex), postDecision.device_id, RELAY, relayRequest, 1_800_000_000_000n],
   versions: [],
   webPushKeyRequest: [RELAY],
 };

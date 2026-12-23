@@ -338,6 +338,19 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     let answer = send(&net, &unsigned).await;
     assert_eq!((answer.status, refusal(&answer).code), (401, RelayErrorCode::Unauthorized), "{}", answer.describe());
 
+    // A phone whose clock is wrong: 401, then in with the relay's time.
+    let request = events_request(phone.device_id.clone(), 0).unwrap();
+    let at = |time: u64| {
+        let (key, id, url) = (phone.auth_key.clone(), phone.device_id.clone(), phone.relay_url.clone());
+        sign_request_at(key, id, url, request.clone(), time).unwrap()
+    };
+    let answer = send(&net, &at(latch_proto::ids::unix_ms() + 3_600_000)).await;
+    let refused = refusal(&answer);
+    assert_eq!((answer.status, refused.code), (401, RelayErrorCode::Unauthorized), "{}", answer.describe());
+    assert!(refused.message.is_some(), "this 401 is the relay's own");
+    let answer = send(&net, &at(answer.date_unix_ms().unwrap())).await;
+    assert_eq!(answer.status, 200, "{}", answer.describe());
+
     // A phone the relay has never heard of gets the same 401 as a bad
     // signature: the relay does not say which it was.
     let stranger = SigningIdentity::generate();

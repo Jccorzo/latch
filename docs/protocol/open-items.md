@@ -63,9 +63,8 @@ phone gets a long list in parts (see [Settled](#settled)). Still not defined:
   which entries they hold, how a phone learns that there are more and what a
   later `after` removes is settled
   ([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq));
-- how a phone learns it was revoked, and how a phone removes itself. A revoked
-  device gets 401 `unauthorized`, the same answer as a bad signature or a
-  wrong clock, so the answer alone does not tell it;
+- how a phone removes itself. How it learns that a relay does not know it any
+  more is settled ([05-phone-api.md](05-phone-api.md#after-a-401));
 - the size limits of the request bodies. The reference relay has numbers
   (N-12); the specification has none;
 - whether a phone request should ever be answered `quota_exceeded`. The
@@ -1052,6 +1051,7 @@ it is written.
 | R-11. Inline diffs barely fit in a push | A diff travels as text and not as base64, and an event that is too long for its push is compressed. A diff of up to about 3.9 KB then usually fits, where the limit was 896 bytes. `INLINE_PATCH_MAX_BYTES` is 8,192, a ceiling that no longer comes from what a push carries. The limits of the services are still marked "To verify" (C-12, C-14) | [05-phone-api.md](05-phone-api.md#size), [07-events.md](07-events.md#diff_summary) |
 | N-3. Compression | Compression byte `1` is a raw DEFLATE stream whose output is the payload: 1 to 65,536 bytes, with the limit kept while unpacking. A workstation uses it only where it makes a message fit in its push, because the length says a little about the content. What was chosen in building it is C-13 under [To confirm](#to-confirm) | [03-envelope.md](03-envelope.md#compression), `vectors/envelope.json` |
 | N-7. The push payload | One body for APNs, FCM and Web Push, where it sits in each, what a relay sets for each kind and urgency, and the one length that decides whether an envelope travels inside. A browser learns the relay's key with `GET /v1/push/web-key` and is sent alerts only. What the services accept is assumed and marked "To verify". The choices are C-11, C-12, C-15 and C-16 | [05-phone-api.md](05-phone-api.md#push-payloads), `vectors/push-body.json` |
+| N-8 (part). How a phone learns that it was removed | From a second 401. Every answer of a relay carries `Date`, readable for a page of another origin. After a 401 the phone signs once more with that time; a second 401 means that this relay does not know the device any more. There is no error of its own for it, and a relay keeps no memory of removed phones | [05-phone-api.md](05-phone-api.md#after-a-401) |
 | N-8 (part). One event, and long lists | `GET /v1/events/{event_id}` returns one event the relay holds for the device. The events answer has rising `seq` and says `more` when there is more. `after` moves only with that answer, never with a push. The choices are C-18 | [05-phone-api.md](05-phone-api.md#get-v1eventsevent_id) |
 | Push registration: the app, the Live Activities, the relay's key | `apns` and `fcm` carry `app_id`; `apns` carries `live_activity`, with the token that starts one and at most 8 that update one; `web_push` carries `key_id`. Tokens are printable ASCII without a space, at most 4,096 bytes. The choices are C-16 and C-17 | [05-phone-api.md](05-phone-api.md#pushregistration), `vectors/push-registration.json` |
 | N-6 (part). Blob size | `BLOB_MAX_BYTES` = 5,000,000, and `BlobRef.size` is the stored size (nonce, ciphertext, tag). Upload, lifetime and associated data are still open in N-6 | [07-events.md](07-events.md#diff_summary) |
