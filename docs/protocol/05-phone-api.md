@@ -803,6 +803,13 @@ that is a command: `STOP`
 ([04-decisions.md](04-decisions.md#stopping-an-agent-at-any-time)).
 
 <!-- include: examples/phone/message-request.json -->
+```json
+{
+  "message_id": "msg_00000000000000000000000023",
+  "expires_at_unix_ms": 1800000631000,
+  "ciphertext": "AgEBUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAbCxsrO0tba3uLm6u7y9vr_AwcLDxMXGx33KyGWGF2-bwI_Lp5EC9dOid3ns2KQkkMKlYpa4z61EgD5Vl_lZKAnHyf-Oy3rKBFxEZbB4iRdFmdmfgZKJg4KSvkZ_SZ8SUSKn7NuUPeDajaV8-dYn8SsTBJDseswKrJEru7BOdRUsx7xahJPGBKBuQZPfoY0aOEOpwrrjyd3KvuIfQWA1_XDj5aYWsRXsg7m1NuY9AmKbOyKxPbYyDwjCTdzsDcj77fBfnPtaR2gbrJsKy7o4TM0G4MxqUhNrQxQdCwWX-w6SjMfnK0FO7ECo75DWAXrORHvMxr1mKpJ4eriK9m3Re9I7tAXDXb3gkZyH60dhG6BYRTrwatEvA8zfQoLJw8S9DRON_fjfyVbXcwzPEZq_QSL-k46ptNRg4fojblp7JaSyBxGk9hkm2DdE1zhuvMbjDWNovEOLNlq0stGMWkNWvWCUpgbA77wrYk-22_v3GmFS8qxg_p7p6g--FgSxqaod5uLh8li2SZSwoy24a3RvLVv_tovgr92HGkHrUxp3AkhzaVFWVoZ2YxDP_9YZxZkTJqG2wvUd7tQ94kI4fEffk7FCW98MbrjLbUnuhZWe__Ek5f2H6GwwdpBaaSSPOjBrrlMCXHF4BWiipBqYMhLEAR2DA6um2sdEVweVZzJ5a4y_KkNWMPnXY2po1fCV7keb2AxPCA298YdHd62hzYsiqnacXssPDwXVBeyzDJslbJ4cGYt0sVjPaHPRhk3hbWFeNKDmt3MyVVV5oP_S-yVu6wlI8rre-YvtA-lg6P5aE_0RdaitNhX-fNPQZNmjIHo-8ke-IT2h8a8B0cvqzfAzUjzY4mt--0YA6paUJAtj50ro3p5D7h4HP9r-XfPNEDsjQGYw8d0gElQ6mVoQqt57f_fQ0h8fnLC2TZLRT22Cq0gAcRmgjPmIlyGYn0FNBc7V0Jbf94BvIZpszKt1BhJqXOxDNk4h2K4VMC_lA8RJLXZYD0vMkqVvtt_9RBMloIbHHq6-tUuo8OCXBTI2N0lyqknBpHc4dKZqft5a0Ci2zJSwRJ0W3ewAqVSFtO0CSqM7YfHhWbpTKusIaY4YjNnO9NCnqIetriEGHPfxpLKVUmft6IilcgbtScrsA2kepSqPN53fArORf2iID6-qJJfkDOOuqwov9K-gqdnyqO31nJ9sK8Zo7bk5Fo-1_QRS6UgNwUPXT10ik4NGFG6cs-AHmvOnuikzWMzG-6pneHdmMjOdB6ESTfZgt003fPs0-5bB_MhT0LSfvv4QrZGg9V-kFDkRB1FzvhlhVTiREkC3TLZMbcYwpRiRAv6w9Bga1-w5cw32lCI5Mzn5eDV2vS6bmU-TW9zQBUCrLD_CLRfcWitCijdBk_E6ufnDSJ87rBI7XDbhv7SGD6mJ"
+}
+```
 
 | Field | Value |
 |:--|:--|
@@ -1018,6 +1025,27 @@ So is a `command` of a kind the workstation does not know.
 ```
 
 <!-- include: examples/phone/phone-message-command.json -->
+```json
+{
+  "type": "command",
+  "command": {
+    "command_id": "cmd_00000000000000000000000022",
+    "workstation_id": "wks_00000000000000000000000001",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+    "command": "STOP",
+    "harness": "example-harness",
+    "session_id": "ses_example",
+    "issued_at_unix_ms": 1800000031000,
+    "expires_at_unix_ms": 1800000631000,
+    "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+    "user_presence": "device_unlocked",
+    "signature": {
+      "alg": "ES256",
+      "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+    }
+  }
+}
+```
 
 ## Push payloads
 
@@ -1053,6 +1081,7 @@ example message                                            payload bytes  blocks
 paired                                                               173       1                   778
 event (the approval request example)                                1079       3                  2143
 decision (the approve example)                                       615       2                  1460
+command (the stop example)                                           525       2                  1460
 event (that request with a 896-byte inline diff)                    2428       5                  3508
 ```
 

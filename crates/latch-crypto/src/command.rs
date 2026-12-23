@@ -98,10 +98,7 @@ impl crate::decision::SoftwareDecisionKey {
     /// Signs a command, as a phone's keystore does.
     pub fn sign_command(&self, command: Command) -> SignedCommand {
         let sig = self.sign_bytes(&command.signing_input());
-        SignedCommand {
-            command,
-            signature: latch_proto::decision::DecisionSignature { alg: SignatureAlg::Es256, sig },
-        }
+        SignedCommand { command, signature: latch_proto::decision::DecisionSignature { alg: SignatureAlg::Es256, sig } }
     }
 }
 

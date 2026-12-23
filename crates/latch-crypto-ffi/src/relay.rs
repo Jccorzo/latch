@@ -449,12 +449,7 @@ pub fn parse_events_response(body: Vec<u8>) -> Result<EventsResponse, LatchError
             Some(notice) => Some(serde_json::to_vec(notice).map_err(|_| LatchError::Internal)?),
             None => None,
         };
-        Ok(EventsResponse {
-            paired: response.paired,
-            entries,
-            pairing_reveal: response.pairing_reveal,
-            session_broken,
-        })
+        Ok(EventsResponse { paired: response.paired, entries, pairing_reveal: response.pairing_reveal, session_broken })
     })
 }
 

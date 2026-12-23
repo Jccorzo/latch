@@ -14,8 +14,8 @@ use latch_proto::ids::unix_ms;
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
     http_status, parse_timestamp, request_signing_input as proto_request_signing_input, DecisionRequest,
-    DeviceEventsResponse, EntryType as ProtoEntryType, ErrorBody, PairCompleteRequest, PhoneMessage, PushRegistration as ProtoPushRegistration,
-    QueuedEvent, WorkstationMessage,
+    DeviceEventsResponse, EntryType as ProtoEntryType, ErrorBody, PairCompleteRequest, PhoneMessage,
+    PushRegistration as ProtoPushRegistration, QueuedEvent, WorkstationMessage,
 };
 use latch_proto::relay::{DeliveryKind as ProtoDeliveryKind, ErrorCode};
 use p256::ecdsa::Signature;
@@ -625,7 +625,10 @@ fn a_stop_that_does_not_count_is_not_sealed() {
         Some(LatchError::InvalidSignature)
     );
     // What was prepared as a decision does not finish as a command.
-    assert!(matches!(finish(state.clone(), decision.prepared, signed.clone(), der), Some(LatchError::InvalidArgument(_))));
+    assert!(matches!(
+        finish(state.clone(), decision.prepared, signed.clone(), der),
+        Some(LatchError::InvalidArgument(_))
+    ));
     // The state of another pairing.
     let (_, stranger) = pair();
     assert_eq!(finish(stranger.state, prepared.prepared.clone(), signed.clone(), der), Some(LatchError::WrongSession));
@@ -1368,12 +1371,8 @@ fn a_notice_counts_only_when_this_pairings_workstation_signed_it_for_this_sessio
     let good = sign_session_broken(&workstation.identity, Role::Workstation, wks, device, id, 1_800_000_000_000);
 
     // It arrives in the relay's answer, and is read from there.
-    let response = DeviceEventsResponse {
-        events: vec![],
-        paired: true,
-        pairing_reveal: None,
-        session_broken: Some(good.clone()),
-    };
+    let response =
+        DeviceEventsResponse { events: vec![], paired: true, pairing_reveal: None, session_broken: Some(good.clone()) };
     let parsed = parse_events_response(serde_json::to_vec(&response).unwrap()).unwrap();
     let carried = parsed.session_broken.expect("the notice is passed on");
     assert_eq!(

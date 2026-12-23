@@ -253,7 +253,12 @@ impl Gate {
                 agent_type: None,
             },
             action: self.action(),
-            capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: self.can_cancel },
+            capabilities: Capabilities {
+                can_block: true,
+                can_steer: true,
+                can_edit_args: true,
+                can_cancel: self.can_cancel,
+            },
             diff: self.diff.clone(),
             max_wait_ms: self.max_wait_ms,
             mode: Default::default(),
@@ -350,7 +355,10 @@ impl Phone {
                 for item in phone.poll().expect("the phone can poll").items {
                     if found.is_none() && wanted(&item) {
                         found = Some(item);
-                    } else if matches!(item, Item::DecisionResult { .. } | Item::CommandResult { .. } | Item::Resolved(_)) {
+                    } else if matches!(
+                        item,
+                        Item::DecisionResult { .. } | Item::CommandResult { .. } | Item::Resolved(_)
+                    ) {
                         kept.push(item);
                     }
                 }

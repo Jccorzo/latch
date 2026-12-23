@@ -137,15 +137,9 @@ mod tests {
 
     #[test]
     fn generated_ids_pass_the_shared_rule() {
-        for prefix in [
-            EVENT_PREFIX,
-            WORKSTATION_PREFIX,
-            DEVICE_PREFIX,
-            SLOT_PREFIX,
-            BLOB_PREFIX,
-            MESSAGE_PREFIX,
-            COMMAND_PREFIX,
-        ] {
+        for prefix in
+            [EVENT_PREFIX, WORKSTATION_PREFIX, DEVICE_PREFIX, SLOT_PREFIX, BLOB_PREFIX, MESSAGE_PREFIX, COMMAND_PREFIX]
+        {
             assert!(is_valid_id(&new_id(prefix)));
         }
     }

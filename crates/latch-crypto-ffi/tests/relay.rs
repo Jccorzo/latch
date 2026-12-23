@@ -171,7 +171,8 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     assert_eq!(queued.entries[0].event_id.as_ref(), Some(&event.event_id));
     assert_eq!(queued.entries[0].kind, DeliveryKind::Alert);
     let seq = queued.entries[0].seq;
-    let IncomingMessage::Event { summary, event_json } = phone.open(queued.entries[0].envelope.as_ref().unwrap()) else {
+    let IncomingMessage::Event { summary, event_json } = phone.open(queued.entries[0].envelope.as_ref().unwrap())
+    else {
         panic!("the envelope holds an event");
     };
     assert_eq!(summary.event_id, event.event_id);
@@ -296,7 +297,8 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     workstation.deliver(&phone.device_id, &review).await.unwrap();
     let queued = phone.poll(&net, seq).await;
     assert_eq!(queued.entries.len(), 1);
-    let IncomingMessage::Event { summary, event_json } = phone.open(queued.entries[0].envelope.as_ref().unwrap()) else {
+    let IncomingMessage::Event { summary, event_json } = phone.open(queued.entries[0].envelope.as_ref().unwrap())
+    else {
         panic!("the envelope holds an event");
     };
     let download = summary.blob.expect("the summary names the blob").request;

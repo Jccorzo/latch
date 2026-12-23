@@ -213,7 +213,10 @@ impl Wishes {
         now_unix_ms: u64,
     ) {
         let stage = Stage::Kept { until_unix_ms: now_unix_ms.saturating_add(KEEP_MS) };
-        self.push(Wish { session, device_id: device_id.to_owned(), stop_run, reason, stage, command: None }, now_unix_ms);
+        self.push(
+            Wish { session, device_id: device_id.to_owned(), stop_run, reason, stage, command: None },
+            now_unix_ms,
+        );
     }
 
     /// Takes a stop command that passed every check. `given` says whether a
@@ -363,8 +366,7 @@ mod tests {
 
         let asked = T0 + KEEP_MS - 1;
         let first = wishes.for_request(&session("s1"), true, asked).unwrap();
-        let expected =
-            Given { device_id: "dev_1".into(), stop_run: true, reason: Some("stop".into()), changed: true };
+        let expected = Given { device_id: "dev_1".into(), stop_run: true, reason: Some("stop".into()), changed: true };
         assert_eq!(first, expected);
         assert_eq!(outcome(&wishes, "dev_1", "cmd_1"), CommandOutcome::Stopped);
         // A call the agent asked for at the same time.

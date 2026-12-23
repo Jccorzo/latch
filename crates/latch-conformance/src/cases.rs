@@ -18,8 +18,8 @@ use latch_proto::event::RiskLevel;
 use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX, EVENT_PREFIX, MESSAGE_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
 use latch_proto::notice::SessionBrokenNotice;
 use latch_proto::phone::{
-    http_status, DecisionOutcome, DeviceEventsResponse, EndedBy, EntryType, MessageRequest, PushEnvironment, PushRegistration, QueuedEvent,
-    RefusalReason, SessionBrokenRequest, WorkstationMessage, MAX_CLOCK_SKEW_MS,
+    http_status, DecisionOutcome, DeviceEventsResponse, EndedBy, EntryType, MessageRequest, PushEnvironment,
+    PushRegistration, QueuedEvent, RefusalReason, SessionBrokenRequest, WorkstationMessage, MAX_CLOCK_SKEW_MS,
 };
 use latch_proto::relay::{
     Delivery, DeliveryKind, ErrorCode, RelayFrame, WorkstationFrame, FEATURE_COMMANDS, FEATURE_DECISION_ACK,

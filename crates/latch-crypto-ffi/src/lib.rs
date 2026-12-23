@@ -77,8 +77,8 @@ pub use pairing::{
 pub use relay::sign_request;
 pub use relay::{
     decode_base64url, events_request, finish_request, parse_error_response, parse_events_response, push_token_request,
-    request_signing_input, sign_request_at, DeliveryKind, EntryType, EventsResponse, HttpHeader, HttpRequest, QueuedEntry,
-    RelayErrorCode, RelayRefusal, RelayRequest, SealedEnvelopeRule,
+    request_signing_input, sign_request_at, DeliveryKind, EntryType, EventsResponse, HttpHeader, HttpRequest,
+    QueuedEntry, RelayErrorCode, RelayRefusal, RelayRequest, SealedEnvelopeRule,
 };
 pub use signature::{p256_signature_der_to_raw, p256_signature_raw_to_der, P256_RAW_SIGNATURE_LEN};
 pub use state::{session_info, SessionInfo};

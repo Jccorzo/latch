@@ -578,10 +578,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     out.json("relay/decision.ack.json", &WorkstationFrame::DecisionAck { seq: 17 });
     out.json(
         "relay/message.ack.json",
-        &WorkstationFrame::MessageAck {
-            device_id: fixtures::device_id(),
-            message_id: fixtures::phone_message_id(),
-        },
+        &WorkstationFrame::MessageAck { device_id: fixtures::device_id(), message_id: fixtures::phone_message_id() },
     );
     out.json(
         "relay/message.send.json",

@@ -1,0 +1,26 @@
+offset  length  field                   bytes
+     0      17  label                   6c 61 74 63 68 2f 76 31 2f 63 6f 6d 6d 61 6e 64
+                                        00
+    17       4  command_id: length      00 00 00 1e
+    21      30  command_id              63 6d 64 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                        30 30 30 30 30 30 30 30 30 30 30 30 32 32
+    51       4  workstation_id: length  00 00 00 1e
+    55      30  workstation_id          77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                        30 30 30 30 30 30 30 30 30 30 30 30 30 31
+    85       4  device_id: length       00 00 00 2c
+    89      44  device_id               64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
+                                        66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
+                                        33 61 65 30 37 65 30 61 34 34 62 38
+   133       4  command: length         00 00 00 04
+   137       4  command                 53 54 4f 50
+   141       4  harness: length         00 00 00 0f
+   145      15  harness                 65 78 61 6d 70 6c 65 2d 68 61 72 6e 65 73 73
+   160       4  session_id: length      00 00 00 0b
+   164      11  session_id              73 65 73 5f 65 78 61 6d 70 6c 65
+   175       8  issued_at_unix_ms       00 00 01 a3 18 5c c9 18
+   183       8  expires_at_unix_ms      00 00 01 a3 18 65 f0 d8
+   191       4  nonce: length           00 00 00 10
+   195      16  nonce                   0c 0c 0c 0c 0c 0c 0c 0c 0c 0c 0c 0c 0c 0c 0c 0c
+   211       4  user_presence: length   00 00 00 0f
+   215      15  user_presence           64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
+   230          (end)

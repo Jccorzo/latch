@@ -867,7 +867,8 @@ fn a_command_is_signed_as_documented() {
         opt_field(&mut input, Some(&decode(c["nonce"].as_str().unwrap())));
         opt_field(&mut input, Some(c["user_presence"].as_str().unwrap().as_bytes()));
         assert_eq!(hex::encode(&input), case["signing_input_hex"].as_str().unwrap(), "{}", case["name"]);
-        let signature = p256::ecdsa::DerSignature::from_bytes(&decode(c["signature"]["sig"].as_str().unwrap())).unwrap();
+        let signature =
+            p256::ecdsa::DerSignature::from_bytes(&decode(c["signature"]["sig"].as_str().unwrap())).unwrap();
         p256::ecdsa::signature::Verifier::verify(&key, &input, &signature).unwrap();
     }
 }

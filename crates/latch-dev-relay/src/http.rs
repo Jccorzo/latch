@@ -17,8 +17,8 @@ use axum::{Json, Router};
 use http_body_util::BodyExt;
 use latch_proto::ids::{is_valid_id, unix_ms};
 use latch_proto::phone::{
-    http_status, DecisionRequest, ErrorBody, MessageRequest, PairCompleteRequest, PushRegistration, SessionBrokenRequest,
-    HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
+    http_status, DecisionRequest, ErrorBody, MessageRequest, PairCompleteRequest, PushRegistration,
+    SessionBrokenRequest, HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
 };
 use latch_proto::relay::{signing_host, workstation_id_from_query, ErrorCode};
 use serde::Deserialize;
