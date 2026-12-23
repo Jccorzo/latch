@@ -499,7 +499,7 @@ limit of the approach, and the default only makes a person see it.
 | Item | Weakness | Status |
 |:--|:--|:--|
 | [R-9](protocol/open-items.md#r-9-no-recovery-after-a-key-is-copied), N-1 | No new key agreement during a pairing. Copied session keys open every later message | Open, and decided: this version has none ([re-keying](protocol/open-items.md#re-keying-with-an-asymmetric-ratchet) is not built). Revoke and pair again |
-| [N-2](protocol/open-items.md#n-2-a-kill-command-that-is-not-tied-to-an-event) | A phone cannot stop an agent when it wants to. It can answer a loop notice with "stop", which takes effect at the agent's next request | Open. Only the terminal wrapper sends a notice that offers it ([details](how-it-works.md#stopping-a-run)) |
+| N-2 | A phone could not stop an agent when it wants to | [Closed](protocol/open-items.md#settled). A phone stops a session with a signed command. It takes effect when the agent next asks Latch; it does not interrupt an action that runs, and a relay can withhold it ([details](how-it-works.md#stopping-a-run)) |
 | [N-3](protocol/open-items.md#n-3-compression) | Compression would leak through sizes | Not used today |
 | N-4 | Events were not signed by the workstation | [Closed](protocol/open-items.md#settled). Every message to a phone is signed with the identity key and fits one place in one session. What is left: the key is a plain file |
 | [N-5](protocol/open-items.md#n-5-the-approval-gate-for-agents-that-run-in-the-cloud) | Nothing for agents that run in the cloud | Not built |
@@ -508,7 +508,7 @@ limit of the approach, and the default only makes a person see it.
 | R-11 | A diff barely fitted in a push | [Closed](protocol/open-items.md#settled). A diff is sent inside a request only up to 896 bytes. The limits of the push services are still to verify |
 | [N-8](protocol/open-items.md#n-8-phone-requests-that-are-not-defined) | A phone cannot tell that it was revoked | Open |
 | [N-9](protocol/open-items.md#n-9-delivery-of-the-paired-message), [N-12](protocol/open-items.md#n-12-relay-policy-with-no-numbers) | Relay limits are not specified: slots, sizes, how long events are kept | Open. The reference relay has its own numbers |
-| [N-13](protocol/open-items.md#n-13-two-ways-to-clear-an-event) | The relay can tell a phone that a request is resolved when it is not | Open. It could also just not deliver it |
+| N-13 | The relay can tell a phone that a request is resolved when it is not | Reduced. The workstation's signed result comes with the relay's word. A relay can still leave the result out, or not deliver the request at all |
 | [N-14](protocol/open-items.md#n-14-pattern-grants) | A grant is one tap that allows many actions | Reduced. The workstation proposes each grant and accepts it back only unchanged. None is offered for high or critical risk, and none covers more than medium |
 | [N-16](protocol/open-items.md#n-16-accounts-first-login-and-key-rotation) | A relay trusts the first key it sees for a workstation; the key cannot be replaced | Open |
 | [N-18](protocol/open-items.md#n-18-sharing-a-session-between-two-processes) | Two processes on a phone can damage a shared session | Open. Concerns the phone apps |
@@ -561,7 +561,8 @@ Protections that were planned and that the code does not have:
 - replacing the workstation's identity key;
 - proof that a person was present;
 - a second approver;
-- stopping an agent from the phone at any time, or its processes;
+- stopping an agent's processes from the phone. A stop reaches the agent at
+  its next request;
 - loop detection in the daemon;
 - a visible warning when a bypass run is not guarded;
 - a release, and dependency auditing;

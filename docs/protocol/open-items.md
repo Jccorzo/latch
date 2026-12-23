@@ -29,23 +29,6 @@ The finding that most needs a decision before anyone builds further:
 
 ## Part 1: not settled in version 0
 
-### N-2. A kill command that is not tied to an event
-
-`KILL` and `PAUSE` exist only as decision kinds, and only a `LOOP_DETECTED`
-event accepts them, and only when the adapter can cancel. A user cannot stop
-an agent from the phone unless such an event happens to be pending.
-
-A stand-alone command needs a new `PhoneMessage` variant with its own signing
-input (a new label), a target (which agent session), replay protection that
-does not rely on an event being single-use, and a rule for user presence.
-
-What exists since local protocol version 1 is the path from such an event to
-the agent: an adapter that can cancel says so in `notify`, the phone's `KILL`
-or `PAUSE` on the `LOOP_DETECTED` event is kept by the daemon, and the
-session's next `gate` request is answered `deny` with `stop_run`
-([06-local.md](06-local.md#stopping-a-run)). It still needs a loop notice to
-start from, and it acts only when the agent next asks for a decision.
-
 ### N-3. Compression
 
 The first byte of the framed plaintext is a compression marker. Only `0`
@@ -110,8 +93,9 @@ Settled since the first draft: the answers and status codes of every phone
 request, the error body, the push-token request and the blob download (see
 [Settled](#settled)). Still not defined:
 
-- limits and paging for `GET .../events`, and whether a later `after` lets the
-  relay delete what came before;
+- how many entries a page of `GET .../events` holds. That there are pages,
+  which entries they hold and what a later `after` removes is settled
+  ([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq));
 - how a phone learns it was revoked, and how a phone removes itself. A revoked
   device gets 401 `unauthorized`, the same answer as a bad signature or a
   wrong clock, so the answer alone does not tell it;
@@ -122,9 +106,10 @@ request, the error body, the push-token request and the blob download (see
 
 ### N-9. Delivery of the `paired` message
 
-`WorkstationMessage::Paired` is "the first message of a session". The only
-frame that carries an envelope to a phone is `event.send`, which needs an
-`event_id`, a `kind`, an `urgency` and an expiry time. The code does not say
+`WorkstationMessage::Paired` is "the first message of a session". The
+reference workstation sends it with `event.send`, which needs an
+`event_id`, a `kind`, an `urgency` and an expiry time. `message.send` would
+fit better, and a relay need not take it. The code does not say
 which values the `paired` message uses, or whether it counts against a quota.
 
 Related: `GET .../events` is the request that tells a phone `paired: false`
@@ -146,9 +131,11 @@ The types carry these values; nothing says what they are or bounds them:
 - the largest frame, envelope and number of deliveries in one `event.send`;
 - how long the relay keeps an undelivered event, and whether it may drop one
   before or after `expires_at_unix_ms`;
-- how many unacknowledged decisions a relay keeps for one workstation. That
-  it keeps them, and until when, is settled (see [Settled](#settled),
-  "Decisions are acknowledged");
+- how many unacknowledged decisions a relay keeps for one workstation in
+  all. How many of one device for one event, and until when, is settled (see
+  [Settled](#settled), "Decisions are acknowledged");
+- how many messages in a day a relay takes above the 200 for each device and
+  direction that it has to;
 - whether frames are answered in order, what happens to frames sent before
   `hello_ack`, and whether an `error` closes the connection;
 - the meaning of `ping.t` and `pong.t`, and the keep-alive interval;
@@ -157,15 +144,6 @@ The types carry these values; nothing says what they are or bounds them:
 
 The reference relay in this repository makes its own choices on several of
 these. They are that relay's behaviour, not the protocol, until written here.
-
-### N-13. Two ways to clear an event
-
-`event.resolved` is a cleartext frame that tells the relay an event is done.
-`EVENT_RESOLVED` is an encrypted event with `resolves_event_id`. And
-`DeviceEventsResponse.resolved` is a cleartext list for the phone. The code
-does not say which the workstation sends when, or whether a phone should
-trust the cleartext list (a relay could hide a pending request by listing it
-as resolved; it can equally just not deliver it).
 
 ### N-14. Pattern grants
 
@@ -207,10 +185,14 @@ and what a process does when it finds the state changed under it.
 ### N-19. Clocks
 
 `expires_at_unix_ms` is judged by the workstation's clock. The phone shows a
-countdown by its own clock. `decided_at_unix_ms` is signed and never checked.
-`server_time_unix_ms` is given and has no stated use. Not defined: how much
-skew is tolerated and whether the workstation should measure its offset from
-the relay.
+countdown by its own clock. `server_time_unix_ms` is given and has no stated
+use.
+
+Settled: one allowance, five minutes (`MAX_CLOCK_SKEW_MS`), for the
+timestamp of a phone's request, for a decision dated before its event, and
+for both ends of a command's life. Not defined: whether the workstation
+should measure its offset from the relay, and whether a phone should show
+its countdown by the workstation's clock.
 
 ### N-20. Answers in the local protocol
 
@@ -243,7 +225,7 @@ holding the notes is not misled.
 | D-6 | Inline diff | One field holding zstd-compressed, base64 hunks | `inline_hunks` with `encoding: plain` and base64url `data` |
 | D-7 | Re-keying | The root is re-established at least every 30 days and when the app comes to the foreground | No re-keying, by decision ([Planned](#planned)) |
 | D-8 | Skipped keys | Kept for a bounded time | Kept until used or pushed out by count (256). No time limit. A receiver may jump up to 65536 numbers ahead |
-| D-9 | Kill | A message from phone to workstation in its own right | A decision kind for `LOOP_DETECTED` only (N-2) |
+| D-9 | Kill | A message from phone to workstation in its own right | Both: a command, `STOP`, for any session at any time, and the decision kind `KILL` for `LOOP_DETECTED` |
 | D-10 | Capabilities | `can_steer`, `can_edit_args`, `can_cancel` | Those three and `can_block` |
 | D-11 | Absent fields in JSON | Examples write `null` | Absent optional fields are left out, except the two hashes; `null` is accepted on input |
 | D-12 | Envelope header | Version, suite, workstation, device, sequence | Version, suite, direction, epoch, sequence. The identifiers are in the associated data, not in the envelope |
@@ -381,11 +363,11 @@ Questions:
   workstation's owner configured more, and never covers more risk than the
   event it came from (see [Settled](#settled)). It is still a rule that
   approves later commands with no one present; that is what a grant is.
-- **`decided_at_unix_ms` and `nonce` do nothing.** One is never compared; the
-  other is only measured. Single use comes from the envelope's sequence
-  number and from what a workstation does today: it takes one accepted
-  decision for an event. Either give them a job (refuse a
-  decision dated before the event was issued; remember nonces) or remove them.
+- **`nonce` does nothing.** It is only measured. Single use comes from the
+  envelope's sequence number and from what a workstation does today: it
+  takes one accepted decision for an event. Either give it a job (remember
+  nonces) or remove it. `decided_at_unix_ms` has a small one: a decision
+  dated more than five minutes before its event is refused.
 - **`EDIT_ARGS`** binds the new arguments by signature and the old action by
   hash. The user saw the old action and typed new arguments; nothing binds
   what the phone displayed.
@@ -424,8 +406,9 @@ defined so far: a poll and a blob download change nothing; a decision
 envelope and a "session broken" notice are refused or ignored the second
 time by the workstation; and a push registration is ordered by its
 timestamp, so that an old one sent again cannot replace a newer one (see
-[Settled](#settled)). A future request that changes state would need its
-own rule.
+[Settled](#settled)). A phone's message has an identifier: the relay stores
+it once, and the workstation could not open it twice. A future request that
+changes state would need its own rule.
 
 The host is not signed either, unlike the workstation login. A request signed
 for one relay is valid at any relay that knows the same device and key.
@@ -493,7 +476,11 @@ Beyond what any relay must know to route:
 - `urgency` and `kind` approximate the risk level and type of every event;
 - envelope sizes step by 512 bytes, which separates a short approval from one
   with a diff; blob sizes are exact;
-- Live Activity counts show how many agents run and how many requests wait.
+- Live Activity counts show how many agents run and how many requests wait;
+- a phone's message that is not a decision is a stop today, so the relay
+  knows that the user stopped something, when, and how long the workstation
+  took to answer. It does not learn which agent. A `message.send` with
+  `alert` tells it that a decision or a stop was refused.
 
 None of this is content. It is a fairly detailed activity record. Whether the
 sequence number and epoch need to be in clear at all (they could be encrypted
@@ -632,29 +619,24 @@ and a new scope `worktree`. These details were chosen with it:
 
 Decided: a relay stores a decision before it answers the phone and delivers
 it again after every `hello_ack` until the workstation acknowledges it, the
-event is resolved or expires, or the device is revoked
+event is resolved or expires, or the device is revoked. The relay numbers
+the decisions, and the acknowledgement names the number
 ([02-relay.md](02-relay.md#decisionack-workstation-to-relay)). Chosen here:
 
-- **The acknowledgement names `event_id` and `device_id`, and a relay holds
-  one decision for each such pair.** Without that, an acknowledgement could
-  not say which of two decisions of one device for one event it means. So a
-  second, different envelope from the same device for the same event is
-  refused with 429 `rate_limited` until the first is acknowledged, and the
-  same envelope again is taken and not stored twice. The other way is an
-  identifier of the relay's own in the `decision` frame, echoed in the
-  acknowledgement; it was not taken because it adds a field to an existing
-  frame and a counter the relay must keep across restarts.
+- **Five unacknowledged decisions** of one device for one event. Enough for
+  a person who answers again while the workstation is away, and few enough
+  that a relay need not guard against them.
+- **The number is the relay's, one counter for a workstation.** The
+  reference relay uses one counter for all, which also orders decisions and
+  phones' messages. A relay that restarts must not give a number twice while
+  an old decision could still be acknowledged.
 - **A refused and an unusable decision are acknowledged.** The
   acknowledgement means "do not deliver this again" and carries no verdict.
   The verdict travels encrypted, from the workstation.
 - **A workstation acknowledges before it sends the result of a refused
-  decision.** Frames on one connection are handled in order, so a phone that
-  has read the refusal never finds the relay still holding the refused
-  decision.
-- **The acknowledgement has no answer, and one for a decision the relay does
-  not hold is not an error.**
-- **Decisions of one workstation are delivered again oldest first**, after
-  the other frames the relay held for it.
+  decision.**
+- **An acknowledgement has no answer**, also when the relay does not know
+  what it names.
 
 What the reference daemon saves before it acknowledges: the session state
 (before it reads the decision), and a grant the decision gave. An event that
@@ -662,6 +644,72 @@ waits for a decision lives in the daemon's memory only, so a daemon that
 stops between the two has lost the event with or without the decision; the
 decision that comes again then no longer opens, is acknowledged, and nothing
 is done with it.
+
+### C-21. To confirm: how a phone learns that a stop is not understood
+
+A phone is not told what its workstation can do. Today it finds out by
+trying:
+
+- a relay that does not know `POST /v1/devices/{device_id}/messages`
+  answers 404 at once;
+- a workstation that does not know commands gives no answer. Its relay is
+  told nothing and keeps the message until its time is over. The phone gives
+  up after the command's life and the allowance for clocks: fifteen minutes.
+
+The other way is a list of features in the `paired` message or in every
+event. It would let a phone hide the button. It was not built, because every
+workstation of this version knows commands, and version 1 is a draft.
+
+### C-22. To confirm: what a stop can and cannot overtake
+
+- **An approval of a phone** never overtakes a stop that the relay took
+  later: the workstation reads everything the relay sends again before it
+  looks at a decision, and looks for a stop once more before it answers a
+  request.
+- **An action that policy allows runs without a connection.** A workstation
+  that is offline, or that has just started and has not logged in yet, cannot
+  know that a stop waits for it. Holding every action back until the relay
+  was reached would stop all work whenever a network is down. So a stop
+  reaches the session's next request *after* the workstation has read it.
+- **Two seconds, or a tenth of the time the request may take, whichever is
+  shorter**, is how long a request waits for the frames sent again. An agent
+  whose hook has a short limit must not be answered too late.
+- **An approval that was announced as `accepted` a moment before the stop
+  was read** may not have let the action run: the stop is looked for last.
+  The phone then has both, `accepted` for the event and `stopped` for the
+  command. Both are true, and an app should let the newer one stand.
+- **To verify:** what each harness does with `stop_run` for a sub-agent, and
+  whether the sub-agent's requests name the session the user saw.
+
+### C-23. To confirm: how long a stop lives
+
+Chosen: ten minutes from the user's tap to the last delivery, with five
+minutes for clocks at either end; one hour for a stop that waits for the
+session's next request; half a minute in which a stopped session's further
+requests are stopped too; twelve hours in which the phone can fetch the
+result.
+
+- The hour can surprise. A user stops an idle agent from the phone, walks to
+  the computer and types the next task: the first request of that task is
+  stopped, with a text that says so. The other choice, a short hold, would
+  let an agent that thinks for ten minutes go on after "stopped at its next
+  request". An app can show the hour, from `until_unix_ms`.
+- There is no way to take a stop back.
+
+### C-24. To confirm: the numbers for results and messages
+
+- A relay keeps a result for 24 hours, and takes one for ten minutes after
+  the event's expiry. The workstation goes on sending it for the same ten
+  minutes.
+- A message lives 24 hours at the most. Ten messages of a device wait for a
+  workstation that is away.
+- At least 200 messages in a day for each device in each direction. A user
+  who answers every request of a busy day wrongly does not reach it. The
+  workstation waits and tries again when a relay answers `rate_limited`, so
+  a result over the limit is late and not lost, for up to an hour.
+- `accepted` is sent although the workstation could not write its own
+  decision record: the record is for the user's later reading, and the
+  action was released.
 
 ## Planned
 
@@ -736,8 +784,8 @@ were chosen with it
 ([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)):
 
 - **Every message is signed, with no exception by type**, including
-  `paired`, `decision_refused`, notices that take no decision, and types a
-  phone does not know. The narrower reading (approval events only) would
+  `paired`, `decision_result`, `command_result`, notices that take no
+  decision, and types a phone does not know. The narrower reading (approval events only) would
   leave a type to downgrade to.
 - **The signed fields.** The label `latch/v1/workstation-message`, then
   `workstation_id`, `device_id`, the session identifier, the epoch, the
@@ -751,10 +799,9 @@ were chosen with it
   working. It does not revoke the pairing by itself and sends no "session
   broken" notice. Whether an app should stop using the pairing after the
   first forged message is left to the app.
-- **The relay's `resolved` list and `paired` flag are not signed.** They are
-  the relay's statements. Covering `resolved` would need a signed message
-  from the workstation in its place (the `EVENT_RESOLVED` event is one, and
-  is signed); see N-13.
+- **The relay's entries of type `resolved` and its `paired` flag are not
+  signed.** They are the relay's statements. The workstation's own word that
+  an event is over is the signed `decision_result` such an entry carries.
 - **The inline patch limit is now 896 bytes** (`INLINE_PATCH_MAX_BYTES`, was
   1,024), so that the example approval request with a full inline diff still
   takes five blocks with the signature in it. Keeping 1,024 and letting that
@@ -836,7 +883,7 @@ it is written.
 | R-4 (part). `edited_args` that is null | Refused by the check when the text of `edited_args` is the value `null`: `incomplete` on `EDIT_ARGS`, `unexpected_field` elsewhere | [04-decisions.md](04-decisions.md#fields-by-kind) |
 | R-14, R-2, G-6. Device identifiers | A device identifier is derived from the device's `auth_key` (`dev_` and 40 hex characters of a labelled SHA-256), and a phone makes a new key for every pairing. The workstation, the relay and the phone each check an identifier against its key wherever they learn both; a mismatch is refused (`device_id` at pairing, `bad_request` at the relay). A relay refuses an identifier it already has, so a device's queue belongs to one workstation. The workstation refuses a pairing whose relay copy differs from the payload. `replaces_device_id` lets a phone that pairs again have its earlier entry removed, after the user confirms | [00-conventions.md](00-conventions.md#device-identifiers), [01-pairing.md](01-pairing.md#pairing-again) |
 | A check without the signature | `decision::check_unsigned(event, decision, device_id, now)` runs every rule but the signature; `check` is built on it, and the phone binding uses it before asking for a signature | [04-decisions.md](04-decisions.md#the-check-without-the-signature) |
-| The phone learns that its decision was refused | `WorkstationMessage::DecisionRefused { event_id, reason }`, with `reason` one of the ten check names. No `resolved` message was added: the relay's `resolved` list and `EVENT_RESOLVED` already say that an event is over (N-13) | [04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused) |
+| N-13. The phone learns what became of its decision, and that an event is over | One message, `decision_result {event_id, outcome, reason?, event_over, decided_by?}`. When an event is over every device it was sent to gets one with `event.resolved` (`deliveries`), which reaches the phone as an entry of type `resolved` in the one list of the events answer. A decision that was refused while its event goes on waiting is answered to its device alone, with `message.send` and an alert. The event type `EVENT_RESOLVED`, the message `decision_refused` and the list `resolved` are gone: there is one way left. What was chosen in building it is C-24 under [To confirm](#to-confirm) | [04-decisions.md](04-decisions.md#telling-the-phone-what-became-of-its-decision), [02-relay.md](02-relay.md#eventresolved-workstation-to-relay), [05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq) |
 | Identifiers (was "nothing checks their shape") | One rule for every identifier: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, not `.` or `..`. Exported as `latch_proto::ids::is_valid_id` and applied by the link parser, the workstation, the reference relay and the test phone | [00-conventions.md](00-conventions.md#identifiers) |
 | R-11. Inline diffs barely fit in a push | The inline limit is set from the arithmetic: `INLINE_PATCH_MAX_BYTES` = 896 (it was 1,024 until messages carried a 64-byte signature), so the example approval request with a full inline diff takes five blocks (3,508 characters in a push, since the header carries a session identifier). The platform limits themselves are still marked "To verify" | [05-phone-api.md](05-phone-api.md#push-payloads) |
 | N-6 (part). Blob size | `BLOB_MAX_BYTES` = 5,000,000, and `BlobRef.size` is the stored size (nonce, ciphertext, tag). Upload, lifetime and associated data are still open in N-6 | [07-events.md](07-events.md#diff_summary) |
@@ -851,4 +898,6 @@ it is written.
 | The WebSocket address names the workstation | A workstation opens `<relay>/v1/ws?workstation_id=<id>`. The relay reads the name without decoding, refuses an address that does not name exactly one workstation (HTTP 400), uses the name only to place the connection until a `hello` for the same workstation is verified, and refuses a `hello` that names another one (`bad_request`, close code 4001). The path and the query are not in the login signing input, which already holds the identifier | [02-relay.md](02-relay.md#the-websocket-address), `vectors/relay-hello.json` |
 | N-4, D-1. Messages from the workstation are signed | In the direction workstation to phone the payload of every envelope is a 64-byte Ed25519 signature by the workstation's identity key, then the message. The signature covers the label `latch/v1/workstation-message`, both identifiers, the session identifier, the epoch, the envelope's sequence number and the message, so it fits one message in one place. A phone verifies before it parses and before its session changes; on a failure (`message_signature`) it shows nothing, keeps its session as it was and reports a possible attack. Every message type is covered, known or not. The longest message is 65,472 bytes. The details chosen with it are in C-9 | [03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed), [05-phone-api.md](05-phone-api.md#messages-inside-envelopes), `vectors/envelope.json` (`signed_messages`), `vectors/pairing.json` (`envelopes`) |
 | R-6 (part), N-8 (part). Push registration | A registration is one of four forms, told apart by `service`: `apns`, `fcm`, `web_push` (a browser: `endpoint`, `p256dh`, `auth`) and `none`. A member of another form is refused. A relay orders registrations by the timestamp of the signed request and keeps the newest: a request that arrives late is answered 410 `expired` and changes nothing, and the same request again is answered 204. The endpoint of a browser's subscription is an `https` URL of a named host, and a relay does not follow redirects from it. The details chosen with it are in C-10 | [05-phone-api.md](05-phone-api.md#put-v1devicesdevice_idpush-token), `vectors/push-registration.json`, `vectors/phone-request.json` (`put_push_token`) |
-| Decisions are acknowledged (N-12, part) | A relay stores a decision before it answers the phone, and delivers it at once and after every `hello_ack` until `decision.ack`, `event.resolved`, the event's expiry or the device's revocation. A workstation saves first and then acknowledges, and acknowledges a repeat without acting on it twice. What was chosen in building it is C-20 under [To confirm](#to-confirm) | [02-relay.md](02-relay.md#decision-relay-to-workstation), [02-relay.md](02-relay.md#decisionack-workstation-to-relay) |
+| Decisions are acknowledged (N-12, part) | A relay stores a decision before it answers the phone, numbers it, and delivers it at once and after every `hello_ack` until `decision.ack` names the number, `event.resolved`, the event's expiry or the device's revocation. It holds up to five different ones of a device for an event. A workstation saves first and then acknowledges, and acknowledges a repeat without acting on it twice. What was chosen in building it is C-20 under [To confirm](#to-confirm) | [02-relay.md](02-relay.md#decision-relay-to-workstation), [02-relay.md](02-relay.md#decisionack-workstation-to-relay) |
+| N-2. Stopping an agent at any time | A signed command, `STOP`, under a label of its own (`latch/v1/command`), sent with `POST /v1/devices/{device_id}/messages` and passed on as a `message` frame until `message.ack`. It names the agent session by the names an event gave, lives ten minutes, is carried out once for each `command_id`, needs an unlocked phone and no biometrics, and counts against no quota. The workstation answers with an encrypted `command_result`. After a login it reads everything the relay sends again before it acts on a decision, so an older approval does not overtake a stop. What was chosen in building it is C-21 to C-24 under [To confirm](#to-confirm) | [04-decisions.md](04-decisions.md#stopping-an-agent-at-any-time), [02-relay.md](02-relay.md#message-frames), [05-phone-api.md](05-phone-api.md#post-v1devicesdevice_idmessages) |
+| N-12 (part). What a relay can do | `hello_ack.features` names it: `decision_ack`, `results`, `messages`, `commands`. A workstation sends the frames of a feature only to a relay that names it | [02-relay.md](02-relay.md#features-of-a-relay) |

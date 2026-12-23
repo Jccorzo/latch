@@ -74,7 +74,7 @@ The rest is a limit of the design, listed in [open-items.md](open-items.md).
 | [01-pairing.md](01-pairing.md) | The pairing link, the Noise handshake, key derivation, the six-digit code |
 | [02-relay.md](02-relay.md) | The workstation's WebSocket: every frame, the login signature, error codes, quotas |
 | [03-envelope.md](03-envelope.md) | Envelope layout, the ratchet, sequence numbers, stored session state, blobs |
-| [04-decisions.md](04-decisions.md) | The decision body, its signing input and signature, and every check before it is accepted |
+| [04-decisions.md](04-decisions.md) | The decision body, its signing input and signature, every check before it is accepted, and what the phone is told; stopping an agent at any time |
 | [05-phone-api.md](05-phone-api.md) | The phone's HTTPS requests, request signing, the messages inside envelopes, push constraints |
 | [06-local.md](06-local.md) | The local socket protocol between `latchd` and hooks, adapters and the command line |
 | [07-events.md](07-events.md) | The event model: every field, the action digest, which decisions each event accepts |
@@ -127,6 +127,7 @@ with no pattern or length, and no schema forbids extra properties.
 | `vectors/envelope.json` | Sealing in both directions with every intermediate value; out-of-order delivery; the skip limit; refused envelopes, each with whether it is answered with a "session broken" notice |
 | `vectors/notice.json` | "Session broken" notices from both sides with their signing inputs; notices that do not count, each with the reason; when the sending limit allows a notice |
 | `vectors/decision.json` | Signing inputs, signatures that verify, and a decision refused by each check; edited arguments signed as text, the same arguments written again under the old signature, and texts that are not read as a decision |
+| `vectors/command.json` | Commands that stop an agent: signing inputs, signatures that verify, a command refused by each check, and texts that are not read as a command |
 | `vectors/action-digest.json` | JSON text: texts that are accepted and kept byte for byte, and texts that are refused (`not_json`, `duplicate_key`, `too_deep`). Action digests, with one value of the arguments written in several ways and a different digest for each; actions that are not read |
 | `vectors/relay-hello.json` | The workstation login signature; relay URLs and the host that is signed for each |
 | `vectors/phone-request.json` | The phone request signature; accepted and refused texts of the timestamp header |
@@ -163,7 +164,8 @@ vector must fail, using the names in the table below.
 | `signature` | An Ed25519 signature did not verify |
 | `pairing_link: <detail>`, `encoding` | The pairing link was refused |
 | `relay_url: <detail>` | A relay URL has no host that can be signed ([02-relay.md](02-relay.md#the-relay-host)) |
-| `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant`, `invalid_comments` | The decision check that failed ([04-decisions.md](04-decisions.md)) |
+| `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `decided_before_issued`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant`, `invalid_comments` | The decision check that failed ([04-decisions.md](04-decisions.md#checks-before-a-decision-is-accepted)) |
+| `wrong_target`, `bad_signature`, `expired`, `issued_in_future`, `invalid_lifetime`, `presence_required`, `incomplete` | In `vectors/command.json`: the command check that failed ([04-decisions.md](04-decisions.md#checks-before-a-command-is-accepted)) |
 | `push_registration` | The JSON is not a push registration: no service or an unknown one, a member of another service, a browser's registration without one of its three members, or a value that is not in its exact form ([05-phone-api.md](05-phone-api.md#pushregistration)) |
 | `not_json`, `duplicate_key`, `too_deep` | Why a text is not JSON text ([00-conventions.md](00-conventions.md#json-text)) |
 
@@ -191,7 +193,9 @@ Several version numbers exist. All are listed in
 - **A new value of an open enumeration is compatible.** Since version 1
   these are open: event types, risk levels, hunk encodings, device
   platforms, error codes, the frame types in both directions on the
-  WebSocket, and the message types in both directions inside envelopes. A
+  WebSocket, the message types in both directions inside envelopes, the
+  types of an entry in the events answer, and the outcomes and reasons in
+  `decision_result` and `command_result`. A
   receiver that meets a value it does not know **never fails on it**: it
   ignores the frame or message, shows a generic notice, or treats the value
   as the strictest case, as the table in
@@ -207,9 +211,9 @@ Several version numbers exist. All are listed in
   There is no version exchange between phone and workstation yet
   ([open-items.md](open-items.md#r-7-what-is-left-of-unknown-values)).
 - **A new value of a closed enumeration is incompatible** and needs a new
-  `PROTOCOL_VERSION`. Closed are: the decision kind, `user_presence`, the
-  scope of a pattern grant, the signature algorithm, the reason of a refused
-  decision, the `kind` and `urgency` of a delivery, a Live Activity
+  `PROTOCOL_VERSION`. Closed are: the decision kind, the command,
+  `user_presence`, the scope of a pattern grant, the signature algorithm,
+  the `kind` and `urgency` of a delivery, a Live Activity
   `status`, the push `service` and `environment`, and everything in the
   local protocol. A receiver refuses a message that holds a value of these
   that it does not know. For the decision kind this is a safety rule and

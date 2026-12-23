@@ -7,6 +7,7 @@ and the limits on push payloads.
 Reference code: `latch_proto::phone`, `latch_proto::relay` (shared types).
 Schemas: `schemas/pair-complete-request.json`, `schemas/push-registration.json`,
 `schemas/device-events-response.json`, `schemas/decision-request.json`,
+`schemas/message-request.json`,
 `schemas/workstation-message.json`, `schemas/phone-message.json`,
 `schemas/live-activity-state.json`, `schemas/error-body.json`. Vectors:
 `vectors/phone-request.json`, `vectors/push-registration.json`.
@@ -20,9 +21,10 @@ pairing link (parameter `r`).
 |:--|:--|:--|:--|:--|
 | `POST /v1/pair/{slot_id}/complete` | no | `PairCompleteRequest` | 204, no body | Finish pairing: hand the handshake message to the workstation |
 | `PUT /v1/devices/{device_id}/push-token` | yes | `PushRegistration` | 204, no body | Replace the device's push registration, unless the relay holds a newer one |
-| `GET /v1/devices/{device_id}/events?after={seq}` | yes | none | 200, `DeviceEventsResponse` | Fetch events that a push did not deliver; learn whether pairing was accepted; receive the workstation's "session broken" notice |
+| `GET /v1/devices/{device_id}/events?after={seq}` | yes | none | 200, `DeviceEventsResponse` | Fetch events, results and other messages; learn which events are over; learn whether pairing was accepted; receive the workstation's "session broken" notice |
 | `POST /v1/devices/{device_id}/session-broken` | yes | `SessionBrokenRequest` | 204, no body | Tell the workstation that the phone cannot use the session |
 | `POST /v1/events/{event_id}/decision` | yes | `DecisionRequest` | 204, no body | Return a sealed decision |
+| `POST /v1/devices/{device_id}/messages` | yes | `MessageRequest` | 204, no body | Send a sealed message that answers no event: stop an agent |
 | `GET /v1/blobs/{blob_id}` | yes | none | 200, the stored blob | Download an encrypted diff |
 
 Request and response bodies are JSON (`content-type: application/json`),
@@ -38,7 +40,7 @@ path segment that fails it.
 ### Success
 
 - A request that changes something (`pair/complete`, `push-token`,
-  `decision`) answers **204** with no body. There is nothing to parse; the
+  `decision`, `messages`) answers **204** with no body. There is nothing to parse; the
   status is the answer.
 - `GET .../events` answers **200** with a `DeviceEventsResponse`.
 - `GET /v1/blobs/{blob_id}` answers **200** with the stored blob as the
@@ -93,9 +95,9 @@ What each one means for a phone request:
 | **Not authenticated**: a signed request without its three headers, a `Latch-Timestamp` that is not plain digits or is more than five minutes off, a signature that does not verify, a `Latch-Device` that differs from the device in the path | 401 | `unauthorized` |
 | **Not allowed, or revoked**: the device is unknown to the relay, was revoked, or its pairing was rejected | 401 | `unauthorized` |
 | **Unknown**: the slot, event or blob named in the path does not exist for this caller. This includes an event that was resolved, an event that was not delivered to this device, a blob of a workstation the device is not paired with, and a blob that has not been uploaded | 404 | `not_found` |
-| **Gone**: the slot was already answered; or a push registration older than the one the relay holds ([below](#a-late-request-does-not-put-an-old-registration-back)) | 410 | `expired` |
+| **Gone**: the slot was already answered; a message whose `expires_at_unix_ms` is over; or a push registration older than the one the relay holds ([below](#a-late-request-does-not-put-an-old-registration-back)) | 410 | `expired` |
 | **Too large**: the body is over the relay's limit for the request | 413 | `too_large` |
-| **Rate limited**: too many requests; the relay cannot hold another decision for the workstation; or the workstation has not yet acknowledged an earlier decision of this device for the same event | 429 | `rate_limited` |
+| **Rate limited**: too many requests; the relay cannot hold another decision for the workstation; the workstation has acknowledged none of the last five decisions of this device for the event, or of the last ten messages; or the device has sent its messages for today | 429 | `rate_limited` |
 | **Quota**: the account's quota is used up. No phone request of the reference relay gives this answer today; the status is fixed so that one can | 429 | `quota_exceeded` |
 | The relay failed | 500 | `internal` |
 
@@ -114,9 +116,10 @@ Rules that follow from the table:
   device". Both are 404 `not_found`.
 - **An expired slot or event is 404, not 410.** The relay forgets expired
   things, so it cannot tell them from things that never existed. 410 is used
-  for a slot that is still remembered and was already answered, and for a
-  push registration that is older than the one the relay holds. In both the
-  request was sound and came too late, and sending it again does not help.
+  for a slot that is still remembered and was already answered, for a
+  push registration that is older than the one the relay holds, and for a
+  message that names a time of expiry which is over. In each the request was
+  sound and came too late, and sending it again does not help.
 - **The two 429 codes differ in what the phone does.** After `rate_limited`
   it tries again later. After `quota_exceeded` trying again does not help
   until the period ends.
@@ -555,7 +558,9 @@ registrations a relay MUST read (`registrations`) and ones it MUST refuse
 
 ## `GET /v1/devices/{device_id}/events?after={seq}`
 
-Signed. Returns what the relay holds for the device.
+Signed. Returns what the relay holds for the device: events, messages that
+are not events, and the word that an event is over. All of them are in one
+list, under one counter.
 
 <!-- include: examples/phone/device-events-response.json -->
 ```json
@@ -591,8 +596,7 @@ Signed. Returns what the relay holds for the device.
 
 | Field | Value |
 |:--|:--|
-| `events` | Events waiting for the device, each as below |
-| `resolved` | Identifiers of events that were resolved since `after`. The phone clears them |
+| `events` | Entries for the device with a `seq` above `after`, each as below, at most a page of them |
 | `paired` | `false` until the workstation accepts the pairing; `true` afterwards |
 | `pairing_reveal` | Absent, or the value the workstation sent in `pair.reveal` for this device's pairing ([02-relay.md](02-relay.md#pairreveal-workstation-to-relay)): 32 bytes, base64url. Present in every answer, whatever `after` is, from the moment the relay has it and at least until the pairing is accepted or rejected. Not authenticated by the relay: the phone checks it against the commitment in its pairing link and stops the pairing if it does not match ([01-pairing.md](01-pairing.md#the-order-of-the-messages)). A phone that is already paired ignores it |
 | `session_broken` | Absent, or the newest "session broken" notice the workstation sent for this device ([below](#session-broken-notices)). The relay repeats it in every answer, whatever `after` is |
@@ -601,15 +605,43 @@ Each entry of `events`:
 
 | Field | Value |
 |:--|:--|
-| `seq` | The relay's delivery counter for this device. It starts at 1. **It is not the envelope's sequence number**: the relay counts deliveries; the envelope counts messages in a session |
-| `event_id` | The event's identifier, as the relay knows it |
-| `kind` | `alert`, `background` or `live_activity` |
-| `expires_at_unix_ms` | From `event.send` |
-| `ciphertext` | The envelope, base64url |
+| `seq` | The relay's delivery counter for this device. It starts at 1, and entries of every type take their number from it. **It is not the envelope's sequence number**: the relay counts deliveries; the envelope counts messages in a session |
+| `type` | What the entry is. Left out for an event. `message` or `resolved`, below |
+| `event_id` | The event's identifier, as the relay knows it. Left out for a `message` |
+| `message_id` | For a `message` only: the workstation's identifier for it |
+| `kind` | `alert`, `background` or `live_activity`: how the relay announced the entry. `background` for an entry that caused no alert |
+| `expires_at_unix_ms` | When the relay drops the entry |
+| `ciphertext` | The envelope, base64url. Left out for a `resolved` entry when the workstation gave no result |
 
-`after` is the highest `seq` the phone has already handled; the relay returns
-entries with a higher `seq`. A phone that has handled nothing asks with
-`after=0`.
+| `type` | The entry is | The relay keeps it |
+|:--|:--|:--|
+| left out | An event, from `event.send` | Until the event expires or is over. A phone that asks again with a lower `after` gets it again |
+| `message` | An envelope that is not an event, from `message.send`: the result of a decision whose event goes on waiting, the result of a stop | Until a request with an `after` at or above its `seq`, or until its time is over |
+| `resolved` | The event `event_id` is over: it was decided, ran out or was taken back. The phone clears it. With `ciphertext`, the envelope holds the result for this device ([04-decisions.md](04-decisions.md#telling-the-phone-what-became-of-its-decision)) | Until a request with an `after` at or above its `seq`, or for 24 hours |
+
+`type` is an open enumeration. A phone skips an entry of a type it does not
+know and counts its `seq` as read.
+
+**`after` is the highest `seq` the phone has handled**: read, opened and
+saved. A phone that has handled nothing asks with `after=0`. Entries
+that are not events are gone once the phone has asked past them, so a phone
+MUST save what an entry changed, and the session state that opening its
+envelope moved, before it sends an `after` that covers it.
+
+The answer holds at most one page. When more is waiting, a page holds the
+entries with the **lowest** numbers, whatever their type, so the highest
+`seq` of an answer is always safe to use as the next `after`. The order
+inside a page is not promised: a phone sorts by `seq`. It asks again with the
+new `after` until an answer has no entries. The reference relay puts up to 50
+entries in a page.
+
+A phone MUST NOT move `after` because of anything it learned another way,
+such as an envelope that came inside a push. A push tells of one entry, and
+says nothing about those before it.
+
+There is no list of resolved events besides these entries. An event that
+simply expired, and for which the workstation sent no `event.resolved`,
+disappears without an entry: the phone has its `expires_at_unix_ms`.
 
 This request is also how a phone without push learns that pairing was
 accepted: `paired` turns `true`, and the workstation's first envelope holds a
@@ -739,28 +771,77 @@ it, the event ends or the device is revoked
 ([02-relay.md](02-relay.md#decision-relay-to-workstation)); it makes no
 difference whether the workstation was connected. 204 does **not** mean the
 workstation accepted the decision: the phone learns that from the
-workstation ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)).
+workstation ([04-decisions.md](04-decisions.md#telling-the-phone-what-became-of-its-decision)).
 An event that is unknown, resolved, expired, or was not delivered to the
 signing device is 404 `not_found`, the same answer in each case. 429
 `rate_limited` means the relay did not take the decision and the phone
 should send it again later.
 
-The relay holds one decision for each device and event until the workstation
-has acknowledged it:
+The relay holds up to five different decisions of one device for one event
+that the workstation has not acknowledged:
 
 - The same envelope again, byte for byte, is answered 204 and changes
   nothing. This is what a phone sends when it saw no answer.
-- A different envelope for the same event, while the first is not
-  acknowledged, is answered 429 `rate_limited`. A workstation that is
-  connected acknowledges within moments, and always before it sends the
-  result of the first decision, so a phone that waits for that result
-  before it lets the user answer again does not meet this.
+- A different envelope for the same event is another decision. A phone sends
+  one when the user answers again: after the first answer was refused, or
+  because the workstation has not been heard from. The workstation looks at
+  them in the order they came, and the first that passes every check decides.
+- The sixth is answered 429 `rate_limited`. A workstation that is connected
+  acknowledges within moments, so a phone meets this only while the
+  workstation is away.
 
 The phone has already sealed the envelope when it learns that the request
 failed. A phone that gets no answer MUST send the same envelope again, not
 seal a new one: if both copies reach the workstation, the second is refused
 as a replay, which is harmless. What to do after each kind of refusal is in
 [03-envelope.md](03-envelope.md#when-to-commit).
+
+## `POST /v1/devices/{device_id}/messages`
+
+Signed. Sends one envelope to the workstation that answers no event. Today
+that is a command: `STOP`
+([04-decisions.md](04-decisions.md#stopping-an-agent-at-any-time)).
+
+<!-- include: examples/phone/message-request.json -->
+
+| Field | Value |
+|:--|:--|
+| `message_id` | Chosen by the phone, new for every message ([00-conventions.md](00-conventions.md#identifiers)) |
+| `expires_at_unix_ms` | When the relay drops the message: for a command, the command's own `expires_at_unix_ms`. At most 24 hours ahead of the relay's clock |
+| `ciphertext` | An envelope whose plaintext is a `PhoneMessage`, base64url |
+
+The two fields in clear are there for the relay, which cannot open the
+envelope: it has to know a request it has seen, and when to stop.
+
+**204 means that the relay has stored the message, not that the workstation
+has it, and not that anything was stopped.** The relay passes the message on
+in a `message` frame, now or when the workstation next logs in, and again
+until the workstation acknowledges it
+([02-relay.md](02-relay.md#message-relay-to-workstation)). What became of it
+comes from the workstation as a `command_result`. A phone that has none when
+the command's time is over, with five minutes added for the clocks, says that
+the workstation did not answer.
+
+- **The same request again**, with the same `message_id`, time and envelope,
+  is answered 204 and stored once, also when the workstation has acknowledged
+  the message meanwhile. A phone that gets no answer MUST send the same
+  request again, and not seal a new envelope.
+- The same `message_id` with another envelope or another time is 400
+  `bad_request`.
+- A time that is over is 410 `expired`; one more than 24 hours ahead is 400
+  `bad_request`.
+- A device whose pairing was not accepted yet is 404 `not_found`.
+- More than ten messages of the device that the workstation has not
+  acknowledged, or more in a day than the relay takes
+  ([02-relay.md](02-relay.md#messages-in-a-day)), is 429 `rate_limited`.
+- A relay that does not know this request answers 404. The error body may not
+  be one this document defines.
+
+**The request counts against no push quota**, and a relay MUST NOT refuse it
+because the quota is used up. It causes no push.
+
+What a phone does with its session after each kind of refusal is as for a
+decision ([03-envelope.md](03-envelope.md#when-to-commit)).
 
 ## `GET /v1/blobs/{blob_id}`
 
@@ -802,7 +883,8 @@ it, keeps its session as it was, and reports a possible attack to its user.
 |:--|:--|:--|
 | `paired` | `workstation_id`, `workstation_label` | The first message of a session. Confirms that the workstation accepted the pairing |
 | `event` | `event` | An event ([07-events.md](07-events.md)) |
-| `decision_refused` | `event_id`, `reason` | The workstation read a decision from this device and did not accept it. `reason` is one of `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant`, `invalid_comments` ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)) |
+| `decision_result` | `event_id`, `outcome`, `event_over`, optional `reason` and `decided_by` | What became of a decision of this device, or how an event ended ([04-decisions.md](04-decisions.md#telling-the-phone-what-became-of-its-decision)) |
+| `command_result` | `command_id`, `outcome`, optional `reason` and `until_unix_ms` | What became of a stop this device sent ([04-decisions.md](04-decisions.md#what-the-phone-is-told-about-its-stop)) |
 
 The message types are an open enumeration
 ([00-conventions.md](00-conventions.md#open-enumerations)). A phone that
@@ -872,16 +954,24 @@ number is used.
 }
 ```
 
-A `decision_refused` message travels like `paired`: as an `event.send` with
-an event identifier of its own, which names no event the phone can answer.
-The phone reads `event_id` inside the message to know which decision was
-refused. A phone that receives one shows the reason next to the event and
-lets the user decide again if the event is still waiting.
+How each type travels:
 
-There is no message that says "this event is over". The relay's cleartext
-`resolved` list in the answer to the events request already says so, and an
-`EVENT_RESOLVED` event says so end to end
-([open-items.md](open-items.md#n-13-two-ways-to-clear-an-event)).
+| Message | From the workstation | In the events answer |
+|:--|:--|:--|
+| `paired`, `event` | `event.send` | an event |
+| `decision_result` with `event_over` true, for every device of the event | `event.resolved`, in `deliveries` | an entry of type `resolved` |
+| `decision_result` for the one device whose decision was refused or came too late | `message.send` | an entry of type `message` |
+| `command_result` | `message.send` | an entry of type `message` |
+
+A phone does not depend on this table. It opens every envelope it is given
+and goes by the message inside. A workstation connected to a relay that does
+not take `message.send` sends a refusal as an event of kind `background`
+under an identifier that names no event the phone can answer
+([02-relay.md](02-relay.md#features-of-a-relay)).
+
+The entry of type `resolved` is the one way to learn that an event is over.
+The entry itself is the relay's word; the result inside it is the
+workstation's, and signed.
 
 How the workstation delivers the `paired` message, which has no event
 identifier of its own, is not fixed by the code
@@ -891,13 +981,19 @@ identifier of its own, is not fixed by the code
 
 | `type` | Fields | Meaning |
 |:--|:--|:--|
-| `decision` | `decision` | A signed decision ([04-decisions.md](04-decisions.md)) |
+| `decision` | `decision` | A signed decision ([04-decisions.md](04-decisions.md)). Sent with `POST /v1/events/{event_id}/decision` |
+| `command` | `command` | A signed command ([04-decisions.md](04-decisions.md#stopping-an-agent-at-any-time)). Sent with `POST /v1/devices/{device_id}/messages` |
+
+A decision that arrives in a `message` frame, or a command in a `decision`
+frame, is not carried out and not answered: the workstation acknowledges it
+and notes it in its log.
 
 The message types are an open enumeration here too: a workstation ignores a
 message whose `type` it does not know and notes the type in its log; the
 session has advanced. The **decision kind** inside a `decision` is closed: a
 `decision` message whose kind the workstation does not know is refused as a
 whole and never applied ([04-decisions.md](04-decisions.md#decision-kinds)).
+So is a `command` of a kind the workstation does not know.
 
 <!-- include: examples/phone/phone-message-decision.json -->
 ```json
@@ -920,6 +1016,8 @@ whole and never applied ([04-decisions.md](04-decisions.md#decision-kinds)).
   }
 }
 ```
+
+<!-- include: examples/phone/phone-message-command.json -->
 
 ## Push payloads
 

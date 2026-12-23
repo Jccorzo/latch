@@ -234,8 +234,8 @@ sender MUST use a fresh random nonce for every envelope.
 
 **A sender commits only after the relay has taken the message, and until then
 sends the same bytes again.** "Taken" means the relay answered that it has the
-envelope: `event.accepted` for an `event.send`, and a 204 for a decision
-request. The rule is the same for the workstation and the phone.
+envelope: `event.accepted` for an `event.send`, `message.accepted` for a
+`message.send`, and a 204 for a decision request or a phone's message. The rule is the same for the workstation and the phone.
 
 1. **Check first, prepare last.** Prepare only when the message is about to
    be sent. Before that, check what can be checked without the relay's
@@ -498,16 +498,17 @@ by accident.
 |:--|:--|:--|
 | `paired` | Yes | Believes that the workstation accepted the pairing, and reads its name |
 | `event`, type `APPROVAL_REQUEST`, `DIFF_REVIEW`, `LOOP_DETECTED` | Yes | Decides. The decision is signed over the event's identifier and hashes, and the user chooses it from what the event shows |
-| `event`, type `RUN_COMPLETE`, `ATTENTION`, `EVENT_RESOLVED` | Yes | Goes back to the workstation, or stops waiting for an event |
+| `event`, type `RUN_COMPLETE`, `ATTENTION` | Yes | Goes back to the workstation |
 | `event`, a type this version does not know | Yes | Sees that there is an event this version cannot show |
-| `decision_refused` | Yes | Learns that a decision did not count, and decides again |
+| `decision_result` | Yes | Learns how an event ended, or that a decision did not count and decides again |
+| `command_result` | Yes | Believes that an agent is stopped, or will be |
 | A message type this version does not know | Yes | Nothing: the phone ignores it after the check. The session moves, as for any message |
 
 What reaches a phone outside of envelopes is not covered by this signature:
 
 | Item | Why not | What limits it |
 |:--|:--|:--|
-| `resolved` and `paired` in the events answer ([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq)) | They are the relay's statements, not the workstation's | `resolved` can only take an event off the list of waiting events, which a relay can do anyway by not delivering it. `paired` is a hint; the workstation's own word is the signed `paired` message |
+| An entry of type `resolved`, without its envelope, and `paired` in the events answer ([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq)) | They are the relay's statements, not the workstation's | `resolved` can only take an event off the list of waiting events, which a relay can do anyway by not delivering it. `paired` is a hint; the workstation's own word is the signed `paired` message |
 | `session_broken` in the events answer | It has its own signature by the same key, under its own label ([below](#a-session-that-is-broken)) | |
 | `pairing_reveal` | The phone has no session message before the code is shown | It is compared with the commitment in the link ([01-pairing.md](01-pairing.md#the-commitment)) |
 | A blob | A blob is not a message | The signed event names the blob's key and the SHA-256 of its bytes, and the phone checks both ([Blobs](#blobs)) |

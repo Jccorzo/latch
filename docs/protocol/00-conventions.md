@@ -55,6 +55,9 @@ An enumeration is a field whose values are listed in these files, or the
 | Error code | `code` in an `error` frame and in the body of a refused phone request | The request failed, and nothing is assumed about why. In an `error` frame, the workstation treats what `reference` names as refused, and not as "later". In the body of a refused phone request, the phone goes by the HTTP status of the answer, as when there is no body it can read |
 | Frame from the relay | `type` | The workstation ignores the frame, notes the type in its log and keeps the connection |
 | Frame from a workstation | `type` | The relay does not act on the frame and keeps the connection. It answers with an `error` frame of code `bad_request` and no `reference`, so that the sender learns of it |
+| Entry of the events answer | `events[].type` | The phone skips the entry and counts its `seq` as read ([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq)) |
+| What became of a decision | `outcome`, `reason` and `decided_by` of a `decision_result` | The phone goes by `event_over`, shows that the event is over or that the decision did not count, and says nothing about why ([04-decisions.md](04-decisions.md#telling-the-phone-what-became-of-its-decision)) |
+| What became of a command | `outcome` and `reason` of a `command_result` | The phone does **not** say that the agent was stopped ([04-decisions.md](04-decisions.md#what-the-phone-is-told-about-its-stop)) |
 | Message to a phone | `type` of the plaintext of an envelope | The phone ignores the message. The envelope was opened, so the session has advanced |
 | Message to a workstation | `type` of the plaintext of an envelope | The workstation ignores the message and notes the type in its log. The session has advanced |
 
@@ -64,7 +67,8 @@ the message:
 | Enumeration | Why |
 |:--|:--|
 | Decision kind (`decision.decision`) | A workstation MUST NOT act on a decision it does not understand. A `decision` message with an unknown kind is refused as a whole; it is never read as an unknown message and never applied |
-| `user_presence`, a pattern grant's `scope`, the signature's `alg`, a refusal's `reason` | They are signed, or say how a signature is checked |
+| Command (`command.command`) | The same. A workstation answers such a command with the reason `unsupported` when it can read its `command_id` |
+| `user_presence`, a pattern grant's `scope`, the signature's `alg` | They are signed, or say how a signature is checked |
 | `kind` and `urgency` of a delivery, the Live Activity `status`, the push `service` and `environment` | Not opened in this version |
 | `op`, `result`, notice kinds and error codes of the local protocol | The local protocol never leaves one machine, and its parts are updated together |
 
@@ -124,6 +128,7 @@ rule of this document.
 | `latch/v1/device-id` | yes | Device identifier, from the device's `auth_key` ([Device identifiers](#device-identifiers)) |
 | `latch/v1/action` | yes | Action digest ([07-events.md](07-events.md)) |
 | `latch/v1/decision` | yes | Decision signing input ([04-decisions.md](04-decisions.md)) |
+| `latch/v1/command` | yes | Command signing input: a stop ([04-decisions.md](04-decisions.md#the-signing-input-of-a-command)) |
 | `latch/v0/relay-hello` | yes | Workstation login signature ([02-relay.md](02-relay.md)) |
 | `latch/v0/device-request` | yes | Phone request signature ([05-phone-api.md](05-phone-api.md)) |
 | `latch/v1/pair` | yes | Noise prologue ([01-pairing.md](01-pairing.md)) |
@@ -247,13 +252,14 @@ followed by 26 characters:
 | `wks_` | A workstation |
 | `slot_` | A pairing slot |
 | `blob_` | A stored blob |
+| `msg_` | A message that is not an event, in either direction ([02-relay.md](02-relay.md#message-frames)) |
+| `cmd_` | A command ([04-decisions.md](04-decisions.md#stopping-an-agent-at-any-time)) |
 
 The 26 characters are Crockford base32 (alphabet
 `0123456789ABCDEFGHJKMNPQRSTVWXYZ`) of a 130-bit number, most significant
 character first: two zero bits, 48 bits of Unix time in milliseconds, then 80
 random bits. Identifiers made this way sort by creation time. A receiver MUST
-NOT require this layout or a known prefix for an event, a workstation, a slot
-or a blob.
+NOT require this layout or a known prefix for any of these.
 
 Identifiers appear inside length-prefixed fields in signing inputs and in the
 envelope's associated data, as their bytes.

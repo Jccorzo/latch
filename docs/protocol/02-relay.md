@@ -340,11 +340,70 @@ addresses of [The WebSocket address](#the-websocket-address).
 | `account_id` | The account the workstation belongs to. Opaque |
 | `tier` | Name of the account's plan. Opaque text |
 | `quota` | See [Quotas](#quotas) |
-| `features` | Names of features switched on for the account. A workstation MUST ignore names it does not know |
+| `features` | Names of features: what this relay can do ([Features of a relay](#features-of-a-relay)), and what is switched on for the account. A workstation MUST ignore names it does not know |
 | `server_time_unix_ms` | The relay's clock |
 | `devices` | The devices the relay has registered for this workstation: identifier and request key. The workstation's own list of paired devices is the one that decides whom it trusts; this list only tells it what the relay will deliver to |
 
-All six fields are required.
+| `backlog` | How many stored decisions and messages of phones the relay sends right after this frame ([What a relay sends again after a login](#what-a-relay-sends-again-after-a-login)). Left out when there is none, which means 0 |
+
+All fields but `backlog` are required.
+
+### Features of a relay
+
+A relay answers a frame whose type it does not know with `bad_request`. So
+that a workstation need not try, `hello_ack` names what the relay can do:
+
+| Name in `features` | The relay |
+|:--|:--|
+| `decision_ack` | stores decisions, numbers them (`seq` in the `decision` frame), delivers them again and takes `decision.ack` |
+| `results` | takes `event.resolved` with `deliveries` and hands them to the devices |
+| `messages` | takes `message.send` |
+| `commands` | takes messages of phones ([05-phone-api.md](05-phone-api.md#post-v1devicesdevice_idmessages)), passes them on as `message` frames and takes `message.ack` |
+
+A workstation MUST NOT send `decision.ack`, `message.send`, `message.ack` or
+an `event.resolved` with `deliveries` to a relay whose last `hello_ack` did
+not name the feature. `quota.update` also carries `features`; the names in
+the table above are read from `hello_ack` only.
+
+The reference workstation behaves like this with a relay that lacks one:
+
+- Without `decision_ack` it acts on decisions and acknowledges none.
+- Without `results` it sends `event.resolved` alone, and a phone learns that
+  the event is over and not how it ended.
+- Without `messages` it sends the result of a refused decision, while the
+  event still waits, as an `event.send` of kind `background` with an event
+  identifier of its own. A result that says an event is over is not sent.
+
+A feature is a promise for as long as the connection lasts. A relay that
+names one implements all of it.
+
+### What a relay sends again after a login
+
+Directly after `hello_ack`, before any other `decision` or `message` frame,
+a relay sends every decision and every message of a phone that the
+workstation has not acknowledged, **in the order in which they arrived at
+the relay, decisions and messages together**. `backlog` says how many frames
+that is. Frames of other types may come in between and are not counted.
+
+The order and the number are there for one case. A user approves an action
+while the workstation is offline, thinks again and stops the agent. After
+the login the approval comes first, and a workstation that acted on it at
+once would let the action run a moment before it read the stop. So:
+
+- A workstation SHOULD read all `backlog` frames before it lets an action
+  run because of one of them. The reference workstation carries out a stop
+  the moment it reads it, and looks at the decisions only after the last
+  announced frame, oldest first. A decision for a request that a stop has
+  ended is then answered `too_late`.
+- A new request of an agent that comes in while the frames are still
+  arriving waits for them, for two seconds at the most and never for more
+  than a tenth of the time the request may take. Then it is judged without
+  them. A workstation without a connection to a relay does not wait at all
+  ([open-items.md](open-items.md#c-22-to-confirm-what-a-stop-can-and-cannot-overtake)).
+- When the connection ends before the last announced frame, the decisions
+  that came are dropped without an acknowledgement. They come again after
+  the next login. When no frame comes for 30 seconds, the reference
+  workstation ends the connection itself, with the same effect.
 
 ## Pairing frames
 
@@ -565,6 +624,7 @@ A phone answered an event.
 |:--|:--|
 | `event_id` | The event the phone says it answered. Chosen by the phone in its request path; not authenticated |
 | `device_id` | The device whose signed request carried the envelope. The relay knows this from the request signature |
+| `seq` | The relay's number for this stored decision. `decision.ack` names it. The relay gives every decision of a workstation another number and never uses a number twice; the numbers grow, and may leave gaps. Left out by a relay that does not store decisions |
 | `ciphertext` | An envelope holding a `PhoneMessage`, base64url |
 
 The workstation opens the envelope with its session for `device_id` and then
@@ -576,23 +636,31 @@ until the workstation has it:
 
 - The relay sends the `decision` frame at once when the workstation is
   connected.
-- It sends the frame again, the same bytes, **after every `hello_ack`**,
-  whether or not an earlier connection was handed it. A frame written to a
-  connection that broke may never have arrived, and the relay cannot tell.
-  Decisions of one workstation are sent oldest first.
+- It sends the frame again, the same envelope under the same `seq`, **after
+  every `hello_ack`**, whether or not an earlier connection was handed it. A
+  frame written to a connection that broke may never have arrived, and the
+  relay cannot tell. The order is in
+  [What a relay sends again after a login](#what-a-relay-sends-again-after-a-login).
 - It stops, and forgets the decision, at the first of: a `decision.ack` for
   it (below), `event.resolved` for its event, the event's expiry, and the
   revocation of the device that sent it.
-- It holds at most one decision for each device and event. The same
-  envelope posted again is the same request again: it is taken (204) and is
-  not stored or sent a second time. A different envelope from the same
-  device for the same event is refused with 429 `rate_limited` until the
-  first is acknowledged
-  ([05-phone-api.md](05-phone-api.md#post-v1eventsevent_iddecision)).
+- It holds **up to five different decisions** of one device for one event
+  that are not acknowledged (`MAX_UNACKNOWLEDGED_DECISIONS`), each with a
+  number of its own. One more is refused with 429 `rate_limited`
+  ([05-phone-api.md](05-phone-api.md#post-v1eventsevent_iddecision)). The
+  same envelope posted again is the same request again: it is taken (204)
+  and is not stored or sent a second time.
+
+There is more than one because a user may answer twice before the
+workstation has read the first answer: the first was refused, or was made
+without the biometric check that the event needs. The workstation looks at
+each. The first that passes every check decides
+([04-decisions.md](04-decisions.md#two-checks-the-caller-must-make)).
 
 ### `decision.ack` (workstation to relay)
 
-The workstation is done with a decision. The relay stops delivering it.
+The workstation is done with a decision. The relay stops delivering it. Sent
+only to a relay that names the feature `decision_ack`.
 
 <!-- include: examples/relay/decision.ack.json -->
 ```json
@@ -604,12 +672,15 @@ The workstation is done with a decision. The relay stops delivering it.
 
 | Field | Value |
 |:--|:--|
-| `event_id` | The `event_id` of the `decision` frame |
-| `device_id` | The `device_id` of the `decision` frame |
+| `seq` | The `seq` of the `decision` frame |
 
 The acknowledgement says "do not deliver this again". It does **not** say
 that the decision was accepted: the phone learns that from the workstation,
-inside an envelope ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)).
+inside an envelope ([04-decisions.md](04-decisions.md#telling-the-phone-what-became-of-its-decision)).
+
+It names the number and not the event and the device: with several decisions
+of one device for one event, those would not say which one the workstation
+has read.
 
 Rules for a workstation:
 
@@ -629,15 +700,17 @@ Rules for a workstation:
 
 Rules for a relay:
 
-- The frame has no answer.
+- The frame has no answer, neither when the relay knows the number nor when
+  it does not.
 - A `decision.ack` for a decision the relay does not hold (already
-  acknowledged, the event resolved or expired, the device revoked, an event
-  of another workstation) changes nothing and is not an error. A workstation
-  may send the same acknowledgement twice.
+  acknowledged, the event resolved or expired, the device revoked, a decision
+  for another workstation) changes nothing. A workstation may send the same
+  acknowledgement twice.
 
 ### `event.resolved` (workstation to relay)
 
-The event was decided. The relay clears it on every device that received it.
+The event is over. The relay clears it on every device that received it, and
+hands each device named in `deliveries` its result.
 
 <!-- include: examples/relay/event.resolved.json -->
 ```json
@@ -652,6 +725,153 @@ The event was decided. The relay clears it on every device that received it.
   ]
 }
 ```
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `event_id` | yes | The event that is over |
+| `deliveries` | no | One entry for each device that is told how the event ended: `device_id` and `ciphertext`, an envelope whose plaintext is a `decision_result` ([04-decisions.md](04-decisions.md#telling-the-phone-what-became-of-its-decision)). Left out, or empty, when there is nothing to tell. Sent only to a relay that names the feature `results` |
+
+What a relay does with it:
+
+- It removes the event from the list of every device it was delivered to,
+  and puts an entry of type `resolved` in its place
+  ([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq)),
+  with the device's result when `deliveries` has one. It announces the
+  entry as `background`.
+- It forgets the decisions it still holds for the event. `event.resolved`
+  **acknowledges them all**.
+- It keeps the entry for 24 hours for a device that does not fetch it
+  (`RESULT_LIFETIME_MS`).
+- It takes the frame for at least **ten minutes after the event's expiry**
+  (`RESULT_GRACE_MS`). An event that ends because its time ran out ends at
+  the workstation after its expiry, by which time the relay may have
+  forgotten it. The deliveries are stored all the same. The reference relay
+  takes them however long ago the event expired.
+- A delivery for a device that is not paired with this workstation is left
+  out, and the rest is done. This is no error: the device may have been
+  revoked a moment ago.
+- The same frame again clears the event again and stores no delivery a second
+  time. A relay remembers the frame for as long as it keeps the results.
+- It answers nothing when it has done so. A frame with a field that is not
+  valid (an identifier, an empty envelope, a device named twice, more
+  deliveries than an event may have) is refused as a whole: `bad_request`, or
+  `too_large` for an envelope over the limit, with the `event_id` in
+  `reference`.
+- The results count against no quota.
+
+The frame has no answer, so a workstation keeps it and sends it again after
+every login: until the event's expiry or for ten minutes after the event
+ended, whichever is later.
+
+## Message frames
+
+An envelope that is not an event and belongs to none travels in a message of
+its own, in either direction. Each message has an identifier that its sender
+chose (`msg_`, [00-conventions.md](00-conventions.md#identifiers)) and a time
+at which it stops being useful, both in clear.
+
+### `message.send` (workstation to relay)
+
+An envelope for one device: the result of a decision while its event goes on
+waiting, and the result of a command. Sent only to a relay that names the
+feature `messages`.
+
+<!-- include: examples/relay/message.send.json -->
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `message_id` | yes | Chosen by the workstation, new for every message |
+| `device_id` | yes | The device the envelope is for |
+| `expires_at_unix_ms` | yes | When the relay drops the message. At most 24 hours ahead of the relay's clock (`MAX_MESSAGE_LIFETIME_MS`) |
+| `alert` | no | `true` asks the relay to announce the message with an alert push. Left out, or `false`: no push at all. The device finds the message when it next asks |
+| `ciphertext` | yes | An envelope whose plaintext is a `WorkstationMessage`, base64url |
+
+The relay stores the message for the device, gives it the next `seq` of the
+device's one counter, and hands it out in the events answer, with the events
+([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq)). It
+keeps the message until the device has asked for something after it, or until
+its time is over. **It counts against no push quota**, also when it is
+announced: a user whose pushes are used up still learns that an answer did
+not count.
+
+The reference workstation asks for an alert in two cases: a decision was
+refused while its event still waits, and a command was refused. In both the
+user believes something that is not so.
+
+### `message.accepted` (relay to workstation)
+
+The relay holds the message.
+
+<!-- include: examples/relay/message.accepted.json -->
+
+A refusal is an `error` with the `message_id` in `reference`:
+
+| `code` | When |
+|:--|:--|
+| `bad_request` | An identifier is not valid, the envelope is empty, or the time is more than 24 hours ahead |
+| `expired` | The time is over |
+| `not_found` | The device is not paired with this workstation |
+| `too_large` | The envelope is over the relay's limit |
+| `rate_limited` | The device has been sent its messages for today ([Messages in a day](#messages-in-a-day)) |
+
+The workstation keeps the frame until it has one of these answers, and sends
+the same frame again after a login. A `message_id` the relay has taken is
+accepted again and stored once, whatever the rest of the frame says. After
+`rate_limited` and `internal` the reference workstation sends the frame again
+on the same connection: after two seconds, then after twice as long each
+time, up to ten minutes apart. Every other code is final.
+
+### `message` (relay to workstation)
+
+A phone sent a message that answers no event
+([05-phone-api.md](05-phone-api.md#post-v1devicesdevice_idmessages)). Sent
+only by a relay that names the feature `commands`.
+
+<!-- include: examples/relay/message.json -->
+
+| Field | Value |
+|:--|:--|
+| `device_id` | The device whose signed request carried the envelope |
+| `message_id` | The phone's identifier for the message. Unique for the device, not for the relay |
+| `ciphertext` | An envelope holding a `PhoneMessage`, base64url |
+
+A relay stores the message before it answers the phone. It sends the frame at
+once when the workstation is connected, and again after every `hello_ack`, in
+one order with the decisions
+([What a relay sends again after a login](#what-a-relay-sends-again-after-a-login)).
+It stops at the first of: `message.ack`, the message's `expires_at_unix_ms`,
+and the revocation of the device.
+
+### `message.ack` (workstation to relay)
+
+The workstation is done with a phone's message. The relay stops delivering
+it.
+
+<!-- include: examples/relay/message.ack.json -->
+
+| Field | Value |
+|:--|:--|
+| `device_id` | The `device_id` of the `message` frame |
+| `message_id` | The `message_id` of the `message` frame |
+
+The rules are those of [`decision.ack`](#decisionack-workstation-to-relay):
+the workstation saves first and acknowledges then, acknowledges what it
+refused, what it cannot use and what it has seen before, and gets no answer,
+also for a message the relay does not hold. What became of a command is told
+to the phone inside an envelope
+([04-decisions.md](04-decisions.md#what-the-phone-is-told-about-its-stop)).
+
+### Messages in a day
+
+A relay may limit how many messages it takes for one device in one day of
+UTC, separately in each direction: `message.send` is one, and the phone's
+`POST /v1/devices/{device_id}/messages` the other. A limit is **at least 200
+in each direction** (`MIN_MESSAGES_PER_DAY`). The answer over the limit is
+`rate_limited`. A message sent again with the same identifier counts once.
+The reference relay takes 1000.
+
+The limit is there because messages count against no quota. It is not a plan:
+a relay MUST NOT refuse a stop because the account's pushes are used up.
 
 ## Blob frames
 
@@ -871,7 +1091,7 @@ relay policy
 |:--|:--|:--|
 | `code` | yes | One of the codes below |
 | `message` | yes | Text for logs. Not for parsing |
-| `reference` | no | The `request_id`, `event_id` or `slot_id` the error is about |
+| `reference` | no | The `request_id`, `event_id`, `slot_id`, `message_id` or `device_id` the error is about |
 
 | Code | Meaning |
 |:--|:--|
@@ -879,7 +1099,7 @@ relay policy
 | `unauthorized` | The login signature did not verify, or a frame needs a login that has not happened |
 | `unsupported_version` | `protocol_version` is not one the relay accepts |
 | `not_found` | The slot, event, device or blob named does not exist |
-| `expired` | The slot, ticket or event named is past its time |
+| `expired` | The slot, ticket, event or message named is past its time |
 | `quota_exceeded` | The account's push quota is used up |
 | `rate_limited` | Too many requests; try again later |
 | `too_large` | A frame, an envelope or a blob is over the relay's limit |
@@ -927,7 +1147,7 @@ say what `t` means, whether the relay echoes it, or how often to ping.
 |:--|:--|:--|
 | `challenge` | relay | Opens the login |
 | `hello` | workstation | Answers the challenge |
-| `hello_ack` | relay | Login accepted; account, quota, devices |
+| `hello_ack` | relay | Login accepted; account, quota, devices, what the relay can do and how much it sends again |
 | `pair.init` | workstation | Ask for a pairing slot |
 | `pair.slot` | relay | The slot |
 | `pair.completed` | relay | A phone answered the slot |
@@ -938,7 +1158,11 @@ say what `t` means, whether the relay echoes it, or how often to ping.
 | `event.accepted` | relay | The event was taken for delivery |
 | `decision` | relay | A phone's encrypted answer |
 | `decision.ack` | workstation | The workstation is done with a decision; stop delivering it |
-| `event.resolved` | workstation | Clear the event on every device |
+| `event.resolved` | workstation | Clear the event on every device, and tell each how it ended |
+| `message.send` | workstation | Deliver an envelope that is not an event |
+| `message.accepted` | relay | The message is held for its device |
+| `message` | relay | A phone's envelope that is not a decision: a command |
+| `message.ack` | workstation | The workstation is done with a phone's message; stop delivering it |
 | `blob.request` | workstation | Ask where to upload an encrypted blob |
 | `blob.ticket` | relay | Where to upload it |
 | `device.revoke` | workstation | Drop a device |

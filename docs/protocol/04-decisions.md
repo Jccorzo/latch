@@ -2,11 +2,14 @@
 
 A decision is the phone's answer to an event. It is signed on the phone with a
 key the relay never has, and the workstation accepts it only after a fixed
-list of checks.
+list of checks. A command, which answers no event, is signed in the same way:
+[Stopping an agent at any time](#stopping-an-agent-at-any-time).
 
-Reference code: `latch_proto::decision`, `latch_crypto::decision`.
-Schemas: `schemas/decision.json`, `schemas/signed-decision.json`.
-Vectors: `vectors/decision.json`.
+Reference code: `latch_proto::decision`, `latch_crypto::decision`,
+`latch_proto::command`, `latch_crypto::command`.
+Schemas: `schemas/decision.json`, `schemas/signed-decision.json`,
+`schemas/signed-command.json`.
+Vectors: `vectors/decision.json`, `vectors/command.json`.
 
 ## The decision body
 
@@ -618,18 +621,25 @@ the first that fails:
 | 3 | `decision.action_sha256` equals the event's `integrity.action_sha256`. Both absent is equal; one absent is not | `action_changed` |
 | 4 | `decision.pre_image_tree_sha256` equals the event's `integrity.pre_image_tree_sha256`, in the same way | `files_changed` |
 | 5 | `now <= integrity.expires_at_unix_ms`. The event is still valid at exactly its expiry time | `expired` |
-| 6 | The decision's kind is one this event accepts: allowed for the event type and not removed by the adapter's capabilities ([07-events.md](07-events.md#accepted-decisions)) | `not_accepted` |
-| 7 | `user_presence` is at least what `required_presence(event, kind)` gives ([above](#user_presence)): `device_unlocked` for every decision, and `biometric` for `REVERT` and for a kind that lets an action of risk `HIGH` or above run, where an event without a risk level counts as `HIGH` | `presence_required` |
-| 8 | The nonce is at least 16 bytes, **and** the kind has what it needs: non-blank `steer_text` for `STEER` and `REQUEST_CHANGES` (text that is empty or only white space is blank), a `pattern_grant` for `APPROVE_PATTERN`, `edited_args` whose text is not the value `null` for `EDIT_ARGS` | `incomplete` |
-| 9 | The decision carries no field its kind does not use: no `steer_text` unless the kind is `STEER` or `REQUEST_CHANGES`, no `pattern_grant` unless it is `APPROVE_PATTERN`, no `edited_args` unless it is `EDIT_ARGS`, no `comments` (other than an empty list) unless the kind is `STEER` or `REQUEST_CHANGES` ([Fields by kind](#fields-by-kind)) | `unexpected_field` |
-| 10 | A `pattern_grant` is, in its encoded form, one of the event's suggestions that count: among the first eight entries of `suggested_grants`, those within the limits, which are a pattern that is not blank, of at most 256 bytes and without control characters, and a `ttl_seconds` from 1 to 28800 ([`pattern_grant`](#pattern_grant), [07-events.md](07-events.md#suggested_grants)) | `invalid_grant` |
-| 11 | Every comment names a path the event lists, has a line of 1 or more and a text within the rules, and the comments together are within the limits ([Line comments](#line-comments)) | `invalid_comments` |
+| 6 | `decided_at_unix_ms` is not more than five minutes (`MAX_CLOCK_SKEW_MS`) before the event's `integrity.issued_at_unix_ms`. A decision dated earlier, by less than that, is accepted: the clocks of a phone and a computer differ | `decided_before_issued` |
+| 7 | The decision's kind is one this event accepts: allowed for the event type and not removed by the adapter's capabilities ([07-events.md](07-events.md#accepted-decisions)) | `not_accepted` |
+| 8 | `user_presence` is at least what `required_presence(event, kind)` gives ([above](#user_presence)): `device_unlocked` for every decision, and `biometric` for `REVERT` and for a kind that lets an action of risk `HIGH` or above run, where an event without a risk level counts as `HIGH` | `presence_required` |
+| 9 | The nonce is at least 16 bytes, **and** the kind has what it needs: non-blank `steer_text` for `STEER` and `REQUEST_CHANGES` (text that is empty or only white space is blank), a `pattern_grant` for `APPROVE_PATTERN`, `edited_args` whose text is not the value `null` for `EDIT_ARGS` | `incomplete` |
+| 10 | The decision carries no field its kind does not use: no `steer_text` unless the kind is `STEER` or `REQUEST_CHANGES`, no `pattern_grant` unless it is `APPROVE_PATTERN`, no `edited_args` unless it is `EDIT_ARGS`, no `comments` (other than an empty list) unless the kind is `STEER` or `REQUEST_CHANGES` ([Fields by kind](#fields-by-kind)) | `unexpected_field` |
+| 11 | A `pattern_grant` is, in its encoded form, one of the event's suggestions that count: among the first eight entries of `suggested_grants`, those within the limits, which are a pattern that is not blank, of at most 256 bytes and without control characters, and a `ttl_seconds` from 1 to 28800 ([`pattern_grant`](#pattern_grant), [07-events.md](07-events.md#suggested_grants)) | `invalid_grant` |
+| 12 | Every comment names a path the event lists, has a line of 1 or more and a text within the rules, and the comments together are within the limits ([Line comments](#line-comments)) | `invalid_comments` |
 
-Checks 9 to 11 come last, so a decision with an extra field and a bad
+Checks 10 to 12 come last, so a decision with an extra field and a bad
 signature is reported as `bad_signature`, and one that lacks its own field and
 carries another is reported as `incomplete`.
 
-Check 7 is the presence rule. It compares a value the phone app wrote with
+Check 6 looks in one direction only. A decision dated after the event's
+expiry, or in the future, is judged by check 5 and the workstation's clock
+alone. The check is there because a decision cannot be older than its
+question: one that claims to be was made by a device whose clock is wrong by
+more than the allowance, and the user can set the clock.
+
+Check 8 is the presence rule. It compares a value the phone app wrote with
 what the event needs; check 2 shows only that the value was signed with the
 rest of the decision.
 
@@ -642,7 +652,7 @@ like a denial.
 ### The check without the signature
 
 `latch_crypto::decision::check_unsigned(event, decision, device_id, now)`
-runs checks 1 and 3 to 11, in that order, on a decision that has no signature
+runs checks 1 and 3 to 12, in that order, on a decision that has no signature
 yet. `check` is built on it: target, then signature, then `check_unsigned`.
 
 A phone runs `check_unsigned` before it asks its hardware to sign, so that a
@@ -650,36 +660,87 @@ decision the workstation would refuse is refused before the user is asked for
 a fingerprint. A workstation never accepts a decision on `check_unsigned`
 alone.
 
-### Telling the phone that a decision was refused
+### Telling the phone what became of its decision
 
-When `check` refuses a decision, or the action the workstation holds no
-longer matches the event, the workstation sends the device that made the
-decision a `decision_refused` message
-([05-phone-api.md](05-phone-api.md#messages-inside-envelopes)):
+The workstation tells a phone two things with one message, `decision_result`
+(`latch_proto::phone::WorkstationMessage::DecisionResult`): that an event is
+over and how it ended, and that a decision was not carried out.
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `event_id` | yes | The event |
+| `outcome` | yes | What became of this device's decision, or of the event. Below |
+| `reason` | no | For `refused` only: why. One of the twelve error names in the table above, or `denied_by_policy`. There is no free text |
+| `event_over` | yes | Whether the event is over. While it is not, the phone may send another decision |
+| `decided_by` | no | Who or what ended the event. Left out while the event is not over, and when the workstation does not know |
+
+| `outcome` | Meaning |
+|:--|:--|
+| `accepted` | The decision of this device passed every check and was carried out |
+| `refused` | The decision of this device was not carried out. `reason` says why |
+| `too_late` | The decision of this device came for an event that was not waiting: it had its answer, it had ended, or the workstation no longer knows it. The decision was not looked at further |
+| `resolved` | The event is over, and no decision of this device ended it |
+
+| `decided_by` | The event was ended by |
+|:--|:--|
+| `this_device` | A decision of the device that reads the message, or its stop |
+| `other_device` | A decision or a stop of another paired device |
+| `workstation` | The user, on the workstation itself |
+| `policy` | A rule on the workstation |
+| `timeout` | Nobody: its time ran out |
+| `withdrawn` | Nobody: the request was taken back or could no longer be answered |
+
+`outcome`, `reason` and `decided_by` are open enumerations. A phone that
+meets a value it does not know says that the event is over or that the
+decision was refused, by `event_over` and `outcome`, and nothing about why.
+
+**A phone goes by `event_over`, not by `outcome`,** when it decides whether
+the user can still answer. An accepted decision ends its event today; a later
+version may have an event that needs more than one.
+
+**When an event is over, every device it was sent to gets a result**, in
+`event.resolved.deliveries` ([02-relay.md](02-relay.md#eventresolved-workstation-to-relay)),
+each sealed with its own session. For the device whose decision ended the
+event it is `accepted`:
+
+<!-- include: examples/phone/workstation-message-decision-accepted.json -->
+
+and for the others `resolved`:
+
+<!-- include: examples/phone/workstation-message-event-over.json -->
+
+There is one exception to `accepted`. When the phone edited the arguments
+(`EDIT_ARGS`) and a rule on the workstation denies the edited action, the
+action was denied and the event is over: `refused` with the reason
+`denied_by_policy`, `event_over` true and `decided_by` `policy`.
+
+`accepted` says that the workstation took the decision as the answer to the
+request. It does not say that the action succeeded, or that the agent has run
+it by now.
+
+**When a decision is refused and its event goes on waiting, the device that
+sent it gets a result, alone**, with `event_over` false. The user believes
+that the answer counted and the agent still waits, so the workstation asks
+the relay for an alert push:
 
 <!-- include: examples/phone/workstation-message-decision-refused.json -->
-```json
-{
-  "type": "decision_result",
-  "event_id": "evt_00000000000000000000000004",
-  "outcome": "refused",
-  "reason": "presence_required",
-  "event_over": false
-}
-```
 
-`reason` is one of the eleven error names in the table above
-(`latch_proto::phone::RefusalReason`). There is no free text. The event is
-still waiting unless something else ended it, and the phone may send another
-decision.
+It travels in `message.send` ([02-relay.md](02-relay.md#messagesend-workstation-to-relay)),
+as does `too_late`, which asks for no alert. The device may get two results
+for one event: `too_late` for its decision, and `resolved` for the event.
 
-The message goes to that one device, sealed with its session, as an
-`event.send` of kind `background` with an event identifier of its own. The
-workstation sends none when it could not open the envelope or read a decision
-in it (it then does not know what to answer), and none when the decision was
-for an event that is no longer waiting: the phone learns that an event is
-over from the relay's `resolved` list
-([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq)).
+The workstation sends no result when it could not open the envelope or read a
+decision in it (it then does not know what to answer), and none for an event
+that was never sent to the device: that is not the device's business.
+
+A result is a statement about the past, and a phone may read results late and
+out of order. **Once a phone has read that an event is over, no later message
+makes it open again.**
+
+A device that is told of an end by the relay alone (an entry of type
+`resolved` without an envelope,
+[05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq))
+clears the event and does not say how it ended.
 
 ### Two checks the caller must make
 
@@ -706,7 +767,8 @@ also make sure that:
 
 So that nobody assumes otherwise:
 
-- `decided_at_unix_ms` is signed but compared with nothing.
+- `decided_at_unix_ms` is compared with the event's issue time (check 6) and
+  with nothing else. A decision dated in the future is not refused for it.
 - The syntax of a `pattern_grant`'s pattern is not examined here. The
   pattern is one the workstation suggested, so the workstation examined it
   when it built the event. What the grant then covers, and that it never
@@ -725,6 +787,188 @@ So that nobody assumes otherwise:
 These are listed for review in
 [open-items.md](open-items.md#r-4-what-the-decision-check-leaves-open).
 
+## Stopping an agent at any time
+
+A decision answers a question. A **command** does not wait for one: the user
+picks up the phone and stops an agent, whether or not that agent is waiting.
+There is one command, `STOP`. It ends the run of one agent session.
+
+A phone sends it as a message of its own,
+`{"type":"command","command":{...}}`, sealed with its session, to
+`POST /v1/devices/{device_id}/messages`
+([05-phone-api.md](05-phone-api.md#post-v1devicesdevice_idmessages)). The relay passes
+it on in a `message` frame ([02-relay.md](02-relay.md#message-relay-to-workstation)).
+
+A relay or a workstation of an earlier version does not know commands. The
+relay answers the request with 404. How a phone notices an earlier
+workstation is in
+[open-items.md](open-items.md#c-21-to-confirm-how-a-phone-learns-that-a-stop-is-not-understood).
+
+### The command body
+
+A signed command is one flat JSON object, like a signed decision:
+
+<!-- include: examples/decisions/stop.json -->
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `command_id` | yes | Chosen by the phone, new for every command. The workstation carries out a command with one identifier once |
+| `workstation_id` | yes | The workstation the command is for |
+| `device_id` | yes | The device that sends it |
+| `command` | yes | `STOP`. A closed enumeration, like the decision kind: a workstation refuses a command it does not know (`unsupported`) and never guesses |
+| `harness` | yes | `agent.harness` of an event of the session, exactly as the event gave it. 1 to 2048 bytes |
+| `session_id` | yes | `agent.session_id` of the same event, exactly as the event gave it. 1 to 2048 bytes |
+| `issued_at_unix_ms` | yes | The phone's clock when the user gave the command |
+| `expires_at_unix_ms` | yes | When the command stops counting: later than `issued_at_unix_ms`, by at most ten minutes (`MAX_COMMAND_LIFETIME_MS`) |
+| `nonce` | yes | At least 16 random bytes, base64url |
+| `user_presence` | yes | As in a decision. `device_unlocked` is enough |
+| `signature` | yes | As in a decision, over the signing input below |
+
+A phone knows a session by its events and by nothing else, so it can stop
+only a session it has had an event of. The workstation compares the names as
+it wrote them into events, which it cuts to 256 characters: two sessions
+whose names are equal after the cut are stopped together.
+
+A stop needs no biometrics, whatever the agent is doing. It releases nothing,
+and a person who wants to stop something has no time.
+
+The life is short on purpose. A stop that arrives the next morning, when the
+laptop wakes up, was meant for something the user has forgotten.
+
+### The signing input of a command
+
+```text
+"latch/v1/command" || 0x00
+|| field(command_id)
+|| field(workstation_id)
+|| field(device_id)
+|| field(command)
+|| field(harness)
+|| field(session_id)
+|| issued_at_unix_ms (8 bytes, big-endian)
+|| expires_at_unix_ms (8 bytes, big-endian)
+|| field(nonce)
+|| field(user_presence)
+```
+
+`command` and `user_presence` are their names on the wire (`STOP`,
+`device_unlocked`). `field(x)` is a four-byte big-endian length followed by
+the bytes of `x` ([00-conventions.md](00-conventions.md)). The label is one
+that no decision uses, so a signature on a decision is never one on a
+command.
+
+For the command above:
+
+<!-- include: examples/decisions/stop-signing-input.txt -->
+
+The key is the device's decision key and the signature is made as for a
+decision ([The signature](#the-signature)): ES256, in ASN.1 DER on the wire. A
+key store that gives the 64-byte form, such as a browser's, has its signature
+converted before it is sent ([docs/bindings.md](../bindings.md)).
+
+### Checks before a command is accepted
+
+`latch_crypto::command::check` applies these checks in this order and reports
+the first that fails. `now` is the workstation's clock.
+
+| # | Check | Reason |
+|--:|:--|:--|
+| 1 | `workstation_id` is this workstation, **and** `device_id` is the device whose session delivered the command | `wrong_target` |
+| 2 | The signature verifies over the signing input with that device's decision key | `bad_signature` |
+| 3 | `now` is at most five minutes (`MAX_CLOCK_SKEW_MS`) after `expires_at_unix_ms` | `expired` |
+| 4 | `issued_at_unix_ms` is at most five minutes after `now` | `issued_in_future` |
+| 5 | `expires_at_unix_ms` is after `issued_at_unix_ms`, by at most ten minutes | `invalid_lifetime` |
+| 6 | `user_presence` is at least `device_unlocked` | `presence_required` |
+| 7 | The nonce is at least 16 bytes, `command_id` is a valid identifier, and `harness` and `session_id` have 1 to 2048 bytes | `incomplete` |
+
+`latch_crypto::command::check_unsigned` runs checks 1 and 3 to 7 without a
+signature. A phone runs it before it asks its hardware to sign.
+
+One more check needs memory, and the code that calls `check` MUST make it:
+**a command is carried out once.** A workstation remembers the `command_id`
+of a device's command for as long as check 3 could still pass. When the
+relay delivers the command again, the workstation does nothing with it but
+acknowledge it, and it asks this question before the seven checks: a command
+that was carried out in time is not refused for its age when it comes a
+second time.
+
+### What a stop does
+
+A stop ends every request of the session that is waiting for an answer:
+each is answered `deny`, with the word that the user stopped the run and the
+request to the harness to end it (`stop_run`, [06-local.md](06-local.md)).
+Their events are over for every device, with `decided_by` `this_device` or
+`other_device`. A loop notice of the session is over too; a notice of an
+action that nothing holds back stays.
+
+When no request is waiting, the workstation **keeps** the stop for one hour,
+and answers the session's next request with it, whatever policy or a phone
+says about that request. An agent that asks Latch nothing in that time is not
+stopped: Latch acts only where the harness asks it.
+
+For half a minute after a request got the stop, every further request of the
+session gets it too. Agents ask for several calls at once, and all of them
+belong to the run that was stopped. After that the session may go on: the
+user has started it again.
+
+Three rules hold for every implementation:
+
+- A stop MUST reach a request that is being judged. The reference workstation
+  looks for one when a request comes in, in the same step in which the
+  request starts to wait for a phone, and last before it answers. Nothing
+  that a phone approved before runs after the stop was read.
+- A stop MUST be saved before it is acknowledged to the relay.
+- A stop ends with the pairing of the device that sent it, as a grant does.
+
+The reference workstation also keeps the stop over a restart.
+
+What a stop cannot do: it does not interrupt an action that was already
+allowed and runs, it does not reach an agent that does not ask Latch, and a
+harness that gives Latch no way to end a run is only told
+([open-items.md](open-items.md#c-22-to-confirm-what-a-stop-can-and-cannot-overtake)).
+
+### What the phone is told about its stop
+
+The answer of the relay to the phone's request, 204, says that the relay
+holds the command. **It does not say that anything was stopped**, and a phone
+MUST NOT show it as that. The workstation says what happened, in a
+`command_result` to the device that sent the command:
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `command_id` | yes | The command |
+| `outcome` | yes | Below. An open enumeration |
+| `reason` | no | For `refused` only: a reason of the table above, or `unsupported` for a command the workstation does not know |
+| `until_unix_ms` | no | For `kept` only: until when the stop waits, by the workstation's clock |
+
+| `outcome` | What happened | What a phone may say |
+|:--|:--|:--|
+| `stopped` | A request of the agent got the stop, and its harness was told to end the run | "Stopped" |
+| `told` | A request of the agent was refused with the stop. The harness gives Latch no way to end the run, so what the agent does next is up to the agent | "Refused, and told to stop" |
+| `kept` | The session asks nothing right now. Its next request before `until_unix_ms` gets the stop | "Will be stopped at its next request" |
+| `refused` | The command was not carried out | "Not stopped", with the reason |
+
+A `kept` stop has a second result, `stopped` or `told`, when a request got
+it. It has none when the hour passes: the phone goes by `until_unix_ms`. **The
+newest result counts, and `stopped` and `told` are final**: a `kept` that a
+phone reads after one of them is old.
+
+<!-- include: examples/phone/workstation-message-command-stopped.json -->
+
+<!-- include: examples/phone/workstation-message-command-kept.json -->
+
+<!-- include: examples/phone/workstation-message-command-refused.json -->
+
+A result travels in `message.send`. `refused` asks for an alert push: the
+user believes that the agent stops. The others ask for none. The workstation
+sends the results of the first three kinds until the relay holds them, also
+after a restart, and gives the relay twelve hours to hand them over; a
+`refused` is sent as the result of a refused decision is.
+
+A workstation answers a command it cannot read, such as one of a kind it does
+not know, with `refused` and `unsupported` when it can read the `command_id`.
+It answers nothing to an envelope it cannot open.
+
 ## Vectors
 
 `vectors/decision.json` has, for the fixed fake key:
@@ -732,7 +976,7 @@ These are listed for review in
 - decisions of each shape with their signing input split into fields, a
   signature that verifies, and the time at which the check passes, including
   one at exactly the expiry time and one with the other value of S;
-- at least one decision refused by each of the eleven checks, among them a
+- at least one decision refused by each of the twelve checks, among them a
   field altered after signing, a signature by another key, a signature in
   the 64-byte form, each kind of extra field, and decisions for an event
   whose adapter cannot block;
@@ -768,3 +1012,8 @@ These are listed for review in
   `agent_text`, the text the agent is given.
 
 Each refused entry names the first check that fails.
+
+`vectors/command.json` has the same for commands: commands that are accepted,
+with their signing input and the time at which the check passes, among them
+one at the edge of each allowance; at least one refused by each of the seven
+checks; and texts that MUST NOT be read as a command.

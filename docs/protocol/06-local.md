@@ -231,16 +231,27 @@ to end. It comes only with `deny`.
 - An adapter that cannot cancel treats the answer as a plain `deny`. It
   MUST NOT treat an answer it does not understand as `allow`.
 
-The daemon sets it when a phone answered a `loop_detected` notice of the
-same session with `KILL` or `PAUSE` ([`notify`](#notify)). Nobody waits on a
-notice, so the answer is kept and given to the **next `gate` request of that
-session** (same `agent.harness` and `agent.session_id`), before policy is
-looked at: that request is answered `deny`, `decided_by: "phone"`, with
-`stop_run: true` and no `event_id`. A `STEER` answer is given the same way,
-with the steering text as `reason` and `stop_run` left out. The answer is
-given once; the requests after it are judged as usual. It is dropped after
-one hour if the session sends no request. An observe-only request does not
-use it up.
+The daemon sets it in two cases:
+
+- **A phone stopped the session** ([04-decisions.md](04-decisions.md#stopping-an-agent-at-any-time)).
+  Every `gate` request of the session that waits is answered at once: `deny`,
+  `decided_by: "phone"`, with `stop_run: true` and the `event_id` of its
+  event. When none waits, the stop is kept for the next one. For half a
+  minute after a request got the stop, every further request of the session
+  gets it too; after that requests are judged as usual.
+- **A phone answered a `loop_detected` notice** of the session with `KILL` or
+  `PAUSE` ([`notify`](#notify)). Nobody waits on a notice, so the answer is
+  kept for the next request, and is given once. A `STEER` answer is given the
+  same way, with the steering text as `reason` and `stop_run` left out.
+
+What is kept is given to the **next `gate` request of that session** (same
+`agent.harness` and `agent.session_id`, compared as the phone was shown
+them), before policy is looked at: that request is answered `deny`,
+`decided_by: "phone"`, without an `event_id`. It is dropped after one hour if
+the session sends no request, and when the phone that asked is revoked. It
+survives a restart of the daemon. A request that can carry out neither a
+`deny` nor a `stop_run` (observe-only, or neither `can_block` nor
+`can_cancel`) does not use it up.
 
 ## `withdraw`
 

@@ -104,21 +104,36 @@ signed notice. `latch status` and `latch devices` then show the phone as
 
 ## Stopping a run
 
-**You cannot stop an agent from the phone whenever you want.** You can deny the
-request that waits; the agent then goes on.
+**A phone can stop an agent at any time**, whether or not a request waits.
+Denying a request refuses one action, and the agent goes on. A stop ends the
+run of one agent session:
 
-There is one exception. When a program reports that an agent repeats itself or
-hangs, the phone gets a loop notice, and "stop" can be one of its answers.
-Nothing waits for that answer, so the daemon keeps it for one hour. It takes
-effect at the agent's next request: that request is denied, and the adapter is
-told to end the run. An agent that asks nothing more is not reached.
+- Every request of the session that waits is denied, and the adapter is told
+  to end the run. For half a minute the session's further requests are denied
+  too.
+- When none waits, the daemon keeps the stop for one hour and gives it to the
+  session's next request, also one that your policy allows.
+- The daemon tells the phone what happened: the run was ended, the agent was
+  told (its harness lets nobody end the run), the stop is kept, or it was
+  refused.
+
+**A stop acts only where the agent asks Latch.** It does not interrupt a
+command that already runs, and an agent that asks nothing more is not reached.
+A phone can stop a session it has had a request or notice of. It needs no
+biometric check, and it works when your pushes are used up. The phone app and
+the relay you use must support it; the test phone has it as
+`latch-testphone stop`.
+
+There is a second way. When a program reports that an agent repeats itself or
+hangs, the phone gets a loop notice, and "stop" can be one of its answers. The
+daemon keeps that answer in the same way.
 
 | Part | State |
 |:--|:--|
 | Who sends a loop notice that offers "stop" | Only the terminal wrapper, `latch-pty-run --type-answers`. The wrapper ends the program itself. Tried with a stand-in program |
 | Who else sends a loop notice | The OpenCode 1 plugin, and applications that embed Latch. These notices offer only "go on" |
-| Adapters that can end the turn when told to | Claude Code, Gemini CLI, Qwen Code, Crush, Factory Droid, the Codex app-server proxy and the ACP bridge. **Built, not verified against the tools.** None of them sends a loop notice, so today nothing makes the daemon tell them |
-| Adapters that cannot | Codex hooks, GitHub Copilot CLI, Goose, Cursor, the MCP gate, and the plugins for OpenCode and Pi. They refuse the one call |
+| Adapters that can end the turn when told to | Claude Code, Gemini CLI, Qwen Code, Crush, Factory Droid, the Codex app-server proxy and the ACP bridge. **Built, not verified against the tools** |
+| Adapters that cannot | Codex hooks, GitHub Copilot CLI, Goose, Cursor, the MCP gate, and the plugins for OpenCode and Pi. They refuse the calls that ask, and the phone is told so |
 
 "Pause" does the same as "stop": nothing can resume the run.
 

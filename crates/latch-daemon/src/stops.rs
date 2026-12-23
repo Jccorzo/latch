@@ -13,10 +13,11 @@
 //!     └── KEEP_MS later, nothing was asked ────────────────────▶ forgotten
 //! ```
 //!
-//! A stop that finds a request of the session waiting starts as `Given`. For
-//! [`HOLD_MS`] after a stop was given, every further request of the session
-//! gets it too: agents ask for several calls at once, and all of them belong
-//! to the run that was stopped.
+//! A stop command that finds a request of the session waiting starts as
+//! `Given`. For [`HOLD_MS`] after it was given, every further request of the
+//! session gets it too: agents ask for several calls at once, and all of
+//! them belong to the run that was stopped. The answer to a loop notice is
+//! given once.
 //!
 //! A wish belongs to the device that made it and ends when that device is
 //! revoked. Wishes are written to disk ([`crate::store::Store::save_wishes`])
@@ -36,8 +37,8 @@ use crate::display::show_name;
 /// How long a wish waits for the session's next request: one hour. After
 /// that the run has most likely ended.
 pub const KEEP_MS: u64 = 60 * 60 * 1000;
-/// For how long after a stop was given every further request of the session
-/// gets it too: half a minute.
+/// For how long after a stop command was given every further request of the
+/// session gets it too: half a minute.
 pub const HOLD_MS: u64 = 30 * 1000;
 /// How long the daemon goes on trying to tell a phone what became of its
 /// command, after the command's own time is over.
@@ -124,7 +125,7 @@ impl Wish {
     fn applies_until(&self) -> u64 {
         match self.stage {
             Stage::Kept { until_unix_ms } => until_unix_ms,
-            Stage::Given { at_unix_ms, .. } if self.stop_run => at_unix_ms.saturating_add(HOLD_MS),
+            Stage::Given { at_unix_ms, .. } if self.command.is_some() => at_unix_ms.saturating_add(HOLD_MS),
             Stage::Given { at_unix_ms, .. } => at_unix_ms,
         }
     }

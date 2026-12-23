@@ -1,11 +1,15 @@
 //! Vectors for values a reader does not know: one for each open
 //! enumeration, which a reader must keep, and the cases that stay refused.
 
+use latch_proto::command::{CommandOutcome, CommandRefusal};
 use latch_proto::decision::{DecisionKind, UserPresence};
 use latch_proto::event::{Event, EventType, HunkEncoding, RiskLevel};
 use latch_proto::pairing::{DeviceDescription, DevicePlatform};
-use latch_proto::phone::{ErrorBody, PhoneMessage, WorkstationMessage};
-use latch_proto::relay::{ErrorCode, RelayFrame, WorkstationFrame};
+use latch_proto::phone::{
+    DecisionOutcome, DeviceEventsResponse, EndedBy, EntryType, ErrorBody, PhoneMessage, QueuedEvent, RefusalReason,
+    WorkstationMessage,
+};
+use latch_proto::relay::{DeliveryKind, ErrorCode, RelayFrame, WorkstationFrame};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -50,6 +54,9 @@ pub enum ReadAs {
     RelayFrame,
     /// A frame from a workstation (`schemas/workstation-frame.json`).
     WorkstationFrame,
+    /// The answer to the events request
+    /// (`schemas/device-events-response.json`).
+    DeviceEventsResponse,
     /// The plaintext of an envelope from a workstation.
     WorkstationMessage,
     /// The plaintext of an envelope from a phone.
@@ -81,6 +88,11 @@ const UNKNOWN_ENCODING: &str = "zstd";
 const UNKNOWN_PLATFORM: &str = "visionos";
 const UNKNOWN_ERROR_CODE: &str = "maintenance";
 const UNKNOWN_DECISION_KIND: &str = "APPROVE_FOREVER";
+const UNKNOWN_COMMAND: &str = "REWIND";
+const UNKNOWN_ENTRY_TYPE: &str = "receipt";
+const UNKNOWN_DECISION_OUTCOME: &str = "held_for_review";
+const UNKNOWN_COMMAND_OUTCOME: &str = "paused";
+const UNKNOWN_REASON: &str = "second_person_needed";
 
 fn text<T: Serialize>(value: &T) -> String {
     serde_json::to_string(value).expect("a fixture serialises")
@@ -130,6 +142,16 @@ fn decision_of_unknown_kind() -> String {
         .expect("a decision message serialises");
     assert_eq!(value["decision"]["decision"], DecisionKind::Approve.as_wire());
     value["decision"]["decision"] = UNKNOWN_DECISION_KIND.into();
+    text(&value)
+}
+
+/// A command message as a phone sends it, with a command no version has.
+fn command_of_unknown_kind() -> String {
+    let signed = fixtures::decision_key().sign_command(super::command::stop());
+    let mut value = serde_json::to_value(PhoneMessage::Command { command: Box::new(signed) })
+        .expect("a command message serialises");
+    assert_eq!(value["command"]["command"], "STOP");
+    value["command"]["command"] = UNKNOWN_COMMAND.into();
     text(&value)
 }
 
@@ -232,6 +254,58 @@ pub fn generate() -> UnknownFile {
             r#"{"type":"settings_changed","settings":{"quiet_hours":{"from":22,"to":7}}}"#.into(),
         ),
         case(
+            "entry_type",
+            "EntryType, in `type` of an entry of the events answer",
+            UNKNOWN_ENTRY_TYPE,
+            "The phone skips the entry and counts its `seq` as read.",
+            ReadAs::DeviceEventsResponse,
+            Kept,
+            text(&DeviceEventsResponse {
+                events: vec![QueuedEvent {
+                    seq: 9,
+                    entry: EntryType::Unknown(UNKNOWN_ENTRY_TYPE.into()),
+                    event_id: fixtures::event_id(),
+                    message_id: None,
+                    kind: DeliveryKind::Background,
+                    expires_at_unix_ms: fixtures::ISSUED_AT + 60_000,
+                    ciphertext: Vec::new(),
+                }],
+                paired: true,
+                pairing_reveal: None,
+                session_broken: None,
+            }),
+        ),
+        case(
+            "decision_result",
+            "DecisionOutcome, RefusalReason and EndedBy, in `outcome`, `reason` and `decided_by` of a \
+             `decision_result` message",
+            UNKNOWN_DECISION_OUTCOME,
+            "The message is read. The phone goes by `event_over`: this event still waits. It says nothing about why.",
+            ReadAs::WorkstationMessage,
+            Kept,
+            text(&WorkstationMessage::DecisionResult {
+                event_id: fixtures::event_id(),
+                outcome: DecisionOutcome::Unknown(UNKNOWN_DECISION_OUTCOME.into()),
+                reason: Some(RefusalReason::Unknown(UNKNOWN_REASON.into())),
+                event_over: false,
+                decided_by: Some(EndedBy::Unknown("nobody_yet".into())),
+            }),
+        ),
+        case(
+            "command_result",
+            "CommandOutcome and CommandRefusal, in `outcome` and `reason` of a `command_result` message",
+            UNKNOWN_COMMAND_OUTCOME,
+            "The message is read. The phone does not say that the agent was stopped.",
+            ReadAs::WorkstationMessage,
+            Kept,
+            text(&WorkstationMessage::CommandResult {
+                command_id: fixtures::command_id(),
+                outcome: CommandOutcome::Unknown(UNKNOWN_COMMAND_OUTCOME.into()),
+                reason: Some(CommandRefusal::Unknown(UNKNOWN_REASON.into())),
+                until_unix_ms: None,
+            }),
+        ),
+        case(
             "phone_message",
             "PhoneMessage, in `type` of the plaintext of an envelope to a workstation",
             "stop_request",
@@ -249,6 +323,16 @@ pub fn generate() -> UnknownFile {
             ReadAs::PhoneMessage,
             Refused,
             decision_of_unknown_kind(),
+        ),
+        case(
+            "command_kind",
+            "CommandKind, in `command.command` of a `command` message. A closed enumeration",
+            UNKNOWN_COMMAND,
+            "The message is refused as a whole. The workstation carries out nothing, and answers with the reason \
+             `unsupported` when it can read the `command_id`.",
+            ReadAs::PhoneMessage,
+            Refused,
+            command_of_unknown_kind(),
         ),
         case(
             "known_type_with_a_missing_field",
@@ -345,8 +429,17 @@ pub fn verify(file: &UnknownFile) -> Result<(), String> {
                 None | Some(WorkstationFrame::Unknown(_)) => {}
                 Some(_) => return fail(name, "read as a frame this version knows"),
             },
+            ReadAs::DeviceEventsResponse => {
+                let answer = read::<DeviceEventsResponse>(case)?;
+                if answer.is_some_and(|a| a.events.iter().any(|e| !matches!(e.entry, EntryType::Unknown(_)))) {
+                    return fail(name, "an entry is read as one this version knows");
+                }
+            }
             ReadAs::WorkstationMessage => match read::<WorkstationMessage>(case)? {
-                None | Some(WorkstationMessage::Unknown(_)) => {}
+                None
+                | Some(WorkstationMessage::Unknown(_))
+                | Some(WorkstationMessage::DecisionResult { outcome: DecisionOutcome::Unknown(_), .. })
+                | Some(WorkstationMessage::CommandResult { outcome: CommandOutcome::Unknown(_), .. }) => {}
                 Some(_) => return fail(name, "read as a message this version knows"),
             },
             ReadAs::PhoneMessage => match read::<PhoneMessage>(case)? {
@@ -355,7 +448,9 @@ pub fn verify(file: &UnknownFile) -> Result<(), String> {
                 None => {
                     // The refusal is for the unknown value and nothing
                     // else: with a known kind in its place the text reads.
-                    let known = case.input.replace(&case.unknown_value, DecisionKind::Approve.as_wire());
+                    let is_command = case.unknown_value == UNKNOWN_COMMAND;
+                    let known = if is_command { "STOP" } else { DecisionKind::Approve.as_wire() };
+                    let known = case.input.replace(&case.unknown_value, known);
                     if known == case.input || serde_json::from_str::<PhoneMessage>(&known).is_err() {
                         return fail(name, "refused for another reason than the unknown value");
                     }

@@ -64,10 +64,9 @@ Not by default: every request goes to the phone. `presence = "system"` in
 Yes: `latch approve` and `latch deny`.
 
 **Can I stop an agent from the phone?**
-Not whenever you want. You can deny the request that waits, with a reason, and the
-agent goes on. The one exception is a notice that an agent repeats itself or
-hangs, when it comes from the terminal wrapper `latch-pty-run`: "stop" is then an
-answer, and it takes effect when the program asks its next question. See
+Yes, at any time. It takes effect where the agent asks Latch: at once when a
+request waits, otherwise at its next request within an hour. It does not
+interrupt a command that already runs. See
 [how-it-works.md](how-it-works.md#stopping-a-run).
 
 **Does a fingerprint prove that I approved it?**
