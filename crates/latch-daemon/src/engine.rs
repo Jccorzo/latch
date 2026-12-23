@@ -73,7 +73,7 @@ use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowe
 use latch_crypto::session::{EnvelopeHeader, Role, Session};
 use latch_policy::{Config as PolicyConfig, Context, Feature, General, GrantStore, Policy, PolicyDecision};
 use latch_proto::command::{CommandOutcome, CommandRefusal, SignedCommand};
-use latch_proto::decision::PatternGrant;
+use latch_proto::decision::{GrantScope, PatternGrant};
 use latch_proto::event::{
     Action, AgentInfo, Attention, Capabilities, DiffSummary, Event, EventType, Integrity, RiskLevel, RunSummary,
     WorkstationRef,
@@ -439,8 +439,14 @@ pub(crate) struct State {
     quota_refused_until_unix_ms: u64,
     away: AwayState,
     pub(crate) pending_revokes: Vec<String>,
-    grants: GrantStore,
+    /// The temporary permissions in force, oldest first. The one list of
+    /// them: what a request may use is built from it
+    /// ([`State::grants_for`]). Also on disk.
     grant_records: Vec<GrantRecord>,
+    /// Counts the changes of `grant_records`.
+    grants_version: u64,
+    /// The version of `grant_records` that is on disk.
+    grants_saved: u64,
     pub(crate) slots: HashMap<String, Slot>,
     pub(crate) slot_requests: HashMap<String, oneshot::Sender<SlotAnswer>>,
     /// What phones asked for whole sessions: stops, and answers to loop
@@ -478,7 +484,7 @@ impl State {
             .into_iter()
             .filter(|record| record.device_id.as_deref().is_none_or(|device| paired.contains(device)))
             .collect();
-        let (grants, kept) = live_grants(from_paired, now_unix_ms);
+        let grant_records = live_grants(from_paired, now_unix_ms).1;
         let wishes = Wishes::restore(wishes, |device| paired.contains(device), now_unix_ms);
         State {
             core: Core::new(),
@@ -494,8 +500,9 @@ impl State {
             quota_refused_until_unix_ms: 0,
             away: AwayState::restore(saved.away_mode, saved.away_until_unix_ms),
             pending_revokes: saved.pending_revokes.clone(),
-            grants,
-            grant_records: kept,
+            grant_records,
+            grants_version: 0,
+            grants_saved: 0,
             slots: HashMap::new(),
             slot_requests: HashMap::new(),
             wishes,
@@ -552,34 +559,96 @@ impl State {
     }
 }
 
-/// Builds the grants in force from their records, oldest first, and returns
-/// them with the records that are still in force. A grant that was stored
-/// once is valid; one that no longer parses, or that has run out, is
-/// dropped.
 impl State {
+    /// The grants that count for `session`, for judging one of its requests.
+    fn grants_for(&self, session: &SessionName, now_unix_ms: u64) -> GrantStore {
+        let records = self.grant_records.iter().filter(|record| !record.not_for.contains(session));
+        live_grants(records.cloned().collect(), now_unix_ms).0
+    }
+
+    /// Stores the grant that came with a decision of `device_id`. The
+    /// device's right to give one ends with its pairing, which may have
+    /// ended since the decision was checked.
+    fn add_grant(
+        &mut self,
+        grant: PatternGrant,
+        context: Context,
+        origin_risk: RiskLevel,
+        device_id: &str,
+        now_unix_ms: u64,
+    ) -> Result<(), String> {
+        if !self.devices.contains_key(device_id) {
+            return Err("the device is not paired any more".to_owned());
+        }
+        let context = Context { now_unix_ms, ..context };
+        GrantStore::new().add_from(&grant, &context, &origin_risk).map_err(|e| e.to_string())?;
+        let record = GrantRecord {
+            grant,
+            harness: context.harness,
+            session_id: context.session_id,
+            repository_root: context.repository_root,
+            created_at_unix_ms: now_unix_ms,
+            origin_risk,
+            device_id: Some(device_id.to_owned()),
+            not_for: Vec::new(),
+        };
+        self.change_grants(now_unix_ms, |records| records.push(record));
+        Ok(())
+    }
+
+    /// Changes the grants. The one place that does, so that
+    /// [`Engine::save_grants`] sees every change.
+    fn change_grants(&mut self, now_unix_ms: u64, change: impl FnOnce(&mut Vec<GrantRecord>)) {
+        change(&mut self.grant_records);
+        self.grant_records = live_grants(std::mem::take(&mut self.grant_records), now_unix_ms).1;
+        self.grants_version += 1;
+    }
+
     /// Ends every grant that `device_id` gave, and every grant whose giver
-    /// is not recorded. Returns how many ended and the records that are
-    /// left, to be written to disk, or `None` when nothing changed.
+    /// is not recorded. Returns how many ended.
     ///
     /// A grant is a decision that keeps working. It is worth what the
     /// device that gave it is worth, so it ends when that device is revoked
     /// or replaced by a new pairing. A pairing that is only marked as
     /// broken keeps its grants: the daemon still takes that device's signed
     /// decisions, so its earlier ones count as well.
-    fn end_grants_of(&mut self, device_id: &str, now_unix_ms: u64) -> Option<(usize, Vec<GrantRecord>)> {
-        let before = self.grant_records.len();
-        let left: Vec<GrantRecord> = std::mem::take(&mut self.grant_records)
-            .into_iter()
-            .filter(|record| record.device_id.as_deref().is_some_and(|giver| giver != device_id))
-            .collect();
-        let ended = before - left.len();
-        let (grants, kept) = live_grants(left, now_unix_ms);
-        self.grants = grants;
-        self.grant_records = kept;
-        (ended > 0).then(|| (ended, self.grant_records.clone()))
+    fn end_grants_of(&mut self, device_id: &str, now_unix_ms: u64) -> usize {
+        let given_by_it =
+            |record: &GrantRecord| record.device_id.as_deref().is_none_or(|giver| giver == device_id);
+        let ended = self.grant_records.iter().filter(|record| given_by_it(record)).count();
+        if ended > 0 {
+            self.change_grants(now_unix_ms, |records| records.retain(|record| !given_by_it(record)));
+        }
+        ended
+    }
+
+    /// A phone stopped `session`: nothing that was allowed before lets it go
+    /// on. The grants that were given in it end, whatever they cover, and
+    /// the others, which were given in another session of the same
+    /// repository, no longer count for it. Returns how many changed.
+    fn end_grants_for(&mut self, session: &SessionName, now_unix_ms: u64) -> usize {
+        let given_in_it = |record: &GrantRecord| SessionName::of(&record.harness, &record.session_id) == *session;
+        let concerns = |record: &GrantRecord| {
+            given_in_it(record)
+                || (record.grant.scope != GrantScope::Session && !record.not_for.contains(session))
+        };
+        let changed = self.grant_records.iter().filter(|record| concerns(record)).count();
+        if changed > 0 {
+            self.change_grants(now_unix_ms, |records| {
+                records.retain(|record| !given_in_it(record));
+                for record in records.iter_mut().filter(|record| concerns(record)) {
+                    record.not_for.push(session.clone());
+                }
+            });
+        }
+        changed
     }
 }
 
+/// Builds the grants in force from their records, oldest first, and returns
+/// them with the records that are still in force. A grant that was stored
+/// once is valid; one that no longer parses, or that has run out, is
+/// dropped.
 fn live_grants(mut records: Vec<GrantRecord>, now_unix_ms: u64) -> (GrantStore, Vec<GrantRecord>) {
     let mut grants = GrantStore::new();
     let mut kept = Vec::new();
@@ -619,9 +688,9 @@ pub(crate) struct Engine {
     /// Held while envelopes are sealed and queued, so that they reach the
     /// relay in sealing order.
     pub(crate) send_lock: tokio::sync::Mutex<()>,
-    /// Held while the wishes are written to disk, so that the file never
-    /// goes back to an older list.
-    saving_wishes: tokio::sync::Mutex<()>,
+    /// Held while the wishes or the grants are written to disk, so that no
+    /// file goes back to an older list.
+    saving: tokio::sync::Mutex<()>,
     /// Held while phones are told about their commands, so that each result
     /// is sealed once. Holds the time before which it is not tried again.
     telling: tokio::sync::Mutex<Instant>,
@@ -830,7 +899,7 @@ impl Engine {
             scrub: Arc::new(scrub),
             state: Mutex::new(state),
             send_lock: tokio::sync::Mutex::new(()),
-            saving_wishes: tokio::sync::Mutex::new(()),
+            saving: tokio::sync::Mutex::new(()),
             telling: tokio::sync::Mutex::new(Instant::now()),
             stop,
         })
@@ -1035,15 +1104,15 @@ impl Engine {
 
     /// Does everything that follows from an event's end: tells the relay
     /// and the event's devices, stores a grant in memory, and answers the
-    /// hook. Returns the grants to write to disk when they changed.
-    fn settle(&self, resolution: Resolution) -> Option<Vec<GrantRecord>> {
+    /// hook. Returns whether the grants changed and have to be saved.
+    fn settle(&self, resolution: Resolution) -> bool {
         self.settle_with(resolution, true)
     }
 
     /// As [`Engine::settle`]. With `results` false the devices are not told
     /// how the event ended and the relay is told at once, without waiting
     /// for anything: for when the daemon stops.
-    fn settle_with(&self, resolution: Resolution, results: bool) -> Option<Vec<GrantRecord>> {
+    fn settle_with(&self, resolution: Resolution, results: bool) -> bool {
         let now = unix_ms();
         // One result for each device of the event, written before the
         // resolution is taken apart.
@@ -1054,7 +1123,7 @@ impl Engine {
             Vec::new()
         };
         let Resolution { event_id, outcome, ending, grant, .. } = resolution;
-        let mut changed = None;
+        let mut granted = false;
         let mut bad_grant = None;
         let (waiter, tell_relay) = {
             let mut state = self.state();
@@ -1069,14 +1138,9 @@ impl Engine {
                 Some(_) => state.outbox.remove(&event_id).map(|sent| sent.expires_at_unix_ms),
                 None => None,
             };
-            if let Some((grant, context, origin_risk)) = grant {
-                // A grant comes only with a device's decision.
-                let giver = match &ending {
-                    Ending::Decision { device_id, .. } => Some(device_id.clone()),
-                    _ => None,
-                };
-                match self.add_grant(&mut state, &grant, context, origin_risk, giver, now) {
-                    Ok(records) => changed = Some(records),
+            if let (Some((grant, context, origin_risk)), Ending::Decision { device_id, .. }) = (grant, &ending) {
+                match state.add_grant(grant, context, origin_risk, device_id, now) {
+                    Ok(()) => granted = true,
                     Err(e) => bad_grant = Some(e),
                 }
             }
@@ -1118,14 +1182,14 @@ impl Engine {
                 ("device_id", json!(device)),
                 ("verdict", json!(outcome.verdict)),
                 ("decided_by", json!(outcome.decided_by)),
-                ("grant_stored", json!(changed.is_some())),
+                ("grant_stored", json!(granted)),
             ],
         );
         if let Some(waiter) = waiter {
             let device_id = device.map(str::to_owned);
-            let _ = waiter.answer.send(Answered { outcome, how, device_id, grant_created: changed.is_some() });
+            let _ = waiter.answer.send(Answered { outcome, how, device_id, grant_created: granted });
         }
-        changed
+        granted
     }
 
     /// Seals the result of an event for each of its devices and sends
@@ -1231,12 +1295,43 @@ impl Engine {
         true
     }
 
+    /// Writes the grants to disk as they are now, unless they are there
+    /// already. Returns whether they are.
+    async fn save_grants(&self) -> bool {
+        let _saving = self.saving.lock().await;
+        self.write_grants().await
+    }
+
     /// Writes the wishes to disk as they are now. Returns whether that
     /// worked.
+    ///
+    /// The grants go first. So when a stop is in its file, the grants that
+    /// it ended are not in theirs, also when the daemon goes down in
+    /// between: a stop that comes again is known then, and nothing would
+    /// look at the grants a second time.
     async fn save_wishes(&self) -> bool {
-        let _saving = self.saving_wishes.lock().await;
+        let _saving = self.saving.lock().await;
+        // Read before the grants are: a stop that comes in between is not in
+        // this file yet.
         let wishes = self.state().wishes.records();
-        self.save("stops", move |store| store.save_wishes(&wishes)).await.is_some()
+        self.write_grants().await && self.save("stops", move |store| store.save_wishes(&wishes)).await.is_some()
+    }
+
+    /// For [`Engine::save_grants`] and [`Engine::save_wishes`], which hold
+    /// `saving`.
+    async fn write_grants(&self) -> bool {
+        let (version, grants) = {
+            let state = self.state();
+            if state.grants_saved == state.grants_version {
+                return true;
+            }
+            (state.grants_version, state.grant_records.clone())
+        };
+        let saved = self.save("grants", move |store| store.save_grants(&grants)).await.is_some();
+        if saved {
+            self.state().grants_saved = version;
+        }
+        saved
     }
 
     /// Sends every phone the result of its commands that the relay does not
@@ -1355,34 +1450,6 @@ impl Engine {
         }
     }
 
-    fn add_grant(
-        &self,
-        state: &mut State,
-        grant: &PatternGrant,
-        context: Context,
-        origin_risk: RiskLevel,
-        device_id: Option<String>,
-        now: u64,
-    ) -> Result<Vec<GrantRecord>, String> {
-        let context = Context { now_unix_ms: now, ..context };
-        state.grants.add_from(grant, &context, &origin_risk).map_err(|e| e.to_string())?;
-        let max_ttl_ms = u64::from(latch_policy::MAX_TTL_SECONDS) * 1000;
-        state.grant_records.retain(|r| {
-            let ttl_ms = (u64::from(r.grant.ttl_seconds) * 1000).min(max_ttl_ms);
-            now < r.created_at_unix_ms.saturating_add(ttl_ms)
-        });
-        state.grant_records.push(GrantRecord {
-            grant: grant.clone(),
-            harness: context.harness,
-            session_id: context.session_id,
-            repository_root: context.repository_root,
-            created_at_unix_ms: now,
-            origin_risk,
-            device_id,
-        });
-        Ok(state.grant_records.clone())
-    }
-
     fn withdraw(&self, event_id: &str, cause: DecidedBy, why: &str) -> Option<Resolution> {
         self.state().core.withdraw(event_id, cause, why)
     }
@@ -1393,15 +1460,20 @@ impl Engine {
 
     /// As [`Engine::settle`], and writes to disk what the answer changed.
     async fn finish(&self, mut resolution: Resolution) {
+        let now = unix_ms();
+        let ended = match resolution.stops.take() {
+            Some(session) => self.state().end_grants_for(&session, now) > 0,
+            None => false,
+        };
         if let Some(directive) = resolution.directive.take() {
             // Kept and written before the phones are told that the answer
             // was accepted.
             let Directive { session, device_id, stop_run, reason } = directive;
-            self.state().wishes.keep(session, &device_id, stop_run, reason, unix_ms());
+            self.state().wishes.keep(session, &device_id, stop_run, reason, now);
             self.save_wishes().await;
         }
-        if let Some(records) = self.settle(resolution) {
-            self.save("grants", move |store| store.save_grants(&records)).await;
+        if self.settle(resolution) || ended {
+            self.save_grants().await;
         }
     }
 
@@ -1678,18 +1750,18 @@ impl Engine {
             // What the device allowed "for similar commands" ends with it,
             // in memory here and on disk below.
             // The same for the stops it asked for.
-            let grants = state.end_grants_of(device_id, now);
+            let grants_ended = state.end_grants_of(device_id, now);
             let had_wishes = state.wishes.drop_device(device_id);
-            (device, state.core.drop_device(device_id), state.saved(now), grants, had_wishes)
+            (device, state.core.drop_device(device_id), state.saved(now), grants_ended, had_wishes)
         };
         self.log.info("device.revoked", &[("device_id", json!(device_id))]);
-        if let Some((count, records)) = grants {
-            self.log.info("grants.ended", &[("device_id", json!(device_id)), ("count", json!(count))]);
+        if grants_ended > 0 {
+            self.log.info("grants.ended", &[("device_id", json!(device_id)), ("count", json!(grants_ended))]);
             // When the file cannot be written, the grants are still ended
             // for as long as the daemon runs, and a restart does not bring
             // them back: a stored grant of a device that is not paired is
             // not restored.
-            self.save("grants", move |store| store.save_grants(&records)).await;
+            self.save_grants().await;
         }
         if had_wishes {
             self.log.info("stops.ended", &[("device_id", json!(device_id))]);
@@ -1732,7 +1804,7 @@ impl Engine {
         let judging = Arc::new(AtomicBool::new(false));
         let reached_action = judging.clone();
         let scrub = self.scrub.clone();
-        let grants = self.state().grants.clone();
+        let grants = self.state().grants_for(&SessionName::of(&agent.harness, &agent.session_id), now);
         let grant_ttl_seconds = self.settings.grant_ttl_seconds;
         let (agent, action, diff) = (agent.clone(), action.clone(), diff.cloned());
         let task = tokio::task::spawn_blocking(move || {
@@ -2953,7 +3025,7 @@ impl Engine {
                 self.log.warn("command.refused", &[ids[0].clone(), ids[1].clone(), ("why", json!(why.as_wire()))]);
                 return Some(Some(refused_command(command.command_id.clone(), why)));
             }
-            let stopped = {
+            let (stopped, grants_ended) = {
                 let mut state = self.state();
                 // The device's right to stop anything ends with its pairing,
                 // which may have ended since the envelope was opened.
@@ -2963,7 +3035,7 @@ impl Engine {
                 let session = SessionName { harness: command.harness.clone(), session_id: command.session_id.clone() };
                 let stopped = state.core.stop_session(&session, device_id);
                 state.wishes.take_stop(signed, KILL_TEXT.to_owned(), stopped.given, now);
-                stopped
+                (stopped, state.end_grants_for(&session, now))
             };
             self.log.info(
                 "command.taken",
@@ -2973,6 +3045,7 @@ impl Engine {
                     ("command", json!(command.command.as_wire())),
                     ("events_ended", json!(stopped.ended.len())),
                     ("given", json!(stopped.given.is_some())),
+                    ("grants_ended", json!(grants_ended)),
                 ],
             );
             // The agent gets its answer at once, before anything is saved.
@@ -3477,7 +3550,6 @@ mod tests {
 
     #[test]
     fn stored_grants_come_back_and_expired_ones_do_not() {
-        use latch_proto::decision::GrantScope;
         let record = |pattern: &str, created: u64, ttl: u32| GrantRecord {
             grant: PatternGrant { pattern: pattern.into(), ttl_seconds: ttl, scope: GrantScope::Session },
             harness: "claude-code".into(),
@@ -3486,6 +3558,7 @@ mod tests {
             created_at_unix_ms: created,
             origin_risk: RiskLevel::Low,
             device_id: None,
+            not_for: Vec::new(),
         };
         let records = vec![record("npm test", 2_000, 60), record("cargo test", 1_000, 1), record("", 1_500, 60)];
         // A grant of a device that is not paired does not come back.
@@ -3500,17 +3573,18 @@ mod tests {
             now_unix_ms: 10_000,
             ..Context::default()
         };
-        let live: Vec<_> = state.grants.active(&context).map(|g| g.pattern().as_str().to_owned()).collect();
+        let grants = state.grants_for(&SessionName::of("claude-code", "s1"), 10_000);
+        let live: Vec<_> = grants.active(&context).map(|g| g.pattern().as_str().to_owned()).collect();
         assert_eq!(live, ["npm test"]);
         // The risk it was given for comes back with it.
-        assert_eq!(state.grants.active(&context).next().unwrap().max_risk(), &RiskLevel::Low);
+        assert_eq!(grants.active(&context).next().unwrap().max_risk(), &RiskLevel::Low);
         let other_session = Context { session_id: "s2".into(), ..context };
-        assert_eq!(state.grants.active(&other_session).count(), 0);
+        let grants = state.grants_for(&SessionName::of("claude-code", "s2"), 10_000);
+        assert_eq!(grants.active(&other_session).count(), 0);
     }
 
     #[test]
     fn the_grants_of_a_device_end_with_it_and_so_do_grants_of_no_known_device() {
-        use latch_proto::decision::GrantScope;
         let record = |pattern: &str, device: Option<&str>| GrantRecord {
             grant: PatternGrant { pattern: pattern.into(), ttl_seconds: 600, scope: GrantScope::Session },
             harness: "claude-code".into(),
@@ -3519,6 +3593,7 @@ mod tests {
             created_at_unix_ms: 1_000,
             origin_risk: RiskLevel::Medium,
             device_id: device.map(str::to_owned),
+            not_for: Vec::new(),
         };
         let context = Context {
             harness: "claude-code".into(),
@@ -3527,7 +3602,8 @@ mod tests {
             ..Context::default()
         };
         let live = |state: &State| {
-            let mut live: Vec<_> = state.grants.active(&context).map(|g| g.pattern().as_str().to_owned()).collect();
+            let grants = state.grants_for(&SessionName::of("claude-code", "s1"), 2_000);
+            let mut live: Vec<_> = grants.active(&context).map(|g| g.pattern().as_str().to_owned()).collect();
             live.sort();
             live
         };
@@ -3538,20 +3614,67 @@ mod tests {
             record("make check", Some("dev_a")),
             record("go test", None),
         ];
-        (state.grants, state.grant_records) = live_grants(std::mem::take(&mut state.grant_records), 2_000);
         assert_eq!(live(&state), ["cargo test", "go test", "make check", "npm test"]);
 
         // A device that gave nothing, while every giver is known: no change.
         let mut known = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 2_000);
         known.grant_records = vec![record("cargo test", Some("dev_b"))];
-        assert_eq!(known.end_grants_of("dev_c", 2_000), None);
-        assert_eq!(known.grant_records.len(), 1);
+        assert_eq!(known.end_grants_of("dev_c", 2_000), 0);
+        assert_eq!((known.grant_records.len(), known.grants_version), (1, 0));
 
         // `dev_a` goes: its two grants end, and the one nobody can place.
-        let (ended, left) = state.end_grants_of("dev_a", 2_000).expect("grants ended");
-        assert_eq!(ended, 3);
-        assert_eq!(left, [record("cargo test", Some("dev_b"))]);
+        assert_eq!(state.end_grants_of("dev_a", 2_000), 3);
+        assert_eq!(state.grant_records, [record("cargo test", Some("dev_b"))]);
         assert_eq!(live(&state), ["cargo test"]);
-        assert_eq!(state.end_grants_of("dev_a", 2_000), None);
+        assert_eq!(state.end_grants_of("dev_a", 2_000), 0);
+        assert_eq!(state.grants_version, 1, "one change to be saved");
+    }
+
+    #[test]
+    fn a_stop_ends_what_was_allowed_for_its_session() {
+        let record = |pattern: &str, session_id: &str, scope: GrantScope| GrantRecord {
+            grant: PatternGrant { pattern: pattern.into(), ttl_seconds: 600, scope },
+            harness: "claude-code".into(),
+            session_id: session_id.into(),
+            repository_root: Some("/work/repo".into()),
+            created_at_unix_ms: 1_000,
+            origin_risk: RiskLevel::Medium,
+            device_id: Some("dev_a".into()),
+            not_for: Vec::new(),
+        };
+        let live = |state: &State, session_id: &str| {
+            let context = Context {
+                harness: "claude-code".into(),
+                session_id: session_id.into(),
+                repository_root: Some("/work/repo".into()),
+                now_unix_ms: 2_000,
+                ..Context::default()
+            };
+            let grants = state.grants_for(&SessionName::of("claude-code", session_id), 2_000);
+            let mut live: Vec<_> = grants.active(&context).map(|g| g.pattern().as_str().to_owned()).collect();
+            live.sort();
+            live
+        };
+        let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 2_000);
+        state.grant_records = vec![
+            record("npm test", "s1", GrantScope::Session),
+            record("cargo test", "s1", GrantScope::Repository),
+            record("make check", "s2", GrantScope::Session),
+            record("go test", "s2", GrantScope::Repository),
+        ];
+        assert_eq!(live(&state, "s1"), ["cargo test", "go test", "npm test"]);
+        assert_eq!(live(&state, "s2"), ["cargo test", "go test", "make check"]);
+
+        let stopped = SessionName::of("claude-code", "s1");
+        assert_eq!(state.end_grants_for(&stopped, 2_000), 3);
+        assert_eq!(live(&state, "s1"), Vec::<String>::new(), "nothing that was allowed before the stop counts");
+        // What a phone allowed in the other session goes on there.
+        assert_eq!(live(&state, "s2"), ["go test", "make check"]);
+        assert_eq!(state.end_grants_for(&stopped, 2_000), 0, "once");
+        // The user starts the session again and allows something: that
+        // counts.
+        state.change_grants(2_000, |records| records.push(record("npm run lint", "s1", GrantScope::Session)));
+        assert_eq!(live(&state, "s1"), ["npm run lint"]);
+        assert_eq!(state.grants_version, 2);
     }
 }

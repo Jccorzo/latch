@@ -81,7 +81,8 @@ one. A permission:
   more risk than the one it came from, nor of more than medium;
 - lasts 15 minutes, or what `grant_ttl_seconds` in `daemon.toml` says, 8 hours at
   most;
-- stays in force when you revoke the phone that gave it.
+- ends for a session when a phone stops that session;
+- ends when you revoke the phone that gave it.
 
 Codex works the same way with other events; see
 [adapters.md](adapters.md#codex).

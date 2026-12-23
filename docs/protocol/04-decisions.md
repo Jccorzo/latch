@@ -984,7 +984,16 @@ session gets it too. Agents ask for several calls at once, and all of them
 belong to the run that was stopped. After that the session may go on: the
 user has started it again.
 
-Three rules hold for every implementation:
+**What a phone allowed for a time ends too.** A grant that was given in the
+session before the stop is removed, whatever its scope, and a grant for the
+repository that was given in another session no longer counts for this one.
+Otherwise the agent would go on half a minute later, and nobody would be
+asked. The other sessions keep their grants. What a phone allows in this
+session after the stop counts again. Allow rules of the workstation's own
+configuration are not touched: no phone gave them. The answer `KILL` to an
+event ends the grants of its session in the same way.
+
+Four rules hold for every implementation:
 
 - A stop MUST reach a request that is being judged. The reference workstation
   looks for one when a request comes in, in the same step in which the
@@ -996,7 +1005,9 @@ Three rules hold for every implementation:
   workstation to the agent's program: it cannot be called back. A stop that
   is read in that moment finds nothing waiting, and the session's next
   request gets it.
-- A stop MUST be saved before it is acknowledged to the relay.
+- A stop MUST end the session's grants in the same step in which it is read.
+- A stop, and the end of those grants, MUST be saved before the stop is
+  acknowledged to the relay.
 - A stop ends with the pairing of the device that sent it, as a grant does.
 
 The reference workstation also keeps the stop over a restart.

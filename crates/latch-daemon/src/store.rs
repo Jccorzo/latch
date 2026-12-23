@@ -45,7 +45,7 @@ use latch_proto::local::{AwayMode, DeviceSummary};
 use latch_proto::pairing::DevicePlatform;
 use serde::{Deserialize, Serialize};
 
-use crate::stops::Wish;
+use crate::stops::{SessionName, Wish};
 
 /// Version written into every file. A file with another version is refused.
 pub const STATE_VERSION: u32 = 1;
@@ -240,6 +240,11 @@ pub struct GrantRecord {
     /// that another device gave it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_id: Option<String>,
+    /// Sessions a phone stopped after the grant was given. It lets nothing
+    /// of theirs run. Only a grant for a repository has any: a grant of the
+    /// stopped session itself ends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_for: Vec<SessionName>,
 }
 
 fn lowest_risk() -> RiskLevel {
@@ -856,9 +861,14 @@ mod tests {
             created_at_unix_ms: 5,
             origin_risk: RiskLevel::Medium,
             device_id: Some("dev_a".into()),
+            not_for: vec![SessionName::of("claude-code", "s2")],
         };
         store.save_grants(std::slice::from_ref(&grant)).unwrap();
         assert_eq!(store.load_grants().unwrap(), vec![grant.clone()]);
+        // A record from before stops ended grants names no session.
+        let mut old = serde_json::to_value(&grant).unwrap();
+        old.as_object_mut().unwrap().remove("not_for");
+        assert_eq!(serde_json::from_value::<GrantRecord>(old).unwrap().not_for, Vec::new());
         // A record from before grants kept their giver has none.
         let mut old = serde_json::to_value(&grant).unwrap();
         old.as_object_mut().unwrap().remove("device_id");

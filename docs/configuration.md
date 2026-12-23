@@ -30,7 +30,7 @@ start, and says why.
 | `relay_ca_file` | none | A PEM file with extra root certificates, for a relay with a private certificate |
 | `compress_events` | `true` | Compress a request that is too long for a push message, when that makes it fit. The size of a compressed request tells the relay a little about what it says. With `false`, the phone fetches such a request from the relay. Nothing is left out of it either way |
 | `decision_record_keep_files` | all | How many closed files of the [decision record](privacy.md#the-decision-record) are kept, 8 MiB each. Without the key nothing of the record is ever deleted |
-| `grant_ttl_seconds` | `900` | How long a temporary permission given on the phone lasts, in seconds. 28800 (8 hours) at most. `0` turns these permissions off: the phone is offered none |
+| `grant_ttl_seconds` | `900` | How long a temporary permission given on the phone lasts, in seconds. 28800 (8 hours) at most. `0` turns these permissions off: the phone is offered none. A stop from a phone ends them for the stopped session |
 
 `latchd --headless` sets presence to "always away" whatever the file says.
 

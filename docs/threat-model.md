@@ -373,7 +373,8 @@ cannot be reached (`revoke` in `engine.rs`). Between the loss and that command
 the phone works. **The grants that the phone gave end with it**: what it
 allowed "for similar commands" is asked about again from that moment, and it is
 removed from `grants.json`. The same happens when a new pairing replaces the
-phone's earlier one. A pairing that is only marked as broken keeps its grants,
+phone's earlier one. A stop from any paired phone ends the grants for the
+session it stops. A pairing that is only marked as broken keeps its grants,
 because the daemon still accepts that phone's signed decisions; they end by
 themselves, after 15 minutes unless you raised `grant_ttl_seconds` (8 hours at
 most), or when you revoke the phone or pair it again.

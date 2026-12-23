@@ -243,6 +243,9 @@ pub struct Resolution {
     pub grant: Option<(PatternGrant, Context, RiskLevel)>,
     /// Something to do at the session's next request.
     pub directive: Option<Directive>,
+    /// The session whose run the decision stopped (`KILL`). What was allowed
+    /// for it before ends.
+    pub stops: Option<SessionName>,
 }
 
 /// What a stop command found waiting ([`Core::stop_session`]).
@@ -449,6 +452,7 @@ impl Core {
             devices: pending.devices.clone(),
             grant: None,
             directive: None,
+            stops: None,
         }
     }
 
@@ -569,9 +573,11 @@ impl Core {
                 _ => None,
             })
             .flatten();
+        let stops = (decision.decision == DecisionKind::Kill)
+            .then(|| SessionName::of(&pending.context.harness, &pending.context.session_id));
         let ending = Ending::Decision { device_id: device_id.to_owned(), kind: decision.decision };
         let pending = self.finish(event_id).expect("the event was found above");
-        Ok(Resolution { grant, directive, ..Self::end(&pending, outcome, ending) })
+        Ok(Resolution { grant, directive, stops, ..Self::end(&pending, outcome, ending) })
     }
 
     /// Ends every event of a session that a phone's stop answers: each

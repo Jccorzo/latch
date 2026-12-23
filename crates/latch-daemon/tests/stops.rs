@@ -181,6 +181,42 @@ async fn a_stop_while_nothing_waits_is_kept_over_a_restart_for_the_next_request(
     world.stop().await;
 }
 
+/// A grant is an approval that goes on working. The stop ends it, on disk
+/// too: half a minute later, or after a restart, the agent would go on as
+/// before otherwise.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_ends_the_grants_of_its_session() {
+    let mut world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let stored = |world: &World| std::fs::read_to_string(world.home.path().join("grants.json")).unwrap_or_default();
+    for session in ["session-1", "session-2"] {
+        let asked = world.gate(Gate::bash(MEDIUM).session(session));
+        let event = phone.next_event().await;
+        let pattern_grant = Some(event.suggested_grants[0].clone());
+        let similar = DecideOptions { pattern_grant, ..DecideOptions::default() };
+        phone.decide(&event, DecisionKind::ApprovePattern, similar).await.unwrap();
+        assert_eq!(verdict(&answer(asked).await).0, Verdict::Allow);
+    }
+    wait_until("both grants are on disk", || stored(&world).matches(MEDIUM).count() == 2).await;
+
+    // Another request waits, so that the stop is given to it and not kept.
+    let waiting = world.gate(Gate::bash("npm install right-pad"));
+    phone.next_event().await;
+    let command = stop(&phone).await;
+    assert_eq!(verdict(&answer(waiting).await), (Verdict::Deny, DecidedBy::Phone, true));
+    assert_eq!(phone.wait_command(&command).await.0, CommandOutcome::Told);
+    wait_until("the stop is acknowledged", || relay_lines(&world, ": acknowledged") > 0).await;
+    let left = stored(&world);
+    assert_eq!(left.matches(MEDIUM).count(), 1, "one grant is left: {left}");
+    assert!(left.contains("session-2") && !left.contains("session-1"), "{left}");
+
+    // The other session goes on under its grant, also after a restart.
+    restart(&mut world).await;
+    let elsewhere = answer(world.gate(Gate::bash(MEDIUM).session("session-2"))).await;
+    assert_eq!(verdict(&elsewhere), (Verdict::Allow, DecidedBy::Policy, false));
+    world.stop().await;
+}
+
 /// The case the whole design is about: the phone approved, then stopped, and
 /// the workstation hears both at once, the approval first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
