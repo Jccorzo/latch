@@ -142,8 +142,8 @@ impl Default for Limits {
             max_blobs: 16,
             max_workstations: 1024,
             max_devices: 4096,
-            rate_per_second: 100,
-            rate_burst: 200,
+            rate_per_second: latch_proto::relay::MIN_FRAMES_PER_SECOND,
+            rate_burst: latch_proto::relay::MIN_FRAMES_AT_ONCE,
         }
     }
 }

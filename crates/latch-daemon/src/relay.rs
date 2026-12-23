@@ -23,7 +23,9 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use latch_proto::local::RelayDisconnectReason;
-use latch_proto::relay::{hello_signing_input, Quota, RelayDevice, RelayFrame, WorkstationFrame};
+use latch_proto::relay::{
+    hello_signing_input, Quota, RelayDevice, RelayFrame, WorkstationFrame, MIN_FRAMES_AT_ONCE, MIN_FRAMES_PER_SECOND,
+};
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -40,8 +42,15 @@ use tokio_tungstenite::WebSocketStream;
 use crate::config::RelayUrl;
 use crate::log::Logger;
 
-/// Frames waiting to be written to the relay.
-const OUT_QUEUE: usize = 256;
+/// Frames waiting to be written to the relay. After a login these can be the
+/// kept frames, and an acknowledgement and a result for each of the few
+/// hundred decisions the relay sends again.
+const OUT_QUEUE: usize = 1024;
+/// How many frames go out at once after a login. A quarter less than a relay
+/// has to take, because `hello` and `ping` go out beside them.
+const FRAMES_AT_ONCE: u32 = MIN_FRAMES_AT_ONCE * 3 / 4;
+/// How many frames go out in a second after that.
+const FRAMES_PER_SECOND: u32 = MIN_FRAMES_PER_SECOND * 3 / 4;
 /// Largest frame we send. The relay closes the connection for a message
 /// above 1 MiB.
 pub const MAX_FRAME_BYTES: usize = 1_000_000;
@@ -132,6 +141,46 @@ pub struct LinkConfig {
     pub pong_timeout: Duration,
 }
 
+/// Keeps the frames of one connection within what a relay has to take. A
+/// relay that gets more may refuse them or close the connection, and after
+/// the next login the same frames would go out again, too many once more.
+struct Pace {
+    /// How many frames may go out right now. The next one waits while this
+    /// is under 1.
+    ready: f64,
+    counted_at: Instant,
+}
+
+impl Pace {
+    fn new(now: Instant) -> Pace {
+        Pace { ready: f64::from(FRAMES_AT_ONCE), counted_at: now }
+    }
+
+    /// When the next frame may go out: `now`, or a moment later.
+    fn next_turn(&mut self, now: Instant) -> Instant {
+        let passed = now.saturating_duration_since(self.counted_at).as_secs_f64();
+        self.counted_at = now;
+        self.ready = (self.ready + passed * f64::from(FRAMES_PER_SECOND)).min(f64::from(FRAMES_AT_ONCE));
+        if self.ready >= 1.0 {
+            return now;
+        }
+        now + Duration::from_secs_f64((1.0 - self.ready) / f64::from(FRAMES_PER_SECOND))
+    }
+
+    /// A frame goes out.
+    fn count(&mut self) {
+        self.ready -= 1.0;
+    }
+}
+
+/// The next queued frame, not before `turn`.
+async fn next_frame(queue: &mut mpsc::Receiver<String>, turn: Instant) -> Option<String> {
+    if turn > Instant::now() {
+        tokio::time::sleep_until(turn).await;
+    }
+    queue.recv().await
+}
+
 /// The sending side of the connection. Cheap to clone.
 #[derive(Clone)]
 pub struct Link {
@@ -139,6 +188,8 @@ pub struct Link {
     /// Why there is no connection and since when. `None` while connected.
     down: Arc<Mutex<Option<Down>>>,
     out: mpsc::Sender<String>,
+    /// When a frame last had to wait for its turn ([`Pace`]).
+    held_back: Arc<Mutex<Option<Instant>>>,
     /// Counts requests to start the connection over.
     restart: Arc<watch::Sender<u64>>,
 }
@@ -158,6 +209,7 @@ impl Link {
             connected: Arc::new(AtomicBool::new(false)),
             down: down_since_now(RelayDisconnectReason::NotConfigured),
             out,
+            held_back: Arc::default(),
             restart: Arc::new(watch::channel(0).0),
         }
     }
@@ -174,6 +226,14 @@ impl Link {
         if self.is_connected() {
             self.restart.send_modify(|count| *count += 1);
         }
+    }
+
+    /// From when on the relay can have a frame that was queued at `queued`.
+    /// A frame that waits here for its turn is not one that the relay does
+    /// not answer.
+    pub(crate) fn can_have_since(&self, queued: Instant) -> Instant {
+        let held_back = *self.held_back.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        held_back.map_or(queued, |at| at.max(queued))
     }
 
     /// Whether we are logged in to the relay right now.
@@ -259,8 +319,15 @@ pub fn spawn(
     let connected = Arc::new(AtomicBool::new(false));
     let down = down_since_now(RelayDisconnectReason::Connecting);
     let (restart, restarts) = watch::channel(0);
-    let link = Link { connected: connected.clone(), down: down.clone(), out, restart: Arc::new(restart) };
-    let task = Task { config, events, log, stop, queue, connected, down, restarts };
+    let held_back = Arc::<Mutex<Option<Instant>>>::default();
+    let link = Link {
+        connected: connected.clone(),
+        down: down.clone(),
+        out,
+        held_back: held_back.clone(),
+        restart: Arc::new(restart),
+    };
+    let task = Task { config, events, log, stop, queue, held_back, connected, down, restarts };
     (link, tokio::spawn(task.run()))
 }
 
@@ -270,6 +337,7 @@ struct Task {
     log: Logger,
     stop: watch::Receiver<bool>,
     queue: mpsc::Receiver<String>,
+    held_back: Arc<Mutex<Option<Instant>>>,
     connected: Arc<AtomicBool>,
     down: Arc<Mutex<Option<Down>>>,
     restarts: watch::Receiver<u64>,
@@ -469,10 +537,13 @@ impl Task {
             return End::Stopped;
         }
 
+        let mut pace = Pace::new(Instant::now());
         let mut last_heard = Instant::now();
         let mut ping = tokio::time::interval_at(Instant::now() + self.config.ping_interval, self.config.ping_interval);
         ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
+            let now = Instant::now();
+            let turn = pace.next_turn(now);
             tokio::select! {
                 incoming = Self::read_text(&mut socket) => {
                     let text = match incoming {
@@ -496,8 +567,12 @@ impl Task {
                         return End::Stopped;
                     }
                 }
-                outgoing = self.queue.recv() => {
+                outgoing = next_frame(&mut self.queue, turn) => {
                     let Some(text) = outgoing else { return End::Stopped };
+                    pace.count();
+                    if turn > now {
+                        *self.held_back.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Instant::now());
+                    }
                     if let Err(reason) = write(&mut socket, text, write_limit).await {
                         return End::Lost(reason);
                     }
@@ -609,6 +684,71 @@ mod tests {
         for frame in [r#"{"type":"decision","event_id":7}"#, r#"{"type":"message"}"#] {
             assert!(matches!(unreadable(frame), Some(LinkEvent::UnreadableDelivery)), "{frame}");
         }
+    }
+
+    #[test]
+    fn the_pace_stays_under_what_a_relay_has_to_take() {
+        let start = Instant::now();
+        let mut pace = Pace::new(start);
+        let (mut now, mut out) = (start, 0u32);
+        // As many frames as there are turns, for ten seconds.
+        while now < start + Duration::from_secs(10) {
+            now = pace.next_turn(now);
+            pace.count();
+            out += 1;
+            let allowed =
+                f64::from(MIN_FRAMES_AT_ONCE) + (now - start).as_secs_f64() * f64::from(MIN_FRAMES_PER_SECOND);
+            assert!(f64::from(out) < allowed, "{out} frames after {:?}", now - start);
+        }
+        assert!(out > FRAMES_AT_ONCE + 9 * FRAMES_PER_SECOND, "{out}");
+        // A quiet time gives back the first frames, and no more.
+        let later = now + Duration::from_secs(3600);
+        for _ in 0..FRAMES_AT_ONCE {
+            assert_eq!(pace.next_turn(later), later);
+            pace.count();
+        }
+        assert!(pace.next_turn(later) > later);
+    }
+
+    /// After a busy hour a workstation has more frames to send again than a
+    /// relay takes at once.
+    #[tokio::test]
+    async fn many_frames_after_a_login_are_all_taken() {
+        let relay = latch_dev_relay::Relay::spawn(latch_dev_relay::Config::default()).await.unwrap();
+        let key = latch_crypto::keys::SigningIdentity::generate();
+        let config = LinkConfig {
+            url: RelayUrl::parse(&relay.base_url).unwrap(),
+            workstation_id: latch_proto::ids::new_id("wks_"),
+            identity_key: key.public(),
+            sign: Box::new(move |message| key.sign(message)),
+            tls: tls_config(None).unwrap(),
+            connect_timeout: Duration::from_secs(20),
+            reconnect_min: Duration::from_millis(100),
+            reconnect_max: Duration::from_secs(1),
+            ping_interval: Duration::from_secs(30),
+            pong_timeout: Duration::from_secs(30),
+        };
+        let (events, mut seen) = mpsc::channel(1024);
+        let (stop, stopped) = watch::channel(false);
+        let (link, task) = spawn(config, events, Logger::disabled(), stopped);
+        assert!(matches!(seen.recv().await, Some(LinkEvent::Connected(_))));
+
+        let queued = Instant::now();
+        for n in 0..300 {
+            link.send(&WorkstationFrame::EventResolved { event_id: format!("evt_{n}"), deliveries: Vec::new() })
+                .unwrap();
+        }
+        // The answer to this one comes when all the others were read. None
+        // of them has an answer when all is well.
+        link.send(&WorkstationFrame::PairInit { request_id: "last".into() }).unwrap();
+        match tokio::time::timeout(Duration::from_secs(20), seen.recv()).await.unwrap() {
+            Some(LinkEvent::Frame(RelayFrame::PairSlot { request_id, .. })) => assert_eq!(request_id, "last"),
+            other => panic!("a frame was refused, or the connection ended: {other:?}"),
+        }
+        // The time in the queue does not count as silence of the relay.
+        assert!(link.can_have_since(queued) > queued + Duration::from_secs(1));
+        stop.send(true).unwrap();
+        task.await.unwrap();
     }
 
     #[test]

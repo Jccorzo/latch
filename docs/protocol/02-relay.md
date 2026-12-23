@@ -1247,6 +1247,28 @@ that receives a code it does not know treats what `reference` names as
 refused and assumes nothing about why: it does not read the code as "later",
 and the number of an envelope in the frame counts as used.
 
+## How many frames a workstation sends
+
+A workstation that was away can have a lot to send at once: kept events,
+messages and results, and an acknowledgement for each decision the relay
+sends again. A relay that refuses what is too much, or that closes the
+connection, would meet the same frames after the next login. So both sides
+keep to one number, counted for one connection from `hello_ack` on:
+
+- A relay MUST take 200 frames at once (`MIN_FRAMES_AT_ONCE`), and after that
+  100 in a second (`MIN_FRAMES_PER_SECOND`), before it answers `rate_limited`
+  or closes the connection for their number. It MAY take more. The count is
+  one that fills up again: a second without a frame gives 100 back, up to 200.
+- A workstation MUST stay under both numbers, with every frame it sends, the
+  kept ones and `ping` included. What is over them waits at the workstation.
+- A workstation SHOULD let new events go before kept results, so that a
+  request of the agent does not wait behind them.
+
+The reference workstation sends 150 at once and then 75 in a second at the
+most. Of the messages and results it kept, 100 go out right after a login and
+then 25 in a second. The time that a frame waits at the workstation is not a
+time in which the relay does not answer.
+
 ## Keep-alive
 
 <!-- include: examples/relay/ping.json -->
@@ -1281,6 +1303,8 @@ an event or a decision do not concern a relay, which cannot read them.
 | Most decisions of one device for one event that are not acknowledged | 5 | `MAX_UNACKNOWLEDGED_DECISIONS` | [`decision`](#decision-relay-to-workstation) |
 | Most messages of one device that are not acknowledged | 10 | `MAX_UNACKNOWLEDGED_MESSAGES` | [`message`](#message-relay-to-workstation) |
 | Fewest messages in a day that a relay takes, for one device in one direction | 200 | `MIN_MESSAGES_PER_DAY` | [Messages in a day](#messages-in-a-day) |
+| Fewest frames a relay takes at once from a workstation | 200 | `MIN_FRAMES_AT_ONCE` | [How many frames](#how-many-frames-a-workstation-sends) |
+| Fewest frames a relay takes in a second after that | 100 | `MIN_FRAMES_PER_SECOND` | [How many frames](#how-many-frames-a-workstation-sends) |
 | Longest time a message may be held | 24 hours | `MAX_MESSAGE_LIFETIME_MS` | [`message.send`](#messagesend-workstation-to-relay) |
 | How long the end of an event is kept for a device | 24 hours | `RESULT_LIFETIME_MS` | [`event.resolved`](#eventresolved-workstation-to-relay) |
 | How long after its expiry an event's end is still taken, and the same envelope is answered 204 | 10 minutes | `RESULT_GRACE_MS` | [`event.resolved`](#eventresolved-workstation-to-relay), [05-phone-api.md](05-phone-api.md#post-v1eventsevent_iddecision) |
@@ -1308,6 +1332,8 @@ and another relay may choose other values:
 | Reference relay: messages in a day, for one device in one direction | 1000 |
 | Reference relay: `message.send` frames and ended events it remembers for one workstation, and decisions for one device | 8192 of each. A decision and an ended event for 24 hours, or until ten minutes after the event's expiry when that is later |
 | Reference relay: frames or requests on one connection | 200 at once, then 100 a second |
+| Reference workstation: frames on one connection | 150 at once, then 75 a second |
+| Reference workstation: kept messages and results after a login | 100 at once, then 25 a second |
 | Reference workstation: without an answer to a frame it starts a new connection | after 3 seconds, then twice as long each time, up to 5 minutes |
 | Reference workstation: after `rate_limited` or `internal` it sends the frame again | after 2 seconds, then twice as long each time, up to 1 minute for events and 10 minutes for messages |
 | Reference workstation: waits for the next frame of a `backlog` | 30 seconds, and 2 minutes for all of it |

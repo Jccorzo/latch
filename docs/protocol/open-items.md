@@ -696,6 +696,21 @@ result.
   decision record: the record is for the user's later reading, and the
   action was released.
 
+### C-25. To confirm: how often each side asks and sends
+
+- A phone looks for the result of an answer after 250 milliseconds, then less
+  and less often, and stops after two minutes
+  ([05-phone-api.md](05-phone-api.md#when-a-phone-asks-after-an-answer-or-a-stop)).
+  That is six requests in the first 16 seconds and about as many in the
+  rest. Not measured with real users or over a slow network.
+- A relay takes 200 frames at once from a workstation and then 100 a second.
+  These are the numbers the reference relay had. The reference workstation
+  keeps at most 1024 results, and needs about 40 seconds after a login to
+  send that many.
+- To verify: what iOS does with a `clear` in practice. The text follows
+  Apple's documentation ([05-phone-api.md](05-phone-api.md#a-clear-may-never-arrive)),
+  not a measurement.
+
 ## Planned
 
 Decided, and deliberately not built in this version. Nothing here is open.

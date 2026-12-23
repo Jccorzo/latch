@@ -187,6 +187,12 @@ const BACKLOG_ROUNDS: u32 = 4;
 const MAX_NOTICE_TIMES: usize = 256;
 /// Longest time one frame gets before the connection is started over.
 const MAX_ACCEPT_PATIENCE: Duration = Duration::from_secs(300);
+/// How many kept frames go out right after a login. A relay takes at least
+/// twice as many at once, so a new request has room beside them.
+const KEPT_FRAMES_AT_LOGIN: usize = 100;
+/// How many of the others go out in each second after that. The connection
+/// carries three times as many.
+const KEPT_FRAMES_PER_SECOND: u32 = 25;
 /// First wait before a frame the relay answered "later" is sent again.
 const RETRY_MIN: Duration = Duration::from_secs(2);
 /// Longest such wait.
@@ -304,6 +310,13 @@ fn goes_out_again(code: Option<&ErrorCode>) -> bool {
 /// out again.
 fn later(times: u32, longest: Duration) -> Duration {
     RETRY_MIN.saturating_mul(1 << times.saturating_sub(1).min(16)).min(longest)
+}
+
+/// How long after a login the kept frame with `before` others before it goes
+/// out. `None`: at once.
+fn wait_after_login(before: usize) -> Option<Duration> {
+    let behind = u32::try_from(before.checked_sub(KEPT_FRAMES_AT_LOGIN)?).unwrap_or(u32::MAX);
+    Some(Duration::from_secs(1) / KEPT_FRAMES_PER_SECOND * behind.saturating_add(1))
 }
 
 /// When a frame that the relay put off goes out again. It starts empty: the
@@ -2863,6 +2876,7 @@ impl Engine {
             // Frames the relay has not answered.
             if self.link.is_connected() {
                 let accept_wait = self.settings.relay_accept_wait;
+                let silent = |sent_at| self.link.can_have_since(sent_at).elapsed();
                 for sent in state.outbox.values_mut() {
                     if sent.accepted || now > sent.expires_at_unix_ms {
                         continue;
@@ -2877,7 +2891,7 @@ impl Engine {
                         // No answer at all: the connection is not to be
                         // trusted. After the next login everything that is
                         // unanswered goes out again.
-                        None if sent.last_sent.elapsed() >= patience(sent.sends, accept_wait) => {
+                        None if silent(sent.last_sent) >= patience(sent.sends, accept_wait) => {
                             sent.unanswered = true;
                             restart = true;
                         }
@@ -2892,7 +2906,7 @@ impl Engine {
                                 resend.push(kept.frame.clone());
                             }
                             Some(_) => {}
-                            None if kept.last_sent.elapsed() >= patience(kept.sends, accept_wait) => restart = true,
+                            None if silent(kept.last_sent) >= patience(kept.sends, accept_wait) => restart = true,
                             None => {}
                         }
                     }
@@ -3068,6 +3082,8 @@ impl Engine {
         let mut frames = Vec::new();
         let mut unknown = Vec::new();
         let mut orphaned = Vec::new();
+        // Kept frames that do not go out at once.
+        let mut waiting = 0;
         {
             let mut state = self.state();
             // What this relay can do. A frame it does not name is not sent:
@@ -3128,25 +3144,39 @@ impl Engine {
                     frames.push(sent.frame.clone());
                 }
             }
-            // The same bytes again: a relay stores the results of an event
-            // and a message once, however often it is sent them.
-            // What was made for a relay that could take it is not sent to
-            // one that cannot.
-            let can = state.relay_can;
-            frames.extend(state.resolved.values_mut().map(|kept| {
-                kept.retry_at = None;
-                kept.frame_for(can)
-            }));
-            if can.messages {
-                frames.extend(state.messages.values_mut().map(|kept| {
-                    kept.sent_again();
-                    kept.frame.clone()
-                }));
-            }
             // A phone that answered a pairing link shows no code before it
             // has this value, and the first copy may be lost.
             let answered = state.slots.iter().filter(|(_, slot)| now <= slot.expires_at_unix_ms);
             frames.extend(answered.filter_map(|(slot_id, slot)| slot.reveal(slot_id)));
+            // The same bytes again: a relay stores the results of an event
+            // and a message once, however often it is sent them.
+            // What was made for a relay that could take it is not sent to
+            // one that cannot. There can be many. What is over the first
+            // hundred goes out over the next seconds, so that the relay
+            // takes it all and a new request does not wait behind it.
+            let (can, login) = (state.relay_can, Instant::now());
+            if can.messages {
+                for kept in state.messages.values_mut() {
+                    match wait_after_login(frames.len() + waiting) {
+                        Some(wait) => {
+                            kept.retry_at = Some(login + wait);
+                            waiting += 1;
+                        }
+                        None => {
+                            kept.sent_again();
+                            frames.push(kept.frame.clone());
+                        }
+                    }
+                }
+            }
+            for kept in state.resolved.values_mut() {
+                let wait = wait_after_login(frames.len() + waiting);
+                kept.retry_at = wait.map(|wait| login + wait);
+                match wait {
+                    Some(_) => waiting += 1,
+                    None => frames.push(kept.frame_for(can)),
+                }
+            }
         }
         let resent = frames.len();
         for frame in frames {
@@ -3161,6 +3191,7 @@ impl Engine {
                 ("relay_devices", json!(welcome.devices.len())),
                 ("not_ours", json!(unknown.len())),
                 ("frames_resent", json!(resent)),
+                ("frames_waiting", json!(waiting)),
                 ("backlog", json!(welcome.backlog)),
             ],
         );
@@ -3991,6 +4022,40 @@ mod tests {
             assert_eq!(engine.state().wishes.records(), []);
             daemon.shutdown().await;
         });
+    }
+
+    #[tokio::test]
+    async fn after_a_login_many_kept_frames_go_out_little_by_little() {
+        assert_eq!(wait_after_login(0), None);
+        assert_eq!(wait_after_login(KEPT_FRAMES_AT_LOGIN - 1), None);
+        assert_eq!(wait_after_login(KEPT_FRAMES_AT_LOGIN), Some(Duration::from_millis(40)));
+
+        let home = tempfile::tempdir().unwrap();
+        let daemon = daemon(home.path()).await;
+        let engine = daemon.engine.clone();
+        let keep_until_unix_ms = unix_ms() + 600_000;
+        for n in 0..300 {
+            let event_id = format!("evt_{n:03}");
+            let frame = WorkstationFrame::EventResolved { event_id: event_id.clone(), deliveries: Vec::new() };
+            let kept = Resolved { frame, keep_until_unix_ms, put_off: 0, retry_at: None };
+            engine.state().resolved.insert(event_id, kept);
+        }
+        let quota = Quota { pushes_used: 0, pushes_limit: None, period_ends_unix_ms: u64::MAX };
+        let features = [FEATURE_RESULTS, FEATURE_MESSAGES].map(str::to_owned).to_vec();
+        let welcome =
+            Welcome { tier: "t".into(), quota, devices: vec![], features, backlog: 0, server_time_unix_ms: unix_ms() };
+        let login = Instant::now();
+        engine.on_connected(welcome);
+        let waits: Vec<Duration> =
+            engine.state().resolved.values().filter_map(|kept| Some(kept.retry_at? - login)).collect();
+        assert_eq!(waits.len(), 300 - KEPT_FRAMES_AT_LOGIN, "the first hundred went out at once");
+        assert!(waits.is_sorted());
+        for second in 0..8 {
+            let (from, to) = (Duration::from_secs(second), Duration::from_secs(second + 1));
+            let due = waits.iter().filter(|wait| (from..to).contains(*wait)).count();
+            assert!(due <= KEPT_FRAMES_PER_SECOND as usize, "{due} in second {second}");
+        }
+        daemon.shutdown().await;
     }
 
     #[test]

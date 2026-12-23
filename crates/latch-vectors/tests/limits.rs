@@ -34,6 +34,8 @@ fn the_table_of_limits_says_what_the_code_does() {
         ("MAX_UNACKNOWLEDGED_DECISIONS", relay::MAX_UNACKNOWLEDGED_DECISIONS.to_string()),
         ("MAX_UNACKNOWLEDGED_MESSAGES", relay::MAX_UNACKNOWLEDGED_MESSAGES.to_string()),
         ("MIN_MESSAGES_PER_DAY", relay::MIN_MESSAGES_PER_DAY.to_string()),
+        ("MIN_FRAMES_AT_ONCE", relay::MIN_FRAMES_AT_ONCE.to_string()),
+        ("MIN_FRAMES_PER_SECOND", relay::MIN_FRAMES_PER_SECOND.to_string()),
         ("MAX_MESSAGE_LIFETIME_MS", time(relay::MAX_MESSAGE_LIFETIME_MS)),
         ("RESULT_LIFETIME_MS", time(relay::RESULT_LIFETIME_MS)),
         ("RESULT_GRACE_MS", time(relay::RESULT_GRACE_MS)),

@@ -24,7 +24,7 @@ use latch_proto::phone::{
 };
 use latch_proto::relay::{
     Delivery, DeliveryKind, ErrorCode, RelayFrame, WorkstationFrame, FEATURE_COMMANDS, FEATURE_DECISION_ACK,
-    FEATURE_MESSAGES, FEATURE_RESULTS, MAX_MESSAGE_LIFETIME_MS, MAX_UNACKNOWLEDGED_DECISIONS,
+    FEATURE_MESSAGES, FEATURE_RESULTS, MAX_MESSAGE_LIFETIME_MS, MAX_UNACKNOWLEDGED_DECISIONS, MIN_FRAMES_AT_ONCE,
 };
 use latch_proto::PROTOCOL_VERSION;
 use sha2::{Digest, Sha256};
@@ -259,6 +259,7 @@ pub(crate) const CASES: &[Case] = &[
         oversize_http_body
     ),
     case!("limits.oversize_ws_frame", "A far too large frame is refused", oversize_ws_frame),
+    case!("limits.frames_at_once", "As many frames as a workstation may send at once are all taken", frames_at_once),
 ];
 
 // ----- helpers -----
@@ -2900,6 +2901,29 @@ async fn oversize_http_body(context: Context) -> CaseResult {
     // The relay still serves this device.
     phone.events(0).await?;
     Ok(format!("4 MiB pairing answer and decision refused ({})", how.join(", ")))
+}
+
+async fn frames_at_once(context: Context) -> CaseResult {
+    let mut workstation = Workstation::connect(&context.net, &context.relay).await?;
+    let count = u64::from(MIN_FRAMES_AT_ONCE);
+    for t in 0..count {
+        workstation.send(&WorkstationFrame::Ping { t }).await?;
+    }
+    let mut answered = 0;
+    while answered < count {
+        match workstation.recv().await? {
+            Received::Frame(RelayFrame::Pong { .. }) => answered += 1,
+            Received::Frame(RelayFrame::QuotaUpdate { .. }) => {}
+            Received::Frame(RelayFrame::Error { code, .. }) => {
+                return Err(format!("frame {} of {count} was refused with {code:?}", answered + 1).into())
+            }
+            Received::Closed => {
+                return Err(format!("the relay closed the connection after {answered} of {count} frames").into())
+            }
+            other => return Err(format!("expected a pong, got {other:?}").into()),
+        }
+    }
+    Ok(format!("{count} frames were answered"))
 }
 
 async fn oversize_ws_frame(context: Context) -> CaseResult {
