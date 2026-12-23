@@ -140,10 +140,9 @@ Rules that follow from the table:
 - A relay MUST NOT put anything secret in `message`, and MUST NOT echo
   request headers or bodies in it.
 
-A new error code is an incompatible change
-([README.md](README.md#versioning)): a phone built from the reference types
-cannot read an `ErrorBody` with a code it does not know, and then falls back
-to the status.
+A later version may add error codes: `code` is an open enumeration
+([00-conventions.md](00-conventions.md#open-enumerations)). A phone reads an
+`ErrorBody` with a code it does not know, and goes by the status.
 
 The relay conformance suite (`latch-conformance`) checks these answers only as
 far as it did before this table was written: it requires 401 or 403 where
