@@ -28,7 +28,7 @@ away.
 | Tool name | cut to size |
 | Command | scrubbed, at most 4000 characters |
 | Tool arguments | scrubbed, at most 16 KiB. This includes file content that the agent is about to write |
-| Diff, when an adapter sends one. No adapter that you can start today does | scrubbed, left out when larger than 896 bytes; the file paths are scrubbed too |
+| Diff, when an adapter sends one. No adapter that you can start today does | scrubbed, left out when larger than 8192 bytes, and when leaving it out is what makes the request fit in a push message; the file paths are scrubbed too |
 | Working directory | scrubbed |
 | Repository name, branch or worktree, session identifier, harness and version | **not scrubbed** |
 | A SHA-256 digest of the real action | computed before scrubbing, without a salt |
@@ -57,9 +57,10 @@ The connection itself uses TLS, except to a relay on your own machine.
 |:--|:--|
 | Workstation identifier, public identity key, `latchd` version | at login. The identifier is also in the address of the connection |
 | Device identifier and public request key | at pairing |
-| Where a phone takes push messages: a push token, or a browser's push address and keys | when a phone registers |
+| Where a phone takes push messages: push tokens, which app they belong to and a name for each Live Activity on show, or a browser's push address and keys | when a phone registers |
 | Event identifier, kind of delivery, urgency, expiry time | for each request |
 | Direction, epoch, session identifier and sequence number of each envelope | for each request |
+| The size of each envelope, in steps of 512 bytes. A request that is too long for a push message is compressed when that makes it fit, and then the size also depends a little on what it says. `compress_events = false` turns that off ([configuration](configuration.md)) | for each request |
 | That an event is resolved | when it ends |
 | A revoked device's identifier | on `latch devices revoke` |
 

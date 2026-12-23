@@ -1720,7 +1720,7 @@ async fn push_registration_forms(context: Context) -> CaseResult {
         "a pairing request with an invalid push registration was not refused: {}",
         response.describe()
     );
-    body["push"] = web_push_json();
+    body["push"] = valid;
     let response = context
         .net
         .request(
@@ -1730,7 +1730,7 @@ async fn push_registration_forms(context: Context) -> CaseResult {
             serde_json::to_vec(&body).expect("JSON serialises"),
         )
         .await?;
-    ensure!(response.ok(), "a pairing request with a browser's push registration was refused: {}", response.describe());
+    ensure!(response.ok(), "a pairing request with a valid push registration was refused: {}", response.describe());
     Ok(format!("a browser's registration accepted; {} malformed or mixed registrations refused", refused.len()))
 }
 

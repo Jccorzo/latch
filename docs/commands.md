@@ -161,6 +161,7 @@ The reference relay: in memory, plain HTTP, no accounts, no push messages.
 | Flag | Meaning |
 |:--|:--|
 | `--listen ADDR` | Address to listen on. Default `127.0.0.1:8787` |
+| `--web-push-key ID=KEY` | The public key the relay names to a browser (`GET /v1/push/web-key`): a name and 65 bytes as base64url. Without the option, an example key from RFC 8292 that nobody should use elsewhere |
 | `--pushes-limit N` | Refuse requests with `quota_exceeded` after N pushes per workstation |
 | `--public-url URL` | The address clients use, when a proxy is in front |
 | `--feature NAME` | A name to report to workstations. Can be repeated |

@@ -269,7 +269,7 @@ fn base64url(bytes: &[u8]) -> String {
 /// that this copy of its field names cannot drift.
 #[cfg(test)]
 mod tests {
-    use latch_proto::event::{HunkEncoding, LoopKind};
+    use latch_proto::event::{InlineHunks, LoopKind};
     use latch_proto::local as reference;
 
     use super::*;

@@ -209,7 +209,7 @@ pub fn action_digest(tool: &str, command: Option<&str>, args_text: Option<&[u8]>
 /// How an inline patch is written: the member `encoding` of
 /// [`InlineHunks`]. An open enumeration: a phone that meets an encoding it
 /// does not know shows the diff summary without the patch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HunkEncoding {
     /// A unified diff as a JSON string, in `text`. What a workstation

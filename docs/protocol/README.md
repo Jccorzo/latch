@@ -38,10 +38,14 @@ event the workstation issued.
 - the workstation's identifier, identity public key and client name, and when
   it is connected;
 - each device's identifier, Ed25519 request key and push registration: its
-  push tokens or, for a browser, its push endpoint and the two keys of the
+  push tokens, which app they belong to and how many Live Activities are on
+  show or, for a browser, its push endpoint and the two keys of the
   subscription;
 - for each event: its identifier, delivery kind, urgency, expiry time, which
-  devices it goes to, and the size of the ciphertext rounded up to 512 bytes;
+  devices it goes to, and the size of the ciphertext rounded up to 512 bytes.
+  For an event that was compressed to fit in a push, that size depends a
+  little on what the event says
+  ([03-envelope.md](03-envelope.md#when-a-workstation-compresses));
 - the cleartext envelope header: direction, epoch and sequence number, so it
   can count messages in each session;
 - the cleartext Live Activity state: a status, two counts and a time
@@ -74,7 +78,7 @@ The rest is a limit of the design, listed in [open-items.md](open-items.md).
 | [02-relay.md](02-relay.md) | The workstation's WebSocket: every frame, the login signature, error codes, quotas |
 | [03-envelope.md](03-envelope.md) | Envelope layout, the ratchet, sequence numbers, stored session state, blobs |
 | [04-decisions.md](04-decisions.md) | The decision body, its signing input and signature, and every check before it is accepted |
-| [05-phone-api.md](05-phone-api.md) | The phone's HTTPS requests, request signing, the messages inside envelopes, push constraints |
+| [05-phone-api.md](05-phone-api.md) | The phone's HTTPS requests, request signing, the messages inside envelopes, what a push carries |
 | [06-local.md](06-local.md) | The local socket protocol between `latchd` and hooks, adapters and the command line |
 | [07-events.md](07-events.md) | The event model: every field, the action digest, which decisions each event accepts |
 | [open-items.md](open-items.md) | What this version does not settle, where the code differs from earlier design notes, and a first review of weak points |
@@ -123,13 +127,14 @@ with no pattern or length, and no schema forbids extra properties.
 | File | Covers |
 |:--|:--|
 | `vectors/pairing.json` | Link text in both forms, the handshake message, the code, the first envelopes of the session; refused handshakes, among them device descriptions with unusable public keys; accepted and refused links |
-| `vectors/envelope.json` | Sealing in both directions with every intermediate value; out-of-order delivery; the skip limit; refused envelopes, each with whether it is answered with a "session broken" notice |
+| `vectors/envelope.json` | Sealing in both directions with every intermediate value; out-of-order delivery; the skip limit; compressed payloads that open; refused envelopes, among them every compressed payload a receiver must refuse, each with whether it is answered with a "session broken" notice |
 | `vectors/notice.json` | "Session broken" notices from both sides with their signing inputs; notices that do not count, each with the reason; when the sending limit allows a notice |
 | `vectors/decision.json` | Signing inputs, signatures that verify, and a decision refused by each check; edited arguments signed as text, the same arguments written again under the old signature, and texts that are not read as a decision |
 | `vectors/action-digest.json` | JSON text: texts that are accepted and kept byte for byte, and texts that are refused (`not_json`, `duplicate_key`, `too_deep`). Action digests, with one value of the arguments written in several ways and a different digest for each; actions that are not read |
 | `vectors/relay-hello.json` | The workstation login signature; relay URLs and the host that is signed for each |
 | `vectors/phone-request.json` | The phone request signature; accepted and refused texts of the timestamp header |
 | `vectors/push-registration.json` | Push registrations of each service, and ones that must be refused; accepted and refused push endpoints of a browser; the rule that orders registrations, case by case |
+| `vectors/push-body.json` | The body of a push, and texts that are not one; which envelopes travel in a push; what a relay sets for each service; the topic of a Web Push request |
 | `vectors/blob.json` | Blob encryption |
 | `vectors/identifiers.json` | Identifiers built from stated inputs; texts that are and are not identifiers; device identifiers with the key each comes from, and pairs of identifier and key that must be refused |
 | `vectors/unknown-values.json` | One text for each open enumeration with a value this version does not know, which a receiver must read and write back unchanged; a decision of an unknown kind, which must be refused |
@@ -163,7 +168,8 @@ vector must fail, using the names in the table below.
 | `pairing_link: <detail>`, `encoding` | The pairing link was refused |
 | `relay_url: <detail>` | A relay URL has no host that can be signed ([02-relay.md](02-relay.md#the-relay-host)) |
 | `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant`, `invalid_comments` | The decision check that failed ([04-decisions.md](04-decisions.md)) |
-| `push_registration` | The JSON is not a push registration: no service or an unknown one, a member of another service, a browser's registration without one of its three members, or a value that is not in its exact form ([05-phone-api.md](05-phone-api.md#pushregistration)) |
+| `push_registration` | The JSON is not a push registration: no service or an unknown one, a member of another service, a browser's registration without one of its four members, or a value that is not in its exact form ([05-phone-api.md](05-phone-api.md#pushregistration)) |
+| `push_body` | The JSON is not the body of a push. The phone asks the relay for its deliveries instead ([05-phone-api.md](05-phone-api.md#what-a-phone-does-with-a-push)) |
 | `not_json`, `duplicate_key`, `too_deep` | Why a text is not JSON text ([00-conventions.md](00-conventions.md#json-text)) |
 
 Lists of texts that must be accepted or refused (`link_acceptances`,

@@ -3,7 +3,8 @@
 //! putting an old registration back.
 
 use latch_proto::phone::{
-    push_registration_order, validate_push_endpoint, PushRegistration, PushRegistrationOrder, PUSH_ENDPOINT_MAX_BYTES,
+    push_registration_order, validate_push_endpoint, PushRegistration, PushRegistrationOrder,
+    LIVE_ACTIVITY_UPDATES_MAX, PUSH_APP_ID_MAX_BYTES, PUSH_ENDPOINT_MAX_BYTES, PUSH_TOKEN_MAX_BYTES,
 };
 use serde::{Deserialize, Serialize};
 
@@ -85,11 +86,21 @@ fn auth() -> String {
     latch_proto::encoding::b64_encode(&crate::fixtures::counting::<16>(0xa0))
 }
 
+const APP_ID: &str = "com.example.latch";
+
+/// `count` Live Activities, each with a token of its own.
+fn activities(count: usize) -> Vec<serde_json::Value> {
+    (1..=count).map(|n| serde_json::json!({"activity_id": format!("act_{n}"), "token": format!("token-{n}")})).collect()
+}
+
 const ENDPOINT: &str = "https://push.example.net/wpush/v2/example-subscription-0123456789";
 
 /// The example browser registration, as a JSON value.
 pub fn web_push_example() -> serde_json::Value {
-    serde_json::json!({ "service": "web_push", "endpoint": ENDPOINT, "p256dh": p256dh(), "auth": auth() })
+    serde_json::json!({
+        "service": "web_push", "endpoint": ENDPOINT, "p256dh": p256dh(), "auth": auth(),
+        "key_id": crate::fixtures::WEB_PUSH_KEY_ID
+    })
 }
 
 fn order_name(order: PushRegistrationOrder) -> &'static str {
@@ -112,9 +123,13 @@ pub fn generate() -> PushFile {
     let registrations = vec![
         case(
             "apns",
-            "Apple's push service, with all three fields.",
+            "Apple's push service, with every field.",
             serde_json::json!({
-                "service": "apns", "token": "00".repeat(32), "live_activity_token": "11".repeat(32),
+                "service": "apns", "token": "00".repeat(32), "app_id": APP_ID,
+                "live_activity": {
+                    "start_token": "11".repeat(32),
+                    "updates": [{"activity_id": "example-activity-1", "token": "22".repeat(32)}]
+                },
                 "environment": "production"
             }),
         ),
@@ -124,9 +139,32 @@ pub fn generate() -> PushFile {
             serde_json::json!({"service": "apns", "token": "00".repeat(32)}),
         ),
         case(
+            "apns_live_activity_start",
+            "A device that shows no Live Activity: only the token that starts one.",
+            serde_json::json!({
+                "service": "apns", "token": "00".repeat(32), "app_id": APP_ID,
+                "live_activity": {"start_token": "11".repeat(32)}
+            }),
+        ),
+        case(
+            "apns_most_live_activities",
+            "As many Live Activities as a registration may name.",
+            serde_json::json!({
+                "service": "apns", "live_activity": {"updates": activities(LIVE_ACTIVITY_UPDATES_MAX)}
+            }),
+        ),
+        case(
             "fcm",
             "Firebase Cloud Messaging.",
-            serde_json::json!({"service": "fcm", "token": "example-fcm-registration-token"}),
+            serde_json::json!({"service": "fcm", "token": "example-fcm-registration-token", "app_id": APP_ID}),
+        ),
+        case(
+            "fcm_longest",
+            "The longest token and the longest app_id.",
+            serde_json::json!({
+                "service": "fcm", "token": "t".repeat(PUSH_TOKEN_MAX_BYTES),
+                "app_id": "a".repeat(PUSH_APP_ID_MAX_BYTES)
+            }),
         ),
         case("web_push", "A browser's push subscription.", web_push_example()),
         case(
@@ -134,7 +172,7 @@ pub fn generate() -> PushFile {
             "An endpoint may have a query.",
             serde_json::json!({
                 "service": "web_push", "endpoint": "https://updates.push.example.org/wpush/v1/abc?c=1",
-                "p256dh": p256dh(), "auth": auth()
+                "p256dh": p256dh(), "auth": auth(), "key_id": crate::fixtures::WEB_PUSH_KEY_ID
             }),
         ),
         case("none", "No push: the device polls.", serde_json::json!({"service": "none"})),
@@ -147,6 +185,13 @@ pub fn generate() -> PushFile {
             "null_member",
             "A member whose value is null counts as left out.",
             serde_json::json!({"service": "fcm", "token": "example-fcm-registration-token", "endpoint": null}),
+        ),
+        case(
+            "null_live_activity",
+            "The same inside live_activity: no token that starts one, and no activity on show.",
+            serde_json::json!({
+                "service": "apns", "token": "00".repeat(32), "live_activity": {"start_token": null, "updates": null}
+            }),
         ),
     ];
 
@@ -185,9 +230,84 @@ pub fn generate() -> PushFile {
             serde_json::json!({"service": "fcm", "token": "t", "environment": "production"}),
         ),
         reject(
-            "fcm_with_live_activity_token",
+            "fcm_with_live_activity",
             "An apns field in an fcm registration.",
-            serde_json::json!({"service": "fcm", "token": "t", "live_activity_token": "l"}),
+            serde_json::json!({"service": "fcm", "token": "t", "live_activity": {"start_token": "l"}}),
+        ),
+        reject(
+            "apns_with_live_activity_token",
+            "The field of version 0.1.0-alpha.1, which `live_activity` replaced. It is refused, not ignored: a \
+             device that sends it would wait for Live Activities that never come.",
+            serde_json::json!({"service": "apns", "token": "t", "live_activity_token": "l"}),
+        ),
+        reject(
+            "fcm_with_key_id",
+            "A browser's field in an fcm registration.",
+            serde_json::json!({"service": "fcm", "token": "t", "key_id": crate::fixtures::WEB_PUSH_KEY_ID}),
+        ),
+        reject("empty_token", "A token of no characters.", serde_json::json!({"service": "fcm", "token": ""})),
+        reject(
+            "token_too_long",
+            "One byte over the longest token (4096 bytes).",
+            serde_json::json!({"service": "fcm", "token": "t".repeat(PUSH_TOKEN_MAX_BYTES + 1)}),
+        ),
+        reject(
+            "token_with_space",
+            "A token is printable ASCII without a space.",
+            serde_json::json!({"service": "fcm", "token": "a b"}),
+        ),
+        reject(
+            "token_with_line_break",
+            "A line break in a token: it could end a header the relay writes it in.",
+            serde_json::json!({"service": "apns", "token": "a\r\nb"}),
+        ),
+        reject(
+            "token_outside_ascii",
+            "A token with a character outside ASCII.",
+            serde_json::json!({"service": "apns", "token": "t\u{e9}"}),
+        ),
+        reject(
+            "empty_app_id",
+            "An app_id of no characters.",
+            serde_json::json!({"service": "apns", "token": "t", "app_id": ""}),
+        ),
+        reject(
+            "app_id_too_long",
+            "One byte over the longest app_id (155 bytes).",
+            serde_json::json!({"service": "apns", "token": "t", "app_id": "a".repeat(PUSH_APP_ID_MAX_BYTES + 1)}),
+        ),
+        reject(
+            "app_id_with_slash",
+            "A character an app_id does not have.",
+            serde_json::json!({"service": "fcm", "token": "t", "app_id": "com.example/latch"}),
+        ),
+        reject(
+            "nine_live_activities",
+            "More Live Activities than a registration may name.",
+            serde_json::json!({
+                "service": "apns", "live_activity": {"updates": activities(LIVE_ACTIVITY_UPDATES_MAX + 1)}
+            }),
+        ),
+        reject(
+            "live_activity_twice",
+            "Two tokens for one Live Activity.",
+            serde_json::json!({
+                "service": "apns", "live_activity": {"updates": [
+                    {"activity_id": "act_1", "token": "a"}, {"activity_id": "act_1", "token": "b"}
+                ]}
+            }),
+        ),
+        reject(
+            "live_activity_without_token",
+            "A Live Activity with no token to update it.",
+            serde_json::json!({"service": "apns", "live_activity": {"updates": [{"activity_id": "act_1"}]}}),
+        ),
+        reject(
+            "live_activity_bad_id",
+            "An activity_id that is not an identifier.",
+            serde_json::json!({
+                "service": "apns", "live_activity": {"updates": [{"activity_id": "act/1", "token": "a"}]}
+            }),
         ),
         reject(
             "fcm_with_endpoint",
@@ -232,6 +352,27 @@ pub fn generate() -> PushFile {
             "No authentication secret.",
             web(&|v| {
                 v.remove("auth");
+            }),
+        ),
+        reject(
+            "web_push_without_key_id",
+            "The registration does not say for which of the relay's keys the subscription was made.",
+            web(&|v| {
+                v.remove("key_id");
+            }),
+        ),
+        reject(
+            "web_push_bad_key_id",
+            "A key_id that is not an identifier.",
+            web(&|v| {
+                v.insert("key_id".into(), "a key".into());
+            }),
+        ),
+        reject(
+            "web_push_with_app_id",
+            "An app's field in a browser's registration.",
+            web(&|v| {
+                v.insert("app_id".into(), APP_ID.into());
             }),
         ),
         reject(

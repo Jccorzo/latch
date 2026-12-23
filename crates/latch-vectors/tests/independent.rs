@@ -639,24 +639,53 @@ fn b64url(text: &str) -> Option<Vec<u8>> {
 
 /// A push registration read as the specification's table says, from the
 /// JSON alone: `service` names the form, the form's members are the only
-/// known members allowed, and a browser's three are all there and well
-/// formed.
+/// known members allowed, and each has the form the table gives. A
+/// browser's four are all there. `live_activity_token`, which an earlier
+/// version had, belongs to no service.
 fn registration_is_valid(json: &str) -> bool {
     let Ok(serde_json::Value::Object(object)) = serde_json::from_str::<serde_json::Value>(json) else { return false };
-    let present: Vec<&str> = ["token", "live_activity_token", "environment", "endpoint", "p256dh", "auth"]
-        .into_iter()
-        .filter(|name| object.get(*name).is_some_and(|value| !value.is_null()))
-        .collect();
+    let known = [
+        "token", "app_id", "live_activity", "live_activity_token", "environment", "endpoint", "p256dh", "auth", "key_id",
+    ];
+    let present: Vec<&str> =
+        known.into_iter().filter(|name| object.get(*name).is_some_and(|value| !value.is_null())).collect();
     let text = |name: &str| object.get(name).and_then(|value| value.as_str());
     let allowed: &[&str] = match text("service") {
-        Some("apns") => &["token", "live_activity_token", "environment"],
-        Some("fcm") => &["token"],
-        Some("web_push") => &["endpoint", "p256dh", "auth"],
+        Some("apns") => &["token", "app_id", "live_activity", "environment"],
+        Some("fcm") => &["token", "app_id"],
+        Some("web_push") => &["endpoint", "p256dh", "auth", "key_id"],
         Some("none") => &[],
         _ => return false,
     };
     if !present.iter().all(|name| allowed.contains(name)) {
         return false;
+    }
+    let token = |value: &serde_json::Value| {
+        value.as_str().is_some_and(|t| (1..=4096).contains(&t.len()) && t.bytes().all(|b| (0x21..=0x7e).contains(&b)))
+    };
+    let word = |value: &serde_json::Value, longest: usize, other: &str| {
+        value.as_str().is_some_and(|t| {
+            (1..=longest).contains(&t.len()) && t.chars().all(|c| c.is_ascii_alphanumeric() || other.contains(c))
+        })
+    };
+    // An identifier, as 00-conventions.md has it.
+    let id = |value: &serde_json::Value| word(value, 64, "._-") && !matches!(value.as_str(), Some("." | ".."));
+    let given = |name: &str| object.get(name).filter(|value| !value.is_null());
+    if !given("token").is_none_or(token) || !given("app_id").is_none_or(|v| word(v, 155, "._-")) {
+        return false;
+    }
+    if let Some(activities) = given("live_activity") {
+        let start = activities.get("start_token").filter(|value| !value.is_null());
+        let updates = match activities.get("updates") {
+            None | Some(serde_json::Value::Null) => Vec::new(),
+            Some(serde_json::Value::Array(updates)) => updates.clone(),
+            Some(_) => return false,
+        };
+        let names: std::collections::BTreeSet<String> = updates.iter().map(|u| u["activity_id"].to_string()).collect();
+        let sound = |u: &serde_json::Value| id(&u["activity_id"]) && token(&u["token"]);
+        if !start.is_none_or(token) || updates.len() > 8 || names.len() < updates.len() || !updates.iter().all(sound) {
+            return false;
+        }
     }
     if text("service") != Some("web_push") {
         return true;
@@ -665,6 +694,7 @@ fn registration_is_valid(json: &str) -> bool {
     text("endpoint").is_some_and(endpoint_is_valid)
         && bytes("p256dh").is_some_and(|key| key.len() == 65 && key[0] == 4)
         && bytes("auth").is_some_and(|secret| secret.len() == 16)
+        && given("key_id").is_some_and(id)
 }
 
 #[test]

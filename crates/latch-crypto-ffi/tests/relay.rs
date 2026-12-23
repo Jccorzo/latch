@@ -85,7 +85,8 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     let auth_key = keys.auth_key.clone();
     let push = PushRegistration::Apns {
         token: Some("first-token".into()),
-        live_activity_token: None,
+        app_id: None,
+        live_activity: None,
         environment: Some(PushEnvironment::Sandbox),
     };
     let pairing = respond_to_pairing(link, keys, keystore.public_sec1(), device_info(), Some(push)).unwrap();
@@ -133,7 +134,7 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     assert!(phone.poll(&net, 0).await.paired);
 
     // `PUT /v1/devices/{device_id}/push-token`: 204, no body.
-    let push = PushRegistration::Fcm { token: Some("second-token".into()) };
+    let push = PushRegistration::Fcm { token: Some("second-token".into()), app_id: Some("com.example.app".into()) };
     let answer = send(&net, &phone.sign(&push_token_request(phone.device_id.clone(), push).unwrap())).await;
     assert_eq!((answer.status, answer.body.len()), (204, 0), "{}", answer.describe());
 
@@ -142,11 +143,18 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     // request. Sent late, an older registration is answered 410 and the
     // relay keeps the newer one.
     let browser_key = SigningIdentity::from_bytes(&phone.auth_key.clone().try_into().unwrap());
-    let web_push = |name: &str| PushRegistration::WebPush {
+    // `GET /v1/push/web-key`: the key a browser subscribes with, not signed.
+    let answer = send(&net, &web_push_key_request(phone.relay_url.clone()).unwrap()).await;
+    assert_eq!(answer.status, 200, "{}", answer.describe());
+    let relay_key = parse_web_push_key(answer.body.clone()).unwrap();
+    assert_eq!((relay_key.public_key.len(), relay_key.public_key[0]), (65, 4));
+    let made_for = |name: &str, key_id: &str| PushRegistration::WebPush {
         endpoint: format!("https://push.example.net/wpush/v2/{name}"),
         p256dh: [&[4u8][..], &[0x5a; 64]].concat(),
         auth: vec![0xa5; 16],
+        key_id: key_id.into(),
     };
+    let web_push = |name: &str| made_for(name, &relay_key.key_id);
     let signed_outside = |registration: PushRegistration, timestamp: u64| {
         let request = push_token_request(phone.device_id.clone(), registration).unwrap();
         let input = request_signing_input(phone.device_id.clone(), phone.relay_url.clone(), request.clone(), timestamp)
@@ -155,6 +163,9 @@ async fn the_phones_requests_work_against_the_reference_relay() {
         finish_request(browser_key.public().to_vec(), phone.relay_url.clone(), request, timestamp, signature).unwrap()
     };
     let later = latch_proto::ids::unix_ms() + 1_000;
+    // A subscription made for another key is of no use to the relay: 404.
+    let answer = send(&net, &signed_outside(made_for("newest", "wpk_of_yesterday"), later + 500)).await;
+    assert_eq!((answer.status, refusal(&answer).code), (404, RelayErrorCode::NotFound), "{}", answer.describe());
     let answer = send(&net, &signed_outside(web_push("newer"), later)).await;
     assert_eq!((answer.status, answer.body.len()), (204, 0), "{}", answer.describe());
     let answer = send(&net, &signed_outside(web_push("older"), later - 500)).await;
@@ -170,7 +181,16 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     assert_eq!(queued.envelopes.len(), 1);
     assert_eq!(queued.envelopes[0].event_id, event.event_id);
     assert_eq!(queued.envelopes[0].kind, DeliveryKind::Alert);
+    assert!(!queued.more);
     let seq = queued.envelopes[0].seq;
+    // `GET /v1/events/{event_id}`: the same entry by itself.
+    let request = event_request(phone.device_id.clone(), event.event_id.clone()).unwrap();
+    let answer = send(&net, &phone.sign(&request)).await;
+    assert_eq!(answer.status, 200, "{}", answer.describe());
+    assert_eq!(parse_event_response(answer.body.clone()).unwrap(), queued.envelopes[0]);
+    let request = event_request(phone.device_id.clone(), "evt_never_sent".into()).unwrap();
+    let answer = send(&net, &phone.sign(&request)).await;
+    assert_eq!((answer.status, refusal(&answer).code), (404, RelayErrorCode::NotFound), "{}", answer.describe());
     let IncomingMessage::Event { summary, event_json } = phone.open(&queued.envelopes[0].envelope) else {
         panic!("the envelope holds an event");
     };

@@ -74,6 +74,7 @@ const webPush = {
   endpoint: "https://push.example.net/send/abc",
   p256dh: concat(Uint8Array.of(4), new Uint8Array(64).fill(7)),
   auth: new Uint8Array(16).fill(8),
+  keyId: "wpk_1",
 };
 const deviceInfo = { label: "Test phone", platform: "web", appVersion: "0.0.1", replacesDeviceId: "dev_1" };
 const options = {
@@ -83,17 +84,27 @@ const options = {
   editedArgsJson: '{"command":"ls"}',
   comments: [{ path: "src/main.rs", side: "new", line: 3, text: "why?" }],
 };
+const queuedEvent = {
+  seq: 1,
+  event_id: "evt_00000000000000000000000004",
+  kind: "alert",
+  expires_at_unix_ms: 1_800_000_090_000,
+  ciphertext: envelope.signed_messages.messages[0].envelope_hex.length > 0 ? "AAAA" : "",
+};
+const pushBody = {
+  v: "1",
+  k: "alert",
+  e: "evt_00000000000000000000000004",
+  d: "dev_1",
+  s: "1",
+  x: "1800000090000",
+  c: "AAAA",
+};
+const webPushKey = { key_id: "wpk_1", public_key: Buffer.from(webPush.p256dh).toString("base64url") };
 const eventsBody = utf8(
   JSON.stringify({
-    events: [
-      {
-        seq: 1,
-        event_id: "evt_00000000000000000000000004",
-        kind: "alert",
-        expires_at_unix_ms: 1_800_000_090_000,
-        ciphertext: envelope.signed_messages.messages[0].envelope_hex.length > 0 ? "AAAA" : "",
-      },
-    ],
+    events: [queuedEvent],
+    more: true,
     resolved: ["evt_00000000000000000000000003"],
     paired: true,
     pairing_reveal: Buffer.from(hex(pairing.vectors[0].inputs.reveal_hex)).toString("base64url"),
@@ -131,6 +142,7 @@ export const VALID: Record<string, unknown[]> = {
   commentLimits: [],
   createDeviceKeys: [],
   decodeBase64url: ["AAEC_-8"],
+  eventRequest: [decision.device_id, queuedEvent.event_id],
   eventSummary: [eventJson],
   eventsRequest: [decision.device_id, 7n],
   finishDecision: [decisionState, prepared.prepared, hex(first.signature_der_hex), "der"],
@@ -156,8 +168,11 @@ export const VALID: Record<string, unknown[]> = {
     hex(pairing.vectors[0].inputs.reveal_hex),
   ],
   parseErrorResponse: [429, utf8('{"error":{"code":"rate_limited","message":"slow down"}}')],
+  parseEventResponse: [utf8(JSON.stringify(queuedEvent))],
   parseEventsResponse: [eventsBody],
   parsePairingLink: [link],
+  parsePushBody: [utf8(JSON.stringify(pushBody))],
+  parseWebPushKey: [utf8(JSON.stringify(webPushKey))],
   prepareDecision: [decisionState, eventJson, "approve", { userPresence: "deviceUnlocked" }],
   prepareSessionBroken: [noticeState, stray, 5n, 1_800_000_000_000n],
   pushTokenRequest: [decision.device_id, webPush],
@@ -181,6 +196,7 @@ export const VALID: Record<string, unknown[]> = {
   sessionInfo: [envelopeState],
   signRequest: [hex(requests.auth_secret_hex), postDecision.device_id, RELAY, relayRequest],
   versions: [],
+  webPushKeyRequest: [RELAY],
 };
 
 /** A fuller record than the valid call uses, so that every field is reached. */

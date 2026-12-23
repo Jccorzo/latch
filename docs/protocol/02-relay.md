@@ -513,9 +513,9 @@ The types define no reply to either frame other than `error`.
 |:--|:--|:--|
 | `event_id` | yes | The event's identifier. It is also inside the encrypted event; the relay sees this copy |
 | `kind` | yes | How to deliver: `alert` (a visible notification), `background` (a silent push, for example to clear a resolved event) or `live_activity` (a Live Activity update only) |
-| `urgency` | yes | `low`, `normal`, `high` or `critical`. A hint for the relay's choice of push priority. The mapping is relay policy |
+| `urgency` | yes | `low`, `normal`, `high` or `critical`. What the relay sets in the push for it is in [05-phone-api.md](05-phone-api.md#kind-and-urgency) |
 | `expires_at_unix_ms` | yes | When the event stops being useful. The relay is expected not to deliver it after this time |
-| `deliveries` | yes | One entry per device: `device_id` and `ciphertext`, an envelope ([03-envelope.md](03-envelope.md)) in base64url. Each device has its own session, so the same event is encrypted once per device |
+| `deliveries` | yes | One entry per device: `device_id` and `ciphertext`, an envelope ([03-envelope.md](03-envelope.md)) in base64url. Each device has its own session, so the same event is encrypted once per device. An envelope of at most 2631 bytes travels in its push ([05-phone-api.md](05-phone-api.md#size)) |
 | `live_activity` | no | Cleartext state for a Live Activity. See [05-phone-api.md](05-phone-api.md#live-activity-state-is-cleartext) for the strict limits on what it may hold |
 
 The plaintext of each envelope is a `WorkstationMessage`

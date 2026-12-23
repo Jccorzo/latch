@@ -500,12 +500,12 @@ limit of the approach, and the default only makes a person see it.
 |:--|:--|:--|
 | [R-9](protocol/open-items.md#r-9-no-recovery-after-a-key-is-copied), N-1 | No new key agreement during a pairing. Copied session keys open every later message | Open, and decided: this version has none ([re-keying](protocol/open-items.md#re-keying-with-an-asymmetric-ratchet) is not built). Revoke and pair again |
 | [N-2](protocol/open-items.md#n-2-a-kill-command-that-is-not-tied-to-an-event) | A phone cannot stop an agent when it wants to. It can answer a loop notice with "stop", which takes effect at the agent's next request | Open. Only the terminal wrapper sends a notice that offers it ([details](how-it-works.md#stopping-a-run)) |
-| [N-3](protocol/open-items.md#n-3-compression) | Compression would leak through sizes | Not used today |
+| N-3 | Compression leaks through sizes | Reduced ([details](protocol/03-envelope.md#when-a-workstation-compresses)). A request is compressed only when that makes it fit in a push message, sizes go in steps of 512 bytes, and `compress_events = false` turns it off |
 | N-4 | Events were not signed by the workstation | [Closed](protocol/open-items.md#settled). Every message to a phone is signed with the identity key and fits one place in one session. What is left: the key is a plain file |
 | [N-5](protocol/open-items.md#n-5-the-approval-gate-for-agents-that-run-in-the-cloud) | Nothing for agents that run in the cloud | Not built |
 | [N-6](protocol/open-items.md#n-6-blobs-associated-data-upload-and-download) | Blobs show their exact size and are not bound to their event by the encryption | Open. The daemon sends none |
-| [N-7](protocol/open-items.md#n-7-the-push-payload) | The push payload is not defined | Open. The relay here sends no push messages |
-| R-11 | A diff barely fitted in a push | [Closed](protocol/open-items.md#settled). A diff is sent inside a request only up to 896 bytes. The limits of the push services are still to verify |
+| N-7 | The push payload was not defined | [Closed](protocol/open-items.md#settled). It carries ciphertext and what the relay knows anyway: identifiers, the kind of delivery and times, which Apple's and Google's services can read too. The relay here sends no push messages, and no push was tried |
+| R-11 | A diff barely fitted in a push | [Closed](protocol/open-items.md#settled). A diff of up to 8,192 bytes can be inside a request, and is left out when only that makes the request fit in a push. The limits of the push services are still to verify |
 | [N-8](protocol/open-items.md#n-8-phone-requests-that-are-not-defined) | A phone cannot tell that it was revoked | Open |
 | [N-9](protocol/open-items.md#n-9-delivery-of-the-paired-message), [N-12](protocol/open-items.md#n-12-relay-policy-with-no-numbers) | Relay limits are not specified: slots, sizes, how long events are kept | Open. The reference relay has its own numbers |
 | [N-13](protocol/open-items.md#n-13-two-ways-to-clear-an-event) | The relay can tell a phone that a request is resolved when it is not | Open. It could also just not deliver it |

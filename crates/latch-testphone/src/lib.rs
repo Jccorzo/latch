@@ -31,7 +31,8 @@ use latch_proto::phone::{
     DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushRegistration, QueuedEvent,
     RefusalReason, SessionBrokenRequest, WorkstationMessage,
 };
-use latch_proto::relay::RelayDevice;
+use latch_proto::push::{PushBody, PushKind};
+use latch_proto::relay::{DeliveryKind, RelayDevice};
 use sha2::{Digest, Sha256};
 
 pub use error::{Error, Result};
@@ -330,22 +331,34 @@ impl TestPhone {
         Signer { device_id: &self.state.device_id, key: &self.auth_key }
     }
 
-    /// Fetches and opens what the relay holds for this phone.
+    /// Fetches and opens what the relay holds for this phone, in as many
+    /// answers as that takes.
     ///
     /// The state is saved after each envelope, so an error part way through
     /// loses nothing: what was opened is in [`TestPhone::pending`], and the
     /// rest is fetched again.
     pub fn poll(&mut self) -> Result<Poll> {
-        let path = format!("/v1/devices/{}/events?after={}", self.state.device_id, self.state.last_seq);
-        let mut response: DeviceEventsResponse = self.client.get_json(&path, &self.signer())?;
-        // `last_seq` moves with each envelope, so they are taken in the
-        // relay's order whatever order the response has.
-        response.events.sort_by_key(|e| e.seq);
-
         let mut items = Vec::new();
-        for queued in response.events {
-            items.push(self.receive(queued)?);
-        }
+        let mut resolved: Vec<String> = Vec::new();
+        let response = loop {
+            let after = self.state.last_seq;
+            let path = format!("/v1/devices/{}/events?after={after}", self.state.device_id);
+            let mut response: DeviceEventsResponse = self.client.get_json(&path, &self.signer())?;
+            // The protocol promises rising numbers. `last_seq` moves with
+            // each envelope, so a relay that breaks the promise would make
+            // the phone skip some.
+            response.events.sort_by_key(|e| e.seq);
+            for queued in std::mem::take(&mut response.events) {
+                items.extend(self.receive(queued, true)?);
+            }
+            let new = response.resolved.drain(..).filter(|id| !resolved.contains(id)).collect::<Vec<_>>();
+            resolved.extend(new);
+            // A relay that says "more" and gives nothing new is not asked
+            // again: the next poll will.
+            if !response.more || self.state.last_seq == after {
+                break response;
+            }
+        };
         // A notice counts only when the workstation's identity key signed it
         // and it names the session this phone holds now. Its one effect is
         // the mark.
@@ -367,21 +380,82 @@ impl TestPhone {
         let mut state = self.state.clone();
         state
             .pending
-            .retain(|p| !response.resolved.contains(&p.event.event_id) && now <= p.event.integrity.expires_at_unix_ms);
+            .retain(|p| !resolved.contains(&p.event.event_id) && now <= p.event.integrity.expires_at_unix_ms);
         if state.pending.len() != self.state.pending.len() {
             self.commit(state, self.session.clone())?;
         }
-        items.extend(response.resolved.into_iter().map(Item::Resolved));
+        items.extend(resolved.into_iter().map(Item::Resolved));
         Ok(Poll { paired: response.paired, items })
     }
 
-    /// Opens one envelope and saves the result before returning it.
-    fn receive(&mut self, queued: QueuedEvent) -> Result<Item> {
+    /// Handles the body of a push, as an app's push handler would, and
+    /// returns what it brought: usually one item, or none when there is
+    /// nothing new in it.
+    ///
+    /// - With an envelope, the envelope is opened. Without one, the event is
+    ///   fetched from the relay by its identifier; when the push is about a
+    ///   message, the phone polls.
+    /// - A push of kind `clear` takes the event off the list. That is the
+    ///   relay's word, like `resolved` in its answers.
+    /// - A push of a kind this version does not know is handled the same
+    ///   way. Nothing is shown on the strength of the push alone.
+    /// - A body this version cannot read is a reason to poll.
+    ///
+    /// Nothing here moves [`TestPhone::last_seq`]: a push can overtake
+    /// others, or be the only one that arrives. The next poll therefore gets
+    /// the same envelope again. The session knows that it was opened, and
+    /// the phone drops it.
+    pub fn receive_push(&mut self, body: &[u8]) -> Result<Vec<Item>> {
+        let Ok(push) = PushBody::from_json(body) else {
+            return Ok(self.poll()?.items);
+        };
+        if push.device_id != self.state.device_id {
+            return Err(Error::OtherDevice(push.device_id));
+        }
+        let mut items = Vec::new();
+        if let (PushKind::Clear, Some(event_id)) = (&push.kind, &push.event_id) {
+            let mut state = self.state.clone();
+            state.pending.retain(|p| p.event.event_id != *event_id);
+            self.commit(state, self.session.clone())?;
+            items.push(Item::Resolved(event_id.clone()));
+        }
+        let queued = match (push.envelope, push.event_id) {
+            (Some(ciphertext), subject) => QueuedEvent {
+                seq: push.seq,
+                event_id: subject.or(push.message_id).unwrap_or_default(),
+                kind: DeliveryKind::Alert,
+                expires_at_unix_ms: push.expires_at_unix_ms,
+                ciphertext,
+            },
+            // The event is over: there is nothing to fetch.
+            (None, Some(_)) if push.kind == PushKind::Clear => return Ok(items),
+            (None, Some(event_id)) => {
+                let path = format!("/v1/events/{}", path_segment(&event_id)?);
+                match self.client.get_json(&path, &self.signer()) {
+                    Ok(queued) => queued,
+                    // Over by the time the phone asked.
+                    Err(Error::Relay { status: 404, .. }) => return Ok(items),
+                    Err(e) => return Err(e),
+                }
+            }
+            (None, None) => return Ok(self.poll()?.items),
+        };
+        items.extend(self.receive(queued, false)?);
+        Ok(items)
+    }
+
+    /// Opens one envelope and saves the result before returning it. Returns
+    /// nothing for an envelope the session has opened before: a push and
+    /// the relay's list both bring it. `listed` says that it comes from the
+    /// list, which is the only thing that moves `last_seq`.
+    fn receive(&mut self, queued: QueuedEvent, listed: bool) -> Result<Option<Item>> {
         let mut session = self.session.clone();
         let mut state = self.state.clone();
-        // An envelope that fails now fails every time, so it is not asked for
-        // again.
-        state.last_seq = state.last_seq.max(queued.seq);
+        if listed {
+            // An envelope that fails now fails every time, so it is not
+            // asked for again.
+            state.last_seq = state.last_seq.max(queued.seq);
+        }
         let item = match open_message(&mut session, &queued.ciphertext, &state.workstation_identity_key) {
             Ok(WorkstationMessage::Paired { workstation_id, workstation_label }) => {
                 state.paired = true;
@@ -411,6 +485,10 @@ impl TestPhone {
             Err(OpenError::Crypto(CryptoError::MessageSignature)) => {
                 Item::Forged { seq: queued.seq, event_id: queued.event_id }
             }
+            Err(OpenError::Crypto(CryptoError::Replay(_))) => {
+                self.commit(state, self.session.clone())?;
+                return Ok(None);
+            }
             Err(error) => {
                 // The two failures that mean "this session cannot be used"
                 // are answered with a notice, at most once in ten minutes.
@@ -430,7 +508,7 @@ impl TestPhone {
             }
         };
         self.commit(state, session)?;
-        Ok(item)
+        Ok(Some(item))
     }
 
     /// Signs a "session broken" notice about `session_id` with the request

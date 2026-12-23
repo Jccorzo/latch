@@ -22,6 +22,10 @@ pub enum Error {
     /// An identifier holds characters that cannot go in a URL path.
     #[error("{0:?} cannot be used in a request path")]
     BadId(String),
+    /// A push for another device identifier: another pairing of this phone,
+    /// whose session this state directory does not hold.
+    #[error("the push is for {0:?}, which is not this pairing's device")]
+    OtherDevice(String),
     #[error("the downloaded blob does not match its hash")]
     BlobHash,
     /// The value handed over as the workstation's reveal is not the one

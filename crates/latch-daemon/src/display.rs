@@ -706,12 +706,11 @@ mod tests {
 
     /// Lines of a patch that hardly compress, `len` bytes of them.
     fn dense_patch(len: usize) -> String {
-        use sha2::{Digest, Sha256};
-        let line = |n: u32| {
-            let hash = Sha256::digest(n.to_be_bytes());
-            format!("+{}\n", latch_proto::encoding::b64_encode(&hash))
-        };
-        (0u32..).map(line).collect::<Vec<_>>().iter().flat_map(|l| l.chars()).take(len).collect()
+        let text = crate::push_fit::noise(len);
+        let mut patch: String =
+            text.as_bytes().chunks(40).map(|c| format!("+{}\n", std::str::from_utf8(c).expect("base64url"))).collect();
+        patch.truncate(len);
+        patch
     }
 
     /// The first of the four steps that works is the one that is taken.

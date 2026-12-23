@@ -126,12 +126,18 @@ fn invalid_argument() {
     assert!(is_invalid_argument(parse_events_response(b"{}".to_vec())));
     assert!(is_invalid_argument(events_request("dev/1".into(), 0)));
     assert!(is_invalid_argument(events_request(String::new(), 0)));
+    assert!(is_invalid_argument(event_request("dev_1".into(), "evt/1".into())));
+    assert!(is_invalid_argument(event_request("dev/1".into(), "evt_1".into())));
+    assert!(is_invalid_argument(parse_event_response(b"{}".to_vec())));
+    assert!(is_invalid_argument(parse_push_body(b"{}".to_vec())));
+    assert!(is_invalid_argument(parse_web_push_key(b"{}".to_vec())));
     assert!(is_invalid_argument(push_token_request("dev?x".into(), PushRegistration::NoPush)));
     // A browser's registration that the relay would refuse.
     let push = PushRegistration::WebPush {
         endpoint: "https://push.example.net/x".into(),
         p256dh: vec![4; 64],
         auth: vec![0; 16],
+        key_id: "wpk_1".into(),
     };
     assert!(is_invalid_argument(push_token_request("dev_1".into(), push)));
 

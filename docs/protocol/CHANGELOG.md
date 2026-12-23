@@ -102,6 +102,32 @@ Not changed: a device has one decision key (`decision_key`), and it signs
 every decision. `user_presence` stays the phone app's own statement
 ([open-items.md](open-items.md#r-5-user_presence-is-self-reported)).
 
+### Changed after `0.1.0-alpha.1`
+
+Version 1 is a draft until the first release without a pre-release label
+([README.md](README.md#versioning)). These changes were made to version 1
+after the tag `v0.1.0-alpha.1`, without a new number. A relay, a workstation
+and a phone app built from that tag have to be updated together.
+
+No signing input changed. There is one new label, `latch/v1/push-topic`, for
+the hash that gives the `Topic` of a Web Push request.
+
+| Change | At `0.1.0-alpha.1` | Now |
+|:--|:--|:--|
+| What a push carries | Not defined | One body for all three services: `{"v":"1","k":"alert\|background\|clear","e":"<event id>","d":"<device id>","s":"<seq>","x":"<expiry>","c":"<envelope>"}`, every value a string; `m` with a message identifier in place of `e` for a push that is not about an event; `c` left out when the envelope is over 2631 bytes. Where it sits in APNs, FCM and Web Push, and what a relay sets for each `kind` and `urgency`, is defined. A browser is sent alerts only ([05-phone-api.md](05-phone-api.md#push-payloads)) |
+| What a push moves | Not said | Nothing. A phone takes `after` only from the answer to its events request, never from a push |
+| The compression byte of an envelope | `0` only | `1`: a raw DEFLATE stream whose output is the payload, 1 to 65,536 bytes, with the limit kept while unpacking. Every receiver has to read it. Three new details of the error `envelope`: `bad compressed payload`, `empty compressed payload`, `compressed payload too large` ([03-envelope.md](03-envelope.md#compression)) |
+| `diff_summary.inline_hunks` | `{"encoding":"plain","data":"<base64url>"}` | A workstation sends a phone `{"encoding":"text","text":"<the diff>"}`. `plain` is still read ([07-events.md](07-events.md#diff_summary)) |
+| `INLINE_PATCH_MAX_BYTES` | 896 | 8,192, as a ceiling. Whether the event travels in its push is decided by the length of its envelope |
+| `PushRegistration`, `apns` | `token`, `live_activity_token`, `environment` | `token`, `app_id`, `live_activity` (`start_token`, and `updates` with an `activity_id` and a `token` for each of at most 8 Live Activities), `environment`. `live_activity_token` is refused ([05-phone-api.md](05-phone-api.md#pushregistration)) |
+| `PushRegistration`, `fcm` | `token` | Also `app_id`, which may be left out |
+| `PushRegistration`, `web_push` | `endpoint`, `p256dh`, `auth` | Also `key_id`, required: the relay's name for the key the subscription was made with |
+| Tokens in a registration | Any text | 1 to 4096 bytes of printable ASCII without a space. `app_id` is 1 to 155 bytes from `A-Z a-z 0-9 . - _` |
+| `PUT /v1/devices/{device_id}/push-token` | 204, 400, 410 | Also 404 `not_found`, for a browser's registration made for another key than the relay's present one. The same registration in a pairing request makes it 400 |
+| A new request, `GET /v1/push/web-key` | — | Not signed. `{"key_id":…,"public_key":…}`: the key a browser subscribes with, or 404 when the relay sends no pushes to browsers ([05-phone-api.md](05-phone-api.md#get-v1pushweb-key)) |
+| A new request, `GET /v1/events/{event_id}` | — | Signed. The one event a push left out, as an entry of the events answer, or 404 ([05-phone-api.md](05-phone-api.md#get-v1eventsevent_id)) |
+| The events answer | Entries in any order; nothing said that there were more | Entries in rising order of `seq`, and `more: true` when the relay holds others after the last one. A phone that does not know `more` still gets everything, one answer at a time |
+
 ## Local protocol version 1
 
 `LOCAL_PROTOCOL_VERSION` goes from 0 to 1. This is the protocol between
@@ -135,6 +161,6 @@ Compatible (a field that may be left out, with the old behaviour when it is):
 | `broken_since_unix_ms` in each entry of `devices` (`status` and `devices.list`) | The phone said, in a notice the daemon verified, that it cannot use this pairing's session. Show it and tell the user to pair again. Left out for a pairing that works |
 | `gate` answer: `stop_run` | The user asked for the whole run to stop. Left out, `false` |
 | `agent.agent_id`, `agent.agent_type` | Name a sub-agent |
-| `diff` in `gate` | The new optional fields of a diff summary ([07-events.md](07-events.md#diff_summary)). An inline patch over 896 bytes is no longer sent to the phone; the summary then says `patch_omitted` |
+| `diff` in `gate` | The new optional fields of a diff summary ([07-events.md](07-events.md#diff_summary)). An inline patch over the protocol's limit (`INLINE_PATCH_MAX_BYTES`) is not sent to the phone; the summary then says `patch_omitted` |
 
 Stated, and not changed: `pair.confirm` with `accept: false` answers `ok`.

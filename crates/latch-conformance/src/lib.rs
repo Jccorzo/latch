@@ -19,7 +19,9 @@
 //! ciphertext comes out exactly as it went in.
 //!
 //! The suite sends at most three pushes per workstation, apart from the
-//! quota case, so a relay must allow a new workstation at least three.
+//! quota case and the case that fills more than one answer, which works
+//! with what the relay takes. So a relay must allow a new workstation at
+//! least three.
 //!
 //! `https://` relays need the `tls` feature (on by default). This
 //! repository's tests run the suite over TLS against the reference relay

@@ -1192,6 +1192,66 @@ async fn a_diff_says_what_the_phone_does_not_see() {
     world.stop().await;
 }
 
+/// The lengths of the envelopes the relay would have pushed, in order.
+fn pushed_lengths(world: &World) -> Vec<usize> {
+    let length = |line: &String| {
+        let (_, rest) = line.split_once("ciphertext=").filter(|_| line.contains("would push to"))?;
+        rest.strip_suffix(" bytes")?.parse().ok()
+    };
+    world.relay.log_lines().iter().filter_map(length).collect()
+}
+
+/// An event with a diff travels inside its push when compressing it makes
+/// that possible. With `compress_events` off it goes without the patch, and
+/// an event that is too long without one is fetched whole. Whatever its
+/// form, the phone opens it with the same call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_diff_travels_in_the_push_when_compressing_it_makes_it_fit() {
+    use latch_proto::event::{DiffSummary, InlineHunks};
+    use latch_proto::push::{PUSH_ENVELOPE_MAX_BYTES, PUSH_PLAINTEXT_MAX_BYTES};
+    let patch: String = (0..160).map(|n| format!("+    let value_{n} = read(input)?;\n")).collect();
+    assert!(patch.len() > PUSH_PLAINTEXT_MAX_BYTES);
+
+    for compress in [true, false] {
+        let config = latch_dev_relay::Config::default();
+        let world = World::start_with(config, |settings| settings.compress_events = compress).await;
+        let phone = world.pair("Test phone").await;
+        let mut request = Gate::bash(MEDIUM);
+        request.diff = Some(DiffSummary {
+            files_changed: 1,
+            insertions: 160,
+            paths: vec!["src/values.rs".into()],
+            inline_hunks: Some(InlineHunks::Text(patch.clone())),
+            ..DiffSummary::default()
+        });
+        let gate = world.gate(request);
+        let event = phone.next_event().await;
+        let length = *pushed_lengths(&world).last().unwrap();
+        assert!(length <= PUSH_ENVELOPE_MAX_BYTES, "compress={compress}: {length} bytes");
+        let diff = event.diff_summary.as_ref().unwrap();
+        assert_eq!((diff.insertions, &diff.paths[..]), (160, &["src/values.rs".to_owned()][..]));
+        if compress {
+            assert_eq!(diff.inline_hunks, Some(InlineHunks::Text(patch.clone())));
+            assert!(!diff.patch_omitted && !event.redacted);
+        } else {
+            assert!(diff.inline_hunks.is_none() && diff.patch_omitted && event.redacted);
+        }
+        phone.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
+        assert_eq!(verdict(&answer(gate).await), (Verdict::Deny, DecidedBy::Phone));
+
+        // A long command is never shortened to fit in a push.
+        let command = format!("{MEDIUM} {}", "--message a ".repeat(300));
+        let gate = world.gate(Gate::bash(&command));
+        let event = phone.next_event().await;
+        let length = *pushed_lengths(&world).last().unwrap();
+        assert_eq!(length <= PUSH_ENVELOPE_MAX_BYTES, compress, "{length} bytes");
+        assert_eq!(event.action.as_ref().unwrap().command.as_deref(), Some(&*command));
+        phone.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
+        assert_eq!(verdict(&answer(gate).await), (Verdict::Deny, DecidedBy::Phone));
+        world.stop().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn notices_reach_the_phone_and_accept_no_decision() {
     let world = World::start().await;

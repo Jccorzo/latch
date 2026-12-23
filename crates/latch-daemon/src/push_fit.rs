@@ -58,19 +58,28 @@ pub fn seal(
     }
 }
 
+/// Text of `len` characters that hardly compresses, the same each time: a
+/// xorshift generator's bits as base64url, six in a character.
+#[cfg(test)]
+pub(crate) fn noise(len: usize) -> String {
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let bytes: Vec<u8> = (0..len).map(|_| (next() >> 32) as u8).collect();
+    let mut text = latch_proto::encoding::b64_encode(&bytes);
+    text.truncate(len);
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use latch_crypto::session::signed_envelope_len;
 
     use super::*;
-
-    /// Text that does not compress: hexadecimal digits of a counter's hash
-    /// would, by half, so this uses all of base64's alphabet.
-    fn noise(len: usize) -> Vec<u8> {
-        use sha2::{Digest, Sha256};
-        let blocks = (0u32..).flat_map(|n| Sha256::digest(n.to_be_bytes()).to_vec()).take(len);
-        latch_proto::encoding::b64_encode(&blocks.collect::<Vec<_>>()).into_bytes()[..len].to_vec()
-    }
 
     #[test]
     fn compression_is_used_only_where_it_makes_a_message_fit() {
@@ -81,7 +90,7 @@ mod tests {
         assert_eq!(form_for(&text(PUSH_PLAINTEXT_MAX_BYTES + 1), true), Form::Deflated);
         // Turned off, and where it does not help.
         assert_eq!(form_for(&text(PUSH_PLAINTEXT_MAX_BYTES + 1), false), Form::Fetched);
-        assert_eq!(form_for(&noise(PUSH_PLAINTEXT_MAX_BYTES * 2), true), Form::Fetched);
+        assert_eq!(form_for(noise(PUSH_PLAINTEXT_MAX_BYTES * 2).as_bytes(), true), Form::Fetched);
         // A message that is mostly repetition fits at any length an
         // envelope can carry.
         assert_eq!(form_for(&text(60_000), true), Form::Deflated);

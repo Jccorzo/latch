@@ -45,6 +45,8 @@ pub struct Inner {
     pub refused: Vec<String>,
     /// Answer this many requests with status 500.
     pub fail: u32,
+    /// Most entries in one answer to the events request.
+    pub page: usize,
     /// Phone state file to copy at the moment each decision arrives.
     pub watch_state: Option<PathBuf>,
     pub state_snapshots: Vec<Vec<u8>>,
@@ -82,7 +84,7 @@ impl Relay {
     pub fn start() -> Relay {
         let server = Arc::new(tiny_http::Server::http("127.0.0.1:0").unwrap());
         let url = format!("http://{}", server.server_addr().to_ip().unwrap());
-        let inner = Arc::new(Mutex::new(Inner::default()));
+        let inner = Arc::new(Mutex::new(Inner { page: usize::MAX, ..Inner::default() }));
         let (s, i) = (server.clone(), inner.clone());
         let thread = std::thread::spawn(move || {
             for mut request in s.incoming_requests() {
@@ -190,16 +192,23 @@ impl Inner {
                 let after: u64 = query.strip_prefix("after=").unwrap().parse().unwrap();
                 let device = &self.devices[&device_id];
                 let mut events: Vec<QueuedEvent> = device.queue.iter().filter(|e| e.seq > after).cloned().collect();
-                // The protocol does not promise an order inside a response.
-                events.reverse();
+                let more = events.len() > self.page;
+                events.truncate(self.page);
                 let response = DeviceEventsResponse {
                     events,
+                    more,
                     resolved: device.resolved.clone(),
                     paired: device.paired,
                     pairing_reveal: device.pairing_reveal.clone(),
                     session_broken: device.session_broken.clone(),
                 };
                 (200, serde_json::to_vec(&response).unwrap())
+            }
+            ("GET", ["v1", "events", event_id]) => {
+                match self.devices[&device_id].queue.iter().find(|e| e.event_id == *event_id) {
+                    Some(queued) => (200, serde_json::to_vec(queued).unwrap()),
+                    None => (404, b"no such event".to_vec()),
+                }
             }
             ("POST", ["v1", "devices", id, "session-broken"]) if *id == device_id => {
                 let parsed: SessionBrokenRequest = serde_json::from_slice(&body).unwrap();

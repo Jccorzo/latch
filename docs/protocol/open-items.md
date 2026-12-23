@@ -46,18 +46,6 @@ session's next `gate` request is answered `deny` with `stop_run`
 ([06-local.md](06-local.md#stopping-a-run)). It still needs a loop notice to
 start from, and it acts only when the agent next asks for a decision.
 
-### N-3. Compression
-
-The first byte of the framed plaintext is a compression marker. Only `0`
-(none) is defined, and any other value is refused. `inline_hunks.encoding`
-likewise has only `plain`.
-
-Not defined: the algorithm, whether the 65536-byte limit applies before or
-after decompression and what the decompressed limit is, and how compression
-interacts with padding. Compressing text that mixes secrets with content an
-attacker can influence leaks through length; padding to 512 bytes reduces
-that leak and does not remove it.
-
 ### N-5. The approval gate for agents that run in the cloud
 
 Nothing in the code. No frame, endpoint or type exists for an agent that does
@@ -82,36 +70,13 @@ not run next to a `latchd`.
   ([05-phone-api.md](05-phone-api.md#get-v1blobsblob_id)): a signed `GET` that
   answers the stored bytes. The upload is still open.
 
-### N-7. The push payload
-
-There is no type for what the relay sends to APNs or FCM. Needed: the field
-names and layout of the custom data (at least a version, something that
-selects the session, the event identifier, the relay's delivery counter, the
-delivery kind, the expiry time and the envelope), the generic title and text,
-which APNs headers and FCM options are set, how `urgency` maps to push
-priority, what a background push to clear an event looks like, and the rule
-for an envelope that does not fit.
-
-[05-phone-api.md](05-phone-api.md#push-payloads) states only the constraints
-that follow from the envelope format.
-
-The same is open for a browser (`service: web_push`): what the relay puts
-inside the RFC 8291 encryption, which headers of RFC 8030 it sets (`TTL`,
-`Urgency`, `Topic`), and how a web app learns the relay's application server
-key (RFC 8292), which a browser needs before it can subscribe at all. The
-registration itself is defined
-([05-phone-api.md](05-phone-api.md#pushregistration)); so is what a relay
-must not do with an endpoint. A list of the hosts browsers use as push
-services is not part of this specification.
-
 ### N-8. Phone requests that are not defined
 
 Settled since the first draft: the answers and status codes of every phone
-request, the error body, the push-token request and the blob download (see
-[Settled](#settled)). Still not defined:
+request, the error body, the push-token request, the blob download, and how a
+phone gets a long list in parts (see [Settled](#settled)). Still not defined:
 
-- limits and paging for `GET .../events`, and whether a later `after` lets the
-  relay delete what came before;
+- whether a later `after` lets the relay delete what came before;
 - how a phone learns it was revoked, and how a phone removes itself. A revoked
   device gets 401 `unauthorized`, the same answer as a bad signature or a
   wrong clock, so the answer alone does not tell it;
@@ -238,8 +203,8 @@ holding the notes is not misled.
 | D-2 | Workstation agreement key | A long-term X25519 key in the keychain | None. The workstation's only X25519 key is the single-use pairing key |
 | D-3 | Pairing secret | 128 bits | 256 bits (32 bytes) |
 | D-4 | Contents of the QR code | Slot, the workstation's public keys, secret, relay host | Version, relay base URL, slot, workstation identifier, label, pairing public key, secret, identity public key, optional referrer |
-| D-5 | Compression | Every message is compressed before padding | No compression. A marker byte is reserved (N-3) |
-| D-6 | Inline diff | One field holding zstd-compressed, base64 hunks | `inline_hunks` with `encoding: plain` and base64url `data` |
+| D-5 | Compression | Every message is compressed before padding | Compression byte 1, a DEFLATE stream, used only where it makes a message fit in its push (C-13) |
+| D-6 | Inline diff | One field holding zstd-compressed, base64 hunks | `inline_hunks` with `encoding: text` and the diff as a JSON string; the envelope around it is what may be compressed |
 | D-7 | Re-keying | The root is re-established at least every 30 days and when the app comes to the foreground | No re-keying, by decision ([Planned](#planned)) |
 | D-8 | Skipped keys | Kept for a bounded time | Kept until used or pushed out by count (256). No time limit. A receiver may jump up to 65536 numbers ahead |
 | D-9 | Kill | A message from phone to workstation in its own right | A decision kind for `LOOP_DETECTED` only (N-2) |
@@ -258,8 +223,8 @@ holding the notes is not misled.
 | D-22 | Limits per device class | Some device classes may approve only lower-risk actions | No such field or rule. `platform` is `ios`, `android` or `test` |
 | D-23 | Slot lifetime | Five minutes | Whatever `pair.slot.expires_at_unix_ms` says (N-12) |
 | D-24 | Event lifetime | Thirty minutes | Whatever the workstation writes in `expires_at_unix_ms` |
-| D-25 | Push payload | A custom object with named fields | No type (N-7) |
-| D-26 | Inline diff budget | 3 kilobytes of hunks fit in a push | They do not. The limit is 896 bytes (`INLINE_PATCH_MAX_BYTES`); see the Settled table |
+| D-25 | Push payload | A custom object with named fields | `latch_proto::push::PushBody`: seven members with one-letter names, all strings |
+| D-26 | Inline diff budget | 3 kilobytes of hunks fit in a push | With compression, often: it depends on the diff. A patch of up to 8,192 bytes may be inline (`INLINE_PATCH_MAX_BYTES`); see the Settled table |
 
 ---
 
@@ -560,11 +525,10 @@ most 256 devices it holds no pairing with. Both numbers were chosen here.
 The session identifier is 16 bytes in every envelope header. The envelope
 version byte went from 1 to 2 (the header layout changed; `PROTOCOL_VERSION`
 stays 1). The largest envelope that fits in a push, five blocks, grew from
-3,487 to 3,508 base64url characters, which leaves 492 characters under FCM's
-4,000 for the routing fields and the wrapper, where it left 513
-([05-phone-api.md](05-phone-api.md#push-payloads)). A shorter identifier
-would give some of that back; 16 bytes was chosen so that two sessions never
-share one by chance.
+3,487 to 3,508 base64url characters. The smallest limit leaves room for 3,598
+([05-phone-api.md](05-phone-api.md#size)), so a shorter identifier would not
+let a sixth block in; 16 bytes was chosen so that two sessions never share
+one by chance.
 
 ### C-4. To confirm: what counts as JSON text
 
@@ -719,11 +683,9 @@ were chosen with it
   the relay's statements. Covering `resolved` would need a signed message
   from the workstation in its place (the `EVENT_RESOLVED` event is one, and
   is signed); see N-13.
-- **The inline patch limit is now 896 bytes** (`INLINE_PATCH_MAX_BYTES`, was
-  1,024), so that the example approval request with a full inline diff still
-  takes five blocks with the signature in it. Keeping 1,024 and letting that
-  case go to six blocks, which is delivered by the fetch and not in the
-  push, was the other choice.
+- **The 64 bytes come out of the room in a push.** A message of at most
+  2,491 bytes travels in its push without compression, where 2,555 would
+  without the signature ([05-phone-api.md](05-phone-api.md#size)).
 
 ### C-10. To confirm: the details of push registration
 
@@ -770,6 +732,164 @@ These details were chosen with it
 - **A missing `push` in the pairing request** still means "no
   registration".
 
+### C-11. To confirm: the body of a push
+
+Decided: one body for the three services, with the envelope and only the
+routing data the relay knows anyway. Chosen here
+([05-phone-api.md](05-phone-api.md#the-body)):
+
+- **Names of one letter, and every value a string.** Each byte of the body is
+  a byte the envelope cannot have, and a data message of Firebase holds
+  strings only. One form for all services costs two quotation marks for each
+  number.
+- **Three kinds.** `alert`, `background` and `clear`. `clear` is a kind of
+  its own and not a `background` with a flag, so that a phone can take a
+  notification away without opening or fetching anything.
+- **`k` is open**, and a kind a phone does not know is handled as
+  `background`.
+- **`m` beside `e`.** A push may be about a message that is not an event. No
+  such message is defined in this version; the member is there so that the
+  first one needs no new version of the body.
+- **The generic title and text** ("Latch", "Open Latch to see what is new.")
+  are in English and written by the relay. A relay may write them in another
+  language, within 256 bytes for the whole `aps` object.
+
+### C-12. To confirm: one size for all push services
+
+The limits taken for APNs and FCM (4,096 bytes each) are assumptions. An
+envelope travels in its push up to 2,631 bytes, whichever service carries it
+([05-phone-api.md](05-phone-api.md#size)).
+
+- The smallest limit, that of APNs, decides for all. FCM and Web Push have
+  room for 3,904 and 3,758 characters, which is still less than the 4,191 a
+  sixth block needs, so a limit for each service would change nothing today.
+- The workstation is not told which service reaches a device. It would learn
+  something about the phone it does not need.
+- What each service really accepts has to be measured by whoever runs a
+  relay: with an envelope of 2,631 bytes, the longest values of the other
+  members and an `aps` object of 256 bytes.
+
+### C-13. To confirm: compression
+
+Decided: a compressed form for the payload of an envelope, so that a diff of
+ordinary size arrives inside its push. Chosen here
+([03-envelope.md](03-envelope.md#compression)):
+
+- **Raw DEFLATE**, and not zstd. The reasons and the numbers are in
+  [03-envelope.md](03-envelope.md#when-a-workstation-compresses).
+- **Only where it makes a message fit in its push.** A message that fits as
+  it is, and one that has to be fetched either way, are sent as they are.
+  The length of a compressed message says a little about its content, and
+  padding to 512 bytes blurs that and does not remove it. Compressing every
+  message would save traffic and tell the relay more.
+- **For every message of a workstation**, by the same rule, and not for
+  events only.
+- **On by default**, with a setting to turn it off (`compress_events` in the
+  reference daemon).
+- **A phone does not compress**, although a workstation has to read the
+  compressed form in that direction too.
+- **The signature is not compressed**: it is over the message, and in the
+  stream it sits in a block of its own. A signature over the compressed bytes
+  would have saved the receiver from unpacking what nobody signed. It was not
+  chosen, because the signature would then depend on how the message was
+  sent. The limit that holds while unpacking is what protects the receiver.
+
+### C-14. To confirm: what gives way when an event does not fit
+
+A workstation tries an event as it is, then compressed, then without its
+inline patch, and sends it whole when none of these fits
+([05-phone-api.md](05-phone-api.md#size)).
+
+- **The patch gives way before the push does.** An event that would fit
+  without its patch loses the patch (`patch_omitted`), and the phone does not
+  fetch it. So for a small command with a large diff, the user sees the
+  command at once and the diff only at the workstation. The other choice is
+  to send the event whole and let the phone fetch it: the diff is there, a
+  moment later, and only when the phone has a connection. In the reference
+  daemon that is one function, `display::fit_event`.
+- **Nothing else gives way.** A command is never shortened to fit in a push.
+- **An inline patch may be up to 8,192 bytes**, where the limit was 896. It
+  is no longer derived from what a push carries, but from what an envelope
+  does.
+- **`text` in place of `plain`.** A workstation sends the diff as a JSON
+  string. `plain`, in base64url, is still read, and is what an adapter built
+  with `latch-embed` still hands to the daemon.
+
+### C-15. To confirm: a browser is sent alerts only
+
+A relay sends no `background` and no `clear` to a `web_push` registration
+([05-phone-api.md](05-phone-api.md#browsers-web-push)), because a browser
+expects every push to end in a notification. What each browser does with one
+that does not was not measured. The price: a notification for an event that
+was answered elsewhere stays until the web app is opened or polls. The other
+choice is a visible notification that replaces the old one ("answered
+elsewhere"), which interrupts the user for something they need not do.
+
+### C-16. To confirm: the relay's Web Push key
+
+Decided: a web app learns the key from the relay, and a registration says for
+which key it was made. Chosen here
+([05-phone-api.md](05-phone-api.md#a-subscription-made-for-another-key)):
+
+- **`key_id` is the relay's own name for the key**, and not a hash of it. A
+  relay may choose a hash. It never uses one name for two keys.
+- **One present key.** A relay that changes its key refuses registrations for
+  the old one from then on. It may go on sending with the old key to
+  subscriptions it holds; nothing tells the web app that its subscription is
+  old but comparing `key_id`, which it does when it is opened.
+- **404 `not_found` for another key**, an existing code, and 400 for the same
+  mistake in a pairing request, where 404 already means that the slot is not
+  known.
+- **The request is not signed**, so that a web app can subscribe before it is
+  paired and register in the pairing request.
+- **The order of the checks**: a body that is not valid is 400; then another
+  key is 404; then an older request is 410. Neither 400 nor 404 changes
+  anything, also not the time the relay compares with.
+- **The key is checked for its form only** (65 bytes, the first `0x04`), as
+  `p256dh` is.
+
+### C-17. To confirm: registrations that name the app and the Live Activities
+
+Decided: a registration says which app its tokens belong to, and carries the
+tokens of the Live Activities. Chosen here
+([05-phone-api.md](05-phone-api.md#pushregistration)):
+
+- **`app_id` may be left out**, and then means the app the relay is
+  configured for. Required would be the stricter choice.
+- **At most 8 Live Activities**, each with an identifier that occurs once.
+  The app sends the whole list each time. A request for each activity would
+  be smaller, and would need an order of its own.
+- **`live_activity_token` is refused**, not ignored, in a registration for
+  any service: it is the one member of an earlier version that a device could
+  still send in good faith and wait for in vain.
+- **Tokens are checked for their characters and length only**: printable
+  ASCII without a space, 1 to 4,096 bytes; `app_id` 155 bytes from a small
+  alphabet. The numbers are generous guesses. The rule keeps a token from
+  ending a header or leaving a path.
+- **`activity_id` is an identifier** of this protocol. That the names
+  ActivityKit gives fit was not checked; an app can choose its own.
+
+### C-18. To confirm: fetching one event, and long lists
+
+Decided: a phone can fetch the one event a push left out, and learns from
+the list that there is more. Chosen here
+([05-phone-api.md](05-phone-api.md#get-v1eventsevent_id)):
+
+- **The path does not name the device.** The signature does, as for a
+  decision.
+- **One answer, 404, for every event that is not there to fetch**: unknown,
+  another device's, resolved, expired.
+- **Fetching does not take the event off the list**, and does not move
+  `after`. Together with the rule that a push never moves `after`, a phone
+  gets some envelopes twice, and the second one fails with `replay`. The
+  other choice, a phone that tells the relay which entries it has, needs
+  another request.
+- **`more` is left out when there is nothing more**, and a phone asks again
+  with the highest `seq` of the answer. No page number and no size: the
+  relay chooses.
+- **A push about a message** (`m`) without its envelope leads to the list.
+  There is no request for one message.
+
 ---
 
 ## Settled
@@ -802,7 +922,11 @@ it is written.
 | A check without the signature | `decision::check_unsigned(event, decision, device_id, now)` runs every rule but the signature; `check` is built on it, and the phone binding uses it before asking for a signature | [04-decisions.md](04-decisions.md#the-check-without-the-signature) |
 | The phone learns that its decision was refused | `WorkstationMessage::DecisionRefused { event_id, reason }`, with `reason` one of the ten check names. No `resolved` message was added: the relay's `resolved` list and `EVENT_RESOLVED` already say that an event is over (N-13) | [04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused) |
 | Identifiers (was "nothing checks their shape") | One rule for every identifier: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, not `.` or `..`. Exported as `latch_proto::ids::is_valid_id` and applied by the link parser, the workstation, the reference relay and the test phone | [00-conventions.md](00-conventions.md#identifiers) |
-| R-11. Inline diffs barely fit in a push | The inline limit is set from the arithmetic: `INLINE_PATCH_MAX_BYTES` = 896 (it was 1,024 until messages carried a 64-byte signature), so the example approval request with a full inline diff takes five blocks (3,508 characters in a push, since the header carries a session identifier). The platform limits themselves are still marked "To verify" | [05-phone-api.md](05-phone-api.md#push-payloads) |
+| R-11. Inline diffs barely fit in a push | A diff travels as text and not as base64, and an event that is too long for its push is compressed. A diff of up to about 3.9 KB then usually fits, where the limit was 896 bytes. `INLINE_PATCH_MAX_BYTES` is 8,192, a ceiling that no longer comes from what a push carries. The limits of the services are still marked "To verify" (C-12, C-14) | [05-phone-api.md](05-phone-api.md#size), [07-events.md](07-events.md#diff_summary) |
+| N-3. Compression | Compression byte `1` is a raw DEFLATE stream whose output is the payload: 1 to 65,536 bytes, with the limit kept while unpacking. A workstation uses it only where it makes a message fit in its push, because the length says a little about the content. What was chosen in building it is C-13 under [To confirm](#to-confirm) | [03-envelope.md](03-envelope.md#compression), `vectors/envelope.json` |
+| N-7. The push payload | One body for APNs, FCM and Web Push, where it sits in each, what a relay sets for each kind and urgency, and the one length that decides whether an envelope travels inside. A browser learns the relay's key with `GET /v1/push/web-key` and is sent alerts only. What the services accept is assumed and marked "To verify". The choices are C-11, C-12, C-15 and C-16 | [05-phone-api.md](05-phone-api.md#push-payloads), `vectors/push-body.json` |
+| N-8 (part). One event, and long lists | `GET /v1/events/{event_id}` returns one event the relay holds for the device. The events answer has rising `seq` and says `more` when there is more. `after` moves only with that answer, never with a push. The choices are C-18 | [05-phone-api.md](05-phone-api.md#get-v1eventsevent_id) |
+| Push registration: the app, the Live Activities, the relay's key | `apns` and `fcm` carry `app_id`; `apns` carries `live_activity`, with the token that starts one and at most 8 that update one; `web_push` carries `key_id`. Tokens are printable ASCII without a space, at most 4,096 bytes. The choices are C-16 and C-17 | [05-phone-api.md](05-phone-api.md#pushregistration), `vectors/push-registration.json` |
 | N-6 (part). Blob size | `BLOB_MAX_BYTES` = 5,000,000, and `BlobRef.size` is the stored size (nonce, ciphertext, tag). Upload, lifetime and associated data are still open in N-6 | [07-events.md](07-events.md#diff_summary) |
 | What the phone is shown | `Event.redacted` and `Action.redacted` say that the phone sees a scrubbed form. `integrity.action_sha256` covers the real action, and a phone never compares it with what it displays | [07-events.md](07-events.md#what-the-phone-is-shown) |
 | Diff summary additions | `secrets_hidden`, `hidden_by_repository_rules`, `nested_repositories` and `patch_omitted`, all optional | [07-events.md](07-events.md#diff_summary) |
@@ -814,4 +938,4 @@ it is written.
 | R-1 (part). The six-digit code cannot be searched for | The pairing link (now version 1) carries a commitment, `c`, to a random value of the workstation. The workstation reveals the value (`pair.reveal`) only after it has read the phone's one handshake; the code is a hash of the handshake's code key and that value; the phone checks the value against the commitment before it shows a code and stops the pairing on a mismatch (`reveal_mismatch`). Labels `latch/v1/pair`, `latch/v1/sas`, `latch/v1/pair-commit`, `latch/v1/pair-code`. The user's comparison of the codes is still required | [01-pairing.md](01-pairing.md#the-six-digit-code), [02-relay.md](02-relay.md#pairreveal-workstation-to-relay), `vectors/pairing.json` |
 | The WebSocket address names the workstation | A workstation opens `<relay>/v1/ws?workstation_id=<id>`. The relay reads the name without decoding, refuses an address that does not name exactly one workstation (HTTP 400), uses the name only to place the connection until a `hello` for the same workstation is verified, and refuses a `hello` that names another one (`bad_request`, close code 4001). The path and the query are not in the login signing input, which already holds the identifier | [02-relay.md](02-relay.md#the-websocket-address), `vectors/relay-hello.json` |
 | N-4, D-1. Messages from the workstation are signed | In the direction workstation to phone the payload of every envelope is a 64-byte Ed25519 signature by the workstation's identity key, then the message. The signature covers the label `latch/v1/workstation-message`, both identifiers, the session identifier, the epoch, the envelope's sequence number and the message, so it fits one message in one place. A phone verifies before it parses and before its session changes; on a failure (`message_signature`) it shows nothing, keeps its session as it was and reports a possible attack. Every message type is covered, known or not. The longest message is 65,472 bytes. The details chosen with it are in C-9 | [03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed), [05-phone-api.md](05-phone-api.md#messages-inside-envelopes), `vectors/envelope.json` (`signed_messages`), `vectors/pairing.json` (`envelopes`) |
-| R-6 (part), N-8 (part). Push registration | A registration is one of four forms, told apart by `service`: `apns`, `fcm`, `web_push` (a browser: `endpoint`, `p256dh`, `auth`) and `none`. A member of another form is refused. A relay orders registrations by the timestamp of the signed request and keeps the newest: a request that arrives late is answered 410 `expired` and changes nothing, and the same request again is answered 204. The endpoint of a browser's subscription is an `https` URL of a named host, and a relay does not follow redirects from it. The details chosen with it are in C-10 | [05-phone-api.md](05-phone-api.md#put-v1devicesdevice_idpush-token), `vectors/push-registration.json`, `vectors/phone-request.json` (`put_push_token`) |
+| R-6 (part), N-8 (part). Push registration | A registration is one of four forms, told apart by `service`: `apns`, `fcm`, `web_push` (a browser: `endpoint`, `p256dh`, `auth`, and `key_id` since) and `none`. A member of another form is refused. A relay orders registrations by the timestamp of the signed request and keeps the newest: a request that arrives late is answered 410 `expired` and changes nothing, and the same request again is answered 204. The endpoint of a browser's subscription is an `https` URL of a named host, and a relay does not follow redirects from it. The details chosen with it are in C-10 | [05-phone-api.md](05-phone-api.md#put-v1devicesdevice_idpush-token), `vectors/push-registration.json`, `vectors/phone-request.json` (`put_push_token`) |

@@ -1,17 +1,21 @@
 //! `latch-testphone`: the test phone on the command line.
 
 use std::fmt::Write as _;
+use std::io::Read as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence};
-use latch_proto::event::{Event, EventType, HunkEncoding, RiskLevel};
+use latch_proto::event::{Event, EventType, RiskLevel};
 use latch_testphone::auto::{self, AutoOptions, Policy, Report, Verb};
 use latch_testphone::{DecideOptions, Error, Item, TestPhone};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+/// Most bytes `push` reads. No push service carries as much.
+const MAX_PUSH_BODY: u64 = 64 * 1024;
 
 /// A stand-in for the Latch phone app, for development and CI. Its keys are
 /// plain files: do not use it to approve real work.
@@ -72,6 +76,12 @@ enum Command {
         /// `failed`.
         #[arg(long)]
         json: bool,
+    },
+    /// Handle the body of a push, read from standard input, as an app's
+    /// push handler would, and print what it brought.
+    Push {
+        #[command(flatten)]
+        state: StateArg,
     },
     /// Print an event's diff, fetching it from the relay if needed.
     Diff {
@@ -186,6 +196,7 @@ fn run(command: Command) -> CliResult {
             pair(&link, &state, &label, Duration::from_secs(timeout), replaces.as_deref())
         }
         Command::Events { state, wait, json } => events(&state, wait, json),
+        Command::Push { state } => push(&state),
         Command::Diff { event_id, state } => diff(&event_id, &state),
         Command::Approve { target, grant, pattern, ttl, scope, args } => {
             if let Some(number) = grant {
@@ -434,21 +445,30 @@ fn decide_with(
     Ok(())
 }
 
+fn push(state: &StateArg) -> CliResult {
+    let body = std::io::read_to_string(std::io::stdin().take(MAX_PUSH_BODY)).map_err(|e| e.to_string())?;
+    let mut phone = TestPhone::open(&state.state)?;
+    let items = phone.receive_push(body.trim().as_bytes())?;
+    if items.is_empty() {
+        println!("nothing new");
+    }
+    items.iter().for_each(print_item);
+    Ok(())
+}
+
 fn diff(event_id: &str, state: &StateArg) -> CliResult {
     let mut phone = TestPhone::open(&state.state)?;
     let event = find_event(&mut phone, event_id)?;
     let summary = event.diff_summary.ok_or("this event has no diff")?;
-    let bytes = match (summary.external_blob, summary.inline_hunks) {
-        (Some(blob), _) => phone.fetch_blob(&blob)?,
-        (None, Some(inline)) => match inline.encoding {
-            HunkEncoding::Plain => inline.data,
-            HunkEncoding::Unknown(name) => {
-                return Err(format!("the diff is in an encoding this version does not know ({})", clean(&name)).into())
-            }
+    let text = match (summary.external_blob, summary.inline_hunks) {
+        (Some(blob), _) => String::from_utf8_lossy(&phone.fetch_blob(&blob)?).into_owned(),
+        (None, Some(inline)) => match inline.patch() {
+            Some(text) => text.to_owned(),
+            None => return Err("the diff is in a form this version cannot show".into()),
         },
         (None, None) => return Err("the event carries no diff text".into()),
     };
-    for line in String::from_utf8_lossy(&bytes).lines() {
+    for line in text.lines() {
         println!("{}", clean(line));
     }
     Ok(())
