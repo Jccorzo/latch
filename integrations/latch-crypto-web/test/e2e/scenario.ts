@@ -257,7 +257,7 @@ async function presence(env: Environment): Promise<Facts> {
 async function stop(env: Environment): Promise<Facts> {
   const { phone } = await pair(env, "Web phone (stop)");
   // A session of its own: what a stopped session asks for next is refused.
-  const { gateId, event } = await gate(env, phone, "npm install is-stopped", "session-stopped");
+  const { gateId, event } = await gate(env, phone, "npm install is-stopped", `session-${crypto.randomUUID()}`);
   const session = event.summary.agentSession;
   expect(session, "the event names its session");
 

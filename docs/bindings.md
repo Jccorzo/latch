@@ -16,10 +16,9 @@ how to call the library; the specification says what the bytes mean.
 **Status.** Early development. The cryptography has had no external review.
 [What was checked](#what-was-checked) lists what has and has not been run. In
 short: the Rust tests pass, among them one that sends this library's requests
-to the reference relay, and a Kotlin test passes on a desktop JVM; nothing has
-been compiled as Swift, and nothing has run on a phone. The JavaScript binding
-runs in Node and in headless Chromium, against a real daemon, and in no other
-browser.
+to the reference relay, and a Kotlin test and a Swift test pass on a computer;
+nothing has run on a phone. The JavaScript binding runs in Node and in headless
+Chromium, against a real daemon, and in no other browser.
 
 ## What you get
 
@@ -87,8 +86,9 @@ These calls return a new state:
 | `respondToPairing` (returns `state`) | send the pairing request |
 | `openEnvelope` | show or act on the message |
 | `finishDecision` | send the decision request |
+| `finishCommand` | send the stop |
 
-`prepareDecision`, `sessionInfo`, `checkSessionBroken` and
+`prepareDecision`, `prepareStop`, `sessionInfo`, `checkSessionBroken` and
 `sessionBrokenRequest` read the state and do not change it.
 
 What goes wrong otherwise:
@@ -1509,7 +1509,7 @@ not change that.
 
 ### Size and build settings
 
-The module is 829,784 bytes; 300,600 with `gzip -9`; 240,609 with brotli at
+The module is 869,972 bytes; 311,847 with `gzip -9`; 248,217 with brotli at
 its highest setting. The JavaScript around it is about 29 KB in one bundle,
 before minifying. Serve the module compressed, with the content type
 `application/wasm`.
@@ -1518,7 +1518,8 @@ The build uses the workspace's release profile with two settings changed,
 given on cargo's command line by `scripts/build.mjs`. The profiles in
 `Cargo.toml` are not touched, so no native build changes.
 `node scripts/build.mjs --sizes` prints this table again. It was measured
-before the module could read a compressed envelope and a push:
+before the module could read a compressed envelope, a push and a result, and
+sign a stop:
 
 | Setting | Bytes | gzip -9 | brotli | |
 |:--|--:|--:|--:|:--|
@@ -1845,7 +1846,7 @@ Run on Linux, x86-64:
 
 The JavaScript binding, run on Linux, x86-64, with Node 22.23 and the
 headless Chromium 158 that Playwright 1.63 installs
-(`integrations/latch-crypto-web/test`; 111 tests in Node, 17 in Chromium):
+(`integrations/latch-crypto-web/test`; 130 tests in Node, 19 in Chromium):
 
 - **The surface** (`cargo test -p latch-crypto-web`, `surface.test.ts`). Every
   function Swift and Kotlin have is exported with the same arguments; the
@@ -1859,7 +1860,7 @@ headless Chromium 158 that Playwright 1.63 installs
   workstation's signed messages and the forged ones, the refused envelopes a
   phone can be handed and whether each calls for a notice, every decision
   vector byte for byte with the vector's own signature and with one WebCrypto
-  makes, the 108 refused decisions, edited arguments as JSON text, notices
+  makes, every refused decision, edited arguments as JSON text, notices
   and their rate limit, blobs, push registrations and endpoints, unknown
   values. The file ends with what is not there and why: the vectors only a
   workstation or a relay can check.
@@ -1890,7 +1891,8 @@ headless Chromium 158 that Playwright 1.63 installs
   relay: commitment, reveal, the six digits equal on both sides. It opens the
   workstation's signed messages, approves an event with a decision WebCrypto
   signs, and the daemon lets the command run; it registers a browser's push
-  registration, and the relay accepts it. The refusals: a message signed by
+  registration, and the relay accepts it. It stops an agent whose request
+  waits, and is told what became of the stop and of the request. The refusals: a message signed by
   nobody and one signed by another identity key (`ForgedMessage`, state
   unchanged); a reveal changed on the way (`PairingRevealMismatch`, no
   code); a decision signed by another key (`InvalidSignature` from the
