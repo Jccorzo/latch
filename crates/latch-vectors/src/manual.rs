@@ -76,6 +76,14 @@ pub fn frame(payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Frames a DEFLATE stream: compression byte 1, the four-byte length of the
+/// stream, the stream, zero padding to a multiple of 512 bytes.
+pub fn frame_compressed(stream: &[u8]) -> Vec<u8> {
+    let mut out = frame(stream);
+    out[0] = 1;
+    out
+}
+
 /// Seals already-framed plaintext into an envelope. The caller chooses the
 /// framed bytes, so this can produce envelopes with deliberately bad framing.
 pub fn seal_framed(message_key: &[u8; 32], header: &[u8; 31], nonce: &[u8; 24], aad: &[u8], framed: &[u8]) -> Vec<u8> {

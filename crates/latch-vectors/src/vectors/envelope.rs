@@ -32,10 +32,41 @@ pub struct EnvelopeFile {
     pub sequences: Vec<Sequence>,
     /// Envelopes that MUST be refused, each delivered to a fresh receiver.
     pub rejections: Vec<EnvelopeRejection>,
+    /// Envelopes whose payload is compressed, each delivered to a new
+    /// receiver.
+    pub compressed: Vec<CompressedVector>,
     /// What travels in the direction workstation to phone: messages signed
     /// by the workstation's identity key, and payloads a phone MUST refuse
     /// although their envelope opens.
     pub signed_messages: SignedMessages,
+}
+
+/// One envelope with a compressed payload: sequence number 0 of a new
+/// session with this file's identifiers and chain keys.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompressedVector {
+    /// Short name.
+    pub name: String,
+    /// What the case shows.
+    pub description: String,
+    /// `workstation` or `phone`: who sealed it. The other one opens it.
+    pub sender: String,
+    /// The 24-byte nonce.
+    pub nonce_hex: String,
+    /// The raw DEFLATE stream (RFC 1951).
+    pub stream_hex: String,
+    /// The framed plaintext without its zero padding: compression byte 1,
+    /// the length of the stream, the stream.
+    pub framed_unpadded_hex: String,
+    /// Length of the payload the stream decodes to.
+    pub payload_len: usize,
+    /// SHA-256 of the payload.
+    pub payload_sha256_hex: String,
+    /// The payload, or null when it is too long to print here. It is then
+    /// `payload_len` bytes of the value 0x61.
+    pub payload_hex: Option<String>,
+    /// The whole envelope.
+    pub envelope_hex: String,
 }
 
 /// Messages signed by the workstation's identity key.
@@ -77,6 +108,12 @@ pub struct SignedMessage {
     pub signature_hex: String,
     /// The payload of the envelope: the signature, then the message.
     pub payload_hex: String,
+    /// The compression byte of the framed plaintext: 0 when the payload
+    /// follows as it is, 1 when a DEFLATE stream of the payload follows.
+    pub compression: u8,
+    /// The framed plaintext without its zero padding: the compression
+    /// byte, a length, and the payload or the stream.
+    pub framed_unpadded_hex: String,
     /// The envelope.
     pub envelope_hex: String,
 }
@@ -557,6 +594,10 @@ fn build() -> EnvelopeFile {
         manual::seal_framed(&key0, &header0, &nonce0, &aad0, &framed)
     };
 
+    let compressed_bad =
+        |stream: &[u8]| manual::seal_framed(&key0, &header0, &nonce0, &aad0, &manual::frame_compressed(stream));
+    let sound_stream = latch_crypto::session::deflate_for_vectors(SOUND_PAYLOAD);
+
     let mut rejections = vec![
         reject("header_version", "Byte 0 (version) is 3.", with_byte(0, 3), "envelope: unsupported version"),
         reject(
@@ -605,9 +646,87 @@ fn build() -> EnvelopeFile {
         ),
         reject(
             "compression_unknown",
-            "Authentic, but the compression byte is 1. Only 0 is defined.",
-            framed_bad(&|f| f[0] = 1),
+            "Authentic, but the compression byte is 2. Only 0 and 1 are defined.",
+            framed_bad(&|f| f[0] = 2),
             "envelope: unsupported compression",
+        ),
+        reject(
+            "compression_unknown_255",
+            "Authentic, but the compression byte is 255.",
+            framed_bad(&|f| f[0] = 255),
+            "envelope: unsupported compression",
+        ),
+        reject(
+            "compressed_not_a_stream",
+            "The compression byte is 1 and what follows is the three letters `abc`, which is not a DEFLATE stream.",
+            framed_bad(&|f| f[0] = 1),
+            "envelope: bad compressed payload",
+        ),
+        reject(
+            "compressed_reserved_block_type",
+            "The stream starts a block of type 3, which DEFLATE does not define.",
+            compressed_bad(&[0x07, 0x00]),
+            "envelope: bad compressed payload",
+        ),
+        reject(
+            "compressed_stored_length_mismatch",
+            "A stored block whose length and its complement do not agree.",
+            compressed_bad(&[0x01, 0x05, 0x00, 0x00, 0x00, b'h', b'e', b'l', b'l', b'o']),
+            "envelope: bad compressed payload",
+        ),
+        reject(
+            "compressed_cut_short",
+            "A sound stream without its last two bytes.",
+            compressed_bad(&sound_stream[..sound_stream.len() - 2]),
+            "envelope: bad compressed payload",
+        ),
+        reject(
+            "compressed_trailing_byte",
+            "A sound stream, and one more byte inside the length the frame gives. The stream must end where the              length says.",
+            compressed_bad(&[&sound_stream[..], &[0x00]].concat()),
+            "envelope: bad compressed payload",
+        ),
+        reject(
+            "compressed_two_streams",
+            "A sound stream twice. Only the first would be read; nothing may follow it.",
+            compressed_bad(&[&sound_stream[..], &sound_stream[..]].concat()),
+            "envelope: bad compressed payload",
+        ),
+        reject(
+            "compressed_distance_before_start",
+            "A match that copies from before the start of the output.",
+            compressed_bad(&[0x03, 0x02, 0x00]),
+            "envelope: bad compressed payload",
+        ),
+        reject(
+            "compressed_no_stream",
+            "The compression byte is 1 and the length is 0.",
+            compressed_bad(&[]),
+            "envelope: bad compressed payload",
+        ),
+        reject(
+            "compressed_empty_output",
+            "A sound stream that decodes to no bytes: one block that holds only its end mark. An empty payload              is sent with compression byte 0.",
+            compressed_bad(&[0x03, 0x00]),
+            "envelope: empty compressed payload",
+        ),
+        reject(
+            "compressed_empty_stored_block",
+            "A sound stream that decodes to no bytes: one stored block of length 0.",
+            compressed_bad(&[0x01, 0x00, 0x00, 0xff, 0xff]),
+            "envelope: empty compressed payload",
+        ),
+        reject(
+            "compressed_output_one_over_the_limit",
+            "A sound stream that decodes to 65537 bytes, one more than the largest payload.",
+            compressed_bad(&latch_crypto::session::deflate_for_vectors(&vec![b'a'; 65_537])),
+            "envelope: compressed payload too large",
+        ),
+        reject(
+            "compressed_output_far_over_the_limit",
+            "A sound stream of about a thousand bytes that decodes to 1048576. A receiver stops at 65536 bytes              of output and holds no more than that.",
+            compressed_bad(&latch_crypto::session::deflate_for_vectors(&vec![b'a'; 1 << 20])),
+            "envelope: compressed payload too large",
         ),
         reject(
             "length_past_end",
@@ -767,6 +886,7 @@ fn build() -> EnvelopeFile {
     rejections.push(too_old);
 
     let signed_messages = signed_messages();
+    let compressed = compressed_vectors();
 
     EnvelopeFile {
         description: "Envelope sealing and opening, and the ratchet (docs/protocol/03-envelope.md).".into(),
@@ -784,6 +904,8 @@ fn build() -> EnvelopeFile {
             "The body of an envelope is XChaCha20-Poly1305(message_key, nonce, framed plaintext, associated data)."
                 .into(),
             "The envelopes in `seal` are reused in `sequences` and `rejections`.".into(),
+            "The compression byte is 0 or 1. With 1, the length is that of a raw DEFLATE stream (RFC 1951), and              the stream decodes to the payload: 1 to 65536 bytes, with nothing after the end of the stream but              the zero padding. `compressed` holds envelopes that open; the rejections named `compressed_...`              authenticate and hold a stream a receiver refuses. The streams in this file are what the reference              sender's encoder gives. Another encoder gives other bytes for the same payload, and a receiver              only has to decode. Envelopes in `compressed` use nonce 34 (16 times) followed by their index."
+                .into(),
             "A receiver accepts an envelope up to 65536 past the next expected number, and keeps the keys of at most \
              256 skipped numbers, the highest ones. `recv_floor_after` is one more than the highest skipped number \
              whose key was discarded, or 0."
@@ -807,8 +929,160 @@ fn build() -> EnvelopeFile {
         seal,
         sequences,
         rejections,
+        compressed,
         signed_messages,
     }
+}
+
+/// The payload of the sound stream that the `compressed_...` rejections
+/// start from.
+const SOUND_PAYLOAD: &[u8] = b"a payload, a payload, a payload, and again a payload";
+
+/// Envelopes with a compressed payload that open.
+fn compressed_vectors() -> Vec<CompressedVector> {
+    use sha2::Digest;
+    let diff = fixtures::long_diff(40).into_bytes();
+    let largest = vec![b'a'; 65_536];
+    let deflate = latch_crypto::session::deflate_for_vectors;
+    // name, description, sender, stream, payload, whether the payload is printed
+    type Case = (&'static str, &'static str, Role, Vec<u8>, Vec<u8>, bool);
+    let cases: Vec<Case> = vec![
+        (
+            "stored_block",
+            "A stream written by hand: one stored block that holds `hello`.",
+            Role::Workstation,
+            [&[0x01, 0x05, 0x00, 0xfa, 0xff][..], b"hello"].concat(),
+            b"hello".to_vec(),
+            true,
+        ),
+        (
+            "fixed_codes",
+            "A stream written by hand: one block with the fixed codes that holds the letter `a`.",
+            Role::Workstation,
+            vec![0x4b, 0x04, 0x00],
+            b"a".to_vec(),
+            true,
+        ),
+        (
+            "fixed_codes_with_a_match",
+            "A stream written by hand: the letter `a`, then a match of length 3 at distance 1. It decodes to              `aaaa`.",
+            Role::Workstation,
+            vec![0x4b, 0x04, 0x02, 0x00],
+            b"aaaa".to_vec(),
+            true,
+        ),
+        (
+            "two_blocks",
+            "A stream written by hand: a stored block that is not the last, then a block with the fixed codes. \
+             The reference sender writes a signed message this way: the signature stored, the message compressed.",
+            Role::Workstation,
+            [&[0x00, 0x05, 0x00, 0xfa, 0xff][..], b"hello", &[0x4b, 0x04, 0x00]].concat(),
+            b"helloa".to_vec(),
+            true,
+        ),
+        (
+            "text",
+            "A short text with repetition, from the reference encoder.",
+            Role::Workstation,
+            deflate(SOUND_PAYLOAD),
+            SOUND_PAYLOAD.to_vec(),
+            true,
+        ),
+        (
+            "diff",
+            "A unified diff of 40 lines, from the reference encoder: a block with its own codes.",
+            Role::Workstation,
+            deflate(&diff),
+            diff.clone(),
+            true,
+        ),
+        (
+            "from_phone",
+            "The other direction. A phone has no reason to compress today; a workstation reads it all the same.",
+            Role::Phone,
+            deflate(SOUND_PAYLOAD),
+            SOUND_PAYLOAD.to_vec(),
+            true,
+        ),
+        (
+            "largest_payload",
+            "A stream that decodes to exactly 65536 bytes, the largest payload.",
+            Role::Workstation,
+            deflate(&largest),
+            largest.clone(),
+            false,
+        ),
+    ];
+    cases
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, description, sender, stream, payload, printed))| {
+            let mut nonce = [0x34u8; 24];
+            nonce[16..].copy_from_slice(&(index as u64).to_be_bytes());
+            let header = manual::header(direction(sender), &fixtures::SESSION_ID, 0, 0);
+            let aad = manual::associated_data(&header, &fixtures::workstation_id(), &fixtures::device_id());
+            let framed = manual::frame_compressed(&stream);
+            let envelope =
+                manual::seal_framed(&manual::message_key(&initial_chain(sender)), &header, &nonce, &aad, &framed);
+            CompressedVector {
+                name: name.into(),
+                description: description.into(),
+                sender: role_name(sender).into(),
+                nonce_hex: hex::encode(nonce),
+                framed_unpadded_hex: hex::encode(&framed[..5 + stream.len()]),
+                stream_hex: hex::encode(&stream),
+                payload_len: payload.len(),
+                payload_sha256_hex: hex::encode(sha2::Sha256::digest(&payload)),
+                payload_hex: printed.then(|| hex::encode(&payload)),
+                envelope_hex: hex::encode(envelope),
+            }
+        })
+        .collect()
+}
+
+/// Checks the `compressed` section against `latch-crypto`.
+fn verify_compressed(file: &EnvelopeFile) -> Result<(), String> {
+    use sha2::Digest;
+    let session_id: [u8; 16] = unhex_n(&file.session_id_hex)?;
+    for v in &file.compressed {
+        let at = format!("compressed.{}", v.name);
+        let sender = role(&v.sender)?;
+        let receiver = if sender == Role::Workstation { Role::Phone } else { Role::Workstation };
+        let stream = unhex(&v.stream_hex)?;
+        // The envelope is the documented one for this stream.
+        let chain: [u8; 32] = unhex_n(match sender {
+            Role::Workstation => &file.workstation_to_phone_chain_key_hex,
+            Role::Phone => &file.phone_to_workstation_chain_key_hex,
+        })?;
+        let header = manual::header(direction(sender), &session_id, 0, 0);
+        let aad = manual::associated_data(&header, &file.workstation_id, &file.device_id);
+        let framed = manual::frame_compressed(&stream);
+        if hex::encode(&framed[..5 + stream.len()]) != v.framed_unpadded_hex {
+            return Err(format!("{at}: framing differs"));
+        }
+        let envelope =
+            manual::seal_framed(&manual::message_key(&chain), &header, &unhex_n(&v.nonce_hex)?, &aad, &framed);
+        if hex::encode(&envelope) != v.envelope_hex {
+            return Err(format!("{at}: the hand-built envelope differs"));
+        }
+        // The library opens it to the payload.
+        let mut session = fresh(file, receiver, &file.workstation_id, &file.device_id, &file.session_id_hex)?;
+        let payload = session.open_payload(&envelope).map_err(|e| format!("{at}: refused: {e}"))?;
+        let expected = match &v.payload_hex {
+            Some(text) => unhex(text)?,
+            None => vec![b'a'; v.payload_len],
+        };
+        if payload != expected
+            || payload.len() != v.payload_len
+            || hex::encode(sha2::Sha256::digest(&payload)) != v.payload_sha256_hex
+        {
+            return Err(format!("{at}: opened to another payload"));
+        }
+    }
+    if file.compressed.is_empty() {
+        return Err("compressed: no case".into());
+    }
+    Ok(())
 }
 
 /// Nonce of the signed message at `seq`, and of rejection `index`: sixteen
@@ -850,6 +1124,9 @@ fn new_session(role: Role) -> Session {
     )
 }
 
+/// Name of the signed message that is sealed compressed.
+const COMPRESSED_MESSAGE: &str = "event_compressed";
+
 fn signed_messages() -> SignedMessages {
     let identity = fixtures::identity();
     let other = latch_crypto::keys::SigningIdentity::from_bytes(&fixtures::OTHER_SIGNING_SECRET);
@@ -885,6 +1162,12 @@ fn signed_messages() -> SignedMessages {
              type is read.",
             r#"{"type":"future_message","text":"hello"}"#.to_owned(),
         ),
+        (
+            COMPRESSED_MESSAGE,
+            "An approval request with a diff. As it is, the message is too long for a push; compressed, its \
+             envelope fits. The signature covers the message as it is, and sits in the stream in a stored block.",
+            json(&WorkstationMessage::Event { event: Box::new(fixtures::approval_event_with_long_inline_diff()) }),
+        ),
     ];
     let mut workstation = new_session(Role::Workstation);
     let mut messages = Vec::new();
@@ -895,11 +1178,36 @@ fn signed_messages() -> SignedMessages {
         let input = parts.bytes();
         let signature = identity.sign(&input);
         let nonce = signed_nonce(false, seq);
-        let prepared = workstation
-            .prepare_seal_signed_with_nonce(message.as_bytes(), &|bytes| identity.sign(bytes), nonce)
-            .expect("message fits");
+        let compressed = name == COMPRESSED_MESSAGE;
+        let prepared = if compressed {
+            workstation.prepare_seal_signed_deflated_with_nonce(
+                message.as_bytes(),
+                &|bytes| identity.sign(bytes),
+                nonce,
+            )
+        } else {
+            workstation.prepare_seal_signed_with_nonce(message.as_bytes(), &|bytes| identity.sign(bytes), nonce)
+        }
+        .expect("message fits");
         workstation.commit_seal(&prepared).expect("the envelope is the next one");
         assert_eq!(prepared.seq, seq);
+        let payload = [&signature[..], message.as_bytes()].concat();
+        let framed = if compressed {
+            // The signature in a stored block that is not the last, then the
+            // message compressed.
+            let stream = [
+                &[0x00, 0x40, 0x00, 0xbf, 0xff][..],
+                &signature,
+                &latch_crypto::session::deflate_for_vectors(message.as_bytes()),
+            ]
+            .concat();
+            let mut framed = vec![1u8];
+            framed.extend_from_slice(&(stream.len() as u32).to_be_bytes());
+            framed.extend_from_slice(&stream);
+            framed
+        } else {
+            manual::frame(&payload)[..5 + payload.len()].to_vec()
+        };
         messages.push(SignedMessage {
             name: name.into(),
             description: description.into(),
@@ -908,7 +1216,9 @@ fn signed_messages() -> SignedMessages {
             signing_input_parts: parts.into_vec(),
             signing_input_hex: hex::encode(&input),
             signature_hex: hex::encode(signature),
-            payload_hex: hex::encode([&signature[..], message.as_bytes()].concat()),
+            payload_hex: hex::encode(&payload),
+            compression: u8::from(compressed),
+            framed_unpadded_hex: hex::encode(&framed),
             envelope_hex: hex::encode(prepared.envelope),
             message,
         });
@@ -1133,6 +1443,7 @@ pub fn verify(file: &EnvelopeFile) -> Result<(), String> {
             }
         }
     }
+    verify_compressed(file)?;
     verify_signed(file)?;
     Ok(())
 }
@@ -1171,12 +1482,38 @@ fn verify_signed(file: &EnvelopeFile) -> Result<(), String> {
         if hex::encode([&signature[..], m.message.as_bytes()].concat()) != m.payload_hex {
             return Err(format!("{at}: the payload is not the signature followed by the message"));
         }
-        let prepared = workstation
-            .prepare_seal_signed_with_nonce(m.message.as_bytes(), &|bytes| identity.sign(bytes), unhex_n(&m.nonce_hex)?)
-            .map_err(|e| format!("{at}: {e}"))?;
+        let sign = |bytes: &[u8]| identity.sign(bytes);
+        let nonce: [u8; 24] = unhex_n(&m.nonce_hex)?;
+        let prepared = match m.compression {
+            0 => workstation.prepare_seal_signed_with_nonce(m.message.as_bytes(), &sign, nonce),
+            1 => workstation.prepare_seal_signed_deflated_with_nonce(m.message.as_bytes(), &sign, nonce),
+            other => return Err(format!("{at}: compression {other}")),
+        }
+        .map_err(|e| format!("{at}: {e}"))?;
         workstation.commit_seal(&prepared).map_err(|e| format!("{at}: {e}"))?;
         if hex::encode(&prepared.envelope) != m.envelope_hex {
             return Err(format!("{at}: the library seals to different bytes"));
+        }
+        // The envelope is the documented one for the framed plaintext
+        // given: the compression byte, the length of what follows, and the
+        // payload or its stream.
+        let mut framed = unhex(&m.framed_unpadded_hex)?;
+        let rest = framed.len().checked_sub(5).ok_or_else(|| format!("{at}: framed plaintext too short"))?;
+        if framed[0] != m.compression || framed[1..5] != (rest as u32).to_be_bytes() {
+            return Err(format!("{at}: framing differs"));
+        }
+        if m.compression == 0 && hex::encode(&framed[5..]) != m.payload_hex {
+            return Err(format!("{at}: the framed plaintext does not hold the payload"));
+        }
+        if m.compression == 1 && (framed[5..10] != [0x00, 0x40, 0x00, 0xbf, 0xff] || framed[10..74] != signature) {
+            return Err(format!("{at}: the stream does not start with the stored signature"));
+        }
+        framed.resize(framed.len().div_ceil(manual::PAD_BLOCK) * manual::PAD_BLOCK, 0);
+        let chain = manual::chain_key_at(&unhex_n(&file.workstation_to_phone_chain_key_hex)?, m.seq);
+        let header = manual::header(0, &session_id, 0, m.seq);
+        let aad = manual::associated_data(&header, &file.workstation_id, &file.device_id);
+        if manual::seal_framed(&manual::message_key(&chain), &header, &nonce, &aad, &framed) != prepared.envelope {
+            return Err(format!("{at}: the hand-built envelope differs from the library's"));
         }
         let opened = phone.open_signed(&prepared.envelope, &public).map_err(|e| format!("{at}: phone refuses: {e}"))?;
         if opened != m.message.as_bytes() {

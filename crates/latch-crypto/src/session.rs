@@ -26,9 +26,13 @@
 //! session and tells a receiver at once, before any key is tried, whether it
 //! holds the session an envelope was sealed with.
 //!
-//! The plaintext is framed before encryption as one compression byte (0, none),
-//! a four-byte payload length, the payload, and zero padding up to a multiple
-//! of 512 bytes, which hides the payload's exact length.
+//! The plaintext is framed before encryption as one compression byte, a
+//! four-byte length, the payload, and zero padding up to a multiple of 512
+//! bytes, which hides the payload's exact length. The compression byte is 0
+//! when the payload follows as it is, and 1 when what follows is a raw
+//! DEFLATE stream (RFC 1951) that decodes to the payload. A receiver reads
+//! both; a decoded payload is never longer than [`MAX_PAYLOAD`], and the
+//! decoder stops there.
 
 use std::collections::BTreeMap;
 
@@ -69,7 +73,16 @@ pub const MAX_GAP: u64 = 65_536;
 /// those envelopes can never be opened.
 pub const MAX_SKIP_STORED: u64 = 256;
 
-const COMPRESSION_NONE: u8 = 0;
+/// Compression marker: the payload follows as it is.
+pub const COMPRESSION_NONE: u8 = 0;
+/// Compression marker: a raw DEFLATE stream (RFC 1951) follows, and its
+/// output is the payload.
+pub const COMPRESSION_DEFLATE: u8 = 1;
+/// The effort the reference sender asks of its DEFLATE encoder, on the
+/// scale of 0 to 10. A receiver does not depend on it.
+const DEFLATE_LEVEL: u8 = 9;
+/// Length of the header of a stored DEFLATE block.
+const STORED_BLOCK_HEADER_LEN: usize = 5;
 const STATE_VERSION: u8 = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,11 +323,101 @@ fn frame(payload: &[u8]) -> Vec<u8> {
     out
 }
 
+/// The DEFLATE stream for `payload`. The first `stored_prefix` bytes go
+/// into one stored block, as they are: a signature does not compress, and a
+/// stored block costs five bytes whatever the rest of the stream does. The
+/// remaining bytes are compressed.
+fn deflate(payload: &[u8], stored_prefix: usize) -> Vec<u8> {
+    let (head, tail) = payload.split_at(stored_prefix.min(payload.len()));
+    let mut stream = Vec::new();
+    if !head.is_empty() {
+        let len = u16::try_from(head.len()).expect("a stored block holds at most 65535 bytes");
+        // A block that is not the last (bit 0) and is stored (bits 1 and 2),
+        // then its length and the complement of its length.
+        stream.push(0x00);
+        stream.extend_from_slice(&len.to_le_bytes());
+        stream.extend_from_slice(&(!len).to_le_bytes());
+        stream.extend_from_slice(head);
+    }
+    stream.extend_from_slice(&miniz_oxide::deflate::compress_to_vec(tail, DEFLATE_LEVEL));
+    stream
+}
+
+/// A raw DEFLATE stream for `payload`, as the reference sender makes one.
+/// For test vectors: an application does not compress by hand.
+#[doc(hidden)]
+pub fn deflate_for_vectors(payload: &[u8]) -> Vec<u8> {
+    deflate(payload, 0)
+}
+
+/// Decodes a DEFLATE stream that must be exactly `stream` and must give 1
+/// to [`MAX_PAYLOAD`] bytes. The decoder writes into a buffer of that size
+/// and stops when it is full, so a stream cannot make the receiver hold
+/// more than that, whatever it claims to expand to.
+fn inflate(stream: &[u8]) -> Result<Vec<u8>, CryptoError> {
+    use miniz_oxide::inflate::core::inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF;
+    use miniz_oxide::inflate::core::{decompress, DecompressorOxide};
+    use miniz_oxide::inflate::TINFLStatus;
+
+    let mut out = vec![0u8; MAX_PAYLOAD];
+    let mut decoder = Box::<DecompressorOxide>::default();
+    let (status, consumed, written) =
+        decompress(&mut decoder, stream, &mut out, 0, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+    match status {
+        TINFLStatus::Done if consumed != stream.len() => Err(CryptoError::Envelope("bad compressed payload")),
+        TINFLStatus::Done if written == 0 => Err(CryptoError::Envelope("empty compressed payload")),
+        TINFLStatus::Done => {
+            out.truncate(written);
+            Ok(out)
+        }
+        TINFLStatus::HasMoreOutput => Err(CryptoError::Envelope("compressed payload too large")),
+        _ => Err(CryptoError::Envelope("bad compressed payload")),
+    }
+}
+
+/// Frames a payload in its compressed form: marker 1, the length of the
+/// stream, the stream, padding.
+fn frame_deflated(payload: &[u8], stored_prefix: usize) -> Result<Vec<u8>, CryptoError> {
+    let stream = deflate(payload, stored_prefix);
+    if payload.is_empty() {
+        // A receiver refuses a stream that decodes to nothing.
+        return Err(CryptoError::Envelope("empty compressed payload"));
+    }
+    if stream.len() > MAX_PAYLOAD {
+        return Err(CryptoError::TooLarge);
+    }
+    let mut out = frame(&stream);
+    out[0] = COMPRESSION_DEFLATE;
+    Ok(out)
+}
+
+/// The length of the envelope that carries a framed plaintext of
+/// `framed_len` bytes.
+const fn envelope_len_for(framed_len: usize) -> usize {
+    HEADER_LEN + NONCE_LEN + framed_len + TAG_LEN
+}
+
+/// The length of the envelope [`Session::seal_signed`] gives for a message
+/// of `message_len` bytes.
+pub const fn signed_envelope_len(message_len: usize) -> usize {
+    envelope_len_for((5 + MESSAGE_SIGNATURE_LEN + message_len).div_ceil(PAD_BLOCK) * PAD_BLOCK)
+}
+
+/// The length of the envelope [`Session::seal_signed_deflated`] gives for
+/// `message`. It depends on the message alone, not on the signature or the
+/// session, so a workstation can ask before it seals whether compression
+/// brings a message under a size limit.
+pub fn deflated_envelope_len(message: &[u8]) -> usize {
+    let stream = STORED_BLOCK_HEADER_LEN + MESSAGE_SIGNATURE_LEN + deflate(message, 0).len();
+    envelope_len_for((5 + stream).div_ceil(PAD_BLOCK) * PAD_BLOCK)
+}
+
 fn unframe(mut framed: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
     if framed.len() < 5 || !framed.len().is_multiple_of(PAD_BLOCK) {
         return Err(CryptoError::Envelope("bad plaintext framing"));
     }
-    if framed[0] != COMPRESSION_NONE {
+    let compression = framed[0];
+    if compression != COMPRESSION_NONE && compression != COMPRESSION_DEFLATE {
         return Err(CryptoError::Envelope("unsupported compression"));
     }
     let len = u32::from_be_bytes(framed[1..5].try_into().expect("4 bytes")) as usize;
@@ -323,6 +426,9 @@ fn unframe(mut framed: Vec<u8>) -> Result<Vec<u8>, CryptoError> {
     }
     if framed[5 + len..].iter().any(|b| *b != 0) {
         return Err(CryptoError::Envelope("non-zero padding"));
+    }
+    if compression == COMPRESSION_DEFLATE {
+        return inflate(&framed[5..5 + len]);
     }
     framed.truncate(5 + len);
     framed.drain(..5);
@@ -456,6 +562,52 @@ impl Session {
         Ok(prepared.envelope)
     }
 
+    /// As [`Session::seal_signed`], with the payload compressed: see
+    /// [`Session::prepare_seal_signed_deflated`].
+    pub fn seal_signed_deflated(
+        &mut self,
+        message: &[u8],
+        sign: &dyn Fn(&[u8]) -> [u8; 64],
+    ) -> Result<Vec<u8>, CryptoError> {
+        let prepared = self.prepare_seal_signed_deflated(message, sign)?;
+        self.commit_seal(&prepared)?;
+        Ok(prepared.envelope)
+    }
+
+    /// As [`Session::prepare_seal_signed`], with the payload compressed:
+    /// the framed plaintext starts with [`COMPRESSION_DEFLATE`] and holds a
+    /// raw DEFLATE stream of the signature and the message. The signature
+    /// covers the message as it is, not the stream, and a phone opens the
+    /// envelope with the same call as any other.
+    ///
+    /// The envelope is [`deflated_envelope_len`] bytes long. Whether that is
+    /// shorter than the plain form is the caller's question: this call
+    /// compresses whatever it is given. Compression lets the length of an
+    /// envelope depend on what the message says, which padding only blurs;
+    /// the rule for when a workstation uses it is in
+    /// `docs/protocol/03-envelope.md`.
+    pub fn prepare_seal_signed_deflated(
+        &self,
+        message: &[u8],
+        sign: &dyn Fn(&[u8]) -> [u8; 64],
+    ) -> Result<PreparedEnvelope, CryptoError> {
+        self.prepare_seal_signed_deflated_with_nonce(message, sign, random_bytes::<NONCE_LEN>())
+    }
+
+    /// As [`Session::prepare_seal_signed_deflated`], with a caller-chosen
+    /// nonce. For test vectors only: production code must use a random
+    /// nonce.
+    #[doc(hidden)]
+    pub fn prepare_seal_signed_deflated_with_nonce(
+        &self,
+        message: &[u8],
+        sign: &dyn Fn(&[u8]) -> [u8; 64],
+        nonce: [u8; NONCE_LEN],
+    ) -> Result<PreparedEnvelope, CryptoError> {
+        let payload = self.signed_payload(message, sign)?;
+        self.prepare_framed(&frame_deflated(&payload, MESSAGE_SIGNATURE_LEN)?, nonce)
+    }
+
     /// Signs and encrypts one message of a workstation with the next
     /// sending key, and changes nothing in the session.
     ///
@@ -486,6 +638,13 @@ impl Session {
         sign: &dyn Fn(&[u8]) -> [u8; 64],
         nonce: [u8; NONCE_LEN],
     ) -> Result<PreparedEnvelope, CryptoError> {
+        let payload = self.signed_payload(message, sign)?;
+        self.prepare_seal_with_nonce(&payload, nonce)
+    }
+
+    /// The payload of a workstation's envelope for `message` at the next
+    /// sending position: the signature, then the message.
+    fn signed_payload(&self, message: &[u8], sign: &dyn Fn(&[u8]) -> [u8; 64]) -> Result<Vec<u8>, CryptoError> {
         if self.role != Role::Workstation {
             return Err(CryptoError::SignatureRequired);
         }
@@ -503,7 +662,7 @@ impl Session {
         let mut payload = Vec::with_capacity(MESSAGE_SIGNATURE_LEN + message.len());
         payload.extend_from_slice(&sign(&input));
         payload.extend_from_slice(message);
-        self.prepare_seal_with_nonce(&payload, nonce)
+        Ok(payload)
     }
 
     /// Encrypts a payload as it is, whichever side this is, with a
@@ -545,6 +704,11 @@ impl Session {
         if payload.len() > MAX_PAYLOAD {
             return Err(CryptoError::TooLarge);
         }
+        self.prepare_framed(&frame(payload), nonce)
+    }
+
+    /// Encrypts a framed plaintext with the next sending key.
+    fn prepare_framed(&self, framed: &[u8], nonce: [u8; NONCE_LEN]) -> Result<PreparedEnvelope, CryptoError> {
         let seq = self.send.next_seq;
         let header = EnvelopeHeader {
             version: ENVELOPE_VERSION,
@@ -558,7 +722,7 @@ impl Session {
         let mut key = message_key(&self.send.key.0);
         let aad = associated_data(&header, &self.workstation_id, &self.device_id);
         let body = XChaCha20Poly1305::new((&key).into())
-            .encrypt(&XNonce::from(nonce), Payload { msg: &frame(payload), aad: &aad })
+            .encrypt(&XNonce::from(nonce), Payload { msg: framed, aad: &aad })
             .expect("encryption of an in-memory buffer cannot fail");
         key.zeroize();
 
@@ -1371,15 +1535,18 @@ pub(crate) mod tests {
         assert_eq!(push::envelope_len(1), HEADER_LEN + NONCE_LEN + PAD_BLOCK + TAG_LEN);
     }
 
-    /// The whole APNs payload for `envelope`, with every other member of
-    /// the body at its longest and an `aps` object of the largest size a
-    /// relay may write.
-    fn longest_apns_payload(envelope: &[u8]) -> String {
-        use latch_proto::push::{PushBody, PushKind, PUSH_APS_MAX_BYTES, PUSH_KIND_MAX_LEN};
+    /// What each service carries for `envelope` when every other member of
+    /// the body is at its longest: the length of the whole APNs payload with
+    /// an `aps` object of the largest size a relay may write, the bytes of
+    /// the keys and values of the FCM data, and the length of the Web Push
+    /// plaintext. With them, the APNs payload itself.
+    fn longest_push(envelope: &[u8]) -> (usize, usize, usize, String) {
+        use latch_proto::push::{fcm_data, web_push_body, PushBody, PushKind, PUSH_APS_MAX_BYTES, PUSH_KIND_MAX_LEN};
         let body = PushBody {
             version: "1".into(),
             kind: PushKind::Unknown("k".repeat(PUSH_KIND_MAX_LEN)),
-            event_id: "e".repeat(latch_proto::ids::MAX_ID_LEN),
+            event_id: Some("e".repeat(latch_proto::ids::MAX_ID_LEN)),
+            message_id: None,
             device_id: "d".repeat(latch_proto::ids::MAX_ID_LEN),
             seq: u64::MAX,
             expires_at_unix_ms: u64::MAX,
@@ -1388,13 +1555,18 @@ pub(crate) mod tests {
         // An `aps` object of exactly the largest size: `{"alert":"…"}`.
         let aps = format!(r#"{{"alert":"{}"}}"#, "t".repeat(PUSH_APS_MAX_BYTES - r#"{"alert":""}"#.len()));
         assert_eq!(aps.len(), PUSH_APS_MAX_BYTES);
-        let body = body.to_json();
-        format!(r#"{{"aps":{aps},{}"#, &body[1..])
+        let text = web_push_body(&body);
+        let apns = format!(r#"{{"aps":{aps},{}"#, &text[1..]);
+        let fcm = fcm_data(&body).iter().map(|(key, value)| key.len() + value.len()).sum();
+        (apns.len(), fcm, text.len(), apns)
     }
 
     #[test]
     fn a_message_of_exactly_the_push_limit_fits_a_push_and_one_byte_more_does_not() {
-        use latch_proto::push::{PushBody, PUSH_ENVELOPE_MAX_BYTES, PUSH_PAYLOAD_MAX_BYTES, PUSH_PLAINTEXT_MAX_BYTES};
+        use latch_proto::push::{
+            PushBody, PushKind, PushSubject, APNS_PAYLOAD_MAX_BYTES, FCM_DATA_MAX_BYTES, PUSH_ENVELOPE_MAX_BYTES,
+            PUSH_PLAINTEXT_MAX_BYTES, WEB_PUSH_PLAINTEXT_MAX_BYTES,
+        };
         let (wks, mut phone) = pair();
         let id = identity();
         let sign = |input: &[u8]| id.sign(input);
@@ -1402,20 +1574,135 @@ pub(crate) mod tests {
         let fits = vec![b'm'; PUSH_PLAINTEXT_MAX_BYTES];
         let envelope = wks.prepare_seal_signed(&fits, &sign).unwrap().envelope;
         assert_eq!(envelope.len(), PUSH_ENVELOPE_MAX_BYTES);
-        let payload = longest_apns_payload(&envelope);
-        assert!(payload.len() <= PUSH_PAYLOAD_MAX_BYTES, "{} bytes", payload.len());
+        assert_eq!(envelope.len(), signed_envelope_len(fits.len()));
+        let (apns, fcm, web_push, payload) = longest_push(&envelope);
+        assert!(apns <= APNS_PAYLOAD_MAX_BYTES, "{apns} bytes");
+        assert!(fcm <= FCM_DATA_MAX_BYTES, "{fcm} bytes");
+        assert!(web_push <= WEB_PUSH_PLAINTEXT_MAX_BYTES, "{web_push} bytes");
         // What the phone reads from that payload opens to the message.
         let read = PushBody::from_json(payload.as_bytes()).unwrap();
         assert_eq!(phone.open_signed(&read.envelope.unwrap(), &id.public()).unwrap(), fits);
 
+        // One byte more is one padding block more, and too much for each of
+        // the three services.
         let over = vec![b'm'; PUSH_PLAINTEXT_MAX_BYTES + 1];
         let envelope = wks.prepare_seal_signed(&over, &sign).unwrap().envelope;
         assert_eq!(envelope.len(), PUSH_ENVELOPE_MAX_BYTES + PAD_BLOCK);
-        assert!(longest_apns_payload(&envelope).len() > PUSH_PAYLOAD_MAX_BYTES);
+        let (apns, fcm, web_push, _) = longest_push(&envelope);
+        assert!(apns > APNS_PAYLOAD_MAX_BYTES && fcm > FCM_DATA_MAX_BYTES && web_push > WEB_PUSH_PLAINTEXT_MAX_BYTES);
         // A relay leaves such an envelope out of the body.
-        assert_eq!(
-            PushBody::new(latch_proto::push::PushKind::Alert, "evt_1", "dev_1", 1, 2, Some(&envelope)).envelope,
-            None
-        );
+        let body = PushBody::new(PushKind::Alert, PushSubject::Event("evt_1"), "dev_1", 1, 2, Some(&envelope));
+        assert_eq!(body.envelope, None);
+    }
+
+    /// A message that compresses well: a small unified diff, repeated.
+    fn compressible(len: usize) -> Vec<u8> {
+        let unit = b"@@ -1,4 +1,4 @@\n fn main() {\n-    println!(\"old\");\n+    println!(\"new\");\n }\n";
+        unit.iter().copied().cycle().take(len).collect()
+    }
+
+    /// An envelope from `sender` whose framed plaintext is `marker`, the
+    /// length of `stream`, `stream` and padding.
+    fn framed_envelope(sender: &Session, marker: u8, stream: &[u8]) -> Vec<u8> {
+        let mut framed = frame(stream);
+        framed[0] = marker;
+        sender.prepare_framed(&framed, random_bytes::<NONCE_LEN>()).unwrap().envelope
+    }
+
+    #[test]
+    fn a_compressed_message_opens_like_any_other_and_has_the_length_that_was_foretold() {
+        let (mut wks, mut phone) = pair();
+        let id = identity();
+        let sign = |input: &[u8]| id.sign(input);
+        for len in [0usize, 1, 300, 2491, 2492, 6000, MAX_SIGNED_MESSAGE] {
+            let message = compressible(len);
+            let envelope = wks.seal_signed_deflated(&message, &sign).unwrap();
+            assert_eq!(envelope.len(), deflated_envelope_len(&message), "{len}");
+            assert_eq!(phone.open_signed(&envelope, &id.public()).unwrap(), message, "{len}");
+        }
+        // The plain form and the compressed form follow each other in one
+        // session.
+        let plain = wks.seal_signed(b"plain", &sign).unwrap();
+        assert_eq!(plain.len(), signed_envelope_len(5));
+        assert_eq!(phone.open_signed(&plain, &id.public()).unwrap(), b"plain");
+        // 6000 bytes of diff take twelve blocks as they are and one compressed.
+        let message = compressible(6000);
+        assert_eq!(signed_envelope_len(message.len()), envelope_len_for(12 * PAD_BLOCK));
+        assert_eq!(deflated_envelope_len(&message), envelope_len_for(PAD_BLOCK));
+    }
+
+    #[test]
+    fn the_signature_is_stored_and_the_message_is_compressed() {
+        let message = compressible(1000);
+        let stream = deflate(&[&[0xaa; 64][..], &message].concat(), MESSAGE_SIGNATURE_LEN);
+        assert_eq!(stream[..5], [0x00, 0x40, 0x00, 0xbf, 0xff]);
+        assert_eq!(stream[5..69], [0xaa; 64]);
+        assert_eq!(stream[69..], deflate(&message, 0)[..]);
+        assert_eq!(inflate(&stream).unwrap(), [&[0xaa; 64][..], &message].concat());
+        // A phone compresses nothing today, but what it would send is read.
+        let (mut wks, phone) = pair();
+        let envelope = framed_envelope(&phone, COMPRESSION_DEFLATE, &deflate(&message, 0));
+        assert_eq!(wks.open(&envelope).unwrap(), message);
+    }
+
+    #[test]
+    fn a_compressed_payload_that_is_not_sound_is_refused_and_changes_nothing() {
+        let (wks, phone) = pair();
+        let good = deflate(b"some payload, some payload, some payload", 0);
+        let bad = |name: &'static str| Err::<Vec<u8>, _>(CryptoError::Envelope(name));
+        let mut flipped = good.clone();
+        flipped[0] ^= 0x06; // the block type becomes one that does not exist
+        type Case = (&'static str, u8, Vec<u8>, Result<Vec<u8>, CryptoError>);
+        let cases: Vec<Case> = vec![
+            ("a marker nobody defined", 2, good.clone(), bad("unsupported compression")),
+            ("marker 255", 0xff, good.clone(), bad("unsupported compression")),
+            ("a stream with a broken block header", 1, flipped, bad("bad compressed payload")),
+            ("a stream cut short", 1, good[..good.len() - 3].to_vec(), bad("bad compressed payload")),
+            ("bytes after the end of the stream", 1, [&good[..], &[0u8]].concat(), bad("bad compressed payload")),
+            ("no stream at all", 1, Vec::new(), bad("bad compressed payload")),
+            ("a stream that decodes to nothing", 1, vec![0x03, 0x00], bad("empty compressed payload")),
+            ("a stored block of nothing", 1, vec![0x01, 0x00, 0x00, 0xff, 0xff], bad("empty compressed payload")),
+            (
+                "one byte over the largest payload",
+                1,
+                deflate(&vec![0u8; MAX_PAYLOAD + 1], 0),
+                bad("compressed payload too large"),
+            ),
+            (
+                "ten megabytes from ten kilobytes",
+                1,
+                deflate(&vec![0u8; 10_000_000], 0),
+                bad("compressed payload too large"),
+            ),
+            ("exactly the largest payload", 1, deflate(&vec![7u8; MAX_PAYLOAD], 0), Ok(vec![7u8; MAX_PAYLOAD])),
+        ];
+        for (name, marker, stream, expected) in cases {
+            assert!(stream.len() <= MAX_PAYLOAD, "{name}: the stream itself is small");
+            let envelope = framed_envelope(&wks, marker, &stream);
+            let mut receiver = phone.clone();
+            let before = receiver.to_bytes();
+            let opened = receiver.open_payload(&envelope);
+            assert_eq!(opened, expected, "{name}");
+            if opened.is_err() {
+                assert_eq!(receiver.to_bytes(), before, "{name}: the session moved");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_payload_is_not_compressed() {
+        assert_eq!(frame_deflated(b"", 0), Err(CryptoError::Envelope("empty compressed payload")));
+        // Data that does not compress grows by a few bytes; past the largest
+        // payload it is refused and nothing is sealed.
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let noise: Vec<u8> = (0..MAX_PAYLOAD)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state >> 32) as u8
+            })
+            .collect();
+        assert_eq!(frame_deflated(&noise, 0), Err(CryptoError::TooLarge));
     }
 }

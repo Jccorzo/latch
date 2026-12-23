@@ -143,6 +143,12 @@ impl Workstation {
         self.session.seal_signed(message, &|input| identity.sign(input)).unwrap()
     }
 
+    /// As `seal_text`, with the payload compressed.
+    pub fn seal_text_compressed(&mut self, message: &[u8]) -> Vec<u8> {
+        let identity = &self.identity;
+        self.session.seal_signed_deflated(message, &|input| identity.sign(input)).unwrap()
+    }
+
     /// What someone can send who has the session's keys and not the
     /// workstation's identity key: an envelope that opens, with `payload`
     /// inside. The workstation's own session does not move.

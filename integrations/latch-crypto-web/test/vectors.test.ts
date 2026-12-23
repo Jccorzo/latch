@@ -273,7 +273,13 @@ function envelopePhone(overrides: { workstationId?: string; deviceId?: string; s
 test("envelope.json: the workstation's signed messages open, in order, and only once", () => {
   let state = envelopePhone();
   const messages = envelope.signed_messages.messages;
-  assert.equal(messages.length, 4);
+  assert.equal(messages.length, 5);
+  // One of them is sealed with its payload compressed. It is opened by the
+  // same call, and what the app gets does not say which form it had.
+  assert.deepEqual(
+    messages.map((vector: Vectors) => vector.compression),
+    [0, 0, 0, 0, 1],
+  );
   for (const [index, vector] of messages.entries()) {
     const sent = JSON.parse(vector.message);
     const opened = latch.openEnvelope(state, hex(vector.envelope_hex));
@@ -349,6 +355,7 @@ function envelopeError(expected: string): LatchErrorCode | undefined {
 test("envelope.json: every refused envelope a phone can be handed is refused with its error", () => {
   let checked = 0;
   let notices = 0;
+  let compressed = 0;
   for (const refused of envelope.rejections) {
     // A rejection that needs earlier envelopes opened first uses unsigned
     // ones, which a phone does not open: its replay case is in the test of
@@ -363,6 +370,7 @@ test("envelope.json: every refused envelope a phone can be handed is refused wit
     assert.ok(expected, `no rule for ${refused.expected_error}`);
     throwsCode(() => latch.openEnvelope(state, hex(refused.envelope_hex)), expected, refused.name);
     checked += 1;
+    compressed += refused.name.startsWith("compressed_") ? 1 : 0;
 
     // Whether the phone then tells the workstation that the session is
     // broken, which the vector states.
@@ -378,6 +386,8 @@ test("envelope.json: every refused envelope a phone can be handed is refused wit
     }
   }
   assert.ok(checked >= 20, `${checked} rejections checked`);
+  // Among them, the payloads whose compressed form is not sound.
+  assert.equal(compressed, 12);
   assert.ok(notices >= 2, `${notices} call for a notice`);
 });
 

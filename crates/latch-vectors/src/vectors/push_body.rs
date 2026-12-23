@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use latch_proto::push::{
     self, apns_collapse_id, apns_expiration, apns_payload, fcm_data, service_settings, ttl_seconds, web_push_body,
-    web_push_topic, PushBody, PushKind,
+    web_push_topic, PushBody, PushKind, PushSubject,
 };
 use latch_proto::relay::Urgency;
 use serde::{Deserialize, Serialize};
@@ -38,15 +38,30 @@ pub struct PushBodyFile {
 /// The sizes of `latch_proto::push`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Limits {
-    /// `PUSH_PAYLOAD_MAX_BYTES`: the assumed limit of an APNs payload.
-    pub payload_max_bytes: usize,
+    /// `APNS_PAYLOAD_MAX_BYTES`: the assumed limit of an APNs payload.
+    pub apns_payload_max_bytes: usize,
     /// `PUSH_APS_MAX_BYTES`: the most the `aps` object may take.
     pub aps_max_bytes: usize,
-    /// `PUSH_BODY_OVERHEAD_BYTES`: everything else that is not the
-    /// envelope, with each member at its longest.
+    /// `FCM_DATA_MAX_BYTES`: the assumed limit of the keys and values of an
+    /// FCM data message.
+    pub fcm_data_max_bytes: usize,
+    /// `WEB_PUSH_PLAINTEXT_MAX_BYTES`: the plaintext of one Web Push
+    /// message (RFC 8291, section 4).
+    pub web_push_plaintext_max_bytes: usize,
+    /// `PUSH_BODY_OVERHEAD_BYTES`: the body as compact JSON without the
+    /// characters of the envelope, each member at its longest.
     pub body_overhead_bytes: usize,
-    /// `PUSH_ENVELOPE_MAX_CHARS`: what is left for the envelope as
+    /// `FCM_DATA_OVERHEAD_BYTES`: keys and values of the FCM data without
+    /// the envelope, each at its longest.
+    pub fcm_data_overhead_bytes: usize,
+    /// `APNS_ENVELOPE_MAX_CHARS`: what APNs leaves for the envelope as
     /// base64url.
+    pub apns_envelope_max_chars: usize,
+    /// `FCM_ENVELOPE_MAX_CHARS`.
+    pub fcm_envelope_max_chars: usize,
+    /// `WEB_PUSH_ENVELOPE_MAX_CHARS`.
+    pub web_push_envelope_max_chars: usize,
+    /// `PUSH_ENVELOPE_MAX_CHARS`: the smallest of the three.
     pub envelope_max_chars: usize,
     /// `PUSH_ENVELOPE_MAX_BLOCKS`: padding blocks of the largest envelope
     /// that fits.
@@ -76,8 +91,10 @@ pub struct BodyCase {
     pub kind: String,
     /// Whether this version knows the kind.
     pub kind_is_known: bool,
-    /// `e`.
-    pub event_id: String,
+    /// `e`, or null when the push is about a message.
+    pub event_id: Option<String>,
+    /// `m`, or null when the push is about an event.
+    pub message_id: Option<String>,
     /// `d`.
     pub device_id: String,
     /// `s`, as a number.
@@ -117,6 +134,12 @@ pub struct FitCase {
     /// Length of the APNs payload with the envelope in it, every other
     /// member at its longest and an `aps` object of the largest size.
     pub longest_apns_payload_len: usize,
+    /// Bytes of the keys and values of the FCM data with the envelope in
+    /// it, every other member at its longest.
+    pub longest_fcm_data_len: usize,
+    /// Length of the Web Push plaintext with the envelope in it, every
+    /// other member at its longest.
+    pub longest_web_push_plaintext_len: usize,
 }
 
 /// What a relay sends for one body.
@@ -132,8 +155,8 @@ pub struct ServiceCase {
     pub apns: Apns,
     /// FCM.
     pub fcm: Fcm,
-    /// Web Push.
-    pub web_push: WebPush,
+    /// Web Push, or null: a push of this kind is not sent to a browser.
+    pub web_push: Option<WebPush>,
 }
 
 /// The APNs request for a body.
@@ -195,12 +218,29 @@ pub fn example(name: &str) -> PushBody {
     let envelope = stand_in_envelope();
     let (kind, seq, envelope) = match name {
         "alert" => (PushKind::Alert, 4, Some(&envelope[..])),
+        "alert_about_a_message" => {
+            return PushBody::new(
+                PushKind::Alert,
+                PushSubject::Message(&fixtures::message_id()),
+                &fixtures::device_id(),
+                8,
+                fixtures::EXPIRES_AT,
+                Some(&envelope[..]),
+            )
+        }
         "alert_without_envelope" => (PushKind::Alert, 5, None),
         "background" => (PushKind::Background, 6, Some(&envelope[..])),
         "clear" => (PushKind::Clear, 7, None),
         other => panic!("no example body named {other}"),
     };
-    PushBody::new(kind, &fixtures::event_id(), &fixtures::device_id(), seq, fixtures::EXPIRES_AT, envelope)
+    PushBody::new(
+        kind,
+        PushSubject::Event(&fixtures::event_id()),
+        &fixtures::device_id(),
+        seq,
+        fixtures::EXPIRES_AT,
+        envelope,
+    )
 }
 
 /// What a relay sends for `body` at `urgency`.
@@ -218,12 +258,12 @@ pub fn service_case(name: &str, body: &PushBody, urgency: Urgency) -> ServiceCas
             payload: apns_payload(body, urgency),
         },
         fcm: Fcm { priority: settings.fcm_priority.into(), ttl_seconds: ttl_seconds(body, NOW), data: fcm_data(body) },
-        web_push: WebPush {
+        web_push: settings.web_push_urgency.map(|urgency| WebPush {
             ttl: ttl_seconds(body, NOW),
-            urgency: settings.web_push_urgency.into(),
-            topic: web_push_topic(&body.event_id),
+            urgency: urgency.into(),
+            topic: web_push_topic(body.subject().expect("the body names an event or a message")),
             plaintext: web_push_body(body),
-        },
+        }),
     }
 }
 
@@ -231,7 +271,10 @@ pub fn service_case(name: &str, body: &PushBody, urgency: Urgency) -> ServiceCas
 /// `envelope_len` bytes when every other member is at its longest and the
 /// `aps` object is as large as it may be.
 pub fn longest_apns_payload_len(envelope_len: usize) -> usize {
-    push::PUSH_BODY_OVERHEAD_BYTES + push::PUSH_APS_MAX_BYTES + push::base64url_len(envelope_len)
+    push::APNS_APS_NAME_BYTES
+        + push::PUSH_APS_MAX_BYTES
+        + push::PUSH_BODY_OVERHEAD_BYTES
+        + push::base64url_len(envelope_len)
 }
 
 fn fit_case(description: &str, message_len: usize) -> FitCase {
@@ -245,6 +288,8 @@ fn fit_case(description: &str, message_len: usize) -> FitCase {
         envelope_len,
         in_push: envelope_len <= push::PUSH_ENVELOPE_MAX_BYTES,
         longest_apns_payload_len: longest_apns_payload_len(envelope_len),
+        longest_fcm_data_len: push::FCM_DATA_OVERHEAD_BYTES + push::base64url_len(envelope_len),
+        longest_web_push_plaintext_len: push::PUSH_BODY_OVERHEAD_BYTES + push::base64url_len(envelope_len),
     }
 }
 
@@ -259,6 +304,7 @@ pub fn generate() -> PushBodyFile {
             kind: body.kind.as_wire().to_owned(),
             kind_is_known: !matches!(body.kind, PushKind::Unknown(_)),
             event_id: body.event_id,
+            message_id: body.message_id,
             device_id: body.device_id,
             seq: body.seq,
             expires_at_unix_ms: body.expires_at_unix_ms,
@@ -288,6 +334,11 @@ pub fn generate() -> PushBodyFile {
         ),
         case("background", "A silent update.", example("background").to_json()),
         case("clear", "The event is over. This one carries no envelope.", example("clear").to_json()),
+        case(
+            "alert_about_a_message",
+            "A push about a message of the workstation that is not an event: `m` in the place of `e`.",
+            example("alert_about_a_message").to_json(),
+        ),
         case(
             "unknown_kind",
             "A kind this version does not know. The body is read; the phone treats the push as a silent one.",
@@ -323,7 +374,17 @@ pub fn generate() -> PushBodyFile {
         rejection("no_kind", "There is no `k`.", without("k")),
         rejection("empty_kind", "`k` is empty.", with("k", "".into())),
         rejection("long_kind", "`k` is longer than 16 bytes.", with("k", "k".repeat(17).into())),
-        rejection("no_event", "There is no `e`.", without("e")),
+        rejection("no_event_and_no_message", "There is neither `e` nor `m`.", without("e")),
+        rejection(
+            "event_and_message",
+            "There is both `e` and `m`. A push is about one of the two.",
+            with("m", fixtures::message_id().into()),
+        ),
+        rejection("message_not_an_identifier", "`m` is not an identifier.", {
+            let mut changed = value(&example("alert_about_a_message"));
+            changed["m"] = "msg 4".into();
+            text(&changed)
+        }),
         rejection("event_not_an_identifier", "`e` is not an identifier.", with("e", "evt/4".into())),
         rejection("no_device", "There is no `d`.", without("d")),
         rejection("device_not_an_identifier", "`d` is not an identifier.", with("d", "..".into())),
@@ -356,6 +417,7 @@ pub fn generate() -> PushBodyFile {
         service_case("alert_without_envelope", &example("alert_without_envelope"), Urgency::High),
         service_case("background", &example("background"), Urgency::Normal),
         service_case("clear", &example("clear"), Urgency::Normal),
+        service_case("alert_about_a_message", &example("alert_about_a_message"), Urgency::Normal),
     ];
 
     PushBodyFile {
@@ -372,16 +434,26 @@ pub fn generate() -> PushBodyFile {
             "A phone that cannot read a body does not fail: it asks the relay for its deliveries. \
              `expected_error` names the refusal of the reference reader, `PushBody::from_json`."
                 .into(),
-            "`limits.payload_max_bytes` is an assumption about APNs, not a measured fact, and the header names \
-             and values under `services` are what this specification asks a relay to set. What each push service \
-             accepts was not checked."
+            "`limits.apns_payload_max_bytes` and `limits.fcm_data_max_bytes` are assumptions about Apple's and \
+             Google's services, not measured facts, and the header names and values under `services` are what \
+             this specification asks a relay to set. What each push service accepts was not checked. \
+             `limits.web_push_plaintext_max_bytes` is the number of RFC 8291, section 4."
+                .into(),
+            "A browser gets pushes of kind `alert` only. Where `web_push` is null, a relay sends nothing to a \
+             `web_push` registration."
                 .into(),
             "In `services`, the time to live is counted from `now_unix_ms`.".into(),
         ],
         limits: Limits {
-            payload_max_bytes: push::PUSH_PAYLOAD_MAX_BYTES,
+            apns_payload_max_bytes: push::APNS_PAYLOAD_MAX_BYTES,
             aps_max_bytes: push::PUSH_APS_MAX_BYTES,
+            fcm_data_max_bytes: push::FCM_DATA_MAX_BYTES,
+            web_push_plaintext_max_bytes: push::WEB_PUSH_PLAINTEXT_MAX_BYTES,
             body_overhead_bytes: push::PUSH_BODY_OVERHEAD_BYTES,
+            fcm_data_overhead_bytes: push::FCM_DATA_OVERHEAD_BYTES,
+            apns_envelope_max_chars: push::APNS_ENVELOPE_MAX_CHARS,
+            fcm_envelope_max_chars: push::FCM_ENVELOPE_MAX_CHARS,
+            web_push_envelope_max_chars: push::WEB_PUSH_ENVELOPE_MAX_CHARS,
             envelope_max_chars: push::PUSH_ENVELOPE_MAX_CHARS,
             envelope_max_blocks: push::PUSH_ENVELOPE_MAX_BLOCKS,
             envelope_max_bytes: push::PUSH_ENVELOPE_MAX_BYTES,
@@ -401,10 +473,22 @@ pub fn generate() -> PushBodyFile {
 pub fn verify(file: &PushBodyFile) -> Result<(), String> {
     let limits = &file.limits;
     let derived = [
-        (limits.payload_max_bytes, push::PUSH_PAYLOAD_MAX_BYTES),
+        (limits.apns_payload_max_bytes, push::APNS_PAYLOAD_MAX_BYTES),
         (limits.aps_max_bytes, push::PUSH_APS_MAX_BYTES),
+        (limits.fcm_data_max_bytes, push::FCM_DATA_MAX_BYTES),
+        (limits.web_push_plaintext_max_bytes, push::WEB_PUSH_PLAINTEXT_MAX_BYTES),
         (limits.body_overhead_bytes, push::PUSH_BODY_OVERHEAD_BYTES),
-        (limits.envelope_max_chars, limits.payload_max_bytes - limits.aps_max_bytes - limits.body_overhead_bytes),
+        (limits.fcm_data_overhead_bytes, push::FCM_DATA_OVERHEAD_BYTES),
+        (
+            limits.apns_envelope_max_chars,
+            limits.apns_payload_max_bytes - limits.aps_max_bytes - 7 - limits.body_overhead_bytes,
+        ),
+        (limits.fcm_envelope_max_chars, limits.fcm_data_max_bytes - limits.fcm_data_overhead_bytes),
+        (limits.web_push_envelope_max_chars, limits.web_push_plaintext_max_bytes - limits.body_overhead_bytes),
+        (
+            limits.envelope_max_chars,
+            limits.apns_envelope_max_chars.min(limits.fcm_envelope_max_chars).min(limits.web_push_envelope_max_chars),
+        ),
         (limits.envelope_max_chars, push::PUSH_ENVELOPE_MAX_CHARS),
         (limits.envelope_max_blocks, push::PUSH_ENVELOPE_MAX_BLOCKS),
         (limits.envelope_max_bytes, push::PUSH_ENVELOPE_MAX_BYTES),
@@ -431,6 +515,7 @@ pub fn verify(file: &PushBodyFile) -> Result<(), String> {
             body.kind.as_wire(),
             !matches!(body.kind, PushKind::Unknown(_)),
             &body.event_id,
+            &body.message_id,
             &body.device_id,
             body.seq,
             body.expires_at_unix_ms,
@@ -440,6 +525,7 @@ pub fn verify(file: &PushBodyFile) -> Result<(), String> {
             case.kind.as_str(),
             case.kind_is_known,
             &case.event_id,
+            &case.message_id,
             &case.device_id,
             case.seq,
             case.expires_at_unix_ms,
@@ -466,10 +552,12 @@ pub fn verify(file: &PushBodyFile) -> Result<(), String> {
             return Err(format!("fit, {:?}: the lengths do not follow from the message", case.description));
         }
         let envelope = vec![0u8; case.envelope_len];
-        let body = PushBody::new(PushKind::Alert, "evt_1", "dev_1", 1, 2, Some(&envelope));
-        if body.envelope.is_some() != case.in_push
-            || case.in_push != (case.longest_apns_payload_len <= limits.payload_max_bytes)
-        {
+        let body = PushBody::new(PushKind::Alert, PushSubject::Event("evt_1"), "dev_1", 1, 2, Some(&envelope));
+        // An envelope is in the push exactly when it fits all three services.
+        let fits = case.longest_apns_payload_len <= limits.apns_payload_max_bytes
+            && case.longest_fcm_data_len <= limits.fcm_data_max_bytes
+            && case.longest_web_push_plaintext_len <= limits.web_push_plaintext_max_bytes;
+        if body.envelope.is_some() != case.in_push || case.in_push != fits {
             return Err(format!("fit, {:?}: in_push is wrong", case.description));
         }
     }
@@ -485,17 +573,24 @@ pub fn verify(file: &PushBodyFile) -> Result<(), String> {
         }
         // Each service's form of the body reads back as the body.
         let from_data = serde_json::to_vec(&case.fcm.data).map_err(|e| e.to_string())?;
-        for (service, text) in [
-            ("apns", case.apns.payload.as_bytes()),
-            ("fcm", &from_data[..]),
-            ("web_push", case.web_push.plaintext.as_bytes()),
-        ] {
+        let mut forms = vec![("apns", case.apns.payload.as_bytes()), ("fcm", &from_data[..])];
+        if let Some(web_push) = &case.web_push {
+            forms.push(("web_push", web_push.plaintext.as_bytes()));
+            if web_push.topic.len() != 32 || web_push.plaintext.len() > limits.web_push_plaintext_max_bytes {
+                return Err(format!("{}: over a limit of Web Push", case.name));
+            }
+        }
+        for (service, text) in forms {
             if PushBody::from_json(text).ok().as_ref() != Some(&body) {
                 return Err(format!("{}: the {service} form does not read back", case.name));
             }
         }
-        if case.apns.payload.len() > limits.payload_max_bytes || case.web_push.topic.len() != 32 {
-            return Err(format!("{}: over a limit", case.name));
+        // A browser gets alerts and nothing else.
+        if case.web_push.is_some() != (body.kind == PushKind::Alert) {
+            return Err(format!("{}: only an alert goes to a browser", case.name));
+        }
+        if case.apns.payload.len() > limits.apns_payload_max_bytes {
+            return Err(format!("{}: over the limit of APNs", case.name));
         }
     }
     Ok(())

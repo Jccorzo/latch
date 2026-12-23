@@ -4,7 +4,7 @@
       "anyOf": [
         {
           "const": "alert",
-          "description": "A new event that the user should see: the push is a visible\nnotification.",
+          "description": "Something the user should see: a new event, or a message of the\nworkstation that is meant for the user's eyes. The push is a visible\nnotification.",
           "type": "string"
         },
         {
@@ -26,7 +26,7 @@
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "description": "The body of one push.\n\nOn the wire it is seven members with one-letter names, each a JSON\nstring, because an FCM data message holds strings only:\n\n| Member | Field | Value |\n|:--|:--|:--|\n| `v` | `version` | `\"1\"` |\n| `k` | `kind` | `alert`, `background` or `clear` |\n| `e` | `event_id` | The event's identifier |\n| `d` | `device_id` | The device the push is for: it selects the session |\n| `s` | `seq` | The relay's delivery counter for the device, in decimal |\n| `x` | `expires_at_unix_ms` | When the delivery expires, Unix milliseconds in decimal |\n| `c` | `envelope` | The envelope, base64url without padding. Left out when the body would not fit |\n\nNothing in it is authenticated but the envelope, which authenticates\nitself. The other members are the relay's word: a phone uses them to\nfind the session and to decide what to fetch, and takes everything it\nshows from the opened envelope.",
+  "description": "The body of one push.\n\nOn the wire it is seven members with one-letter names, each a JSON\nstring, because an FCM data message holds strings only. Exactly one of\n`e` and `m` is present:\n\n| Member | Field | Value |\n|:--|:--|:--|\n| `v` | `version` | `\"1\"` |\n| `k` | `kind` | `alert`, `background` or `clear` |\n| `e` | `event_id` | The event the push is about. Present unless `m` is |\n| `m` | `message_id` | The message the push is about, when it is not about an event |\n| `d` | `device_id` | The device the push is for: it selects the session |\n| `s` | `seq` | The relay's delivery counter for the device, in decimal |\n| `x` | `expires_at_unix_ms` | When the delivery expires, Unix milliseconds in decimal |\n| `c` | `envelope` | The envelope, base64url without padding. Left out when the body would not fit |\n\nNothing in it is authenticated but the envelope, which authenticates\nitself. The other members are the relay's word: a phone uses them to\nfind the session and to decide what to fetch, and takes everything it\nshows from the opened envelope.",
   "properties": {
     "c": {
       "description": "The envelope. Absent when it is longer than\n[`PUSH_ENVELOPE_MAX_BYTES`], and for a push that has none; the phone\nthen fetches the delivery.",
@@ -40,15 +40,25 @@
       "type": "string"
     },
     "e": {
-      "description": "The event the push is about, as the relay knows it.",
-      "type": "string"
+      "description": "The event the push is about, as the relay knows it. Absent when the\npush is about a message.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "k": {
       "$ref": "#/$defs/PushKind",
       "description": "What the push is for."
     },
+    "m": {
+      "description": "The message the push is about: the identifier the workstation gave\nthe relay in clear with a message that is not an event. Absent when\nthe push is about an event.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "s": {
-      "description": "The relay's delivery counter for this device: the `seq` the same\ndelivery has in the answer to the events request.",
+      "description": "The relay's delivery counter for this device: the `seq` the same\ndelivery has in the answer to the events request. Events and\nmessages share the one counter.\n\nA phone does not take its `after` from here. A push can arrive\nbefore, or without, the deliveries that came before it, so the\ncounter a phone asks with moves only with what the events request\nitself has answered.",
       "type": "string"
     },
     "v": {
@@ -63,7 +73,6 @@
   "required": [
     "v",
     "k",
-    "e",
     "d",
     "s",
     "x"
