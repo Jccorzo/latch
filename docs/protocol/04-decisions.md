@@ -988,8 +988,14 @@ Three rules hold for every implementation:
 
 - A stop MUST reach a request that is being judged. The reference workstation
   looks for one when a request comes in, in the same step in which the
-  request starts to wait for a phone, and last before it answers. Nothing
-  that a phone approved before runs after the stop was read.
+  request starts to wait for a phone, and once more when nothing is left to
+  do but to answer: after the last thing that can take time, which is writing
+  the decision record. That last look decides, also over an approval that was
+  already told to the phones. Nothing that a phone approved before runs after
+  the stop was read. What is left is the answer itself, on its way from the
+  workstation to the agent's program: it cannot be called back. A stop that
+  is read in that moment finds nothing waiting, and the session's next
+  request gets it.
 - A stop MUST be saved before it is acknowledged to the relay.
 - A stop ends with the pairing of the device that sent it, as a grant does.
 

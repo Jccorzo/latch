@@ -152,7 +152,9 @@ A line holds:
 - the verdict, who decided (`policy`, `phone` with the device, `local`,
   `timeout`, `withdrawn`, or why nobody did), and how the request ended;
 - whether a temporary permission was used or given;
-- whether the session ran without permission prompts.
+- whether the session ran without permission prompts;
+- whether the line corrects the one before it: you stopped the agent from the
+  phone in the moment its request was being written down, and it was denied.
 
 A line never holds the command line, arguments, a path, file contents, a reason
 somebody typed, or a key. With the digest you can check whether a command you

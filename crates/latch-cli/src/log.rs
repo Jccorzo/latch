@@ -146,6 +146,9 @@ fn row(ui: &Ui, record: &Value) -> String {
     if let Some(grant) = text("grant") {
         note(format!("grant {grant}"));
     }
+    if record["correction"] == true {
+        note("corrects the line before".into());
+    }
     if record["bypass_mode"] == true {
         note("no prompts".into());
     }
@@ -223,6 +226,9 @@ mod tests {
         );
         let plain = json!({"t": 1_798_020_902_118u64, "tool": "Read", "verdict": "deny", "decided_by": "policy", "how": "policy"});
         assert_eq!(row(&ui, &plain), "2026-12-23 10:15:02Z  deny   policy  Read");
+        let corrected =
+            json!({"tool": "Read", "verdict": "deny", "decided_by": "phone", "how": "stopped", "correction": true});
+        assert_eq!(row(&ui, &corrected), "(no time)  deny   phone  Read  stopped  corrects the line before");
         let unread = json!({"verdict": "deny", "decided_by": "policy", "how": "unreadable"});
         assert_eq!(row(&ui, &unread), "(no time)  deny   policy  (not read)  unreadable");
         // Text in the file is somebody else's.

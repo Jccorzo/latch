@@ -8,7 +8,8 @@
 //!
 //! - **One line per request, written before the answer.** The daemon writes
 //!   the line and only then answers the adapter. A request whose caller
-//!   went away gets its line too.
+//!   went away gets its line too. When a phone stops the run in the moment
+//!   the line is being written, a second line corrects it.
 //! - **Never dropped silently.** When the line cannot be written, a verdict
 //!   of `allow` becomes `deny`, with a reason that says so. See
 //!   [`RECORD_FAILED`] for why.
@@ -52,14 +53,16 @@
 //! | `bypass_mode` | `true` when the session runs without permission prompts |
 //! | `observe_only` | `true` when the caller only asked what policy says |
 //! | `waited_ms` | How long the request took |
+//! | `correction` | `true` when this line takes the place of the one before it about the same request: a phone stopped the run while that one was being written |
 
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use latch_proto::event::{AgentInfo, RiskLevel};
-use latch_proto::local::{DecidedBy, Verdict};
+use latch_proto::local::{DecidedBy, GateOutcome, Verdict};
 use serde::Serialize;
 
 use crate::log::create_private_dir;
@@ -157,6 +160,10 @@ pub struct Entry {
     pub observe_only: bool,
     /// How long the request took.
     pub waited_ms: u64,
+    /// The line takes the place of the one before it about the same
+    /// request: a phone stopped the run while that one was being written.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub correction: bool,
 }
 
 impl Entry {
@@ -200,7 +207,16 @@ impl Entry {
             bypass_mode: false,
             observe_only: false,
             waited_ms: 0,
+            correction: false,
         }
+    }
+
+    /// Notes the answer the request got, `waited` after it came in.
+    pub fn answered(&mut self, outcome: &GateOutcome, waited: Duration) {
+        self.verdict = outcome.verdict;
+        self.decided_by = outcome.decided_by;
+        self.t = latch_proto::ids::unix_ms();
+        self.waited_ms = waited.as_millis() as u64;
     }
 
     /// Sets the digest of the action.

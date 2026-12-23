@@ -32,8 +32,11 @@
 //! wait too, for a short time.
 //!
 //! A stop reaches a request in one place, [`Engine::asked_for`], which a
-//! request passes three times: when it comes in, in the same step that
-//! starts to wait for a phone, and last before it is answered.
+//! request passes four times: when it comes in, in the same step that
+//! starts to wait for a phone, before its line of the decision record is
+//! written, and when nothing is left to do but to answer. The last one
+//! decides. A stop that is read after it finds nothing waiting, and the
+//! session's next request gets it.
 //!
 //! # A sealed envelope and its sequence number
 //!
@@ -407,6 +410,14 @@ struct Waiter {
     /// The policy the request was judged with, for judging edited arguments.
     policy: Arc<Policy>,
     context: Context,
+}
+
+/// Why a request does not wait for a phone.
+enum NotWaiting {
+    /// A phone stopped its run. This is the answer.
+    Stopped(GateOutcome),
+    /// Too many requests are waiting already.
+    TooMany,
 }
 
 pub(crate) struct State {
@@ -1308,6 +1319,30 @@ impl Engine {
         })
     }
 
+    /// Starts to wait for a phone's answer to a request, unless a stop came
+    /// in while it was judged. One step: a stop that comes later finds the
+    /// request waiting and ends it.
+    fn start_waiting(
+        &self,
+        pending: Pending,
+        waiter: Waiter,
+        ack: oneshot::Sender<Result<(), Refused>>,
+        asker: &Asker,
+        entry: &mut Entry,
+    ) -> Result<(), NotWaiting> {
+        let event_id = pending.event.event_id.clone();
+        let mut state = self.state();
+        if let Some(stopped) = self.asked_for(&mut state, asker, entry) {
+            return Err(NotWaiting::Stopped(stopped));
+        }
+        if !state.core.register(pending) {
+            return Err(NotWaiting::TooMany);
+        }
+        state.waiters.insert(event_id.clone(), waiter);
+        state.acks.insert(event_id, ack);
+        Ok(())
+    }
+
     /// Waits, for a short time, while the relay sends again what was not
     /// acknowledged: a stop may be in it.
     async fn wait_for_backlog(&self, max_wait_ms: Option<u64>) {
@@ -1809,21 +1844,32 @@ impl Engine {
         };
         let mut outcome = self.decide(call, &asker, &mut unrecorded.entry).await;
         // A stop that came while the request was judged counts too, whatever
-        // the answer would have been: nothing runs after it.
+        // the answer would have been: nothing runs after it. This look is
+        // for the record, so that its line says what happened.
         let stopped = self.asked_for(&mut self.state(), &asker, &mut unrecorded.entry);
         if let Some(stopped) = stopped {
             outcome = GateOutcome { event_id: outcome.event_id, ..stopped };
         }
         let mut entry = std::mem::replace(&mut unrecorded.entry, Entry::unread());
         unrecorded.done = true;
-        entry.verdict = outcome.verdict;
-        entry.decided_by = outcome.decided_by;
-        if entry.event_id.is_none() {
-            entry.event_id = outcome.event_id.clone();
+        entry.event_id = entry.event_id.take().or_else(|| outcome.event_id.clone());
+        entry.answered(&outcome, started.elapsed());
+        let recorded = self.record(entry.clone()).await;
+        if outcome.stop_run {
+            return outcome;
         }
-        entry.t = unix_ms();
-        entry.waited_ms = started.elapsed().as_millis() as u64;
-        if self.record(entry).await || outcome.verdict != Verdict::Allow {
+        // Writing the line can take a while, and a stop may have come in
+        // that time. This look decides: nothing is waited for between it
+        // and the answer.
+        let stopped = self.asked_for(&mut self.state(), &asker, &mut entry);
+        if let Some(stopped) = stopped {
+            let outcome = GateOutcome { event_id: outcome.event_id, ..stopped };
+            entry.correction = true;
+            entry.answered(&outcome, started.elapsed());
+            self.record(entry).await;
+            return outcome;
+        }
+        if recorded || outcome.verdict != Verdict::Allow {
             return outcome;
         }
         // Nothing runs on Latch's word without its line: `RECORD_FAILED`
@@ -2102,20 +2148,11 @@ impl Engine {
 
         let (answer, mut answered) = oneshot::channel();
         let (ack, mut acked) = oneshot::channel();
-        {
-            let mut state = self.state();
-            // In the same step as the registration: a stop that comes later
-            // finds the request waiting and ends it.
-            if let Some(stopped) = self.asked_for(&mut state, asker, entry) {
-                return stopped;
-            }
-            if !state.core.register(pending) {
-                drop(state);
-                return local(DecidedBy::Offline, "too many requests are waiting");
-            }
-            let waiter = Waiter { answer, policy: prepared.policy, context: prepared.context };
-            state.waiters.insert(event_id.clone(), waiter);
-            state.acks.insert(event_id.clone(), ack);
+        let waiter = Waiter { answer, policy: prepared.policy, context: prepared.context };
+        match self.start_waiting(pending, waiter, ack, asker, entry) {
+            Ok(()) => {}
+            Err(NotWaiting::Stopped(stopped)) => return stopped,
+            Err(NotWaiting::TooMany) => return local(DecidedBy::Offline, "too many requests are waiting"),
         }
         let mut guard = GateGuard { engine: self, event_id: &event_id, armed: true };
         // The event exists. Should the caller go away now, the line names it.
@@ -3198,6 +3235,178 @@ fn shown_agent(agent: &AgentInfo) -> AgentInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A runtime with one thread for blocking work. Every policy check and
+    /// every write to disk needs that thread, one after the other, so a test
+    /// that has it ([`Held`]) stops the daemon at that point.
+    fn with_one_blocking_thread<T>(test: impl std::future::Future<Output = T>) -> T {
+        let runtime =
+            tokio::runtime::Builder::new_current_thread().enable_all().max_blocking_threads(1).build().unwrap();
+        runtime.block_on(test)
+    }
+
+    /// Holds the blocking thread from the moment its turn comes until it is
+    /// dropped.
+    struct Held(#[allow(dead_code)] std::sync::mpsc::Sender<()>);
+
+    impl Held {
+        fn queue() -> Held {
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            tokio::task::spawn_blocking(move || drop(released.recv()));
+            Held(release)
+        }
+    }
+
+    /// A daemon without a relay.
+    async fn daemon(home: &Path) -> crate::Daemon {
+        let mut settings = Settings::for_home(home);
+        settings.label = Some("test".into());
+        crate::Daemon::start(settings).await.unwrap()
+    }
+
+    fn agent() -> AgentInfo {
+        serde_json::from_value(json!({"adapter": "test", "harness": "claude-code", "session_id": "s1"})).unwrap()
+    }
+
+    /// A call of `ls`, which the default policy allows.
+    fn harmless_call() -> GateCall {
+        GateCall {
+            agent: agent(),
+            action: ActionInput { tool: "Bash".into(), command: Some("ls -la".into()), args: None, cwd: None },
+            capabilities: Capabilities { can_block: true, can_cancel: true, ..Capabilities::default() },
+            diff: None,
+            max_wait_ms: None,
+            mode: GateMode::Decide,
+            raiser: Raiser::default(),
+        }
+    }
+
+    fn stop(engine: &Engine) {
+        let session = SessionName::of("claude-code", "s1");
+        engine.state().wishes.keep(session, "dev_1", true, Some(KILL_TEXT.into()), unix_ms());
+    }
+
+    fn records(home: &Path) -> Vec<(String, String, bool)> {
+        let text = std::fs::read_to_string(home.join("decisions/decisions.jsonl")).unwrap();
+        let lines = text.lines().map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap());
+        let text = |value: &serde_json::Value| value.as_str().unwrap().to_owned();
+        lines.map(|l| (text(&l["verdict"]), text(&l["how"]), l["correction"] == true)).collect()
+    }
+
+    fn logged(home: &Path, name: &str) -> bool {
+        std::fs::read_to_string(home.join("logs/latchd.log")).unwrap_or_default().contains(name)
+    }
+
+    async fn wait_for_log(home: &Path, name: &str) {
+        for _ in 0..2_000 {
+            if logged(home, name) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("{name} was never logged");
+    }
+
+    #[test]
+    fn a_stop_that_waits_is_found_before_anything_is_judged() {
+        with_one_blocking_thread(async {
+            let home = tempfile::tempdir().unwrap();
+            let daemon = daemon(home.path()).await;
+            stop(&daemon.engine);
+            let outcome = daemon.engine.gate(harmless_call()).await;
+            assert_eq!((outcome.verdict, outcome.stop_run), (Verdict::Deny, true));
+            assert_eq!(records(home.path()), [("deny".into(), "stopped".into(), false)]);
+            daemon.shutdown().await;
+            assert!(!logged(home.path(), "gate.policy"), "the call was judged");
+        });
+    }
+
+    #[test]
+    fn a_stop_that_comes_while_a_call_is_judged_is_its_answer_and_its_record() {
+        with_one_blocking_thread(async {
+            let home = tempfile::tempdir().unwrap();
+            let daemon = daemon(home.path()).await;
+            let judging = Held::queue();
+            let gate = tokio::spawn({
+                let engine = daemon.engine.clone();
+                async move { engine.gate(harmless_call()).await }
+            });
+            // The call runs until it waits for its policy check.
+            tokio::task::yield_now().await;
+            stop(&daemon.engine);
+            drop(judging);
+            let outcome = gate.await.unwrap();
+            assert_eq!((outcome.verdict, outcome.stop_run), (Verdict::Deny, true));
+            assert_eq!(records(home.path()), [("deny".into(), "stopped".into(), false)]);
+            daemon.shutdown().await;
+            assert!(logged(home.path(), "gate.policy"), "the stop came before the call was judged");
+        });
+    }
+
+    #[test]
+    fn a_stop_that_comes_while_the_record_is_written_is_the_answer_too() {
+        with_one_blocking_thread(async {
+            let home = tempfile::tempdir().unwrap();
+            let daemon = daemon(home.path()).await;
+            let judging = Held::queue();
+            let gate = tokio::spawn({
+                let engine = daemon.engine.clone();
+                async move { engine.gate(harmless_call()).await }
+            });
+            tokio::task::yield_now().await;
+            // Its turn comes after the policy check, and the record's line
+            // comes after it.
+            let writing = Held::queue();
+            drop(judging);
+            // With one thread for everything else, nothing runs between this
+            // line of the log and the wait for the record.
+            wait_for_log(home.path(), "gate.policy").await;
+            stop(&daemon.engine);
+            assert!(!gate.is_finished());
+            drop(writing);
+            let outcome = gate.await.unwrap();
+            assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Deny, DecidedBy::Phone));
+            assert!(outcome.stop_run);
+            // The record says what was the answer in the end.
+            let lines = [("allow".into(), "policy".into(), false), ("deny".into(), "stopped".into(), true)];
+            assert_eq!(records(home.path()), lines);
+            daemon.shutdown().await;
+        });
+    }
+
+    #[test]
+    fn a_stop_that_came_before_a_call_waits_for_a_phone_ends_it_there() {
+        with_one_blocking_thread(async {
+            let home = tempfile::tempdir().unwrap();
+            let daemon = daemon(home.path()).await;
+            let engine = &daemon.engine;
+            let asker = Asker { session: SessionName::of("claude-code", "s1"), obeys: true, ends_run: true };
+            let start = || {
+                let event: Event =
+                    serde_json::from_str(include_str!("../../../docs/protocol/examples/events/approval-request.json"))
+                        .unwrap();
+                let pending = Pending {
+                    event,
+                    held_action: None,
+                    devices: vec!["dev_1".into()],
+                    context: Context::default(),
+                    has_waiter: true,
+                    on_timeout: OnTimeout::CallerLimit,
+                    raiser: Raiser::default(),
+                };
+                let policy = Arc::new(Policy::new(PolicyConfig::default()));
+                let waiter = Waiter { answer: oneshot::channel().0, policy, context: Context::default() };
+                engine.start_waiting(pending, waiter, oneshot::channel().0, &asker, &mut Entry::unread())
+            };
+            stop(engine);
+            assert!(matches!(start(), Err(NotWaiting::Stopped(outcome)) if outcome.stop_run));
+            assert_eq!(engine.state().core.len(), 0, "no phone is asked for a run that was stopped");
+            // The stop was given. The next call waits.
+            assert!(start().is_ok());
+            assert_eq!(engine.state().core.len(), 1);
+            daemon.shutdown().await;
+        });
+    }
 
     #[test]
     fn many_devices_leave_less_room_for_each_copy() {
