@@ -609,7 +609,9 @@ What the reference daemon saves before it acknowledges: the session state
 waits for a decision lives in the daemon's memory only, so a daemon that
 stops between the two has lost the event with or without the decision; the
 decision that comes again then no longer opens, is acknowledged, and nothing
-is done with it.
+is done with it. The phone is not told. It says "not known" when the event's
+time is over
+([04-decisions.md](04-decisions.md#when-no-result-comes)).
 
 ### C-21. To confirm: how a phone learns that a stop is not understood
 

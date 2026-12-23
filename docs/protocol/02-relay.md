@@ -694,9 +694,15 @@ has read.
 
 Rules for a workstation:
 
-- It MUST acknowledge only after everything the decision changed is saved:
-  the session state that opening the envelope moved, and the outcome. A
-  workstation that acknowledges first and then stops has lost the decision.
+- It MUST acknowledge only after everything the decision changed for later is
+  saved: the session state that opening the envelope moved, and what the
+  decision granted or stopped beyond its event. A workstation that
+  acknowledges first and then goes down has lost the decision.
+- The event itself may live in memory only, as in the reference workstation.
+  When it goes down after it saved the session and before it acted, the
+  action does not run, the decision comes again as a repeat, and the phone
+  gets no result
+  ([04-decisions.md](04-decisions.md#when-no-result-comes)).
 - It MUST acknowledge a decision it refused, and one it cannot use at all (an
   envelope that will never open, a message it cannot read, a device it does
   not hold). Otherwise the relay delivers it after every login until the

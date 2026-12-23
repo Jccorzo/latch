@@ -755,6 +755,16 @@ comments"). The workstation gives them to the agent after `steerText`.
     suggestion, 900 seconds or less unless the workstation's owner
     configured more.
 
+#### When no result comes
+
+A result can stay away for good: the workstation went down at the wrong
+moment, or the relay keeps it back (`docs/protocol/04-decisions.md`, "When no
+result comes"). When no `decisionResult` about an answer has come by the
+event's `expiresAtUnixMs` plus five minutes, say that it is **not known** what
+became of the answer. Never say "approved" or "denied" then, and never because
+the relay said 204, 404 or 410. A result that comes later takes the place of
+"not known". Judge the time at every start of the app too.
+
 #### An answer given without a connection
 
 A user may answer while the phone has no connection, and the system may end
@@ -940,8 +950,9 @@ send(sealed.request)                                      // signRequest, then s
   | `unknown` | Nothing about the agent |
 
 - A stop counts for ten minutes after it was signed. Without a result by
-  `expiresAtUnixMs` plus five minutes, the workstation was not reached: say
-  that the agent was not stopped.
+  `expiresAtUnixMs` plus five minutes, say that it is not known whether the
+  agent was stopped, and that it may go on. The workstation was not reached,
+  or its answer did not come through.
 - Latch stops an agent where it asks Latch for something. What is already
   running goes on until its next request. The app must not say more than
   that.

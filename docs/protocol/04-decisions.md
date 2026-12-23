@@ -811,6 +811,34 @@ A device that is told of an end by the relay alone (an entry of type
 [05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq))
 clears the event and does not say how it ended.
 
+### When no result comes
+
+A result can stay away for good. The relay can keep it back. And a
+workstation can go down in the moment between reading a decision and acting
+on it. It saves its session first, so the decision that the relay delivers
+again is a repeat: it is acknowledged, and nothing is done with it. The events
+that waited were in the memory of the workstation, and nobody is told that
+they are over. So a phone needs a rule for silence, and it is the same for a
+decision and for a stop:
+
+- **No `decision_result` about a decision by the event's `expires_at_unix_ms`
+  plus five minutes** (`MAX_CLOCK_SKEW_MS`): the phone says that it is **not
+  known** what became of the answer. It MUST NOT say "approved" or "denied".
+- **No `command_result` by the command's `expires_at_unix_ms` plus five
+  minutes**: the phone says that it is not known whether the agent was
+  stopped, and that the agent may go on.
+- A result that comes later still counts, and takes the place of "not known".
+- Until then a phone says that the answer was sent, whatever the relay says
+  about it. 404 or 410 to a request that is sent again does not end the wait
+  ([03-envelope.md](03-envelope.md#when-to-commit), rule 5).
+- An entry of type `resolved` without a result says that the event is over.
+  It is the relay's word and says nothing about the decision.
+
+*Why the session is saved first.* The other order would let a repeat be read
+again, and answered. But a workstation that went down after it had let the
+action run would then say `too_late` about an approval that counted. Silence is
+the better of the two: a phone that says "not known" says nothing untrue.
+
 ### Two checks the caller must make
 
 `check` has no memory and cannot see the disk. The code that calls it MUST
