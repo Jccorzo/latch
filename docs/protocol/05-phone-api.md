@@ -129,12 +129,14 @@ Rules that follow from the table:
   push registration that is older than the one the relay holds, and for a
   message that names a time of expiry which is over. In each the request was
   sound and came too late, and sending it again does not help.
-- **The two 429 codes differ in what the phone does.** After `rate_limited`
-  it tries again later. After `quota_exceeded` trying again does not help
-  until the period ends.
-- A phone decides by `code` when the body parses as an `ErrorBody`, and by
-  the status alone when it does not (a proxy in front of the relay may answer
-  with its own body).
+- **What a phone does after each code**, whether it sends the same bytes
+  again, when, and what it tells the user, is in
+  [03-envelope.md](03-envelope.md#when-the-relay-refuses). The two 429 codes
+  differ in it: after `rate_limited` the phone tries again later, after
+  `quota_exceeded` that does not help.
+- A phone decides by `code` when the body parses as an `ErrorBody` with a
+  code it knows, and by the status alone when it does not (a proxy in front
+  of the relay may answer with its own body).
 - A relay MUST NOT put anything secret in `message`, and MUST NOT echo
   request headers or bodies in it.
 
@@ -943,8 +945,9 @@ workstation accepted the decision: the phone learns that from the
 workstation ([04-decisions.md](04-decisions.md#telling-the-phone-what-became-of-its-decision)).
 An event that is unknown, resolved, expired, or was not delivered to the
 signing device is 404 `not_found`, the same answer in each case. 429
-`rate_limited` means the relay did not take the decision and the phone
-should send it again later.
+`rate_limited` means that the relay does not take the decision now, and that
+the phone sends the same envelope again later
+([03-envelope.md](03-envelope.md#when-the-relay-refuses)).
 
 The relay holds up to five different decisions of one device for one event
 that the workstation has not acknowledged:

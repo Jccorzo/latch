@@ -305,7 +305,7 @@ sender MUST use a fresh random nonce for every envelope.
 **A sender commits only after the relay has taken the message, and until then
 sends the same bytes again.** "Taken" means the relay answered that it has the
 envelope: `event.accepted` for an `event.send`, `message.accepted` for a
-`message.send`, and a 204 for a decision request or a phone's message. The rule is the same for the workstation and the phone.
+`message.send`, and a 204 for a decision request or a phone's message.
 
 1. **Check first, prepare last.** Prepare only when the message is about to
    be sent. Before that, check what can be checked without the relay's
@@ -320,24 +320,26 @@ envelope: `event.accepted` for an `event.send`, `message.accepted` for a
    unsent (which costs one number). It is never replaced by another message
    under the same number.
 3. **No answer: send the same bytes again.** When the connection breaks, or
-   no answer comes, or the relay says "later" (`rate_limited`), the sender
-   does not know whether the relay has the envelope. It sends exactly the
-   stored bytes again. If both copies arrive, the receiver refuses the second
-   as a replay, which is harmless.
+   no answer comes, the sender does not know whether the relay has the
+   envelope. It sends exactly the stored bytes again, and does the same after
+   an answer that says "later" ([below](#when-the-relay-refuses)). If both
+   copies arrive, the receiver refuses the second as a replay, which is
+   harmless.
 4. **The relay took it: commit, then store the session.** After that the
    prepared bytes are no longer needed.
-5. **Every try was refused, and the relay will not take the envelope later:
-   drop it without committing.** The refusals that say so are
-   `quota_exceeded`, `too_large`, `expired`, `not_found` and `bad_request`.
-   The session was never changed, so the next message uses the same number.
-   **When one try of these bytes had no answer, or got `internal` or an
-   answer that is not one of the protocol, the number is used, for good:**
-   that try may have arrived. The sender drops the envelope, commits it, and
-   MUST NOT prepare another message under its number. A refusal that comes
-   later says nothing about the earlier try: a relay that passed a decision
-   on may answer `not_found` once the event is over. Whether such a message
-   counted is known only from the other side, by its result
-   ([04-decisions.md](04-decisions.md#when-no-result-comes)).
+5. **The relay refuses it for good: drop it.** Which answers say so is in the
+   table [below](#when-the-relay-refuses). The number of a dropped envelope
+   counts as used: the sender commits, and the receiver steps over the number
+   like over any gap. **A workstation may take the number back in one case
+   only**: it sent these bytes once, and the answer was `quota_exceeded`,
+   `too_large`, `expired`, `not_found` or `bad_request`. Then it drops the
+   envelope without committing, the session was never changed, and the next
+   message uses the same number. After any other try (no answer,
+   `rate_limited`, `internal`, a code it does not know) the number is used,
+   for good: that try may have arrived, and the sender MUST NOT prepare
+   another message under its number. A refusal that comes later says nothing
+   about the earlier try: a relay that passed a decision on may answer
+   `not_found` once the event is over.
 6. **One uncommitted envelope per session at a time.** The next message
    cannot be prepared with the next number until this one is committed. A
    sender that wants several envelopes on their way at once commits each one
@@ -358,6 +360,47 @@ envelope: `event.accepted` for an `event.send`, `message.accepted` for a
 A sender that commits before sending (step 6, or plain `seal`) stores the
 session before the envelope leaves the device. If it restarted from an older
 copy of its session it would reuse a sequence number for another message.
+
+### When the relay refuses
+
+A workstation reads a refusal from an `error` frame
+([02-relay.md](02-relay.md#errors)), a phone from the answer to its request
+([05-phone-api.md](05-phone-api.md#errors)). The codes are the same, and so
+is what they mean for the bytes that were refused:
+
+| Answer | The same bytes again | What a phone says about the answer or the stop it sent |
+|:--|:--|:--|
+| No answer: a broken connection, a time limit, the app ended | Yes | It is being sent |
+| `rate_limited` | Yes | The relay does not take it now; the phone tries again |
+| `internal` | Yes | The same |
+| `unauthorized` | Yes, in a request that is signed anew with the time of that moment. A workstation gets this answer to its login, and logs in again | The relay does not accept this phone. The user checks the phone's clock. When it is right, the pairing may have been ended: pair again |
+| `unsupported_version` | No | The app is too old for this relay |
+| `bad_request` | No | The relay did not take it |
+| `not_found` | No | The same |
+| `expired` | No | The same |
+| `quota_exceeded` | No | The same |
+| `too_large` | No | The same |
+
+- **A code that the sender does not know.** A phone goes by the HTTP status,
+  as if the answer had no body. A workstation has no status to go by: it does
+  not send the bytes again.
+- **An HTTP answer without the protocol's error body**, for example of a
+  proxy in front of the relay. The status decides: 400 is `bad_request`, 401
+  and 403 are `unauthorized`, 404 is `not_found`, 410 is `expired`, 413 is
+  `too_large`, 429 is `rate_limited`. Every other status is `internal`, a
+  redirect and an unexpected 2xx included.
+
+**When a phone tries again.** Two seconds after the refusal, or after it gave
+up waiting for an answer, then after twice as long each time, up to one
+minute. When the connection is back, or the app comes to the front, it tries
+at once. It stops at the `expires_at_unix_ms` of the event or of the command:
+the relay drops the message then.
+
+**When a workstation tries again.** After two seconds, then after twice as
+long each time, up to one minute for a frame about an event or a pairing and
+ten minutes for a message, and after each login. It stops at the frame's
+`expires_at_unix_ms` ([02-relay.md](02-relay.md) says for how long it repeats
+the frames that have none).
 
 ## Opening
 

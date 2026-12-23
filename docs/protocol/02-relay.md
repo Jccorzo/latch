@@ -1224,12 +1224,17 @@ open. The meanings above follow the names. The same codes are used in the body o
 refused phone request, where each has a fixed HTTP status
 ([05-phone-api.md](05-phone-api.md#errors)).
 
+**What the sender does after each code**, whether it sends the same bytes
+again and when, is one table for workstations and phones:
+[03-envelope.md](03-envelope.md#when-the-relay-refuses). It holds for the
+pairing frames too: `rate_limited` or `internal` to a `pair.init` or a
+`pair.reveal` does not end the pairing.
+
 The error codes are an open enumeration
 ([00-conventions.md](00-conventions.md#open-enumerations)). A workstation
 that receives a code it does not know treats what `reference` names as
-refused and assumes nothing about why. It does not read the code as "later":
-only `rate_limited` and `internal` leave open whether a frame will be taken
-([03-envelope.md](03-envelope.md#when-to-commit)).
+refused and assumes nothing about why: it does not read the code as "later",
+and the number of an envelope in the frame counts as used.
 
 ## Keep-alive
 

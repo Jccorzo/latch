@@ -345,21 +345,24 @@ async fn a_refusing_or_silent_relay_never_holds_the_hook_and_never_breaks_the_se
     world.wait_connected(true).await;
     assert_eq!(scripted.logins.lock().unwrap()[0], scripted.address.to_string(), "the login signs host:port");
 
-    // Refused with an unknown code: handed back at once, and the sequence
-    // number that was used for it is taken back.
+    // Refused with an unknown code: handed back at once. The code does not
+    // say that the relay did not take the envelope, so its sequence number
+    // counts as used.
     let (outcome, took) = answer(&world, Gate::bash("npm install left-pad")).await;
     assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Ask, DecidedBy::Offline));
     assert!(took < Duration::from_secs(5), "{took:?}");
     assert_eq!(scripted.sends().len(), 1);
-    world.wait_for_log(&["seal.taken_back", &phone.device_id]).await;
-    assert_eq!(send_seq(&world, &phone.device_id), 3);
+    world.wait_for_log(&["relay.refused_event", "payment_required"]).await;
+    assert_eq!(send_seq(&world, &phone.device_id), 4);
 
-    // Refused with a known code. In bypass mode that is a deny.
+    // Refused with a known code: the number is taken back. In bypass mode
+    // the refusal is a deny.
     let (outcome, _) = answer(&world, Gate::bash("git push origin main").bypass()).await;
     assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Deny, DecidedBy::Offline));
     assert!(outcome.reason.unwrap().contains("the relay refused the request"));
     assert_eq!(scripted.sends().len(), 2);
-    assert_eq!(send_seq(&world, &phone.device_id), 3);
+    world.wait_for_log(&["seal.taken_back", &phone.device_id]).await;
+    assert_eq!(send_seq(&world, &phone.device_id), 4);
 
     // No answer at all: the daemon gives the relay a moment, then hands the
     // request back and tells the relay to forget it.
@@ -368,13 +371,13 @@ async fn a_refusing_or_silent_relay_never_holds_the_hook_and_never_breaks_the_se
     assert!(took >= Duration::from_millis(300) && took < Duration::from_secs(5), "{took:?}");
     let silent = scripted.sends()[2].clone();
     assert_eq!(outcome.event_id.as_deref(), Some(silent.as_str()));
-    assert_eq!(send_seq(&world, &phone.device_id), 4);
+    assert_eq!(send_seq(&world, &phone.device_id), 5);
     // While that frame has no answer, nothing new is sealed: each seal would
     // use up one more sequence number for nothing.
     let (outcome, took) = answer(&world, Gate::bash("npm install left-pad")).await;
     assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Ask, DecidedBy::Offline));
     assert!(took < Duration::from_millis(250), "{took:?}");
-    assert_eq!(send_seq(&world, &phone.device_id), 4);
+    assert_eq!(send_seq(&world, &phone.device_id), 5);
     // The daemon starts the connection over and sends the same envelope
     // again, byte for byte, until the relay answers.
     scripted.wait_until("three copies of the unanswered event", |relay| relay.copies(&silent).len() == 3).await;
@@ -385,7 +388,7 @@ async fn a_refusing_or_silent_relay_never_holds_the_hook_and_never_breaks_the_se
     // The relay took the third copy. The event is long over, so it is told
     // so once more.
     scripted.wait_until("event.resolved after the late answer", |relay| relay.resolved(&silent) >= 2).await;
-    assert_eq!(send_seq(&world, &phone.device_id), 4);
+    assert_eq!(send_seq(&world, &phone.device_id), 5);
 
     // A caller with less time than the relay gets is answered within its
     // own limit.
@@ -409,7 +412,7 @@ async fn a_refusing_or_silent_relay_never_holds_the_hook_and_never_breaks_the_se
     let copies = scripted.copies(&later);
     assert_eq!(copies[0], copies[1], "the envelope was sealed again");
     scripted.wait_until("event.resolved after the late answer", |relay| relay.resolved(&later) >= 2).await;
-    assert_eq!(send_seq(&world, &phone.device_id), 6);
+    assert_eq!(send_seq(&world, &phone.device_id), 7);
 
     // The quota is used up: said so, and nothing more is sent for a while.
     let (outcome, _) = answer(&world, Gate::bash("npm install left-pad")).await;
@@ -421,10 +424,10 @@ async fn a_refusing_or_silent_relay_never_holds_the_hook_and_never_breaks_the_se
     assert_eq!(scripted.sends().len(), sends, "nothing was sent for it");
 
     // Back on the reference relay, the session still works. The envelopes
-    // that were refused left no gap; the three that the relay took late, or
+    // that were refused left no gap; the four that the relay took late, or
     // may have taken, keep their sequence numbers.
     world.stop_daemon().await;
-    assert_eq!(send_seq(&world, &phone.device_id), 6);
+    assert_eq!(send_seq(&world, &phone.device_id), 7);
     let settings = common::settings(world.home.path(), Some(&world.relay.base_url));
     world.daemon = Some(Daemon::start(settings).await.unwrap());
     world.wait_connected(true).await;

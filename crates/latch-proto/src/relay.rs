@@ -142,7 +142,8 @@ pub struct RelayDevice {
 /// An open enumeration: a code this version does not know is read as
 /// [`ErrorCode::Unknown`]. The request failed, and nothing is assumed about
 /// why: a workstation treats what an `error` frame names as refused, and a
-/// phone goes by the HTTP status of the answer.
+/// phone goes by the HTTP status of the answer. What a sender does after
+/// each code is [`ErrorCode::after_refusal`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
@@ -173,6 +174,37 @@ impl ErrorCode {
         ErrorCode::TooLarge,
         ErrorCode::Internal,
     ];
+
+    /// What a sender does with the same bytes after this answer: the column
+    /// "The same bytes again" of the table in `docs/protocol/03-envelope.md`,
+    /// "When the relay refuses". The workstation and the phone library both
+    /// ask here.
+    pub fn after_refusal(&self) -> AfterRefusal {
+        match self {
+            // A login or a signature that is made anew can pass: the clock
+            // may have been wrong.
+            ErrorCode::RateLimited | ErrorCode::Internal | ErrorCode::Unauthorized => AfterRefusal::SendAgain,
+            ErrorCode::BadRequest
+            | ErrorCode::UnsupportedVersion
+            | ErrorCode::NotFound
+            | ErrorCode::Expired
+            | ErrorCode::QuotaExceeded
+            | ErrorCode::TooLarge
+            | ErrorCode::Unknown(_) => AfterRefusal::GiveUp,
+        }
+    }
+}
+
+/// What the sender of a frame or an envelope does after the relay refused
+/// it. See [`ErrorCode::after_refusal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterRefusal {
+    /// Send exactly the same bytes again later, until their time is over.
+    /// They may have arrived.
+    SendAgain,
+    /// The relay does not take these bytes, now or later: do not send them
+    /// again.
+    GiveUp,
 }
 
 /// Frames the workstation sends.

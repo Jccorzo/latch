@@ -86,7 +86,7 @@ use latch_proto::local::{
 use latch_proto::notice::SessionBrokenNotice;
 use latch_proto::phone::{PhoneMessage, WorkstationMessage, MAX_CLOCK_SKEW_MS};
 use latch_proto::relay::{
-    Delivery, DeliveryKind, ErrorCode, Quota, RelayFrame, Urgency, WorkstationFrame, FEATURE_COMMANDS,
+    AfterRefusal, Delivery, DeliveryKind, ErrorCode, Quota, RelayFrame, Urgency, WorkstationFrame, FEATURE_COMMANDS,
     FEATURE_DECISION_ACK, FEATURE_MESSAGES, FEATURE_RESULTS,
 };
 use latch_scrub::Options as ScrubOptions;
@@ -292,6 +292,12 @@ fn seconds_ahead(theirs_unix_ms: u64, ours_unix_ms: u64) -> i64 {
     } else {
         seconds
     }
+}
+
+/// Whether the same bytes go out again after the relay refused them. A code
+/// that could not be read is one this version does not know.
+fn goes_out_again(code: Option<&ErrorCode>) -> bool {
+    code.is_some_and(|code| code.after_refusal() == AfterRefusal::SendAgain)
 }
 
 /// How long after the `times`th "later" of the relay the same frame goes
@@ -3395,7 +3401,7 @@ impl Engine {
     fn put_off_message(&self, reference: &str, code: Option<&ErrorCode>) -> Option<Option<Duration>> {
         let mut state = self.state();
         let kept = state.messages.get_mut(reference)?;
-        if !matches!(code, Some(ErrorCode::RateLimited | ErrorCode::Internal)) {
+        if !goes_out_again(code) {
             return Some(None);
         }
         // "Later". It can be a long while, when the day's messages are used
@@ -3443,7 +3449,7 @@ impl Engine {
             }
             // "Later" can be about the `event.resolved` as well: it names
             // the same event.
-            if matches!(code, Some(ErrorCode::RateLimited | ErrorCode::Internal)) {
+            if goes_out_again(code.as_ref()) {
                 if let Some(kept) = state.resolved.get_mut(&reference) {
                     kept.put_off = kept.put_off.saturating_add(1);
                     kept.retry_at = Some(Instant::now() + later(kept.put_off, RETRY_MAX));
@@ -3458,7 +3464,7 @@ impl Engine {
             // "Later", or a fault in the relay that leaves open whether it
             // took the frame: the sealed bytes are kept and sent again. The
             // sequence number is not taken back, and nothing is sealed anew.
-            if matches!(code, Some(ErrorCode::RateLimited | ErrorCode::Internal)) {
+            if goes_out_again(code.as_ref()) {
                 let wait = later(waiting.sends, RETRY_MAX);
                 waiting.unanswered = true;
                 waiting.retry_at = Some(Instant::now() + wait);
@@ -3482,7 +3488,10 @@ impl Engine {
                 _ => Refused { cause: DecidedBy::Offline, why: "the relay refused the request" },
             };
             // A frame that was sent once and refused never reached a phone.
-            (if sent.sends == 1 { sent.rollback } else { Vec::new() }, refused)
+            // A code this version does not know does not say that it was
+            // not taken.
+            let known = !matches!(code, None | Some(ErrorCode::Unknown(_)));
+            (if known && sent.sends == 1 { sent.rollback } else { Vec::new() }, refused)
         };
         // First take the seals back, then let the request go on: its caller
         // may send the next request at once, and that one should find the
