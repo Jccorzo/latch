@@ -233,14 +233,14 @@ async fn a_stop_that_comes_again_is_carried_out_once() {
     let command = stop(&phone).await;
     assert_eq!(verdict(&answer(waiting).await), (Verdict::Deny, DecidedBy::Phone, true));
     world.wait_for_log(&["message.not_saved"]).await;
-    assert_eq!(relay_lines(&world, "acknowledged"), 0, "a command that was not saved is not acknowledged");
+    assert_eq!(relay_lines(&world, ": acknowledged"), 0, "a command that was not saved is not acknowledged");
     let stored = stored_wishes(&world);
     assert_eq!(stored.len(), 1, "the stop was written down before the session: {stored:?}");
     mode(0o700);
 
     restart(&mut world).await;
     assert_eq!(phone.wait_command(&command).await, (CommandOutcome::Stopped, None, None));
-    wait_until("the relay is told", || relay_lines(&world, "acknowledged") > 0).await;
+    wait_until("the relay is told", || relay_lines(&world, ": acknowledged") > 0).await;
     assert_eq!(count_in_log(&world, "command.taken"), 1);
     let again = stored_wishes(&world);
     assert_eq!(again.len(), 1);
