@@ -159,6 +159,9 @@ More things to try:
   sent, because the default policy does not ask about low risk.
 - Change it to `latch approve`. The hook answers `deny` at once: Latch does not let
   an agent use its commands.
+- Run the hook again, and while it waits stop the agent:
+  `latch-testphone stop --state "$PHONE_STATE"`. The hook ends the run, and the
+  test phone prints what the workstation did.
 - Answer from the workstation instead: `latch approve` or `latch deny` in
   another terminal.
 

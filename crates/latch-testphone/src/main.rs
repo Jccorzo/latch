@@ -127,7 +127,7 @@ enum Command {
     Stop {
         #[command(flatten)]
         state: StateArg,
-        /// The agent's harness, as an event names it. Left out, with
+        /// The agent's harness, as an event names it. Without this and
         /// `--session`: the session of the newest event this phone has
         /// opened.
         #[arg(long, value_name = "NAME", requires = "session")]

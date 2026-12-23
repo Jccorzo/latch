@@ -146,10 +146,11 @@ Every command needs `--state DIR`, the directory with the phone's keys.
 | `deny <EVENT_ID>` | Denies |
 | `steer <EVENT_ID> <TEXT> [--comment PATH:SIDE:LINE:TEXT]` | Denies, with instructions for the agent. `--comment` adds a remark on one line of the diff, with SIDE `old` or `new`; it can be repeated, and needs a request that has a diff |
 | `revert`, `kill`, `pause`, `continue <EVENT_ID>` | The other answers of the protocol. `kill`, `pause` and `continue` are accepted for a loop notice only, and `kill` and `pause` only when the notice offers them ([how-it-works.md](how-it-works.md#stopping-a-run)). `revert` undoes nothing, and no request accepts it today |
+| `stop [--harness NAME --session ID] [--wait SECONDS]` | Stops an agent at any time, whether or not a request waits ([how-it-works.md](how-it-works.md#stopping-a-run)). Without `--harness` and `--session` it stops the session of the newest event this phone has opened. It prints what the workstation did, or, after 10 seconds without a result, that the relay only keeps the command. `--wait` changes the 10 seconds |
 | `auto --policy approve-all\|deny-all [--max-events N] [--idle-timeout SECONDS]` | Answers without asking |
 | `auto --policy script FILE` | Answers by a JSON list of rules |
 
-The commands that answer take `--presence none|unlocked|biometric`. The default
+The commands that answer, and `stop`, take `--presence none|unlocked|biometric`. The default
 is `unlocked`; for `auto` it is `biometric`. The daemon refuses every answer with
 `none`. Without `biometric` it refuses to let high and critical risk run, and
 refuses `continue`.
@@ -163,7 +164,7 @@ The reference relay: in memory, plain HTTP, no accounts, no push messages.
 | `--listen ADDR` | Address to listen on. Default `127.0.0.1:8787` |
 | `--pushes-limit N` | Refuse requests with `quota_exceeded` after N pushes per workstation |
 | `--public-url URL` | The address clients use, when a proxy is in front |
-| `--feature NAME` | A name to report to workstations. Can be repeated |
+| `--feature NAME` | One more name to report to workstations. The features the relay has are always reported. Can be repeated |
 | `--quiet` | No log lines |
 
 Its own choices are listed in its
