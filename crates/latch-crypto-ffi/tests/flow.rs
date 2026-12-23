@@ -429,6 +429,48 @@ fn the_state_round_trips_and_only_moves_forward() {
     assert_eq!(workstation.check(&event, &decision), Ok(()));
 }
 
+/// The guide, "An answer given without a connection": the app stores the
+/// prepared decision with its signature, and seals it when it has a
+/// connection again, with the state of that moment.
+#[test]
+fn a_stored_answer_is_sealed_later_with_the_state_of_that_moment() {
+    let (mut workstation, mut phone) = pair();
+    let event = workstation.event(ProtoRiskLevel::Low);
+    let (_, json) = phone.open_event(&workstation.seal_event(&event));
+    let kept = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::DeviceUnlocked)).unwrap();
+    let signature = phone.keystore.sign_der(&kept.signing_input);
+    let when_answered = phone.state.clone();
+    let finish = |state: &[u8], now: u64| {
+        let (prepared, signature) = (kept.prepared.clone(), signature.clone());
+        finish_decision_at(state.to_vec(), prepared, signature, SignatureEncoding::Der, now)
+    };
+
+    // Meanwhile the session moves in both directions.
+    let other = workstation.event(ProtoRiskLevel::Low);
+    let (_, other_json) = phone.open_event(&workstation.seal_event(&other));
+    let denial = phone.prepare(&other_json, DecisionKind::Deny, options(UserPresence::DeviceUnlocked)).unwrap();
+    let denial_signature = phone.keystore.sign_der(&denial.signing_input);
+    let denied =
+        finish_decision(phone.state.clone(), denial.prepared, denial_signature, SignatureEncoding::Der).unwrap();
+    phone.state = denied.new_state;
+    workstation.open_decision(&denied.request.body);
+
+    // The state from when the user answered would use the denial's number.
+    let stale = finish(&when_answered, unix_ms()).unwrap();
+    let stale: DecisionRequest = serde_json::from_slice(&stale.request.body).unwrap();
+    assert_eq!(workstation.session.open(&stale.ciphertext).err(), Some(latch_crypto::CryptoError::Replay(0)));
+    // The state of now does not, and the workstation takes the answer.
+    let sealed = finish(&phone.state, unix_ms()).unwrap();
+    let decision = workstation.open_decision(&sealed.request.body);
+    assert_eq!(workstation.check(&event, &decision), Ok(()));
+
+    // Everything is judged again at that moment.
+    let too_late = event.integrity.expires_at_unix_ms + 1;
+    assert_eq!(finish(&phone.state, too_late).err(), Some(LatchError::EventExpired));
+    let (_, paired_again) = pair();
+    assert_eq!(finish(&paired_again.state, unix_ms()).err(), Some(LatchError::WrongSession));
+}
+
 #[test]
 fn damaged_states_are_refused() {
     let (workstation, phone) = pair();

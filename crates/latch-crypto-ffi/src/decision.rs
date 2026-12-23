@@ -209,8 +209,10 @@ pub struct PreparedDecision {
     /// Sign exactly these bytes with the decision key: ECDSA over P-256 with
     /// SHA-256. Give the keystore the message, not a hash of it.
     pub signing_input: Vec<u8>,
-    /// Hand this back to [`finish_decision`] unchanged. Keep it in memory
-    /// only; it is of no use after that call.
+    /// Hand this back to [`finish_decision`] unchanged. It may be stored with
+    /// its signature, as the session state is stored, until that call
+    /// (`docs/bindings.md`, "An answer given without a connection").
+    /// Without its signature it stays in memory.
     pub prepared: Vec<u8>,
 }
 
