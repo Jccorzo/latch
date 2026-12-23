@@ -248,6 +248,32 @@ async fn a_stop_that_comes_again_is_carried_out_once() {
     world.stop().await;
 }
 
+/// The same fault while an approval is read: the daemon neither acts on it
+/// nor acknowledges it, so it is not lost, and it counts when it comes again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_that_could_not_be_saved_comes_again_and_counts_once() {
+    let (world, proxy) = world_behind_a_proxy().await;
+    let phone = world.pair("Test phone").await;
+    let waiting = world.gate(Gate::bash(MEDIUM));
+    let event = phone.next_event().await;
+
+    let devices = world.home.path().join("devices");
+    let mode = |bits: u32| std::fs::set_permissions(&devices, std::fs::Permissions::from_mode(bits)).unwrap();
+    mode(0o500);
+    phone.approve(&event).await;
+    world.wait_for_log(&["decision.not_saved"]).await;
+    mode(0o700);
+    assert!(!waiting.is_finished(), "nothing runs because of a decision that was not saved");
+
+    proxy.cut_and_block();
+    world.wait_connected(false).await;
+    proxy.unblock();
+    assert_eq!(verdict(&answer(waiting).await), (Verdict::Allow, DecidedBy::Phone, false));
+    assert_eq!(phone.wait_result(&event.event_id).await.0, DecisionOutcome::Accepted);
+    assert_eq!(count_in_log(&world, "event.ended"), 1);
+    world.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_ends_with_the_pairing_of_the_phone_that_sent_it() {
     let mut world = World::start().await;

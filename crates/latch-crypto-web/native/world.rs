@@ -155,6 +155,7 @@ impl World {
             }
             // An agent's hook asks whether a shell command may run. The
             // answer comes when someone decides: `gateResult` waits for it.
+            // `session` names the agent's session, for a test that stops it.
             "gate" => {
                 let command = text(request, "command")?;
                 let operation = Operation::Gate {
@@ -162,7 +163,7 @@ impl World {
                         adapter: "test-adapter".into(),
                         harness: "claude-code".into(),
                         version: Some("0.0.0".into()),
-                        session_id: "session-1".into(),
+                        session_id: request["session"].as_str().unwrap_or("session-1").to_owned(),
                         repo_name: Some("orders-api".into()),
                         worktree: None,
                         launched_by: None,

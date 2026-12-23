@@ -728,9 +728,6 @@ async fn every_decision_is_acknowledged_and_a_repeat_is_not_acted_on_twice() {
     world.stop().await;
 }
 
-/// An envelope from the phone's side that names `session_id` and a sequence
-/// number far past anything the workstation expects. Nobody needs a key to
-/// build it: the header is not secret.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_decision_that_arrives_after_the_end_is_answered_too_late() {
     let relay = latch_dev_relay::Relay::spawn(latch_dev_relay::Config::default()).await.unwrap();
@@ -813,6 +810,9 @@ async fn a_relay_that_names_no_feature_gets_only_the_frames_every_relay_knows() 
     world.stop().await;
 }
 
+/// An envelope from the phone's side that names `session_id` and a sequence
+/// number far past anything the workstation expects. Nobody needs a key to
+/// build it: the header is not secret.
 fn far_ahead_envelope(session_id: [u8; 16]) -> Vec<u8> {
     let mut envelope = vec![2u8, 1, 1];
     envelope.extend_from_slice(&session_id);

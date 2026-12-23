@@ -122,8 +122,8 @@ async function pair(env: Environment, label: string, fetcher?: typeof fetch): Pr
 }
 
 /** Asks the workstation for an approval and waits for the event. */
-async function gate(env: Environment, phone: WebPhone, command: string, maxWaitMs?: number) {
-  const { gateId } = await env.control({ op: "gate", command, maxWaitMs });
+async function gate(env: Environment, phone: WebPhone, command: string, session?: string) {
+  const { gateId } = await env.control({ op: "gate", command, session });
   const event = await phone.waitFor("event", (message) => message.eventJson.includes(command));
   return { gateId, event };
 }
@@ -256,7 +256,8 @@ async function presence(env: Environment): Promise<Facts> {
 /** Stopping the agent: while it asks for nothing, and while it waits. */
 async function stop(env: Environment): Promise<Facts> {
   const { phone } = await pair(env, "Web phone (stop)");
-  const { gateId, event } = await gate(env, phone, "npm install is-stopped");
+  // A session of its own: what a stopped session asks for next is refused.
+  const { gateId, event } = await gate(env, phone, "npm install is-stopped", "session-stopped");
   const session = event.summary.agentSession;
   expect(session, "the event names its session");
 

@@ -16,7 +16,7 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use common::{Conn, Gate, World, STEP};
+use common::{Conn, Gate, Phone, World, STEP};
 use futures_util::{SinkExt, StreamExt};
 use latch_daemon::Daemon;
 use latch_proto::decision::{DecisionKind, UserPresence};
@@ -68,17 +68,19 @@ struct ScriptedRelay {
 
 impl ScriptedRelay {
     async fn start(devices: Vec<RelayDevice>, script: Script) -> ScriptedRelay {
-        ScriptedRelay::start_with(devices, script, &[], Vec::new()).await
+        ScriptedRelay::start_with(devices, script, &[], Vec::new(), 0).await
     }
 
     /// As `start`, for a relay that names `features` and answers the first
     /// `message.send` frame, copies included, with the first of `messages`,
-    /// and so on.
+    /// and so on. Its `hello_ack` says that `backlog` frames follow: the test
+    /// sends them.
     async fn start_with(
         devices: Vec<RelayDevice>,
         script: Script,
         features: &'static [&'static str],
         messages: Vec<Reply>,
+        backlog: u32,
     ) -> ScriptedRelay {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -133,7 +135,7 @@ impl ScriptedRelay {
                     features: features.iter().map(|&name| name.to_owned()).collect(),
                     server_time_unix_ms: latch_proto::ids::unix_ms(),
                     devices: devices.clone(),
-                    backlog: 0,
+                    backlog,
                 };
                 if socket.send(send(&ack)).await.is_err() {
                     continue;
@@ -277,6 +279,12 @@ impl Drop for ScriptedRelay {
     }
 }
 
+/// The phone as the relay lists it at a login.
+fn paired_device(world: &World, phone: &Phone) -> RelayDevice {
+    let auth_key = stored_device(world, &phone.device_id)["auth_key"].as_str().unwrap().to_owned();
+    RelayDevice { device_id: phone.device_id.clone(), auth_key: latch_proto::encoding::b64_decode(&auth_key).unwrap() }
+}
+
 fn stored_device(world: &World, device_id: &str) -> serde_json::Value {
     let path = world.home.path().join("devices").join(format!("{device_id}.json"));
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
@@ -306,11 +314,7 @@ async fn a_refusing_or_silent_relay_never_holds_the_hook_and_never_breaks_the_se
     assert_eq!(send_seq(&world, &phone.device_id), 3, "`Paired`, one event and its result");
 
     // Point the daemon at a relay that knows the device and refuses events.
-    let auth_key = stored_device(&world, &phone.device_id)["auth_key"].as_str().unwrap().to_owned();
-    let device = RelayDevice {
-        device_id: phone.device_id.clone(),
-        auth_key: latch_proto::encoding::b64_decode(&auth_key).unwrap(),
-    };
+    let device = paired_device(&world, &phone);
     let script = vec![
         // A code this version of the protocol does not know.
         vec![Reply::Refuse("payment_required")],
@@ -442,13 +446,9 @@ async fn a_result_the_relay_puts_off_goes_out_again_and_is_not_told_twice() {
     let mut wishes = read();
     wishes["wishes"][0]["command"]["told"] = json!(false);
     std::fs::write(&file, serde_json::to_vec(&wishes).unwrap()).unwrap();
-    let auth_key = stored_device(&world, &phone.device_id)["auth_key"].as_str().unwrap().to_owned();
-    let device = RelayDevice {
-        device_id: phone.device_id.clone(),
-        auth_key: latch_proto::encoding::b64_decode(&auth_key).unwrap(),
-    };
+    let device = paired_device(&world, &phone);
     let answers = vec![Reply::Refuse("rate_limited"), Reply::Accept];
-    let scripted = ScriptedRelay::start_with(vec![device], Vec::new(), &["messages", "commands"], answers).await;
+    let scripted = ScriptedRelay::start_with(vec![device], Vec::new(), &["messages", "commands"], answers, 0).await;
     let settings = common::settings(world.home.path(), Some(&format!("http://{}", scripted.address)));
     world.daemon = Some(Daemon::start(settings).await.unwrap());
     world.wait_connected(true).await;
@@ -528,5 +528,45 @@ async fn the_reveal_value_goes_out_again_when_its_frame_may_be_lost() {
         Outcome::PairCode { code, device_label, .. } => assert_eq!((code, device_label), (digits, "Test phone".into())),
         other => panic!("{other:?}"),
     }
+    world.stop().await;
+}
+
+/// The user stopped the agent while the workstation was away. The next
+/// action, one that policy allows without asking, comes right after the
+/// login, before the relay has delivered the stop: it waits for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_allowed_action_waits_for_what_the_relay_has_yet_to_deliver() {
+    let mut world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let device = paired_device(&world, &phone);
+    world.stop_daemon().await;
+    let session = AgentSession { harness: "claude-code".into(), session_id: "session-1".into() };
+    let stop = phone
+        .with(move |p| {
+            let command = p.stop_command(&session, UserPresence::DeviceUnlocked);
+            p.seal_command(command).expect("the phone can seal").1
+        })
+        .await;
+
+    let scripted = ScriptedRelay::start_with(vec![device], Vec::new(), &["messages", "commands"], Vec::new(), 1).await;
+    let settings = common::settings(world.home.path(), Some(&format!("http://{}", scripted.address)));
+    let logins = |world: &World| world.log().matches("\"relay.synced\"").count();
+    let before = logins(&world);
+    world.daemon = Some(Daemon::start(settings).await.unwrap());
+    let give_up = Instant::now() + STEP;
+    while logins(&world) == before {
+        assert!(Instant::now() < give_up, "the daemon never logged in");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let gate = world.gate(Gate::bash("ls -la"));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!gate.is_finished(), "the action ran before the relay had delivered everything");
+    scripted.order(Order::Send(RelayFrame::Message {
+        device_id: phone.device_id.clone(),
+        message_id: stop.message_id,
+        ciphertext: stop.ciphertext,
+    }));
+    let outcome = tokio::time::timeout(STEP, gate).await.expect("answered in time").unwrap();
+    assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Deny, DecidedBy::Phone));
     world.stop().await;
 }
