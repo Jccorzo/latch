@@ -13,14 +13,18 @@ import { Peer } from "./support/peer.ts";
 const peer = new Peer();
 const control: Control = (message) => peer.ok(message);
 
+// The daemon runs on Unix only.
+const unix = process.platform !== "win32";
+
 before(async () => {
+  if (!unix) return;
   const { relayUrl } = await peer.ok({ op: "startRelay" });
   await peer.ok({ op: "startDaemon", relayUrl });
 });
 after(() => peer.stop());
 
 for (const name of stepNames) {
-  test(`node: ${name}`, { skip: process.platform === "win32" ? "the daemon runs on Unix" : false }, async (t) => {
+  test(`node: ${name}`, { skip: unix ? false : "the daemon runs on Unix" }, async (t) => {
     const result = await runStep(name, { control });
     assert.ok(result.ok, result.ok ? "" : result.error);
     t.diagnostic(JSON.stringify(result.facts));

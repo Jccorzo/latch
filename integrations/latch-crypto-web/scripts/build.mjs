@@ -66,23 +66,39 @@ function wasmBindgen(version) {
 
 // The settings of the release build, for this build only. They are given
 // to cargo here and not written into the workspace's Cargo.toml, so the
-// release profile of every other build stays as it is.
+// release profile of every other build stays as it is. The workspace's
+// profile is the start: thin LTO, one codegen unit, symbols stripped.
 //
 // Each line was measured (docs/bindings.md has the numbers): `--sizes`
-// prints them again.
+// prints them again, with what was tried and not kept.
 const SETTINGS = [
-  // Smallest code. The module is fetched by a page; its speed is not the
-  // limit of anything (a call takes well under a millisecond).
+  // Smallest code: a sixth smaller than the workspace's profile. The module
+  // is fetched by a page; its speed is not the limit of anything (a call
+  // takes well under a millisecond).
   ["opt-level", '"z"'],
-  // One unit and whole-program optimisation: the unused parts of the
-  // dependencies go.
-  ["lto", '"fat"'],
+  // Not `true`, which the workspace has: that also removes the section
+  // that says which WebAssembly features the module uses, and the
+  // wasm-bindgen tool reads it to choose the glue it writes. The tool then
+  // removes the names itself (`--remove-name-section`). Costs 1734 bytes.
+  ["strip", '"debuginfo"'],
+  // The workspace's profile says these already. They are repeated so that
+  // this build does not change when that profile does.
+  ["lto", '"thin"'],
   ["codegen-units", "1"],
-  // A panic cannot be caught on this target in any case; without the
-  // unwinding tables and the landing pads the module is smaller.
+];
+
+// Tried and not kept: each is measured with the settings above, in the
+// place of the setting of the same name or added to them.
+const ALTERNATIVES = [
+  // Larger.
+  ["opt-level", '"s"'],
+  ["opt-level", "3"],
+  // The same size to within a few hundred bytes, for a slower build.
+  ["lto", '"fat"'],
+  // This target stops on a panic in any case: no smaller.
   ["panic", '"abort"'],
+  // 1734 bytes smaller, and the tool warns that it cannot see the features.
   ["strip", "true"],
-  ["debug", "false"],
 ];
 
 // Where the sources are on this machine must not be in the module: with
@@ -153,13 +169,17 @@ if (process.argv.includes("--sizes")) {
   // Each setting added to the ones before it, in a target directory of its
   // own so that the real build is not disturbed.
   const scratch = path.join(repo, "target", "wasm-sizes");
+  const measure = (settings) => sizes(bindgen(tool, cargoBuild(settings, scratch), path.join(scratch, "out")));
   console.log(row("setting (added to the ones above)", { raw: "raw", gzip: "gzip -9", brotli: "brotli" }));
-  const workspaceRelease = [];
-  console.log(row("the workspace's release profile", sizes(bindgen(tool, cargoBuild(workspaceRelease, scratch), path.join(scratch, "out")))));
+  console.log(row("the workspace's release profile", measure([])));
   for (let count = 1; count <= SETTINGS.length; count++) {
     const [name, value] = SETTINGS[count - 1];
-    const built = bindgen(tool, cargoBuild(SETTINGS.slice(0, count), scratch), path.join(scratch, "out"));
-    console.log(row(`${name} = ${value}`, sizes(built)));
+    console.log(row(`${name} = ${value}`, measure(SETTINGS.slice(0, count))));
+  }
+  console.log("\nnot kept: all settings above, with this one in the place of its namesake, or added");
+  for (const [name, value] of ALTERNATIVES) {
+    const changed = SETTINGS.filter((setting) => setting[0] !== name).concat([[name, value]]);
+    console.log(row(`${name} = ${value}`, measure(changed)));
   }
   process.exit(0);
 }

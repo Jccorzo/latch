@@ -73,11 +73,25 @@ export function isReady(): boolean {
 }
 
 async function load(source: WasmSource | undefined): Promise<void> {
-  const module = await compile(source ?? new URL("./wasm/latch_crypto_web_bg.wasm", import.meta.url));
+  const module = await compile(source ?? ownModule());
   firstInstance = await initModule({ module_or_path: module });
   guarded(() => functions.checkEnvironment!());
   maxBytes = functions.maxInputBytes!() as number;
   ready = true;
+}
+
+// The module's own file, next to this one. Written as one expression,
+// which is the form bundlers recognise and copy the file for.
+function ownModule(): URL {
+  try {
+    return new URL("./wasm/latch_crypto_web_bg.wasm", import.meta.url);
+  } catch {
+    // A bundle that is not an ES module has no address of its own.
+    throw new Error(
+      "init() was given no source, and this script has no address to find the WebAssembly module from: " +
+        "give init() the address or the bytes of latch_crypto_web_bg.wasm",
+    );
+  }
 }
 
 async function compile(source: WasmSource): Promise<WebAssembly.Module> {

@@ -518,7 +518,13 @@ impl Surface {
         }
         for function in functions {
             out.push('\n');
-            out.push_str(&self.comment(&function.doc, ""));
+            // A function of the testing entry point says so where an editor
+            // shows it, with the reason and what a web app calls instead.
+            let doc = match TESTING_ONLY.iter().find(|(name, _)| *name == function.name) {
+                Some((_, reason)) => format!("**For tests only**: {reason}.\n\n{}", function.doc),
+                None => function.doc.clone(),
+            };
+            out.push_str(&self.comment(&doc, ""));
             // An argument may be left out when it is optional and nothing
             // required follows it.
             let required = function.args.iter().rposition(|arg| !arg.optional).map_or(0, |last| last + 1);

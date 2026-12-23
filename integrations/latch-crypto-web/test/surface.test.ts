@@ -12,7 +12,7 @@ import path from "node:path";
 import test from "node:test";
 import * as main from "@latch/crypto-web";
 import * as testing from "@latch/crypto-web/testing";
-import { packageDir } from "./support/env.ts";
+import { packageDir, repo } from "./support/env.ts";
 import { surface } from "./support/surface.ts";
 
 /** What the main entry point has besides the functions of the bindings. */
@@ -107,4 +107,53 @@ test("the package depends on nothing at run time", () => {
     assert.doesNotMatch(source, /\bimport\s*\(/, `${file} has a dynamic import, which a service worker refuses`);
     assert.doesNotMatch(source, /\b(eval|new Function)\s*\(/, `${file} evaluates text, which a content security policy refuses`);
   }
+});
+
+test("the module asks its environment for the time and for random bytes, and for nothing else", () => {
+  const bytes = fs.readFileSync(path.join(packageDir, "dist", "wasm", "latch_crypto_web_bg.wasm"));
+  const imports = WebAssembly.Module.imports(new WebAssembly.Module(bytes));
+  // Everything it imports comes from its own glue file.
+  assert.deepEqual([...new Set(imports.map((one) => one.module))], ["./latch_crypto_web_bg.js"]);
+  // What the glue reaches for, by the names wasm-bindgen gives the imports
+  // (`__wbg_<name>_<hash>`): values to read and build, `Date.now` and
+  // `crypto.getRandomValues`. A new name here is a new thing the module
+  // needs from the page, and belongs in docs/bindings.md.
+  // (`__wbindgen_generic` are conversions of a number, a string and a
+  // 64-bit value into JavaScript values.)
+  const names = [...new Set(imports.map((one) => one.name.replace(/^__wbg_/, "").replace(/_[0-9a-f]{16}$/, "")))].sort();
+  assert.deepEqual(names, [
+    "__wbindgen_bigint_get_as_i64",
+    "__wbindgen_generic",
+    "__wbindgen_init_externref_table",
+    "__wbindgen_is_null_or_undefined",
+    "__wbindgen_is_object",
+    "__wbindgen_is_string",
+    "__wbindgen_is_undefined",
+    "__wbindgen_jsval_eq",
+    "__wbindgen_number_get",
+    "__wbindgen_string_get",
+    "__wbindgen_throw",
+    "getRandomValues",
+    "get",
+    "get_unchecked",
+    "instanceof_Uint8Array",
+    "isArray",
+    "keys",
+    "length",
+    "new",
+    "new_from_slice",
+    "now",
+    "prototypesetcall",
+    "push",
+    "set",
+  ].sort());
+
+  const text = bytes.toString("latin1");
+  // The standard library's clock, which does not exist on this target and
+  // stops the program when it is asked: no code that reads it is in the
+  // module. (latch-proto has such a function; nothing here reaches it.)
+  assert.ok(!text.includes("time not implemented on this platform"));
+  // No path of the machine that built it.
+  assert.ok(!text.includes(repo), "the module names the directory it was built in");
+  assert.doesNotMatch(text, /\/(home|Users|root)\//);
 });

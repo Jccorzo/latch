@@ -31,6 +31,10 @@ export async function shareSession(name: string, commands: string[], approve: st
   await latch.init();
   const stored = await loadPhone(name);
   if (stored === undefined) throw new Error("no such phone in IndexedDB");
+  // The keys came out of IndexedDB as keys that still cannot be exported.
+  if (stored.keys.decisionKey.extractable || stored.keys.authKey.extractable) {
+    throw new Error("a stored key came back extractable");
+  }
   const real = new IdbStore(name);
   // Each move of the session takes a little longer here than it would, so
   // that the two contexts are sure to overlap: without the lock, one of
