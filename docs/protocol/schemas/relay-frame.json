@@ -21,7 +21,7 @@
           "type": "string"
         }
       ],
-      "description": "Why the relay refused something. Used in the `error` frame and in the\nbody of a refused phone request ([`crate::phone::ErrorBody`]).\n\nAn open enumeration: a code this version does not know is read as\n[`ErrorCode::Unknown`]. The request failed, and nothing is assumed about\nwhy: a workstation treats what an `error` frame names as refused, and a\nphone goes by the HTTP status of the answer."
+      "description": "Why the relay refused something. Used in the `error` frame and in the\nbody of a refused phone request ([`crate::phone::ErrorBody`]).\n\nAn open enumeration: a code this version does not know is read as\n[`ErrorCode::Unknown`]. The request failed, and nothing is assumed about\nwhy: a workstation treats what an `error` frame names as refused, and a\nphone goes by the HTTP status of the answer. What a sender does after\neach code is [`ErrorCode::after_refusal`]."
     },
     "NoticeSender": {
       "description": "Which side of a pairing sent a notice. A closed enumeration: a notice\nwith any other value is refused.",

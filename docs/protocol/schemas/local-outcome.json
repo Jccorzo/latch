@@ -441,7 +441,7 @@
       "oneOf": [
         {
           "const": "backlog_unfinished",
-          "description": "The relay did not send everything it announced after the login. A\nphone's stop may be missing, so decisions of phones are refused.",
+          "description": "The relay did not send everything it announced after the login. A\nphone's stop may be missing, so decisions of phones that let an\naction run are refused.",
           "type": "string"
         },
         {
