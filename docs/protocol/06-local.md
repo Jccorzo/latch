@@ -74,6 +74,13 @@ A response is a flat object: `id`, `result`, and the result's fields.
 `1`. An unknown `op` or `result` makes the line unreadable for the reference
 types; unknown fields are ignored.
 
+A request line that the daemon cannot read is answered with the error
+`bad_request`, with one exception. When the line is a `gate`, as far as the
+daemon can tell from its start, and it is too large or cannot be parsed, the
+answer is a gate result with the verdict `deny`, decided by `policy`, in every
+mode. The agent chooses the size and content of its own tool call, so a call
+that cannot be judged must not run.
+
 ## `hello`
 
 The first request on a connection.
@@ -400,7 +407,7 @@ An adapter therefore claims a capability here only if it acts on
 | `away_reason` | Why `away` has its value. See below |
 | `away_until_unix_ms` | When a mode of `on` or `off` ends and the mode is `auto` again. Absent in mode `auto` |
 | `quota` | The push quota as the relay last reported it: `used`, `limit` (absent when there is none) and `resets_at_unix_ms`. Absent until the relay has reported one |
-| `config_problem` | What is wrong with a policy file, in words for the user. While it lasts the daemon asks about every action. Absent when the files are fine |
+| `config_problem` | What is wrong with the policy configuration, in words for the user: a file that cannot be read or parsed, or a setting that has no effect. While a file is broken the daemon asks about every action that no deny rule of a readable file denies. Absent when there is nothing to report |
 | `devices` | Paired devices: `device_id`, `label`, `platform`, `paired_at_unix_ms`, and `broken_since_unix_ms` for a pairing that is marked as broken (see [Devices](#devices)) |
 | `pending` | Events that a `gate` request is waiting on: `event_id`, `harness`, `tool`, `command` (optional), `risk_level`, `expires_at_unix_ms`, `repository` (optional: the agent's `repo_name`) and `cwd` (optional: the action's working directory). `command` and `cwd` are in the form shown to the phone, with secrets replaced |
 

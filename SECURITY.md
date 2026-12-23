@@ -29,8 +29,9 @@ them:
 
 - **Software that runs as you can get around Latch.** It can change the hooks,
   read the keys, stop the daemon, or run commands directly. It can also use the
-  daemon's local socket to approve or withdraw a waiting request. The daemon
-  checks the user, not the program. The agent you guard is such software as soon
+  daemon's local socket to approve a waiting request, or to switch away mode
+  off. The daemon checks the user, not the program. Only the adapter that
+  raised a request can take it back. The agent you guard is such software as soon
   as it may run a program of its choice.
 - **The keys on the workstation are plain files.** They are in the Latch home
   directory, readable only by your user, and not encrypted. They are not in the
