@@ -664,6 +664,10 @@ result.
   request". An app can show the hour, from `until_unix_ms`.
 - There is no way to take a stop back.
 
+- **These times are read from the computer's clock**, because they have to
+  survive a restart of the workstation. A clock that is set back makes them
+  longer, so the session is stopped for longer than half a minute. A clock
+  that is set forward makes them shorter, and can end a stop that waits.
 ### C-24. To confirm: the numbers for results and messages
 
 - A relay keeps a result for 24 hours, and takes one for ten minutes after

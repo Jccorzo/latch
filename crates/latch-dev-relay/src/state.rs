@@ -1105,12 +1105,6 @@ impl State {
         self.devices.get_mut(device_id).ok_or_else(|| Refusal::new(ErrorCode::Unauthorized, "unknown device"))
     }
 
-    /// Takes a push registration from a signed request. `timestamp` is the
-    /// request's `Latch-Timestamp`, after its signature was verified.
-    ///
-    /// The registration replaces the one held only when the request is
-    /// newer, so a request that arrives late cannot put an old registration
-    /// back. The rule is `latch_proto::phone::push_registration_order`.
     /// The relay's Web Push key, for `GET /v1/push/web-key`.
     pub(crate) fn web_push_key(&self) -> Result<WebPushKey, Refusal> {
         let none = || Refusal::new(ErrorCode::NotFound, "this relay sends no pushes to browsers");
@@ -1121,9 +1115,14 @@ impl State {
         push.fits_web_push_key(self.settings.web_push_key.as_ref().map(|key| key.key_id.as_str()))
     }
 
-    /// Replaces a device's push registration, or refuses and changes
-    /// nothing: neither the registration nor the timestamp the next request
-    /// is compared with.
+    /// Takes a push registration from a signed request. `timestamp` is the
+    /// request's `Latch-Timestamp`, after its signature was verified.
+    ///
+    /// The registration replaces the one held only when the request is
+    /// newer, so a request that arrives late cannot put an old registration
+    /// back. The rule is `latch_proto::phone::push_registration_order`. One
+    /// that is refused changes nothing: neither the registration nor the
+    /// timestamp the next request is compared with.
     pub(crate) fn set_push(
         &mut self,
         now: u64,
