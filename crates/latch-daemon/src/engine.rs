@@ -277,20 +277,14 @@ impl State {
         grant_records: Vec<GrantRecord>,
         now_unix_ms: u64,
     ) -> State {
-        let mut grants = GrantStore::new();
-        let mut kept = Vec::new();
-        let mut records = grant_records;
-        records.sort_by_key(|r| r.created_at_unix_ms);
-        for record in records {
-            let context = grant_context(&record);
-            // A grant that was stored once is valid; one that no longer
-            // parses, or that has run out, is dropped.
-            if let Ok(active) = grants.add_from(&record.grant, &context, &record.origin_risk) {
-                if active.is_live(now_unix_ms) {
-                    kept.push(record);
-                }
-            }
-        }
+        // A stored grant counts only while the device that gave it is
+        // paired: the file must not bring back what a revoke ended.
+        let paired: HashSet<&str> = devices.iter().map(|(record, _)| record.device_id.as_str()).collect();
+        let from_paired = grant_records
+            .into_iter()
+            .filter(|record| record.device_id.as_deref().is_none_or(|device| paired.contains(device)))
+            .collect();
+        let (grants, kept) = live_grants(from_paired, now_unix_ms);
         State {
             core: Core::new(),
             waiters: HashMap::new(),
@@ -359,6 +353,49 @@ impl State {
     pub(crate) fn saved(&self, now_unix_ms: u64) -> DaemonState {
         DaemonState::new(self.away.mode(now_unix_ms), self.away.until(now_unix_ms), self.pending_revokes.clone())
     }
+}
+
+/// Builds the grants in force from their records, oldest first, and returns
+/// them with the records that are still in force. A grant that was stored
+/// once is valid; one that no longer parses, or that has run out, is
+/// dropped.
+impl State {
+    /// Ends every grant that `device_id` gave, and every grant whose giver
+    /// is not recorded. Returns how many ended and the records that are
+    /// left, to be written to disk, or `None` when nothing changed.
+    ///
+    /// A grant is a decision that keeps working. It is worth what the
+    /// device that gave it is worth, so it ends when that device is revoked
+    /// or replaced by a new pairing. A pairing that is only marked as
+    /// broken keeps its grants: the daemon still takes that device's signed
+    /// decisions, so its earlier ones count as well.
+    fn end_grants_of(&mut self, device_id: &str, now_unix_ms: u64) -> Option<(usize, Vec<GrantRecord>)> {
+        let before = self.grant_records.len();
+        let left: Vec<GrantRecord> = std::mem::take(&mut self.grant_records)
+            .into_iter()
+            .filter(|record| record.device_id.as_deref().is_some_and(|giver| giver != device_id))
+            .collect();
+        let ended = before - left.len();
+        let (grants, kept) = live_grants(left, now_unix_ms);
+        self.grants = grants;
+        self.grant_records = kept;
+        (ended > 0).then(|| (ended, self.grant_records.clone()))
+    }
+}
+
+fn live_grants(mut records: Vec<GrantRecord>, now_unix_ms: u64) -> (GrantStore, Vec<GrantRecord>) {
+    let mut grants = GrantStore::new();
+    let mut kept = Vec::new();
+    records.sort_by_key(|r| r.created_at_unix_ms);
+    for record in records {
+        let context = grant_context(&record);
+        if let Ok(active) = grants.add_from(&record.grant, &context, &record.origin_risk) {
+            if active.is_live(now_unix_ms) {
+                kept.push(record);
+            }
+        }
+    }
+    (grants, kept)
 }
 
 fn grant_context(record: &GrantRecord) -> Context {
@@ -753,7 +790,12 @@ impl Engine {
                 state.keep_directive(directive, now);
             }
             if let Some((grant, context, origin_risk)) = grant {
-                match self.add_grant(&mut state, &grant, context, origin_risk, now) {
+                // A grant comes only with a device's decision.
+                let giver = match &ending {
+                    Ending::Decision { device_id, .. } => Some(device_id.clone()),
+                    _ => None,
+                };
+                match self.add_grant(&mut state, &grant, context, origin_risk, giver, now) {
                     Ok(records) => changed = Some(records),
                     Err(e) => bad_grant = Some(e),
                 }
@@ -796,6 +838,7 @@ impl Engine {
         grant: &PatternGrant,
         context: Context,
         origin_risk: RiskLevel,
+        device_id: Option<String>,
         now: u64,
     ) -> Result<Vec<GrantRecord>, String> {
         let context = Context { now_unix_ms: now, ..context };
@@ -812,6 +855,7 @@ impl Engine {
             repository_root: context.repository_root,
             created_at_unix_ms: now,
             origin_risk,
+            device_id,
         });
         Ok(state.grant_records.clone())
     }
@@ -1011,7 +1055,7 @@ impl Engine {
 
     pub(crate) async fn revoke(&self, device_id: &str) -> Outcome {
         let now = unix_ms();
-        let (device, ended, saved) = {
+        let (device, ended, saved, grants) = {
             let mut state = self.state();
             let Some(device) = state.devices.remove(device_id) else {
                 return error(LocalErrorCode::NotFound, "no such device is paired");
@@ -1021,9 +1065,20 @@ impl Engine {
             if !state.pending_revokes.iter().any(|d| d == device_id) {
                 state.pending_revokes.push(device_id.to_owned());
             }
-            (device, state.core.drop_device(device_id), state.saved(now))
+            // What the device allowed "for similar commands" ends with it,
+            // in memory here and on disk below.
+            let grants = state.end_grants_of(device_id, now);
+            (device, state.core.drop_device(device_id), state.saved(now), grants)
         };
         self.log.info("device.revoked", &[("device_id", json!(device_id))]);
+        if let Some((count, records)) = grants {
+            self.log.info("grants.ended", &[("device_id", json!(device_id)), ("count", json!(count))]);
+            // When the file cannot be written, the grants are still ended
+            // for as long as the daemon runs, and a restart does not bring
+            // them back: a stored grant of a device that is not paired is
+            // not restored.
+            self.save("grants", move |store| store.save_grants(&records)).await;
+        }
         for resolution in ended {
             self.finish(resolution).await;
         }
@@ -2181,8 +2236,12 @@ mod tests {
             repository_root: None,
             created_at_unix_ms: created,
             origin_risk: RiskLevel::Low,
+            device_id: None,
         };
         let records = vec![record("npm test", 2_000, 60), record("cargo test", 1_000, 1), record("", 1_500, 60)];
+        // A grant of a device that is not paired does not come back.
+        let stranger = GrantRecord { device_id: Some("dev_gone".into()), ..record("make", 2_500, 60) };
+        let records = [records, vec![stranger]].concat();
         let state = State::new(Vec::new(), &DaemonState::default(), records, 10_000);
         assert_eq!(state.grant_records.len(), 1);
         assert_eq!(state.grant_records[0].grant.pattern, "npm test");
@@ -2198,5 +2257,52 @@ mod tests {
         assert_eq!(state.grants.active(&context).next().unwrap().max_risk(), &RiskLevel::Low);
         let other_session = Context { session_id: "s2".into(), ..context };
         assert_eq!(state.grants.active(&other_session).count(), 0);
+    }
+
+    #[test]
+    fn the_grants_of_a_device_end_with_it_and_so_do_grants_of_no_known_device() {
+        use latch_proto::decision::GrantScope;
+        let record = |pattern: &str, device: Option<&str>| GrantRecord {
+            grant: PatternGrant { pattern: pattern.into(), ttl_seconds: 600, scope: GrantScope::Session },
+            harness: "claude-code".into(),
+            session_id: "s1".into(),
+            repository_root: None,
+            created_at_unix_ms: 1_000,
+            origin_risk: RiskLevel::Medium,
+            device_id: device.map(str::to_owned),
+        };
+        let context = Context {
+            harness: "claude-code".into(),
+            session_id: "s1".into(),
+            now_unix_ms: 2_000,
+            ..Context::default()
+        };
+        let live = |state: &State| {
+            let mut live: Vec<_> = state.grants.active(&context).map(|g| g.pattern().as_str().to_owned()).collect();
+            live.sort();
+            live
+        };
+        let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), 2_000);
+        state.grant_records = vec![
+            record("npm test", Some("dev_a")),
+            record("cargo test", Some("dev_b")),
+            record("make check", Some("dev_a")),
+            record("go test", None),
+        ];
+        (state.grants, state.grant_records) = live_grants(std::mem::take(&mut state.grant_records), 2_000);
+        assert_eq!(live(&state), ["cargo test", "go test", "make check", "npm test"]);
+
+        // A device that gave nothing, while every giver is known: no change.
+        let mut known = State::new(Vec::new(), &DaemonState::default(), Vec::new(), 2_000);
+        known.grant_records = vec![record("cargo test", Some("dev_b"))];
+        assert_eq!(known.end_grants_of("dev_c", 2_000), None);
+        assert_eq!(known.grant_records.len(), 1);
+
+        // `dev_a` goes: its two grants end, and the one nobody can place.
+        let (ended, left) = state.end_grants_of("dev_a", 2_000).expect("grants ended");
+        assert_eq!(ended, 3);
+        assert_eq!(left, [record("cargo test", Some("dev_b"))]);
+        assert_eq!(live(&state), ["cargo test"]);
+        assert_eq!(state.end_grants_of("dev_a", 2_000), None);
     }
 }

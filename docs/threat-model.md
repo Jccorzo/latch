@@ -340,9 +340,13 @@ false request without the workstation's identity key.
 **What you can do:** `latch devices revoke <device_id>` on the workstation. It
 deletes that phone's keys and closes its requests at once, also when the relay
 cannot be reached (`revoke` in `engine.rs`). Between the loss and that command
-the phone works. **A grant that the phone gave before stays in force**: revoking
-does not remove it. It ends by itself, after 15 minutes unless you raised
-`grant_ttl_seconds` (8 hours at most).
+the phone works. **The grants that the phone gave end with it**: what it
+allowed "for similar commands" is asked about again from that moment, and it is
+removed from `grants.json`. The same happens when a new pairing replaces the
+phone's earlier one. A pairing that is only marked as broken keeps its grants,
+because the daemon still accepts that phone's signed decisions; they end by
+themselves, after 15 minutes unless you raised `grant_ttl_seconds` (8 hours at
+most), or when you revoke the phone or pair it again.
 
 ## A compromised workstation
 
@@ -394,7 +398,7 @@ are explained in [protocol/open-items.md](protocol/open-items.md).
 | Any process running as you can use the socket: approve, revoke, pair, stop | Open. The daemon checks the user, not the program |
 | In bypass mode an action runs unasked when the daemon does not answer the hook, or the call is too large to read | Open, by design of the hook |
 | In bypass mode a withdrawn request runs unasked | Closed for other programs: only the caller that raised a request can withdraw it, by its connection or by a key it chose. `withdraw` still answers `ask` in every mode, because the adapter itself says the question is settled |
-| Revoking a phone leaves the grants it gave | Open. They end after `grant_ttl_seconds`, 15 minutes by default |
+| Revoking a phone leaves the grants it gave | Closed. Each grant is stored with the device that gave it and ends when that device is revoked or replaced, in memory and in `grants.json`. A stored grant of a device that is not paired is not restored at start |
 | No lasting record of who decided what. `latchd.log` is rotated, and drops lines when it cannot keep up | Open. A log for finding faults, not an audit record |
 | No visible notice when a hook gives up | Open. `logs/hooks.log` only |
 | A `.latch.toml` that does not parse replaced your own rules, deny rules included | Closed. Your own file stays in force and everything else is asked about. A broken `config.toml` keeps the deny rules that can still be read |

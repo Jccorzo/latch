@@ -15,7 +15,7 @@ use std::path::Path;
 
 use common::{blocking, Gate, World, STEP};
 use latch_proto::decision::DecisionKind;
-use latch_proto::local::Request;
+use latch_proto::local::{DecidedBy, Operation, Outcome, Request, Verdict};
 use latch_testphone::DecideOptions;
 use serde_json::{json, Value};
 
@@ -190,5 +190,111 @@ async fn only_the_caller_that_raised_a_request_can_take_it_back() {
     phone.wait_resolved(&event.event_id).await;
     assert!(!world.log().contains(&second));
 
+    world.stop().await;
+}
+
+/// Medium risk with the default policy: asked about, and a grant is offered.
+const MEDIUM: &str = "npm install left-pad";
+/// Another command of the same kind.
+const MEDIUM_TOO: &str = "npm install is-odd";
+
+/// Asks about `command`, lets `phone` answer "allow similar", and checks
+/// that the next call of the command needs nobody.
+async fn give_grant(world: &World, phone: &common::Phone, others: &[&common::Phone], command: &str) {
+    let gate = world.gate(Gate::bash(command));
+    let event = phone.next_event().await;
+    for other in others {
+        other.next_event().await;
+    }
+    let grant = event.suggested_grants.first().expect("a grant is suggested").clone();
+    let options = DecideOptions { pattern_grant: Some(grant), ..DecideOptions::default() };
+    phone.decide(&event, DecisionKind::ApprovePattern, options).await.unwrap();
+    assert_eq!(gate.await.unwrap().decided_by, DecidedBy::Phone);
+    let again = world.gate(Gate::bash(command)).await.unwrap();
+    assert_eq!((again.verdict, again.decided_by), (Verdict::Allow, DecidedBy::Policy), "the grant is in force");
+}
+
+/// The patterns of the grants on disk, with the device each came from.
+fn grants_on_disk(world: &World) -> Vec<(String, String)> {
+    let Ok(text) = std::fs::read_to_string(world.home.path().join("grants.json")) else { return Vec::new() };
+    let file: Value = serde_json::from_str(&text).unwrap();
+    file["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| {
+            (record["grant"]["pattern"].as_str().unwrap().to_owned(), record["device_id"].as_str().unwrap().to_owned())
+        })
+        .collect()
+}
+
+/// "Allow similar" is an approval that keeps working. When the phone that
+/// gave it is revoked, it must stop working: at once, and after a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revoking_a_phone_ends_the_grants_it_gave() {
+    let mut world = World::start().await;
+    let revoked = world.pair("Phone to revoke").await;
+    let kept = world.pair("Phone that stays").await;
+    give_grant(&world, &revoked, &[&kept], MEDIUM).await;
+    give_grant(&world, &kept, &[&revoked], MEDIUM_TOO).await;
+    let revoke = Operation::DevicesRevoke { device_id: revoked.device_id.clone() };
+    assert_eq!(world.call(revoke).await, Outcome::Ok);
+
+    // The revoked phone's command is asked about again, on the phone that
+    // is left. The other phone's grant is untouched.
+    let asked_again = |world: &World| world.gate(Gate::bash(MEDIUM));
+    let mut gate = asked_again(&world);
+    let early = tokio::time::timeout(std::time::Duration::from_millis(500), &mut gate).await;
+    assert!(early.is_err(), "the revoked phone's grant still decides: {early:?}");
+    let event = kept.next_event().await;
+    kept.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
+    let outcome = gate.await.unwrap();
+    assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Deny, DecidedBy::Phone));
+    let other = world.gate(Gate::bash(MEDIUM_TOO)).await.unwrap();
+    assert_eq!((other.verdict, other.decided_by), (Verdict::Allow, DecidedBy::Policy));
+    // On disk too: what is left is stored with the device that gave it.
+    // The log says what ended.
+    assert_eq!(grants_on_disk(&world), [(MEDIUM_TOO.to_owned(), kept.device_id.clone())]);
+    let ended = world.wait_for_log(&["grants.ended", &revoked.device_id]).await;
+    assert!(ended.contains("\"count\":1"), "{ended}");
+
+    // A restart reads the file: the ended grant does not come back.
+    world.stop_daemon().await;
+    let settings = common::settings(world.home.path(), Some(&world.relay.base_url));
+    world.daemon = Some(latch_daemon::Daemon::start(settings).await.unwrap());
+    world.wait_connected(true).await;
+    let gate = asked_again(&world);
+    let event = kept.next_event().await;
+    kept.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
+    assert_eq!(gate.await.unwrap().decided_by, DecidedBy::Phone);
+    let other = world.gate(Gate::bash(MEDIUM_TOO)).await.unwrap();
+    assert_eq!((other.verdict, other.decided_by), (Verdict::Allow, DecidedBy::Policy));
+
+    world.stop().await;
+}
+
+/// A grant in `grants.json` whose device is not paired is not put back in
+/// force when the daemon starts: the file is no way around a revoke.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stored_grant_of_a_device_that_is_not_paired_is_not_restored() {
+    let mut world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    give_grant(&world, &phone, &[], MEDIUM).await;
+    world.stop_daemon().await;
+
+    // The file as it would be when a revoke could not write it, or when
+    // somebody put a grant there by hand under another device's name.
+    let path = world.home.path().join("grants.json");
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains(&phone.device_id));
+    std::fs::write(&path, text.replace(&phone.device_id, "dev_0000000000000000000000000000000000000000")).unwrap();
+
+    let settings = common::settings(world.home.path(), Some(&world.relay.base_url));
+    world.daemon = Some(latch_daemon::Daemon::start(settings).await.unwrap());
+    world.wait_connected(true).await;
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = phone.next_event().await;
+    phone.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
+    assert_eq!(gate.await.unwrap().decided_by, DecidedBy::Phone);
     world.stop().await;
 }

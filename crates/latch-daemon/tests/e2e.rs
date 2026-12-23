@@ -517,6 +517,15 @@ async fn a_phone_that_pairs_again_replaces_its_earlier_device_only_when_confirme
     let mut both = vec![old.device_id.clone(), other.device_id.clone()];
     both.sort();
 
+    // The earlier device gives a grant: the command runs without a question.
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = old.next_event().await;
+    other.next_event().await;
+    let with_grant = DecideOptions { pattern_grant: Some(event.suggested_grants[0].clone()), ..Default::default() };
+    old.decide(&event, DecisionKind::ApprovePattern, with_grant).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    assert_eq!(verdict(&answer(world.gate(Gate::bash(MEDIUM))).await), (Verdict::Allow, DecidedBy::Policy));
+
     // The new pairing has new keys, and so a new identifier, derived from
     // its request key.
     let (conn, slot_id, declined, replaces) = pair_again_until_code(&world, "declined-again", &old.device_id).await;
@@ -561,7 +570,9 @@ async fn a_phone_that_pairs_again_replaces_its_earlier_device_only_when_confirme
     world.wait_for_log(&["relay.device_revoked", &old.device_id, "\"asked_by_us\":true"]).await;
     assert!(old.poll().await.is_err(), "the relay no longer serves the earlier device");
 
-    // The next event goes to the devices that are left.
+    // The next event goes to the devices that are left. The grant of the
+    // replaced device ended with it, so its command is asked about again.
+    world.wait_for_log(&["grants.ended", &old.device_id]).await;
     let new = common::Phone::new(new);
     let gate = world.gate(Gate::bash(MEDIUM));
     let event = new.next_event().await;
