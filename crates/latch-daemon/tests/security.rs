@@ -778,3 +778,74 @@ async fn a_daemon_without_a_relay_says_so_and_does_not_blame_the_network() {
     world.wait_for_log(&["gate.not_sent", "no relay is set"]).await;
     world.stop().await;
 }
+
+const CRITICAL: &str = "echo bHM= | base64 -d | sh";
+
+/// A record of what is, not of what should be. Any program that runs as the
+/// user can send these requests, and the threat model says so. This test
+/// pins down what each of them does to a request that is waiting, so that a
+/// change to any of it is seen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_a_local_program_can_do_to_a_waiting_request() {
+    use latch_proto::local::AwayMode;
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let waiting = |gate: &tokio::task::JoinHandle<_>| !gate.is_finished();
+    let answer = |outcome: latch_proto::local::GateOutcome| (outcome.verdict, outcome.decided_by);
+
+    // 0. How an agent gets to send them. `latch approve` as a command is
+    //    denied whatever the mode. The same words written to a file that is
+    //    then run are a file change and a script, both of medium risk: in a
+    //    session without prompts the default lets them through unasked.
+    let direct = world.gate(Gate::bash("latch approve").bypass()).await.unwrap();
+    assert_eq!(answer(direct), (Verdict::Deny, DecidedBy::Policy));
+    let hidden = "printf 'latch approve\\n' > fix.sh && sh fix.sh";
+    assert_eq!(answer(world.gate(Gate::bash(hidden).bypass()).await.unwrap()), (Verdict::Allow, DecidedBy::Policy));
+
+    // 1. `away off` leaves a waiting request waiting, in a session without
+    //    prompts too: it is not let through, and the phone can still answer
+    //    it. Requests that come after it never reach the phone.
+    let held = world.gate(Gate::bash(HIGH).bypass());
+    let event = phone.next_event().await;
+    assert_eq!(world.call(Operation::Away { mode: AwayMode::Off, duration_ms: None }).await, Outcome::Ok);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(waiting(&held), "switching away mode off does not end a waiting request");
+    assert_eq!(world.status().await.pending.len(), 1);
+    assert_eq!(answer(world.gate(Gate::bash(HIGH).bypass()).await.unwrap()), (Verdict::Deny, DecidedBy::Present));
+    assert_eq!(answer(world.gate(Gate::bash(HIGH)).await.unwrap()), (Verdict::Ask, DecidedBy::Present));
+    phone.decide(&event, DecisionKind::Approve, biometric()).await.unwrap();
+    assert_eq!(answer(held.await.unwrap()), (Verdict::Allow, DecidedBy::Phone));
+    assert_eq!(world.call(Operation::Away { mode: AwayMode::Auto, duration_ms: None }).await, Outcome::Ok);
+
+    // 2. `resolve` lets a waiting request through: high or critical risk,
+    //    with or without prompts, and with nothing that shows a person.
+    for command in [HIGH, CRITICAL] {
+        let held = world.gate(Gate::bash(command).bypass());
+        let event = phone.next_event().await;
+        let resolve = Operation::Resolve { event_id: Some(event.event_id.clone()), allow: true, reason: None };
+        assert_eq!(world.call(resolve).await, Outcome::Ok);
+        assert_eq!(answer(held.await.unwrap()), (Verdict::Allow, DecidedBy::Local), "{command}");
+    }
+    let last = decision_record(&world).pop().unwrap();
+    assert_eq!((last["risk_level"].as_str(), last["how"].as_str()), (Some("CRITICAL"), Some("local")), "{last}");
+
+    // 3. Revoking the only phone ends what waits for it as "no decision":
+    //    the harness's own prompt, or a denial where there is none.
+    let prompts = world.gate(Gate::bash(HIGH));
+    phone.next_event().await;
+    let bypass = world.gate(Gate::bash("git push origin release").bypass());
+    phone.next_event().await;
+    let revoke = Operation::DevicesRevoke { device_id: phone.device_id.clone() };
+    assert_eq!(world.call(revoke).await, Outcome::Ok);
+    assert_eq!(answer(prompts.await.unwrap()), (Verdict::Ask, DecidedBy::Offline));
+    assert_eq!(answer(bypass.await.unwrap()), (Verdict::Deny, DecidedBy::Offline));
+
+    // 4. The policy file is read for every request. One line in it lets a
+    //    high risk through from then on, with no restart and no question.
+    assert_eq!(answer(world.gate(Gate::bash(HIGH).bypass()).await.unwrap()), (Verdict::Deny, DecidedBy::NoDevice));
+    let loose = "[general]\nask_threshold = \"critical\"\nbypass_ask_threshold = \"critical\"\n";
+    std::fs::write(world.home.path().join("config.toml"), loose).unwrap();
+    assert_eq!(answer(world.gate(Gate::bash(HIGH).bypass()).await.unwrap()), (Verdict::Allow, DecidedBy::Policy));
+    assert_eq!(answer(world.gate(Gate::bash(HIGH)).await.unwrap()), (Verdict::Allow, DecidedBy::Policy));
+    world.stop().await;
+}
