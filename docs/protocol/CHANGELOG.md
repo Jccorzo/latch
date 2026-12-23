@@ -87,6 +87,17 @@ are `prepare_seal_signed` and `seal_signed`, and a phone opens with
 `decision::check_unsigned` (every rule of the decision check except the
 signature).
 
+Also with no change on the wire, in how the reference crates hold secrets:
+
+| Type | Before | Now |
+|:--|:--|:--|
+| `latch_proto::pairing::PairingLink` | `pairing_secret` was a public field, and `Debug` printed it | The field is private: read it with `pairing_secret()`, build a link with `PairingLink::new`. `Debug` leaves the secret out. The secret is wiped when the link is dropped, so a field can no longer be moved out of a link: clone it |
+| `latch_crypto::keys::AgreementKeypair` | `private` was a public field | Read it with `private()`. `Debug` prints the public key only |
+| `latch_crypto::keys::SigningIdentity` | No `Debug` | `Debug` prints the public key only |
+| `latch_crypto::blob::SealedBlob` | `key` was a public field and stayed in memory | Read it with `key()`; take the stored bytes with `into_ciphertext()`. The key is wiped when the value is dropped, and `Debug` leaves it out |
+| `latch_crypto::session::Session` | Implemented `Serialize` and `Deserialize`, so a session could be read from JSON without the version check | Implements neither. `to_bytes` writes a session and `from_bytes` is the only way to read one; it checks the version and refuses anything after the state. The stored bytes are the same as before |
+| `software-signer`, the feature of `latch-crypto` with a decision key in process memory | On by default | Off by default. The test phone, the conformance suite, the vectors and tests turn it on |
+
 Not changed: a device has one decision key (`decision_key`), and it signs
 every decision. `user_presence` stays the phone app's own statement
 ([open-items.md](open-items.md#r-5-user_presence-is-self-reported)).

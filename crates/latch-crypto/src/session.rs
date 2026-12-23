@@ -179,6 +179,12 @@ mod id_hex {
 #[derive(Clone, Serialize, Deserialize)]
 struct StoredKey(#[serde(with = "key_b64")] [u8; 32]);
 
+impl Drop for StoredKey {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Chain {
     key: StoredKey,
@@ -187,14 +193,18 @@ struct Chain {
 
 /// One end of a session. Holds secret chain keys: store the serialised form
 /// only where the platform protects it (keychain, keystore).
-#[derive(Clone, Serialize, Deserialize)]
+///
+/// The keys are wiped when the value is dropped, and `Debug` prints none of
+/// them. The type does not implement `Serialize` or `Deserialize`: a
+/// session is written with [`Session::to_bytes`] and read back only with
+/// [`Session::from_bytes`], which checks the version of the stored form.
+#[derive(Clone)]
 pub struct Session {
     state_version: u8,
     role: Role,
     workstation_id: String,
     device_id: String,
     /// Public. In the header of every envelope of this session.
-    #[serde(with = "id_hex")]
     session_id: [u8; SESSION_ID_LEN],
     epoch: u32,
     send: Chain,
@@ -204,6 +214,25 @@ pub struct Session {
     skipped: BTreeMap<u64, StoredKey>,
     /// Every skipped sequence number below this one has had its key
     /// discarded unused. 0 while no key was ever discarded.
+    recv_floor: u64,
+}
+
+/// The stored form of a [`Session`], field for field. It exists so that the
+/// way a session is written and read stays private to this module: nothing
+/// outside can build a `Session` from JSON and skip the version check.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "Session")]
+struct StoredSession {
+    state_version: u8,
+    role: Role,
+    workstation_id: String,
+    device_id: String,
+    #[serde(with = "id_hex")]
+    session_id: [u8; SESSION_ID_LEN],
+    epoch: u32,
+    send: Chain,
+    recv: Chain,
+    skipped: BTreeMap<u64, StoredKey>,
     recv_floor: u64,
 }
 
@@ -377,11 +406,19 @@ impl Session {
 
     /// Serialises the state. The result contains secret keys.
     pub fn to_bytes(&self) -> Vec<u8> {
-        serde_json::to_vec(self).expect("session state serialises")
+        let mut out = Vec::new();
+        StoredSession::serialize(self, &mut serde_json::Serializer::new(&mut out)).expect("session state serialises");
+        out
     }
 
+    /// Reads a state written by [`Session::to_bytes`]. This is the only way
+    /// to restore a session. A state of another version, or with anything
+    /// after it, is refused.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, CryptoError> {
-        let session: Session = serde_json::from_slice(bytes).map_err(|_| CryptoError::State)?;
+        let mut reader = serde_json::Deserializer::from_slice(bytes);
+        let session = StoredSession::deserialize(&mut reader).map_err(|_| CryptoError::State)?;
+        // `session` is dropped, and its keys wiped, on either failure.
+        reader.end().map_err(|_| CryptoError::State)?;
         if session.state_version != STATE_VERSION {
             return Err(CryptoError::State);
         }
@@ -1040,6 +1077,56 @@ pub(crate) mod tests {
         assert!(!String::from_utf8(phone.to_bytes())
             .unwrap()
             .contains(&latch_proto::encoding::b64_encode(&[0x11; 32])));
+    }
+
+    /// A session is restored through `from_bytes` and nothing else, and
+    /// `from_bytes` takes exactly one stored state of this version.
+    #[test]
+    fn a_stored_state_is_read_whole_or_not_at_all() {
+        let (_, phone) = pair();
+        let stored = phone.to_bytes();
+        assert!(Session::from_bytes(&stored).is_ok());
+        for extra in [&b" {}"[..], b"x", b"\0", b"{\"state_version\":0}"] {
+            let longer = [&stored[..], extra].concat();
+            assert_eq!(Session::from_bytes(&longer).err(), Some(CryptoError::State), "{extra:?}");
+        }
+        // White space after the state is not content.
+        assert!(Session::from_bytes(&[&stored[..], b"\n"].concat()).is_ok());
+        // Another version, written by an older or a later build.
+        let text = String::from_utf8(stored).unwrap();
+        let version = format!("\"state_version\":{STATE_VERSION}");
+        assert!(text.contains(&version));
+        for other in [0, STATE_VERSION + 1, 255] {
+            let changed = text.replace(&version, &format!("\"state_version\":{other}"));
+            assert_eq!(Session::from_bytes(changed.as_bytes()).err(), Some(CryptoError::State), "{other}");
+        }
+    }
+
+    /// `{:?}` of a session, in a log line or a failed assertion, prints no
+    /// key: not the chain keys and not a key kept for a skipped number.
+    #[test]
+    fn debug_output_holds_no_key() {
+        let (mut wks, mut phone) = pair();
+        let first = wks.seal_with_nonce(b"one", [1; 24]).unwrap();
+        let second = wks.seal_with_nonce(b"two", [2; 24]).unwrap();
+        // Opening the second one first leaves a skipped key in the state.
+        phone.open_payload(&second).unwrap();
+        let stored: serde_json::Value = serde_json::from_slice(&phone.to_bytes()).unwrap();
+        let mut keys = vec![
+            stored["send"]["key"].as_str().unwrap().to_owned(),
+            stored["recv"]["key"].as_str().unwrap().to_owned(),
+        ];
+        let skipped = stored["skipped"].as_object().unwrap();
+        assert_eq!(skipped.len(), 1);
+        keys.extend(skipped.values().map(|key| key.as_str().unwrap().to_owned()));
+        for text in [format!("{phone:?}"), format!("{phone:#?}")] {
+            for key in &keys {
+                let bytes = latch_proto::encoding::b64_decode(key).unwrap();
+                assert!(!text.contains(key.as_str()) && !text.contains(&hex::encode(&bytes)), "{text}");
+            }
+            assert!(!text.contains("key"), "{text}");
+        }
+        drop(first);
     }
 
     #[test]

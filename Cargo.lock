@@ -1232,6 +1232,7 @@ dependencies = [
  "hex",
  "hkdf",
  "hmac",
+ "latch-crypto",
  "latch-proto",
  "p256",
  "serde",
@@ -1344,6 +1345,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+ "zeroize",
 ]
 
 [[package]]

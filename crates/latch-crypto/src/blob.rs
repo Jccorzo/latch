@@ -12,11 +12,43 @@ use crate::CryptoError;
 
 const AAD: &[u8] = b"latch/v0/blob";
 
+/// A blob as it is stored on the relay, with the key that opens it.
+///
+/// The key is wiped when the value is dropped, and `Debug` does not print
+/// it.
 pub struct SealedBlob {
-    pub key: [u8; 32],
+    key: [u8; 32],
     /// 24-byte nonce followed by ciphertext and tag.
     pub ciphertext: Vec<u8>,
     pub ciphertext_sha256: [u8; 32],
+}
+
+impl SealedBlob {
+    /// The key that opens the blob. It travels to the phone inside the
+    /// event's envelope and goes nowhere else.
+    pub fn key(&self) -> &[u8; 32] {
+        &self.key
+    }
+
+    /// Takes the stored bytes out, for the upload. The key is wiped.
+    pub fn into_ciphertext(mut self) -> Vec<u8> {
+        std::mem::take(&mut self.ciphertext)
+    }
+}
+
+impl Drop for SealedBlob {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.key);
+    }
+}
+
+impl std::fmt::Debug for SealedBlob {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SealedBlob")
+            .field("ciphertext_len", &self.ciphertext.len())
+            .field("ciphertext_sha256", &hex::encode(self.ciphertext_sha256))
+            .finish_non_exhaustive()
+    }
 }
 
 /// Encrypts a blob under a fresh random key and nonce.
@@ -58,11 +90,22 @@ mod tests {
     #[test]
     fn round_trip_and_tamper() {
         let sealed = seal(b"diff --git a/x b/x");
-        assert_eq!(open(&sealed.key, &sealed.ciphertext).unwrap(), b"diff --git a/x b/x");
+        assert_eq!(open(sealed.key(), &sealed.ciphertext).unwrap(), b"diff --git a/x b/x");
         let mut bad = sealed.ciphertext.clone();
         *bad.last_mut().unwrap() ^= 1;
-        assert_eq!(open(&sealed.key, &bad), Err(CryptoError::Authentication));
+        assert_eq!(open(sealed.key(), &bad), Err(CryptoError::Authentication));
         assert_eq!(open(&[0u8; 32], &sealed.ciphertext), Err(CryptoError::Authentication));
+    }
+
+    #[test]
+    fn debug_output_holds_no_key() {
+        let sealed = seal_with(&[0x5a; 32], &[0x42; 24], b"diff");
+        for text in [format!("{sealed:?}"), format!("{sealed:#?}")] {
+            assert!(!text.contains("5a5a") && !text.contains("90, 90"), "{text}");
+            assert!(text.contains(&hex::encode(sealed.ciphertext_sha256)), "{text}");
+        }
+        let ciphertext = sealed.ciphertext.clone();
+        assert_eq!(sealed.into_ciphertext(), ciphertext);
     }
 
     #[test]
@@ -71,7 +114,7 @@ mod tests {
         let a = seal_with(&key, &nonce, b"diff");
         let b = seal_with(&key, &nonce, b"diff");
         assert_eq!(a.ciphertext, b.ciphertext);
-        assert_eq!(a.key, key);
+        assert_eq!(a.key(), &key);
         assert_eq!(&a.ciphertext[..24], &nonce);
         assert_eq!(a.ciphertext.len(), 24 + 4 + 16);
         assert_eq!(a.ciphertext_sha256, <[u8; 32]>::from(Sha256::digest(&a.ciphertext)));

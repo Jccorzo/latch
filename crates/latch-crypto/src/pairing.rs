@@ -269,17 +269,17 @@ impl PairingOffer {
         reveal: [u8; REVEAL_LEN],
     ) -> Self {
         let pairing_key = AgreementKeypair::from_private(pairing_private);
-        let link = PairingLink {
-            relay: relay.to_owned(),
-            slot_id: slot_id.to_owned(),
-            workstation_id: workstation_id.to_owned(),
-            workstation_label: workstation_label.to_owned(),
-            pairing_key: pairing_key.public,
+        let link = PairingLink::new(
+            relay,
+            slot_id,
+            workstation_id,
+            workstation_label,
+            pairing_key.public,
             pairing_secret,
             identity_key,
-            commitment: commitment(&reveal),
+            commitment(&reveal),
             referrer,
-        };
+        );
         PairingOffer { link, pairing_key, reveal }
     }
 
@@ -331,8 +331,8 @@ impl PairingOffer {
         let params: snow::params::NoiseParams = NOISE_PATTERN.parse().map_err(|_| CryptoError::Handshake)?;
         let prologue = prologue(&self.link);
         let mut state = snow::Builder::new(params)
-            .local_private_key(&self.pairing_key.private)
-            .and_then(|b| b.psk(1, &self.link.pairing_secret))
+            .local_private_key(self.pairing_key.private())
+            .and_then(|b| b.psk(1, self.link.pairing_secret()))
             .and_then(|b| b.prologue(&prologue))
             .and_then(|b| b.build_responder())
             .map_err(|_| CryptoError::Handshake)?;
@@ -461,7 +461,7 @@ fn respond_raw(
     let mut builder = snow::Builder::new(params)
         .local_private_key(device_agreement_private)
         .and_then(|b| b.remote_public_key(&link.pairing_key))
-        .and_then(|b| b.psk(1, &link.pairing_secret))
+        .and_then(|b| b.psk(1, link.pairing_secret()))
         .and_then(|b| b.prologue(&prologue))
         .map_err(|_| CryptoError::Handshake)?;
     if let Some(ephemeral) = ephemeral_private {
@@ -520,7 +520,7 @@ pub(crate) mod tests {
         change(&mut described);
         // Sent as it is: `respond` refuses to send what `accept` refuses.
         let payload = serde_json::to_vec(&described).unwrap();
-        let private = AgreementKeypair::generate().private;
+        let private = *AgreementKeypair::generate().private();
         let response = respond_raw(offer.link(), &payload, &described.device_id, &private, None).unwrap();
         offer.accept(&response.handshake)
     }
@@ -536,7 +536,7 @@ pub(crate) mod tests {
             // The phone's side refuses to send it in the first place.
             let mut described = device();
             described.device_id = claimed.into();
-            let sent = respond(offer().link(), &described, &AgreementKeypair::generate().private);
+            let sent = respond(offer().link(), &described, AgreementKeypair::generate().private());
             assert_eq!(sent.unwrap_err(), CryptoError::DeviceId, "{claimed}");
         }
         // The key changed and the identifier did not.
@@ -559,7 +559,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_phone_cannot_send_a_description_the_workstation_would_refuse() {
-        let private = AgreementKeypair::generate().private;
+        let private = *AgreementKeypair::generate().private();
         let mut bad_key = device();
         bad_key.decision_key = vec![4; 65];
         assert_eq!(respond(offer().link(), &bad_key, &private).unwrap_err(), CryptoError::DeviceKey("decision_key"));
@@ -574,7 +574,7 @@ pub(crate) mod tests {
         let phone_key = AgreementKeypair::generate();
         // The phone only ever sees the link as text.
         let link = PairingLink::parse(&offer.link().to_app_url()).unwrap();
-        let response = respond(&link, &device(), &phone_key.private).unwrap();
+        let response = respond(&link, &device(), phone_key.private()).unwrap();
         let accepted = offer.accept(&response.handshake).unwrap();
 
         assert_eq!(accepted.device, device());
@@ -608,8 +608,10 @@ pub(crate) mod tests {
     fn wrong_secret_fails() {
         let offer = offer();
         let mut link = offer.link().clone();
-        link.pairing_secret[0] ^= 1;
-        let response = respond(&link, &device(), &AgreementKeypair::generate().private).unwrap();
+        let mut secret = *link.pairing_secret();
+        secret[0] ^= 1;
+        link.set_pairing_secret(secret);
+        let response = respond(&link, &device(), AgreementKeypair::generate().private()).unwrap();
         assert_eq!(offer.accept(&response.handshake).unwrap_err(), CryptoError::Handshake);
     }
 
@@ -623,7 +625,7 @@ pub(crate) mod tests {
                 1 => link.workstation_id.push('x'),
                 _ => link.identity_key[0] ^= 1,
             }
-            let response = respond(&link, &device(), &AgreementKeypair::generate().private).unwrap();
+            let response = respond(&link, &device(), AgreementKeypair::generate().private()).unwrap();
             assert_eq!(offer.accept(&response.handshake).unwrap_err(), CryptoError::Handshake);
         }
     }
@@ -648,7 +650,7 @@ pub(crate) mod tests {
     fn a_revealed_value_that_the_link_did_not_commit_to_gives_no_code() {
         let pending = || {
             let offer = fixed_offer();
-            let response = respond(offer.link(), &device(), &AgreementKeypair::generate().private).unwrap();
+            let response = respond(offer.link(), &device(), AgreementKeypair::generate().private()).unwrap();
             (response.pending_code, offer.accept(&response.handshake).unwrap())
         };
         // Another value, a value of another length, no value.
@@ -672,7 +674,7 @@ pub(crate) mod tests {
         let offer = fixed_offer();
         let mut link = offer.link().clone();
         link.commitment = commitment(&[1; 32]);
-        let response = respond(&link, &device(), &AgreementKeypair::generate().private).unwrap();
+        let response = respond(&link, &device(), AgreementKeypair::generate().private()).unwrap();
         assert_eq!(offer.accept(&response.handshake).unwrap_err(), CryptoError::Handshake);
     }
 
@@ -694,7 +696,7 @@ pub(crate) mod tests {
                 [8; 32],
                 value,
             );
-            let response = respond_with_ephemeral(offer.link(), &device(), &phone.private, &ephemeral).unwrap();
+            let response = respond_with_ephemeral(offer.link(), &device(), phone.private(), &ephemeral).unwrap();
             offer.accept(&response.handshake).unwrap().code
         };
         assert_eq!(with_value([6; 32]), with_value([6; 32]));
@@ -714,7 +716,7 @@ pub(crate) mod tests {
         // refused handshake uses the offer up and the value goes with it:
         // there is nothing to send, and no second handshake to read.
         let offer = fixed_offer();
-        let response = respond(offer.link(), &device(), &AgreementKeypair::generate().private).unwrap();
+        let response = respond(offer.link(), &device(), AgreementKeypair::generate().private()).unwrap();
         let mut bad = response.handshake.clone();
         bad[40] ^= 1;
         assert_eq!(offer.accept(&bad).unwrap_err(), CryptoError::Handshake);
@@ -727,7 +729,7 @@ pub(crate) mod tests {
     #[test]
     fn a_pending_code_survives_being_stored_and_shows_nothing() {
         let offer = fixed_offer();
-        let response = respond(offer.link(), &device(), &AgreementKeypair::generate().private).unwrap();
+        let response = respond(offer.link(), &device(), AgreementKeypair::generate().private()).unwrap();
         let accepted = offer.accept(&response.handshake).unwrap();
         let bytes = response.pending_code.to_bytes();
         assert_eq!(format!("{:?}", response.pending_code), "PendingCode(..)");
@@ -738,7 +740,7 @@ pub(crate) mod tests {
 
     #[test]
     fn tampered_handshake_fails() {
-        let response = respond(fixed_offer().link(), &device(), &AgreementKeypair::generate().private).unwrap();
+        let response = respond(fixed_offer().link(), &device(), AgreementKeypair::generate().private()).unwrap();
         for index in [0, 31, 40, response.handshake.len() - 1] {
             let mut bad = response.handshake.clone();
             bad[index] ^= 1;
@@ -752,8 +754,8 @@ pub(crate) mod tests {
     #[test]
     fn a_second_phone_gets_a_different_code_and_session() {
         let offer = offer();
-        let a = respond(offer.link(), &device(), &AgreementKeypair::generate().private).unwrap();
-        let b = respond(offer.link(), &device(), &AgreementKeypair::generate().private).unwrap();
+        let a = respond(offer.link(), &device(), AgreementKeypair::generate().private()).unwrap();
+        let b = respond(offer.link(), &device(), AgreementKeypair::generate().private()).unwrap();
         let accepted = offer.accept(&a.handshake).unwrap();
         let mut wks = accepted.session;
         let mut other_phone = b.session;
@@ -774,12 +776,12 @@ pub(crate) mod tests {
         let first = offer();
         let first_link = first.link().clone();
         let phone = AgreementKeypair::generate();
-        let answer = respond(&first_link, &device(), &phone.private).unwrap();
+        let answer = respond(&first_link, &device(), phone.private()).unwrap();
         first.accept(&answer.handshake).unwrap();
 
         let second = offer();
         assert_ne!(second.link().pairing_key, first_link.pairing_key);
-        assert_ne!(second.link().pairing_secret, first_link.pairing_secret);
+        assert_ne!(second.link().pairing_secret(), first_link.pairing_secret());
         assert_eq!(second.accept(&answer.handshake).unwrap_err(), CryptoError::Handshake);
     }
 

@@ -17,7 +17,16 @@ pub fn random_bytes<const N: usize>() -> [u8; N] {
 /// A workstation has one as its identity and signs its relay login with it.
 /// A phone has one to sign its requests to the relay. Neither signs decisions:
 /// that is the phone's P-256 key, held in hardware.
+///
+/// The secret is wiped when the value is dropped (`ed25519-dalek` does
+/// that), and `Debug` prints the public key only.
 pub struct SigningIdentity(SigningKey);
+
+impl std::fmt::Debug for SigningIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SigningIdentity").field("public", &hex::encode(self.public())).finish_non_exhaustive()
+    }
+}
 
 impl SigningIdentity {
     pub fn generate() -> Self {
@@ -69,21 +78,38 @@ pub fn validate_auth_key(public: &[u8]) -> Result<(), CryptoError> {
     Ok(())
 }
 
-/// An X25519 key pair.
+/// An X25519 key pair. The secret half is wiped when the value is dropped,
+/// and `Debug` prints the public half only.
 #[derive(Clone)]
 pub struct AgreementKeypair {
-    pub private: [u8; 32],
+    private: [u8; 32],
+    /// The public key.
     pub public: [u8; 32],
 }
 
 impl AgreementKeypair {
     pub fn generate() -> Self {
-        Self::from_private(random_bytes::<32>())
+        let mut private = random_bytes::<32>();
+        let pair = Self::from_private(private);
+        private.zeroize();
+        pair
     }
 
     pub fn from_private(private: [u8; 32]) -> Self {
         let public = x25519_dalek::x25519(private, x25519_dalek::X25519_BASEPOINT_BYTES);
         AgreementKeypair { private, public }
+    }
+
+    /// The secret key. Store it only where the platform protects it, and
+    /// wipe any copy made of it.
+    pub fn private(&self) -> &[u8; 32] {
+        &self.private
+    }
+}
+
+impl std::fmt::Debug for AgreementKeypair {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AgreementKeypair").field("public", &hex::encode(self.public)).finish_non_exhaustive()
     }
 }
 
@@ -106,6 +132,21 @@ pub(crate) mod tests {
         let other = SigningIdentity::generate();
         assert_eq!(verify_signature(&other.public(), b"hello", &sig), Err(CryptoError::Signature));
         assert_eq!(verify_signature(&[0u8; 31], b"hello", &sig), Err(CryptoError::Key));
+    }
+
+    /// Whatever prints a key with `{:?}`, a log line or a failed assertion,
+    /// must not print the secret.
+    #[test]
+    fn debug_output_holds_no_secret() {
+        let secret = [0x5au8; 32];
+        let identity = SigningIdentity::from_bytes(&secret);
+        let pair = AgreementKeypair::from_private(secret);
+        for text in [format!("{identity:?}"), format!("{identity:#?}"), format!("{pair:?}"), format!("{pair:#?}")] {
+            assert!(!text.contains(&hex::encode(secret)), "{text}");
+            assert!(!text.contains("90, 90") && !text.contains("5a5a"), "{text}");
+        }
+        assert!(format!("{identity:?}").contains(&hex::encode(identity.public())));
+        assert!(format!("{pair:?}").contains(&hex::encode(pair.public)));
     }
 
     #[test]

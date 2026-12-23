@@ -203,7 +203,7 @@ impl From<&PairingLink> for ParsedLink {
             workstation_id: link.workstation_id.clone(),
             workstation_label: link.workstation_label.clone(),
             pairing_key_hex: hex::encode(link.pairing_key),
-            pairing_secret_hex: hex::encode(link.pairing_secret),
+            pairing_secret_hex: hex::encode(link.pairing_secret()),
             identity_key_hex: hex::encode(link.identity_key),
             commitment_hex: hex::encode(link.commitment),
             referrer: link.referrer.clone(),
@@ -350,7 +350,7 @@ fn pairing_vector(name: &str, description: &str, inputs: PairingInputs, with_env
     let link = offer.link().clone();
     let agreement = AgreementKeypair::from_private(fixtures::PHONE_AGREEMENT_PRIVATE);
     let ephemeral = AgreementKeypair::from_private(fixtures::PHONE_EPHEMERAL_PRIVATE);
-    let response = respond_with_ephemeral(&link, &inputs.device, &agreement.private, &ephemeral.private)
+    let response = respond_with_ephemeral(&link, &inputs.device, agreement.private(), ephemeral.private())
         .expect("fixture handshake succeeds");
     let accepted = offer.accept(&response.handshake).expect("fixture handshake is accepted");
     // The phone holds the code key until the value arrives.
@@ -527,7 +527,11 @@ pub fn generate() -> PairingFile {
         reject(
             "wrong_pairing_secret",
             "The phone used a pairing secret that differs in one bit.",
-            changed_link(&|l| l.pairing_secret[0] ^= 1),
+            changed_link(&|l| {
+                let mut secret = *l.pairing_secret();
+                secret[0] ^= 1;
+                l.set_pairing_secret(secret);
+            }),
             "handshake",
         ),
         reject(
@@ -1131,7 +1135,7 @@ pub fn verify(file: &PairingFile) -> Result<(), String> {
             return Err(format!("{at}: device public keys differ"));
         }
         let parsed = PairingLink::parse(&e.app_url).map_err(|err| err.to_string())?;
-        let response = respond_with_ephemeral(&parsed, &v.inputs.device, &agreement.private, &ephemeral.private)
+        let response = respond_with_ephemeral(&parsed, &v.inputs.device, agreement.private(), ephemeral.private())
             .map_err(|err| format!("{at}: phone side failed: {err}"))?;
         let handshake = unhex(&e.handshake_hex)?;
         if response.handshake != handshake || join(&e.handshake_parts)? != handshake {

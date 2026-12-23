@@ -66,12 +66,12 @@ pub const KEY: [u8; 32] = [0x0b; 32];
 
 /// The example blob as stored: nonce, ciphertext, tag.
 pub fn sample_ciphertext() -> Vec<u8> {
-    blob::seal_with(&KEY, &fixtures::counting(0xc0), fixtures::SAMPLE_DIFF.as_bytes()).ciphertext
+    blob::seal_with(&KEY, &fixtures::counting(0xc0), fixtures::SAMPLE_DIFF.as_bytes()).into_ciphertext()
 }
 
 fn vector(name: &str, description: &str, plaintext: &[u8]) -> BlobVector {
     let nonce: [u8; 24] = fixtures::counting(0xc0);
-    let ciphertext = blob::seal_with(&KEY, &nonce, plaintext).ciphertext;
+    let ciphertext = blob::seal_with(&KEY, &nonce, plaintext).into_ciphertext();
     let split = ciphertext.len() - 16;
     let parts = Parts::new()
         .raw("nonce", &ciphertext[..24])
@@ -149,7 +149,7 @@ pub fn verify(file: &BlobFile) -> Result<(), String> {
         }
         let nonce: [u8; 24] = unhex_n(&v.nonce_hex)?;
         let sealed = blob::seal_with(&key, &nonce, &plaintext);
-        if sealed.ciphertext != ciphertext || sealed.key != key {
+        if sealed.ciphertext != ciphertext || sealed.key() != &key {
             return Err(format!("{}: the library seals to another ciphertext", v.name));
         }
         if hex::encode(sealed.ciphertext_sha256) != v.ciphertext_sha256_hex {
@@ -191,13 +191,13 @@ pub fn verify(file: &BlobFile) -> Result<(), String> {
     let sealed = blob::seal(b"round trip");
     if sealed.ciphertext.len() != 24 + 10 + 16
         || Sha256::digest(&sealed.ciphertext).as_slice() != sealed.ciphertext_sha256
-        || blob::open(&sealed.key, &sealed.ciphertext).as_deref() != Ok(b"round trip".as_slice())
+        || blob::open(sealed.key(), &sealed.ciphertext).as_deref() != Ok(b"round trip".as_slice())
     {
         return Err("the library's sealed blob does not have the documented shape".into());
     }
     // A random key and nonce each time: two blobs never share either.
     let again = blob::seal(b"round trip");
-    if again.key == sealed.key || again.ciphertext[..24] == sealed.ciphertext[..24] {
+    if again.key() == sealed.key() || again.ciphertext[..24] == sealed.ciphertext[..24] {
         return Err("the library reused a blob key or nonce".into());
     }
     Ok(())

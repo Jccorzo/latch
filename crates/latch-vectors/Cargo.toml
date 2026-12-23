@@ -10,7 +10,8 @@ publish = false
 
 [dependencies]
 latch-proto.workspace = true
-latch-crypto.workspace = true
+# The vectors are signed with fixed decision keys in process memory.
+latch-crypto = { workspace = true, features = ["software-signer"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "1"

@@ -18,7 +18,11 @@ pub const PAIRING_LINK_VERSION: u32 = 1;
 /// - `https://<host>/pair#<parameters>` for the App Clip and Instant App. The
 ///   parameters sit in the fragment so that they are not sent to the web
 ///   server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// A link holds the pairing secret. The secret is wiped when the link is
+/// dropped, `Debug` does not print it, and it is read through
+/// [`PairingLink::pairing_secret`].
+#[derive(Clone, PartialEq, Eq)]
 pub struct PairingLink {
     /// Base URL of the relay, such as `https://relay.example`. See
     /// [`validate_relay_url`] for what is accepted.
@@ -31,7 +35,7 @@ pub struct PairingLink {
     /// Single-use X25519 public key for this pairing attempt.
     pub pairing_key: [u8; 32],
     /// Single-use 32-byte secret mixed into the handshake.
-    pub pairing_secret: [u8; 32],
+    pairing_secret: [u8; 32],
     /// The workstation's long-term Ed25519 public key.
     pub identity_key: [u8; 32],
     /// A hash that commits the workstation to a random value it keeps
@@ -43,7 +47,70 @@ pub struct PairingLink {
     pub referrer: Option<String>,
 }
 
+impl Drop for PairingLink {
+    fn drop(&mut self) {
+        zeroize::Zeroize::zeroize(&mut self.pairing_secret);
+    }
+}
+
+impl std::fmt::Debug for PairingLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingLink")
+            .field("relay", &self.relay)
+            .field("slot_id", &self.slot_id)
+            .field("workstation_id", &self.workstation_id)
+            .field("workstation_label", &self.workstation_label)
+            .field("pairing_key", &hex::encode(self.pairing_key))
+            .field("identity_key", &hex::encode(self.identity_key))
+            .field("commitment", &hex::encode(self.commitment))
+            .field("referrer", &self.referrer)
+            .finish_non_exhaustive()
+    }
+}
+
 impl PairingLink {
+    /// Puts a link together from its parts. Nothing is checked here:
+    /// [`PairingLink::validate`] applies the rules, and
+    /// [`PairingLink::parse`] applies them to every link it reads.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        relay: &str,
+        slot_id: &str,
+        workstation_id: &str,
+        workstation_label: &str,
+        pairing_key: [u8; 32],
+        pairing_secret: [u8; 32],
+        identity_key: [u8; 32],
+        commitment: [u8; 32],
+        referrer: Option<String>,
+    ) -> Self {
+        PairingLink {
+            relay: relay.to_owned(),
+            slot_id: slot_id.to_owned(),
+            workstation_id: workstation_id.to_owned(),
+            workstation_label: workstation_label.to_owned(),
+            pairing_key,
+            pairing_secret,
+            identity_key,
+            commitment,
+            referrer,
+        }
+    }
+
+    /// The single-use secret of this pairing attempt. Whoever holds it and
+    /// the rest of the link can answer the pairing: do not log it, and wipe
+    /// any copy made of it.
+    pub fn pairing_secret(&self) -> &[u8; 32] {
+        &self.pairing_secret
+    }
+
+    /// Replaces the secret. For tests and test vectors, which need a link
+    /// that is wrong in one place.
+    #[doc(hidden)]
+    pub fn set_pairing_secret(&mut self, pairing_secret: [u8; 32]) {
+        self.pairing_secret = pairing_secret;
+    }
+
     fn parameters(&self) -> String {
         let mut q = form_urlencoded::Serializer::new(String::new());
         q.append_pair("v", &PAIRING_LINK_VERSION.to_string());
@@ -288,17 +355,35 @@ mod tests {
     use super::*;
 
     fn link() -> PairingLink {
-        PairingLink {
-            relay: "https://relay.example".into(),
-            slot_id: "slot_01ABC".into(),
-            workstation_id: "wks_01DEF".into(),
-            workstation_label: "Work MacBook & co".into(),
-            pairing_key: [1; 32],
-            pairing_secret: [2; 32],
-            identity_key: [3; 32],
-            commitment: [4; 32],
-            referrer: Some("conductor".into()),
+        PairingLink::new(
+            "https://relay.example",
+            "slot_01ABC",
+            "wks_01DEF",
+            "Work MacBook & co",
+            [1; 32],
+            [2; 32],
+            [3; 32],
+            [4; 32],
+            Some("conductor".into()),
+        )
+    }
+
+    /// A link is printed by logs and failed assertions. The secret is not
+    /// in what they print, in either form of `{:?}`.
+    #[test]
+    fn debug_output_holds_no_secret() {
+        let mut link = link();
+        link.set_pairing_secret([0x5a; 32]);
+        for text in [format!("{link:?}"), format!("{link:#?}")] {
+            assert!(!text.contains(&hex::encode([0x5au8; 32])), "{text}");
+            assert!(!text.contains(&b64_encode(&[0x5a; 32])), "{text}");
+            assert!(!text.contains("90, 90") && !text.contains("secret"), "{text}");
+            // What is not secret is still there, to make a log useful.
+            assert!(text.contains("slot_01ABC") && text.contains(&hex::encode([1u8; 32])), "{text}");
         }
+        assert_eq!(link.pairing_secret(), &[0x5a; 32]);
+        // The secret still travels in the link itself.
+        assert!(link.to_app_url().contains(&b64_encode(&[0x5a; 32])));
     }
 
     #[test]
