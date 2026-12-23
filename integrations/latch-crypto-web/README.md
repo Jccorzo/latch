@@ -68,6 +68,7 @@ try {
 | `test/parity.test.ts` | The same calls in the module and in the native library give the same bytes |
 | `test/robustness.test.ts` | Malformed input in every place of every function: an error with a code, never a fault |
 | `test/signatures.test.ts` | Which key and signature forms of WebCrypto are accepted |
+| `test/docs.test.ts` | The TypeScript in the guide compiles against the package |
 | `test/e2e.test.ts` | A web phone (`test/e2e/`) against the reference relay and a real daemon, in Node |
 | `test/browser/chromium.test.ts` | The same in headless Chromium, in a page and in a service worker; one session shared by both |
 

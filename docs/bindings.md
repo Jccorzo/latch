@@ -1028,7 +1028,8 @@ malformed values in the place of every argument and every field (more than
 ### Keys in a browser
 
 Both signing keys are made by WebCrypto as keys that cannot be exported, and
-the browser signs. The module is given public keys and signatures only.
+the browser signs. The module is given their public halves and their
+signatures, never the keys.
 
 ```ts
 const decision = await crypto.subtle.generateKey(
@@ -1109,9 +1110,10 @@ decision for the web app, and nothing here builds it.
 ### From pairing to approval
 
 This makes the same calls as `integrations/latch-crypto-web/test/e2e/web-phone.ts`,
-which is type-checked and run against a real daemon in Node and in Chromium.
-`store`, `show` and `ask` stand for the app's own code. `store.update` is the
-critical section described below.
+which is run against a real daemon in Node and in Chromium. The TypeScript
+of this section is itself compiled against the package by a test
+(`test/docs.test.ts`); it is not run. `store` and `show` stand for the app's
+own code. `store.update` is the critical section described below.
 
 ```ts
 import * as latch from "@latch/crypto-web";
@@ -1301,9 +1303,10 @@ not change that.
   state and the keys are gone, and the user pairs again.
 - **A copy of the state or of the storage is a copy of the session.** A
   browser profile that is synchronised, restored or cloned brings an old
-  state with it. Nothing detects that for certain, and nothing takes back
-  what a copy has already read or approved. Pairing again makes new keys
-  for what comes after; remove the old device on the workstation.
+  state with it. Nothing detects that for certain. What a copy has read
+  stays read, and what it approved stays approved. All the workstation can
+  do is stop accepting that device: `latch devices revoke <device_id>`.
+  A browser that pairs afterwards is a new device with new keys.
 
 ### Size and build settings
 
@@ -1632,7 +1635,7 @@ Run on Linux, x86-64:
 
 The JavaScript binding, run on Linux, x86-64, with Node 22.23 and the
 headless Chromium 158 that Playwright 1.63 installs
-(`integrations/latch-crypto-web/test`; 110 tests in Node, 17 in Chromium):
+(`integrations/latch-crypto-web/test`; 111 tests in Node, 17 in Chromium):
 
 - **The surface** (`cargo test -p latch-crypto-web`, `surface.test.ts`). Every
   function Swift and Kotlin have is exported with the same arguments; the
