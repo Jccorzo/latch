@@ -270,3 +270,115 @@ jobs:
         run: |
           cargo "+$MSRV" --version
           cargo "+$MSRV" build --workspace --locked
+
+  wasm:
+    # The browser bindings are the contract crates built for
+    # wasm32-unknown-unknown. This job fails when a change makes one of them
+    # stop building there, for example a dependency that needs the operating
+    # system. `latch-proto` and `latch-crypto` are built on their own as
+    # another project would build them: `getrandom` needs its `wasm_js`
+    # feature on this target, and the bindings crate turns it on for itself.
+    name: WebAssembly builds
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy --target wasm32-unknown-unknown --no-self-update
+          rustup default stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: wasm-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      - name: latch-proto and latch-crypto
+        run: |
+          cargo build -p latch-proto --target wasm32-unknown-unknown --features getrandom/wasm_js --locked
+          cargo build -p latch-crypto --target wasm32-unknown-unknown --features getrandom/wasm_js --locked
+      - name: The bindings
+        run: |
+          cargo build -p latch-crypto-web --target wasm32-unknown-unknown --locked
+          cargo clippy -p latch-crypto-web --target wasm32-unknown-unknown --locked -- -D warnings
+
+  web:
+    # The package a web app uses: integrations/latch-crypto-web. It is built
+    # as its README says, and its tests run in Node and in headless Chromium:
+    # the specification's vectors, the same calls against the native library,
+    # malformed input, and a real approval against the reference relay and a
+    # real daemon (docs/bindings.md, "In a browser").
+    #
+    # This job needs the network beyond crates.io: the npm registry for
+    # TypeScript and Playwright, and Playwright's download of Chromium with
+    # the system packages it needs. Nothing it installs runs an install
+    # script: `--ignore-scripts`.
+    #
+    # To verify: this job has not run on a hosted runner. Every step but
+    # "Install Chromium" was run by hand on Linux with the same commands; the
+    # browser tests ran against a Chromium that was already installed.
+    name: Web package (Node and Chromium)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown --no-self-update
+          rustup default stable
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: web-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+      # The tool and the `wasm-bindgen` crate must be the same version, so
+      # the version is read from Cargo.lock. The build script checks it
+      # again and stops if they differ.
+      - name: Install the wasm-bindgen tool
+        run: |
+          version=$(sed -n '/^name = "wasm-bindgen"$/{n;s/^version = "\(.*\)"$/\1/p;}' Cargo.lock)
+          if [ -z "$version" ]; then
+            echo "::error::no wasm-bindgen crate in Cargo.lock"
+            exit 1
+          fi
+          if [ "$(target/tools/bin/wasm-bindgen --version 2>/dev/null)" != "wasm-bindgen $version" ]; then
+            cargo install wasm-bindgen-cli --version "$version" --locked --root target/tools --force
+          fi
+      - name: Install the package's tools
+        working-directory: integrations/latch-crypto-web
+        run: npm ci --ignore-scripts
+      - name: Build
+        working-directory: integrations/latch-crypto-web
+        run: npm run build
+      - name: Type-check
+        working-directory: integrations/latch-crypto-web
+        run: npm run check
+      # The native program the tests compare the module with, and which runs
+      # the relay and the daemon. Built here so that a failure to build it
+      # shows as its own step.
+      - name: Build the native side of the tests
+        run: cargo build -p latch-crypto-web --example peer --locked
+      - name: Tests in Node
+        working-directory: integrations/latch-crypto-web
+        run: npm test
+      - name: Install Chromium
+        working-directory: integrations/latch-crypto-web
+        run: npx playwright install --with-deps chromium
+      - name: Tests in Chromium, in a page and in a service worker
+        working-directory: integrations/latch-crypto-web
+        run: npm run test:browser
