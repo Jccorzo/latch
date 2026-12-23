@@ -2,5 +2,3 @@
 # TypeScript generated from the surface of latch-crypto-ffi.
 src/wasm/
 src/generated/
-# Test code built for the browser.
-test/browser/built/
