@@ -417,10 +417,17 @@ fn one_poll_takes_everything_the_relay_holds() {
     assert_eq!(items.iter().filter(|i| matches!(i, Item::Resolved(_))).count(), 1);
     assert_eq!(phone.pending().len(), 4);
 
-    // A relay that says "more" and gives nothing does not hold the phone.
+    // A relay that says "more" and gives nothing does not hold the phone,
+    // and the next poll gets what waits.
+    let new = |phone: &mut TestPhone| {
+        let items = phone.poll().unwrap().items;
+        items.into_iter().filter(|i| matches!(i, Item::Event(_))).count()
+    };
     wks.relay.inner().page = 0;
     wks.send(&approval("echo last", RiskLevel::Low));
-    assert!(phone.poll().unwrap().items.is_empty());
+    assert_eq!(new(&mut phone), 0);
+    wks.relay.inner().page = 1;
+    assert_eq!(new(&mut phone), 1);
 }
 
 /// Somebody who holds the session's keys (a copy of this phone's state, for
