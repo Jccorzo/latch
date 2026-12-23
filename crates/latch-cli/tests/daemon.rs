@@ -27,7 +27,7 @@ fn status_is_shown() {
 Daemon       running, version 0.0.1-test
 Workstation  wks_1
 Relay        https://relay.example (connected)
-Away mode    auto (you are at the keyboard)
+Away mode    auto (you are taken to be at this computer, so only a session without prompts asks the phone)
 Devices      1 paired
   dev_1  Test phone  ios  paired 2027-01-14
 Pending      1 waiting for a decision
@@ -56,14 +56,14 @@ fn status_shows_what_the_daemon_reports_about_its_troubles() {
     troubled.away_reason = AwayReason::ManualOn;
     troubled.away_until_unix_ms = Some(now + 2 * 3_600_000 + 30_000);
     troubled.quota = Some(QuotaStatus { used: 1000, limit: Some(1000), resets_at_unix_ms: now + 86_400_000 + 30_000 });
-    let problem = "config.toml, line 3, column 1: unknown key. Until this is fixed, every action is asked about";
+    let problem = "config.toml, line 3, column 1: unknown key. Until this is fixed, every action that a deny rule does not deny is asked about";
     troubled.config_problem = Some(problem.into());
     let _daemon = with_status(&scratch, troubled.clone());
     let text = scratch.run(&["status"]).exits(0).stdout;
     for line in [
         "Relay        https://relay.example (not connected: the relay refused the login, for 3h)",
         "Away mode    on (requests go to the phone, back to auto in 2h)",
-        "Config       config.toml, line 3, column 1: unknown key. Until this is fixed, every action is asked about",
+        "Config       config.toml, line 3, column 1: unknown key. Until this is fixed, every action that a deny rule does not deny is asked about",
         "Quota        1000 of 1000 pushes used, starts again in 1d",
     ] {
         assert!(text.lines().any(|l| l == line), "{line:?} is not in:\n{text}");
@@ -80,7 +80,10 @@ fn status_shows_what_the_daemon_reports_about_its_troubles() {
     idle.quota = Some(QuotaStatus { used: 7, limit: None, resets_at_unix_ms: now + 1000 });
     let _daemon = with_status(&scratch, idle);
     let text = scratch.run(&["status"]).exits(0).stdout;
-    assert!(text.contains("Away mode    auto (the keyboard is idle, so requests go to the phone)\n"), "{text}");
+    // The daemon looks at the keyboard only when it is set to. `status`
+    // cannot tell, so it does not say that the keyboard is idle.
+    assert!(text.contains("Away mode    auto (you are taken to be away, so requests go to the phone)\n"), "{text}");
+    assert!(!text.contains("idle") && !text.contains("keyboard"), "{text}");
     assert!(text.contains("  claude-code in /src/orders-api  Bash: git push  "), "{text}");
     assert!(text.contains("Quota        7 pushes used, no limit\n"), "{text}");
 }
@@ -109,6 +112,36 @@ fn an_empty_status_says_what_to_do() {
     ] {
         assert!(text.lines().any(|l| l == line), "{line:?} is not in:\n{text}");
     }
+}
+
+/// Without a relay nothing is "not reported yet", and the network is not
+/// what to check.
+#[test]
+fn a_daemon_without_a_relay_is_shown_as_that() {
+    use latch_proto::local::{AwayReason, RelayDisconnectReason};
+    let scratch = Scratch::new();
+    let mut alone = status(vec![], vec![]);
+    alone.relay = String::new();
+    alone.relay_connected = false;
+    alone.relay_disconnect_reason = Some(RelayDisconnectReason::NotConfigured);
+    alone.away = true;
+    alone.away_reason = AwayReason::Headless;
+    let _daemon = FakeDaemon::start(&scratch, move |operation| match operation {
+        Operation::Status => Some(Reply::Send(Outcome::Status { status: Box::new(alone.clone()) })),
+        Operation::PairStart { .. } => error(LocalErrorCode::RelayUnavailable, "no relay is configured"),
+        _ => None,
+    });
+    let text = scratch.run(&["status"]).exits(0).stdout;
+    for line in [
+        "Relay        none set: nothing goes to a phone. Set `relay` in daemon.toml, or start `latchd --relay URL`",
+        "Away mode    auto (latchd runs with --headless, so requests go to the phone)",
+        "Quota        none: no relay is set",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line:?} is not in:\n{text}");
+    }
+    let ran = scratch.run(&["pair"]).exits(1);
+    assert!(ran.stderr.contains("no relay is configured"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("daemon.toml") && !ran.stderr.contains("network"), "{}", ran.stderr);
 }
 
 #[test]
@@ -383,6 +416,11 @@ fn away_sets_the_mode() {
     assert!(scratch.run(&["away", "off"]).exits(0).stdout.starts_with("Away mode is off:"));
     let auto = scratch.run(&["away", "auto"]).exits(0).stdout;
     assert!(auto.starts_with("Away mode is auto:") && auto.lines().count() == 1, "{auto}");
+    // The default setting never looks at the keyboard: the text must not
+    // say that an idle keyboard is what sends requests to the phone.
+    assert!(auto.contains("`presence`") && !auto.contains("idle"), "{auto}");
+    let help = scratch.run(&["away", "--help"]).exits(0).stdout;
+    assert!(help.contains("`presence`") && !help.contains("idle"), "{help}");
     assert_eq!(modes(&daemon), [(AwayMode::On, None), (AwayMode::Off, None), (AwayMode::Auto, None)]);
 }
 
@@ -408,4 +446,28 @@ fn away_for_a_time_tells_the_daemon_and_returns() {
     let ran = scratch.run(&["away", "auto", "--for", "1h"]).exits(1);
     assert!(ran.stderr.contains("--for has no meaning"), "{}", ran.stderr);
     assert!(modes(&daemon).is_empty());
+}
+
+#[test]
+fn log_shows_the_decision_record_without_a_daemon() {
+    let scratch = Scratch::new();
+    // No record yet, and no daemon either.
+    let ran = scratch.run(&["log"]).exits(0);
+    assert!(ran.stdout.starts_with("No decisions are recorded in "), "{}", ran.stdout);
+    assert_eq!(scratch.run(&["log", "--json"]).exits(0).stdout, "");
+
+    let line = |t: u64, verdict: &str, tool: &str| json!({"v": 1, "t": t, "verdict": verdict, "decided_by": "policy", "how": "policy", "tool": tool, "waited_ms": 3});
+    let lines = [line(1_798_020_902_118, "allow", "Read"), line(1_798_020_903_118, "deny", "Bash")];
+    scratch.write("latch/decisions/decisions-1798020903000.jsonl", &format!("{}\n", lines[0]));
+    scratch.write("latch/decisions/decisions.jsonl", &format!("{}\nsomething else\n", lines[1]));
+    let ran = scratch.run(&["log"]).exits(0);
+    assert_eq!(
+        ran.stdout,
+        "2026-12-23 10:15:02Z  allow  policy  Read\n\
+         2026-12-23 10:15:03Z  deny   policy  Bash\n\
+         1 lines are not records and are not shown.\n"
+    );
+    assert_eq!(scratch.run(&["log", "-n", "1", "--json"]).exits(0).stdout, format!("{}\n", lines[1]));
+    assert_eq!(scratch.run(&["log", "--all", "--json"]).exits(0).stdout, format!("{}\n{}\n", lines[0], lines[1]));
+    scratch.run(&["log", "--all", "-n", "3"]).exits(2);
 }

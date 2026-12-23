@@ -43,6 +43,11 @@ fn meaning(mode: AwayMode) -> &'static str {
     match mode {
         AwayMode::On => "Away mode is on: every request that needs a decision goes to the phone.",
         AwayMode::Off => "Away mode is off: nothing goes to the phone.",
-        AwayMode::Auto => "Away mode is auto: requests go to the phone when the keyboard and mouse are idle.",
+        // The daemon looks at the keyboard and mouse only with
+        // `presence = "system"`, and this command cannot see that setting.
+        AwayMode::Auto => {
+            "Away mode is auto: `presence` in daemon.toml says when requests go to the phone. Unless you changed \
+             it, that is always."
+        }
     }
 }

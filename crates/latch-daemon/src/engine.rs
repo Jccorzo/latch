@@ -51,7 +51,7 @@ use std::time::Duration;
 
 use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowed, sign_session_broken};
 use latch_crypto::session::{EnvelopeHeader, Role, Session};
-use latch_policy::{Config as PolicyConfig, Context, General, GrantStore, Policy, PolicyDecision};
+use latch_policy::{Config as PolicyConfig, Context, Feature, General, GrantStore, Policy, PolicyDecision};
 use latch_proto::decision::PatternGrant;
 use latch_proto::event::{
     Action, AgentInfo, Attention, Capabilities, DiffSummary, Event, EventType, Integrity, RiskLevel, RunSummary,
@@ -72,12 +72,14 @@ use tokio::time::Instant;
 
 use crate::config::Settings;
 use crate::core::{
-    action_digest, no_decision, timeout_outcome, Core, Directive, Ending, LocalRefusal, OnTimeout, Pending, Resolution,
+    action_digest, no_decision, timeout_outcome, Core, Directive, Ending, LocalRefusal, OnTimeout, Pending, Raiser,
+    Resolution, TakeBackRefusal, WithdrawKey,
 };
 use crate::display::{self, Shown};
 use crate::log::Logger;
 use crate::pairing::Slot;
 use crate::presence::{AwayState, Presence, Whereabouts};
+use crate::record::{command_label, Entry, Recorder, RECORD_FAILED};
 use crate::relay::{Link, LinkEvent, SendError, Welcome, MAX_FRAME_BYTES};
 use crate::store::{DaemonState, DeviceRecord, GrantRecord, Identity, Store, StoreError};
 use crate::suggest::suggest_grants;
@@ -85,8 +87,36 @@ use crate::suggest::suggest_grants;
 /// Most devices one workstation pairs with. The relay takes at most this
 /// many deliveries in one `event.send`.
 pub(crate) const MAX_DEVICES: usize = 16;
-/// How long loading policy and scrubbing may take for one request.
-const PREPARE_LIMIT: Duration = Duration::from_secs(10);
+/// The parts of Latch that have settings in the policy files and that this
+/// daemon has the code for. None yet: the grace period, loop detection, the
+/// shim's settings and a second approver are not built. A setting for one of
+/// them is accepted and does nothing, and the user is told so.
+const BUILT_FEATURES: &[Feature] = &[];
+/// Most notes about settings that are remembered as said.
+const MAX_NOTES_KEPT: usize = 256;
+/// Most harnesses whose wait is remembered.
+const MAX_CALLERS_KEPT: usize = 16;
+
+/// The accepted settings in `config` that do nothing in this daemon, each
+/// in words for the user.
+fn settings_without_effect(config: &PolicyConfig) -> Vec<String> {
+    config.settings_without_effect(BUILT_FEATURES).iter().map(ToString::to_string).collect()
+}
+
+/// Says, in words for the user, that the user's time limit for approvals
+/// is never reached for a harness whose requests wait `wait_ms` at most.
+/// `None` when the limit is reached, and for the defaults: those are not a
+/// setting of the user's, and the documentation says what they do.
+fn unreachable_timeout(general: &General, harness: &str, wait_ms: u64) -> Option<String> {
+    let default = General::default();
+    let is_default = general.approval_timeout_min == default.approval_timeout_min
+        && general.default_timeout_action == default.default_timeout_action;
+    let found = general.unreachable_timeout(Duration::from_millis(wait_ms)).filter(|_| !is_default)?;
+    Some(format!("for {}: {found}", display::show_name(harness)))
+}
+
+/// What the agent is told when the policy check of its call did not end.
+const NOT_JUDGED: &str = "Latch could not finish checking this call. Make it smaller or simpler, or ask the user.";
 /// How long one write to the state directory may take.
 const SAVE_LIMIT: Duration = Duration::from_secs(5);
 /// How long a `Paired` message and a notice stay on the relay.
@@ -230,9 +260,35 @@ pub(crate) struct Refused {
 /// The relay's answer to `pair.init`: the slot and its expiry, or why not.
 pub(crate) type SlotAnswer = Result<(String, u64), &'static str>;
 
+/// The answer to a waiting request, with what the decision record says of
+/// how it came about.
+struct Answered {
+    outcome: GateOutcome,
+    /// How the event ended: the kind of a phone's decision, `local`,
+    /// `expired` or `withdrawn`.
+    how: &'static str,
+    /// The phone that decided.
+    device_id: Option<String>,
+    /// The decision gave a temporary grant, and it was stored.
+    grant_created: bool,
+}
+
+impl Answered {
+    /// Notes in the entry of the decision record how the answer came
+    /// about, and gives the answer.
+    fn noted_in(self, entry: &mut Entry) -> GateOutcome {
+        entry.how = self.how.to_owned();
+        entry.device_id = self.device_id;
+        if self.grant_created {
+            entry.grant = Some("created");
+        }
+        self.outcome
+    }
+}
+
 /// A hook that waits for the answer to an event.
 struct Waiter {
-    answer: oneshot::Sender<GateOutcome>,
+    answer: oneshot::Sender<Answered>,
     /// The policy the request was judged with, for judging edited arguments.
     policy: Arc<Policy>,
     context: Context,
@@ -263,6 +319,12 @@ pub(crate) struct State {
     /// The repository policy file of the last request whose policy files
     /// could not be read. `status` reads it again to say what is wrong.
     troubled_repo_file: Option<PathBuf>,
+    /// What the log was told about settings that have no effect, so that
+    /// each is said once and not with every request.
+    notes_said: HashSet<String>,
+    /// The longest wait each harness's requests gave, in milliseconds, by
+    /// harness. `status` checks the user's time limit against them.
+    caller_waits: BTreeMap<String, u64>,
     /// When a "session broken" notice was last sent about a device, by
     /// device identifier. Bounded by [`MAX_NOTICE_TIMES`].
     notice_times: HashMap<String, u64>,
@@ -276,20 +338,14 @@ impl State {
         grant_records: Vec<GrantRecord>,
         now_unix_ms: u64,
     ) -> State {
-        let mut grants = GrantStore::new();
-        let mut kept = Vec::new();
-        let mut records = grant_records;
-        records.sort_by_key(|r| r.created_at_unix_ms);
-        for record in records {
-            let context = grant_context(&record);
-            // A grant that was stored once is valid; one that no longer
-            // parses, or that has run out, is dropped.
-            if let Ok(active) = grants.add_from(&record.grant, &context, &record.origin_risk) {
-                if active.is_live(now_unix_ms) {
-                    kept.push(record);
-                }
-            }
-        }
+        // A stored grant counts only while the device that gave it is
+        // paired: the file must not bring back what a revoke ended.
+        let paired: HashSet<&str> = devices.iter().map(|(record, _)| record.device_id.as_str()).collect();
+        let from_paired = grant_records
+            .into_iter()
+            .filter(|record| record.device_id.as_deref().is_none_or(|device| paired.contains(device)))
+            .collect();
+        let (grants, kept) = live_grants(from_paired, now_unix_ms);
         State {
             core: Core::new(),
             waiters: HashMap::new(),
@@ -308,6 +364,8 @@ impl State {
             slot_requests: HashMap::new(),
             directives: HashMap::new(),
             troubled_repo_file: None,
+            notes_said: HashSet::new(),
+            caller_waits: BTreeMap::new(),
             notice_times: HashMap::new(),
         }
     }
@@ -360,6 +418,49 @@ impl State {
     }
 }
 
+/// Builds the grants in force from their records, oldest first, and returns
+/// them with the records that are still in force. A grant that was stored
+/// once is valid; one that no longer parses, or that has run out, is
+/// dropped.
+impl State {
+    /// Ends every grant that `device_id` gave, and every grant whose giver
+    /// is not recorded. Returns how many ended and the records that are
+    /// left, to be written to disk, or `None` when nothing changed.
+    ///
+    /// A grant is a decision that keeps working. It is worth what the
+    /// device that gave it is worth, so it ends when that device is revoked
+    /// or replaced by a new pairing. A pairing that is only marked as
+    /// broken keeps its grants: the daemon still takes that device's signed
+    /// decisions, so its earlier ones count as well.
+    fn end_grants_of(&mut self, device_id: &str, now_unix_ms: u64) -> Option<(usize, Vec<GrantRecord>)> {
+        let before = self.grant_records.len();
+        let left: Vec<GrantRecord> = std::mem::take(&mut self.grant_records)
+            .into_iter()
+            .filter(|record| record.device_id.as_deref().is_some_and(|giver| giver != device_id))
+            .collect();
+        let ended = before - left.len();
+        let (grants, kept) = live_grants(left, now_unix_ms);
+        self.grants = grants;
+        self.grant_records = kept;
+        (ended > 0).then(|| (ended, self.grant_records.clone()))
+    }
+}
+
+fn live_grants(mut records: Vec<GrantRecord>, now_unix_ms: u64) -> (GrantStore, Vec<GrantRecord>) {
+    let mut grants = GrantStore::new();
+    let mut kept = Vec::new();
+    records.sort_by_key(|r| r.created_at_unix_ms);
+    for record in records {
+        let context = grant_context(&record);
+        if let Ok(active) = grants.add_from(&record.grant, &context, &record.origin_risk) {
+            if active.is_live(now_unix_ms) {
+                kept.push(record);
+            }
+        }
+    }
+    (grants, kept)
+}
+
 fn grant_context(record: &GrantRecord) -> Context {
     Context {
         harness: record.harness.clone(),
@@ -378,6 +479,8 @@ pub(crate) struct Engine {
     presence: Arc<dyn Presence>,
     pub(crate) link: Link,
     scrub: Arc<ScrubOptions>,
+    /// Writes the decision record.
+    recorder: Arc<Recorder>,
     state: Mutex<State>,
     /// Held while envelopes are sealed and queued, so that they reach the
     /// relay in sealing order.
@@ -391,8 +494,33 @@ pub(crate) struct Engine {
 const DIRECTIVE_LIFETIME_MS: u64 = 60 * 60 * 1000;
 /// Most sessions for which such an answer is kept.
 const MAX_DIRECTIVES: usize = 64;
+/// Why an action could not be prepared for a decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrepareFailure {
+    /// The time ran out, or the work broke, before the action itself was
+    /// looked at: while the policy files were read.
+    BeforeTheAction,
+    /// The work on the action broke.
+    Broke,
+    /// The work on the action did not end in time.
+    TookTooLong,
+}
+
+/// One `gate` request: its fields, and who sent it.
+struct GateCall {
+    agent: AgentInfo,
+    action: ActionInput,
+    capabilities: Capabilities,
+    diff: Option<DiffSummary>,
+    max_wait_ms: Option<u64>,
+    mode: GateMode,
+    raiser: Raiser,
+}
+
 /// Longest text of a configuration problem in `status`.
-const MAX_PROBLEM_CHARS: usize = 300;
+const MAX_PROBLEM_CHARS: usize = 500;
+/// The answer to a withdraw key of the wrong form. It never repeats the key.
+const BAD_WITHDRAW_KEY: &str = "`withdraw_key` must be 22 to 128 characters from A-Z, a-z, 0-9, `-` and `_`";
 
 /// What a request was judged to be, before anything is sent.
 struct Prepared {
@@ -412,6 +540,47 @@ struct Prepared {
     problems: Vec<String>,
     /// The repository's policy file, when the request came from one.
     repo_file: Option<PathBuf>,
+    /// The accepted settings that do nothing, and the files they are from.
+    notes: Vec<String>,
+    files: Vec<String>,
+    /// For the decision record: the action's digest, the name of the
+    /// program a command starts with, the risk policy gave the action, and
+    /// whether a temporary grant is what let it run.
+    digest: [u8; 32],
+    label: Option<String>,
+    risk: (RiskLevel, Vec<String>),
+    grant_used: bool,
+}
+
+/// Writes the line of a request whose caller went away before the answer,
+/// so that such a request leaves its line too.
+struct Unrecorded<'a> {
+    engine: &'a Engine,
+    entry: Entry,
+    started: Instant,
+    done: bool,
+}
+
+impl Drop for Unrecorded<'_> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let mut entry = std::mem::replace(&mut self.entry, Entry::unread());
+        entry.t = unix_ms();
+        entry.waited_ms = self.started.elapsed().as_millis() as u64;
+        let (recorder, log) = (self.engine.recorder.clone(), self.engine.log.clone());
+        let write = move || {
+            if let Err(e) = recorder.write(&entry) {
+                log.error("record.failed", &[("error", json!(e.to_string()))]);
+            }
+        };
+        // Off the async threads when there is a runtime to take it.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(write)),
+            Err(_) => write(),
+        }
+    }
 }
 
 /// Withdraws a waiting event when the request that waits on it goes away,
@@ -500,7 +669,9 @@ impl Engine {
         state: State,
         stop: watch::Sender<bool>,
     ) -> Arc<Engine> {
+        let recorder = Recorder::new(&settings.home, settings.record_max_bytes, settings.record_keep_files);
         Arc::new(Engine {
+            recorder: Arc::new(recorder),
             settings,
             log,
             store,
@@ -739,7 +910,12 @@ impl Engine {
                 state.keep_directive(directive, now);
             }
             if let Some((grant, context, origin_risk)) = grant {
-                match self.add_grant(&mut state, &grant, context, origin_risk, now) {
+                // A grant comes only with a device's decision.
+                let giver = match &ending {
+                    Ending::Decision { device_id, .. } => Some(device_id.clone()),
+                    _ => None,
+                };
+                match self.add_grant(&mut state, &grant, context, origin_risk, giver, now) {
                     Ok(records) => changed = Some(records),
                     Err(e) => bad_grant = Some(e),
                 }
@@ -771,7 +947,8 @@ impl Engine {
             ],
         );
         if let Some(waiter) = waiter {
-            let _ = waiter.answer.send(outcome);
+            let device_id = device.map(str::to_owned);
+            let _ = waiter.answer.send(Answered { outcome, how, device_id, grant_created: changed.is_some() });
         }
         changed
     }
@@ -782,6 +959,7 @@ impl Engine {
         grant: &PatternGrant,
         context: Context,
         origin_risk: RiskLevel,
+        device_id: Option<String>,
         now: u64,
     ) -> Result<Vec<GrantRecord>, String> {
         let context = Context { now_unix_ms: now, ..context };
@@ -798,6 +976,7 @@ impl Engine {
             repository_root: context.repository_root,
             created_at_unix_ms: now,
             origin_risk,
+            device_id,
         });
         Ok(state.grant_records.clone())
     }
@@ -817,8 +996,10 @@ impl Engine {
         }
     }
 
-    /// Answers one local request.
-    pub(crate) async fn handle(self: &Arc<Self>, operation: Operation) -> Outcome {
+    /// Answers one local request. `connection` numbers the local connection
+    /// the request came in on: an event can be taken back on the connection
+    /// that raised it.
+    pub(crate) async fn handle(self: &Arc<Self>, operation: Operation, connection: u64) -> Outcome {
         match operation {
             Operation::Hello { client, local_protocol_version } => {
                 if local_protocol_version != LOCAL_PROTOCOL_VERSION {
@@ -833,24 +1014,52 @@ impl Engine {
                     local_protocol_version: LOCAL_PROTOCOL_VERSION,
                 }
             }
-            Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode } => {
-                Outcome::Gate { outcome: self.gate(agent, action, capabilities, diff, max_wait_ms, mode).await }
+            Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, withdraw_key } => {
+                // The key is checked before anything else, and the answer
+                // does not repeat it.
+                let withdraw_key = match withdraw_key.as_deref().map(WithdrawKey::new) {
+                    Some(None) => return error(LocalErrorCode::BadRequest, BAD_WITHDRAW_KEY),
+                    Some(key) => key,
+                    None => None,
+                };
+                let raiser = Raiser { connection: Some(connection), withdraw_key };
+                let call = GateCall { agent, action, capabilities, diff, max_wait_ms, mode, raiser };
+                Outcome::Gate { outcome: self.gate(call).await }
             }
             Operation::Notify { agent, notice, capabilities } => {
-                self.notify(agent, notice, capabilities).await;
+                self.notify(agent, notice, capabilities, connection).await;
                 Outcome::Ok
             }
             Operation::Status => Outcome::Status { status: Box::new(self.status().await) },
             Operation::Away { mode, duration_ms } => self.away(mode, duration_ms).await,
-            Operation::Withdraw { event_id } => {
-                let taken_back = self.state().core.take_back(&event_id);
+            Operation::Withdraw { event_id, withdraw_key } => {
+                let key = match withdraw_key.as_deref().map(WithdrawKey::new) {
+                    Some(None) => return error(LocalErrorCode::BadRequest, BAD_WITHDRAW_KEY),
+                    Some(key) => key,
+                    None => None,
+                };
+                let taken_back = self.state().core.take_back(event_id.as_deref(), key.as_ref(), connection);
                 match taken_back {
-                    Some(resolution) => {
-                        self.log.info("gate.withdrawn", &[("event_id", json!(event_id))]);
-                        self.finish(resolution).await;
+                    Ok(resolutions) => {
+                        for resolution in resolutions {
+                            self.log.info("gate.withdrawn", &[("event_id", json!(resolution.event_id))]);
+                            self.finish(resolution).await;
+                        }
                         Outcome::Ok
                     }
-                    None => error(LocalErrorCode::NotFound, "no such event is waiting"),
+                    Err(TakeBackRefusal::Unnamed) => {
+                        error(LocalErrorCode::BadRequest, "`withdraw` needs `event_id` or `withdraw_key`")
+                    }
+                    Err(TakeBackRefusal::NotFound) => error(LocalErrorCode::NotFound, "no such event is waiting"),
+                    Err(TakeBackRefusal::NotAllowed) => {
+                        // Logged with the event, never with a key.
+                        self.log.warn("gate.withdraw_refused", &[("event_id", json!(event_id))]);
+                        error(
+                            LocalErrorCode::NotAllowed,
+                            "only the caller that raised this event can take it back: send `withdraw` on the \
+                             connection that sent the `gate`, or give the `withdraw_key` that `gate` carried",
+                        )
+                    }
                 }
             }
             Operation::Resolve { event_id, allow, reason } => {
@@ -883,6 +1092,64 @@ impl Engine {
         }
     }
 
+    /// Writes to the log the settings that do nothing, each once. `notes`
+    /// are those of the policy files `files`, as just read: a note of these
+    /// files that no longer holds is forgotten, so that it is said again
+    /// should the setting come back.
+    fn say_notes(&self, files: &[String], notes: &[String]) {
+        let new: Vec<&String> = {
+            let mut state = self.state();
+            state.notes_said.retain(|said| notes.contains(said) || !files.iter().any(|file| said.starts_with(file)));
+            if state.notes_said.len() >= MAX_NOTES_KEPT {
+                state.notes_said.clear();
+            }
+            notes.iter().filter(|note| state.notes_said.insert((*note).clone())).collect()
+        };
+        for note in new {
+            self.log.warn("policy.setting_without_effect", &[("note", json!(note))]);
+        }
+    }
+
+    /// Remembers how long a harness's requests wait, and writes to the log,
+    /// once, when the user's time limit is longer than that.
+    fn note_caller_wait(&self, harness: &str, wait_ms: u64, general: &General) {
+        let note = unreachable_timeout(general, harness, wait_ms);
+        let new = {
+            let mut state = self.state();
+            if state.caller_waits.len() < MAX_CALLERS_KEPT || state.caller_waits.contains_key(harness) {
+                let longest = state.caller_waits.entry(harness.to_owned()).or_insert(0);
+                *longest = (*longest).max(wait_ms);
+            }
+            if state.notes_said.len() >= MAX_NOTES_KEPT {
+                state.notes_said.clear();
+            }
+            note.filter(|note| state.notes_said.insert(note.clone()))
+        };
+        if let Some(note) = new {
+            self.log.warn("policy.unreachable_timeout", &[("note", json!(note))]);
+        }
+    }
+
+    /// Reads the user's policy file when the daemon starts, and writes to
+    /// the log what is wrong with it and which of its settings do nothing.
+    /// The files are read again for every request; this is so that the log
+    /// says it before the first one.
+    pub(crate) async fn check_policy_at_start(&self) {
+        let user_file = self.settings.home.join("config.toml");
+        let name = user_file.display().to_string();
+        let read = tokio::task::spawn_blocking(move || {
+            PolicyConfig::load(Some(&user_file), None).map(|config| settings_without_effect(&config))
+        });
+        match read.await {
+            Ok(Ok(notes)) => self.say_notes(&[name], &notes),
+            Ok(Err(e)) => self.log.warn(
+                "policy.config",
+                &[("locked_down", json!(true)), ("problems", json!([e.to_string()])), ("at_start", json!(true))],
+            ),
+            Err(_) => {}
+        }
+    }
+
     fn device_summaries(&self) -> Vec<latch_proto::local::DeviceSummary> {
         let mut devices: Vec<_> = self.state().devices.values().map(|d| d.summary()).collect();
         devices.sort_by(|a, b| (a.paired_at_unix_ms, &a.device_id).cmp(&(b.paired_at_unix_ms, &b.device_id)));
@@ -900,11 +1167,21 @@ impl Engine {
         // and the repository file that the last request could not use.
         let user_file = self.settings.home.join("config.toml");
         let repo_file = self.state().troubled_repo_file.clone();
-        let problem = tokio::task::spawn_blocking(move || {
-            PolicyConfig::load(Some(&user_file), repo_file.as_deref()).err().map(|e| e.to_string())
-        })
-        .await
-        .unwrap_or(None);
+        let read = tokio::task::spawn_blocking(move || PolicyConfig::load(Some(&user_file), repo_file.as_deref()));
+        // A file that cannot be used comes first. With the files in order,
+        // the settings in them that do nothing are named.
+        let (problem, notes) = match read.await {
+            Ok(Err(e)) => (Some(e.to_string()), Vec::new()),
+            Ok(Ok(config)) => {
+                let mut notes = settings_without_effect(&config);
+                let waits = self.state().caller_waits.clone();
+                notes.extend(
+                    waits.iter().filter_map(|(harness, ms)| unreachable_timeout(&config.general, harness, *ms)),
+                );
+                (None, notes)
+            }
+            Err(_) => (None, Vec::new()),
+        };
         let devices = self.device_summaries();
         let state = self.state();
         let mode = state.away.mode(now);
@@ -917,10 +1194,20 @@ impl Engine {
             (AwayMode::Auto, _) => AwayReason::Active,
         };
         let down = if self.link.is_connected() { None } else { self.link.down() };
-        let problem = problem.map(|problem| {
-            let text = format!("{problem}. Until this is fixed, every action is asked about");
-            text.chars().filter(|c| !c.is_control()).take(MAX_PROBLEM_CHARS).collect::<String>()
-        });
+        let problem = match (problem, notes.split_first()) {
+            // Deny rules that can still be read keep denying, and so does
+            // the built-in rule that protects Latch: see `load_tightened`.
+            (Some(problem), _) => Some(format!(
+                "{problem}. Until this is fixed, every action that a deny rule does not deny is asked about"
+            )),
+            (None, Some((first, []))) => Some(first.clone()),
+            (None, Some((first, more))) => {
+                Some(format!("{first} ({} more of this kind: `latch doctor` lists them)", more.len()))
+            }
+            (None, None) => None,
+        };
+        let problem =
+            problem.map(|text| text.chars().filter(|c| !c.is_control()).take(MAX_PROBLEM_CHARS).collect::<String>());
         DaemonStatus {
             daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
             workstation_id: self.identity.workstation_id.clone(),
@@ -967,7 +1254,7 @@ impl Engine {
 
     pub(crate) async fn revoke(&self, device_id: &str) -> Outcome {
         let now = unix_ms();
-        let (device, ended, saved) = {
+        let (device, ended, saved, grants) = {
             let mut state = self.state();
             let Some(device) = state.devices.remove(device_id) else {
                 return error(LocalErrorCode::NotFound, "no such device is paired");
@@ -977,9 +1264,20 @@ impl Engine {
             if !state.pending_revokes.iter().any(|d| d == device_id) {
                 state.pending_revokes.push(device_id.to_owned());
             }
-            (device, state.core.drop_device(device_id), state.saved(now))
+            // What the device allowed "for similar commands" ends with it,
+            // in memory here and on disk below.
+            let grants = state.end_grants_of(device_id, now);
+            (device, state.core.drop_device(device_id), state.saved(now), grants)
         };
         self.log.info("device.revoked", &[("device_id", json!(device_id))]);
+        if let Some((count, records)) = grants {
+            self.log.info("grants.ended", &[("device_id", json!(device_id)), ("count", json!(count))]);
+            // When the file cannot be written, the grants are still ended
+            // for as long as the daemon runs, and a restart does not bring
+            // them back: a stored grant of a device that is not paired is
+            // not restored.
+            self.save("grants", move |store| store.save_grants(&records)).await;
+        }
         for resolution in ended {
             self.finish(resolution).await;
         }
@@ -1009,8 +1307,12 @@ impl Engine {
         diff: Option<&DiffSummary>,
         now: u64,
         limit: Duration,
-    ) -> Option<Prepared> {
+    ) -> Result<Prepared, PrepareFailure> {
         let home = self.settings.home.clone();
+        // Set once the policy files are read and the work on the action
+        // itself begins.
+        let judging = Arc::new(AtomicBool::new(false));
+        let reached_action = judging.clone();
         let scrub = self.scrub.clone();
         let grants = self.state().grants.clone();
         let grant_ttl_seconds = self.settings.grant_ttl_seconds;
@@ -1026,6 +1328,9 @@ impl Engine {
             let problems: Vec<String> = problems.iter().map(ToString::to_string).collect();
             let general = config.general.clone();
             let ignored_settings = config.ignored.len();
+            let notes = settings_without_effect(&config);
+            let files: Vec<String> =
+                [Some(&user_file), repo_file.as_ref()].into_iter().flatten().map(|f| f.display().to_string()).collect();
             let context = Context {
                 working_directory: action.cwd.clone().or_else(|| agent.worktree.clone()),
                 repository_root: root.map(|r| r.to_string_lossy().into_owned()),
@@ -1037,7 +1342,26 @@ impl Engine {
                 now_unix_ms: now,
             };
             let policy = Arc::new(Policy::new(config).with_latch_home(home.to_string_lossy()));
+            reached_action.store(true, Ordering::SeqCst);
             let decision = policy.evaluate_with_grants(&action, &context, &grants);
+            // For the decision record. The risk comes with `Ask`; for the
+            // other answers it is worked out here. A grant was used when
+            // the action runs with the grants and would not without them.
+            let digest = action_digest(&action);
+            let risk = match &decision {
+                PolicyDecision::Ask { risk_level, risk_reasons } => (risk_level.clone(), risk_reasons.clone()),
+                _ => {
+                    let assessment = policy.assess(&action, &context);
+                    (assessment.risk_level, assessment.reasons.iter().map(|r| r.as_str().to_owned()).collect())
+                }
+            };
+            let grant_used = matches!(decision, PolicyDecision::Allow { .. })
+                && grants.active(&context).next().is_some()
+                && !matches!(policy.evaluate(&action, &context), PolicyDecision::Allow { .. });
+            // A name the scrubber would change is not kept.
+            let label = action.command.as_deref().and_then(command_label).filter(|label| {
+                display::show_text(label, Some(&*scrub), usize::MAX).is_ok_and(|shown| shown == *label)
+            });
             let options = general.redact_secrets.then_some(&*scrub);
             // Only an action that will be sent needs to be made showable.
             let shown = match decision {
@@ -1070,30 +1394,72 @@ impl Engine {
                 locked_down,
                 problems,
                 repo_file,
+                notes,
+                files,
+                digest,
+                label,
+                risk,
+                grant_used,
             }
         });
-        match tokio::time::timeout(limit, task).await {
-            Ok(Ok(prepared)) => Some(prepared),
-            Ok(Err(_)) => {
-                self.log.error("gate.prepare_failed", &[("error", json!("the policy check panicked"))]);
-                None
-            }
-            Err(_) => {
-                self.log.error("gate.prepare_failed", &[("error", json!("the policy check took too long"))]);
-                None
-            }
+        let (error, failure) = match tokio::time::timeout(limit, task).await {
+            Ok(Ok(prepared)) => return Ok(prepared),
+            Ok(Err(_)) => ("the policy check panicked", PrepareFailure::Broke),
+            Err(_) => ("the policy check took too long", PrepareFailure::TookTooLong),
+        };
+        let on_action = judging.load(Ordering::SeqCst);
+        self.log.error("gate.prepare_failed", &[("error", json!(error)), ("on_the_action", json!(on_action))]);
+        Err(if on_action { failure } else { PrepareFailure::BeforeTheAction })
+    }
+
+    /// Answers one `gate` request. The line of the decision record is
+    /// written before the answer is returned; see [`crate::record`].
+    async fn gate(self: &Arc<Self>, call: GateCall) -> GateOutcome {
+        let started = Instant::now();
+        let entry = Entry::begin(&call.agent, &call.action.tool, call.mode == GateMode::ObserveOnly);
+        let mut unrecorded = Unrecorded { engine: self, entry, started, done: false };
+        let outcome = self.decide(call, &mut unrecorded.entry).await;
+        let mut entry = std::mem::replace(&mut unrecorded.entry, Entry::unread());
+        unrecorded.done = true;
+        entry.verdict = outcome.verdict;
+        entry.decided_by = outcome.decided_by;
+        if entry.event_id.is_none() {
+            entry.event_id = outcome.event_id.clone();
+        }
+        entry.t = unix_ms();
+        entry.waited_ms = started.elapsed().as_millis() as u64;
+        if self.record(entry).await || outcome.verdict != Verdict::Allow {
+            return outcome;
+        }
+        // Nothing runs on Latch's word without its line: `RECORD_FAILED`
+        // says why.
+        GateOutcome {
+            reason: Some(RECORD_FAILED.to_owned()),
+            event_id: outcome.event_id,
+            ..GateOutcome::new(Verdict::Deny, DecidedBy::Policy)
         }
     }
 
-    async fn gate(
-        self: &Arc<Self>,
-        agent: AgentInfo,
-        action: ActionInput,
-        capabilities: Capabilities,
-        diff: Option<DiffSummary>,
-        max_wait_ms: Option<u64>,
-        mode: GateMode,
-    ) -> GateOutcome {
+    /// Writes one line of the decision record, off the async threads and
+    /// with a time limit. `false`, and a line in the log, when it could not
+    /// be written.
+    pub(crate) async fn record(&self, entry: Entry) -> bool {
+        let recorder = self.recorder.clone();
+        let task = tokio::task::spawn_blocking(move || recorder.write(&entry));
+        let error = match tokio::time::timeout(SAVE_LIMIT, task).await {
+            Ok(Ok(Ok(()))) => return true,
+            Ok(Ok(Err(e))) => e.to_string(),
+            Ok(Err(_)) => "the write panicked".to_owned(),
+            Err(_) => "the write took too long".to_owned(),
+        };
+        self.log.error("record.failed", &[("error", json!(error))]);
+        false
+    }
+
+    /// Decides one `gate` request, and notes in `entry` what the decision
+    /// record says of it besides the answer.
+    async fn decide(self: &Arc<Self>, call: GateCall, entry: &mut Entry) -> GateOutcome {
+        let GateCall { agent, action, capabilities, diff, max_wait_ms, mode, raiser } = call;
         let started = Instant::now();
         let now = unix_ms();
         let bypass = agent.bypass_mode;
@@ -1108,6 +1474,7 @@ impl Engine {
                     "gate.directive",
                     &[("harness", json!(agent.harness)), ("stop_run", json!(directive.stop_run))],
                 );
+                entry.how = "stopped".to_owned();
                 return GateOutcome {
                     reason: directive.reason,
                     stop_run: directive.stop_run,
@@ -1117,11 +1484,37 @@ impl Engine {
         }
         // The caller's limit also covers the time spent before anything is
         // sent.
-        let prepare_limit =
-            max_wait_ms.map_or(PREPARE_LIMIT, |ms| PREPARE_LIMIT.min(Duration::from_millis(ms) * 4 / 5));
-        let Some(prepared) = self.prepare(&agent, &action, diff.as_ref(), now, prepare_limit).await else {
-            return no_decision(DecidedBy::Offline, bypass, None, "the policy check failed");
+        let own_limit = self.settings.policy_check_limit;
+        let prepare_limit = max_wait_ms.map_or(own_limit, |ms| own_limit.min(Duration::from_millis(ms) * 4 / 5));
+        let prepared = match self.prepare(&agent, &action, diff.as_ref(), now, prepare_limit).await {
+            Ok(prepared) => prepared,
+            // The check broke on this action, or had the daemon's full time
+            // for it and did not end. The agent chose the action, and an
+            // action that cannot be judged does not run, in any mode.
+            Err(failure)
+                if failure == PrepareFailure::Broke
+                    || (failure == PrepareFailure::TookTooLong && prepare_limit >= own_limit) =>
+            {
+                entry.how = "not_judged".to_owned();
+                return GateOutcome {
+                    reason: Some(NOT_JUDGED.to_owned()),
+                    ..GateOutcome::new(Verdict::Deny, DecidedBy::Policy)
+                };
+            }
+            // The policy files could not be read in time, or the caller
+            // left too little time: Latch's own failure, with the answer
+            // such a failure always had.
+            Err(_) => {
+                entry.how = "check_failed".to_owned();
+                return no_decision(DecidedBy::Offline, bypass, None, "the policy check failed");
+            }
         };
+        entry.set_digest(&prepared.digest);
+        entry.label = prepared.label.clone();
+        entry.risk_level = Some(prepared.risk.0.clone());
+        entry.risk_reasons = prepared.risk.1.clone();
+        entry.grant = prepared.grant_used.then_some("used");
+        entry.how = "policy".to_owned();
         if prepared.locked_down || prepared.ignored_settings > 0 {
             self.log.warn(
                 "policy.config",
@@ -1134,6 +1527,12 @@ impl Engine {
         }
         // Remembered so that `status` can say what is wrong with it.
         self.state().troubled_repo_file = prepared.locked_down.then(|| prepared.repo_file.clone()).flatten();
+        self.say_notes(&prepared.files, &prepared.notes);
+        // A caller that holds the action back waits `max_wait_ms` at most.
+        // A time limit of the user's that is longer never ends a request.
+        if let Some(wait_ms) = max_wait_ms.filter(|_| capabilities.can_block && !observe_only) {
+            self.note_caller_wait(&agent.harness, wait_ms, &prepared.general);
+        }
         let by_policy = |verdict, reason| GateOutcome { reason, ..GateOutcome::new(verdict, DecidedBy::Policy) };
         let (risk_level, risk_reasons) = match prepared.decision {
             PolicyDecision::Allow { .. } => {
@@ -1159,8 +1558,12 @@ impl Engine {
                     ("reasons", json!(risk_reasons)),
                 ],
             );
+            entry.how = "observed".to_owned();
             return by_policy(Verdict::Ask, None);
         }
+        // Until an event is made, every answer from here on means that a
+        // person had to decide and no phone was asked.
+        entry.how = "not_sent".to_owned();
 
         // Policy says a person must decide. Can a phone be asked?
         let local = |cause: DecidedBy, why: &str| {
@@ -1188,6 +1591,11 @@ impl Engine {
         if paired == 0 {
             return local(DecidedBy::NoDevice, "no phone is paired");
         }
+        // Without a relay there is nothing to reach, and the network is
+        // not what the user has to look at.
+        if self.settings.relay.is_none() {
+            return local(DecidedBy::Offline, "no relay is set, so no phone can be asked");
+        }
         if !self.link.is_connected() {
             return local(DecidedBy::Offline, "the relay cannot be reached");
         }
@@ -1211,6 +1619,7 @@ impl Engine {
         if started.elapsed() >= wait {
             // No time is left to ask anyone.
             self.log.info("gate.not_sent", &[("cause", json!("timeout")), ("bypass_mode", json!(bypass))]);
+            entry.how = "expired".to_owned();
             return timeout_outcome(on_timeout, bypass, None);
         }
         let deadline = started + wait;
@@ -1251,7 +1660,7 @@ impl Engine {
             integrity: Integrity {
                 // Over the real action, not the shown one: this is what
                 // binds a decision to what will run.
-                action_sha256: Some(action_digest(&action)),
+                action_sha256: Some(prepared.digest),
                 pre_image_tree_sha256: None,
                 issued_at_unix_ms: now,
                 expires_at_unix_ms: expires_at,
@@ -1281,6 +1690,7 @@ impl Engine {
             context: prepared.context.clone(),
             has_waiter: !notice_only,
             on_timeout,
+            raiser,
         };
         if notice_only {
             if !self.state().core.register(pending) {
@@ -1302,6 +1712,7 @@ impl Engine {
                 }
             }
             let why = "the adapter cannot hold this action, so the phone was only told about it";
+            entry.how = "notice".to_owned();
             return no_decision(DecidedBy::CannotBlock, bypass, Some(event_id), why);
         }
 
@@ -1318,6 +1729,9 @@ impl Engine {
             state.acks.insert(event_id.clone(), ack);
         }
         let mut guard = GateGuard { engine: self, event_id: &event_id, armed: true };
+        // The event exists. Should the caller go away now, the line names it.
+        entry.event_id = Some(event_id.clone());
+        entry.how = "abandoned".to_owned();
         self.log.info(
             "gate.sent",
             &[
@@ -1347,11 +1761,16 @@ impl Engine {
                 loop {
                     tokio::select! {
                         biased;
-                        outcome = &mut answered => {
+                        answer = &mut answered => {
                             guard.armed = false;
-                            return outcome.unwrap_or_else(|_| {
-                                no_decision(DecidedBy::Offline, bypass, Some(event_id.clone()), "the Latch daemon is stopping")
-                            });
+                            return match answer {
+                                Ok(answer) => answer.noted_in(entry),
+                                Err(_) => {
+                                    entry.how = "withdrawn".to_owned();
+                                    let why = "the Latch daemon is stopping";
+                                    no_decision(DecidedBy::Offline, bypass, Some(event_id.clone()), why)
+                                }
+                            };
                         }
                         ack = &mut acked, if !accepted => match ack {
                             Ok(Err(refused)) => break self.withdraw(&event_id, refused.cause, refused.why),
@@ -1382,8 +1801,11 @@ impl Engine {
         // Either we ended the event just now, or something else did at the
         // same moment and is about to answer.
         match tokio::time::timeout(Duration::from_secs(2), answered).await {
-            Ok(Ok(outcome)) => outcome,
-            _ => no_decision(DecidedBy::Timeout, bypass, Some(event_id.clone()), "nobody answered in time"),
+            Ok(Ok(answer)) => answer.noted_in(entry),
+            _ => {
+                entry.how = "expired".to_owned();
+                no_decision(DecidedBy::Timeout, bypass, Some(event_id.clone()), "nobody answered in time")
+            }
         }
     }
 
@@ -1393,7 +1815,7 @@ impl Engine {
 
     /// Sends a notice to the phones. Nothing waits for an answer, and a
     /// notice that cannot be sent now is dropped.
-    async fn notify(self: &Arc<Self>, agent: AgentInfo, notice: Notice, capabilities: Capabilities) {
+    async fn notify(self: &Arc<Self>, agent: AgentInfo, notice: Notice, capabilities: Capabilities, connection: u64) {
         let now = unix_ms();
         let kind = match &notice {
             Notice::RunComplete { .. } => "run_complete",
@@ -1502,6 +1924,7 @@ impl Engine {
                 },
                 has_waiter: false,
                 on_timeout: OnTimeout::CallerLimit,
+                raiser: Raiser { connection: Some(connection), withdraw_key: None },
             };
             if !self.state().core.register(pending) {
                 return dropped("too many requests are waiting");
@@ -2142,8 +2565,12 @@ mod tests {
             repository_root: None,
             created_at_unix_ms: created,
             origin_risk: RiskLevel::Low,
+            device_id: None,
         };
         let records = vec![record("npm test", 2_000, 60), record("cargo test", 1_000, 1), record("", 1_500, 60)];
+        // A grant of a device that is not paired does not come back.
+        let stranger = GrantRecord { device_id: Some("dev_gone".into()), ..record("make", 2_500, 60) };
+        let records = [records, vec![stranger]].concat();
         let state = State::new(Vec::new(), &DaemonState::default(), records, 10_000);
         assert_eq!(state.grant_records.len(), 1);
         assert_eq!(state.grant_records[0].grant.pattern, "npm test");
@@ -2159,5 +2586,52 @@ mod tests {
         assert_eq!(state.grants.active(&context).next().unwrap().max_risk(), &RiskLevel::Low);
         let other_session = Context { session_id: "s2".into(), ..context };
         assert_eq!(state.grants.active(&other_session).count(), 0);
+    }
+
+    #[test]
+    fn the_grants_of_a_device_end_with_it_and_so_do_grants_of_no_known_device() {
+        use latch_proto::decision::GrantScope;
+        let record = |pattern: &str, device: Option<&str>| GrantRecord {
+            grant: PatternGrant { pattern: pattern.into(), ttl_seconds: 600, scope: GrantScope::Session },
+            harness: "claude-code".into(),
+            session_id: "s1".into(),
+            repository_root: None,
+            created_at_unix_ms: 1_000,
+            origin_risk: RiskLevel::Medium,
+            device_id: device.map(str::to_owned),
+        };
+        let context = Context {
+            harness: "claude-code".into(),
+            session_id: "s1".into(),
+            now_unix_ms: 2_000,
+            ..Context::default()
+        };
+        let live = |state: &State| {
+            let mut live: Vec<_> = state.grants.active(&context).map(|g| g.pattern().as_str().to_owned()).collect();
+            live.sort();
+            live
+        };
+        let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), 2_000);
+        state.grant_records = vec![
+            record("npm test", Some("dev_a")),
+            record("cargo test", Some("dev_b")),
+            record("make check", Some("dev_a")),
+            record("go test", None),
+        ];
+        (state.grants, state.grant_records) = live_grants(std::mem::take(&mut state.grant_records), 2_000);
+        assert_eq!(live(&state), ["cargo test", "go test", "make check", "npm test"]);
+
+        // A device that gave nothing, while every giver is known: no change.
+        let mut known = State::new(Vec::new(), &DaemonState::default(), Vec::new(), 2_000);
+        known.grant_records = vec![record("cargo test", Some("dev_b"))];
+        assert_eq!(known.end_grants_of("dev_c", 2_000), None);
+        assert_eq!(known.grant_records.len(), 1);
+
+        // `dev_a` goes: its two grants end, and the one nobody can place.
+        let (ended, left) = state.end_grants_of("dev_a", 2_000).expect("grants ended");
+        assert_eq!(ended, 3);
+        assert_eq!(left, [record("cargo test", Some("dev_b"))]);
+        assert_eq!(live(&state), ["cargo test"]);
+        assert_eq!(state.end_grants_of("dev_a", 2_000), None);
     }
 }

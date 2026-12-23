@@ -24,24 +24,34 @@ anything fails.
 | `directory` | `does not exist yet` | Start `latchd`; it creates it |
 | | `is open to other users (mode ...)` | `chmod 700` on it |
 | | `belongs to another user` | Use a directory of your own. `latchd` was perhaps started with `sudo` |
+| `record` | `is not a directory`, `is not a regular file`, `cannot be written` | Move away what stands in the place of `decisions/` or `decisions.jsonl`, or free space on the disk. Until then `latchd` lets nothing through |
+| | `is open to other users (mode ...)` | `chmod 700` on the directory, `chmod 600` on the file |
+| `settings` | a message about `daemon.toml`, and `latchd does not start with this file` | Fix `daemon.toml`. `latch doctor` asks `latchd --check-config`, which reads the file and starts nothing |
+| | `was not checked` | `latchd` is not next to `latch` or on `PATH`, or is too old to have `--check-config` |
 | `config` | file, line and column | Fix `config.toml`. Until then everything is asked, except what a deny rule that can still be read denies |
+| | `note`: a setting and `has no effect` | The setting is accepted and does nothing in this release. Nothing is broken, but a guard you set is not there. See [configuration.md](configuration.md) |
+| | `note`: `approval_timeout_min = ...` `has no effect here` | The hooks stop waiting after just under 10 minutes, so a longer limit never ends a request. Set 9 or less for `default_timeout_action` to count |
+| `repository` | file, line and column | Shown when you run the command inside a repository that has a `.latch.toml`. Fix the file. Until then every action in that repository is asked about, except what a deny rule of yours denies |
+| | `note`: `... is ignored` | A repository can only tighten your policy. This setting would loosen it and is not applied |
 | `socket` | `the daemon's socket ...` | Restart `latchd` |
 | `daemon` | `the daemon is not running` | Start it with `latchd` |
 | `protocol` | `latch and latchd do not match` | Build both from the same version and restart `latchd` |
 | `relay` | `not connected to ...` | Check the address and the network. See [below](#requests-do-not-reach-the-phone) |
+| | `no relay is set` | Set `relay` in `daemon.toml`, or start `latchd --relay URL`. Without a relay nothing reaches a phone |
+| | `refused this workstation's login` | The network is fine. `relay.disconnected` in `logs/latchd.log` has the reason |
+| | `note`: `still connecting` | The daemon has just started. Run `latch doctor` again |
 | `phones` | `none paired` | `latch pair` |
+| | `cannot use its pairing any more` | That phone lost its keys, and requests do not reach it. Pair it again with `latch pair` |
 | `claude` | `was not found on this computer` | Latch looks for `claude` on `PATH` and for its settings directory |
 | | `has no Latch hooks`, `no hook for ...` | `latch init` |
 | | `the hooks run ..., which does not exist` | `latch` was moved. Run `latch init` again |
 | | `disableAllHooks` | Remove that setting from Claude Code's settings |
+| `codex` | `note`: `has no Latch hooks` | Shown only when Codex is found. `latch init` does not set Codex up: see [adapters.md](adapters.md#codex) |
+| | `no hook for ...`, `which does not exist`, `loads no hook` | Fix `~/.codex/hooks.json` as [adapters.md](adapters.md#codex) shows |
 
-It does not check `daemon.toml`, a repository's `.latch.toml`, Codex, or whether a
-pairing is broken. For the last, and for a policy file that could not be read,
-look at `latch status`.
-
-Without a relay in the configuration it also says `not connected to` and asks you
-to check the network. Set `relay` first; `latch status` says `no relay is
-configured`.
+What it cannot see: whether you approved Latch's hooks inside Codex, the
+`.latch.toml` of a repository other than the one you run it in, and a hook
+that Claude Code was started without.
 
 ## The logs
 
@@ -66,8 +76,12 @@ Useful events in `latchd.log`:
 | `decision.refused` | An answer from the phone was not accepted. `why` says the reason |
 | `notice.dropped` | A notice, such as the end of a run, was not sent. `why` says the reason |
 | `session.broken` | A phone said that it cannot use its pairing any more |
-| `socket.request_too_large` | A call was too large to judge, and the agent went on without Latch |
+| `gate.unreadable` | A call was too large to read, or could not be parsed, and was denied. `why` says which |
+| `socket.request_too_large` | A request that asks for no decision was too large and got an error |
 | `policy.config` | A policy file could not be used, or settings of a repository were ignored |
+| `policy.setting_without_effect` | A setting in a policy file is accepted and does nothing. `note` names the file, the line and the setting. Written when the daemon starts and when the setting appears in a file |
+| `policy.unreachable_timeout` | `approval_timeout_min` is longer than a harness's hook waits, so it never ends a request |
+| `record.failed` | A line of the decision record could not be written. While this lasts, nothing is let through |
 
 ## The daemon does not start
 
@@ -94,7 +108,7 @@ Useful events in `latchd.log`:
 | `there was no answer to the question; nothing was changed` | `latch init` needs a terminal, or `--yes` |
 | `this program is named ...` | The binary must be called `latch`. That is how Latch recognises its own hooks |
 | `not valid JSON` | Claude Code's settings file is broken. Latch does not touch it |
-| `Latch is not supported on this platform yet` | `latch` does not run on Windows |
+| `` the `latch` command does not run on this platform yet `` | `latch` does not run on Windows. Use WSL |
 | `` `auto` has no end, so --for has no meaning with it `` | Use `--for` with `on` or `off` |
 | `` `latch X` is not built yet `` | See [commands.md](commands.md#not-built-yet) |
 
@@ -167,6 +181,7 @@ See [threat-model.md](threat-model.md#what-failing-open-means).
 | `sending to the phone is switched off` | `latch away auto` or `latch away on` |
 | `you are at the workstation` | `presence` is not `"away"`. Use `latch away on` |
 | `no phone is paired` | `latch pair` |
+| `no relay is set, so no phone can be asked` | Set `relay` in `daemon.toml`, or start `latchd --relay URL` |
 | `the relay cannot be reached` | See below |
 | `the relay does not know the paired phone` | The relay lost the pairing. The reference relay forgets everything when it stops. Revoke the phone and pair again |
 | `the relay has not answered an earlier request` | The relay is connected and slow or stuck |

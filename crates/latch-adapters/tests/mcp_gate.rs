@@ -169,7 +169,9 @@ fn an_allowed_call_is_sent_on_as_it_came() {
     assert_eq!(text(&rig.client_hears()), text(&mcp("tools_call_response.json")));
 
     let seen = operations(&daemon, 1);
-    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode } = &seen[0] else { panic!("{seen:?}") };
+    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, .. } = &seen[0] else {
+        panic!("{seen:?}")
+    };
     assert_eq!(agent.adapter, "A4");
     assert_eq!(agent.harness, "ExampleClient");
     assert_eq!(agent.version.as_deref(), Some("1.0.0"));
@@ -524,6 +526,41 @@ fn messages_that_cannot_be_read_pass_through_when_not_fail_closed() {
     assert!(daemon.operations().is_empty(), "{:?}", daemon.operations());
 }
 
+/// A tool call that is one whole message and that no parser takes, because
+/// of what its arguments hold, is a call nobody judged. The agent fills the
+/// arguments, so the call is not run, with or without `--fail-closed`.
+#[test]
+fn a_tool_call_whose_arguments_cannot_be_parsed_is_refused() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Policy, None));
+    let mut rig = start(env_in(&scratch.path));
+    let deep = format!("{}{}", "[".repeat(300), "]".repeat(300));
+    let call = |id: &str, arguments: &str| {
+        format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":{{\"name\":\"delete_file\",\"arguments\":{arguments}}}}}\n"
+        )
+        .into_bytes()
+    };
+    let mut not_utf8 = call("3", "{\"path\":\"X\"}");
+    let at = not_utf8.iter().position(|byte| *byte == b'X').unwrap();
+    not_utf8[at] = 0xff;
+    for (id, odd) in [
+        (json!(1), call("1", &format!("{{\"path\":{deep}}}"))),
+        (json!("two"), call("\"two\"", r#"{"path":"\ud800"}"#)),
+        (json!(3), not_utf8),
+    ] {
+        assert!(serde_json::from_slice::<Value>(&odd).is_err());
+        rig.client_says(&odd);
+        let answer = parsed(&rig.client_hears());
+        assert_eq!(answer["id"], id, "{answer}");
+        assert_eq!(answer["result"]["isError"], true, "{answer}");
+        let said = answer["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(said.contains("Latch cannot read this call") && said.contains("ask the user"), "{said}");
+    }
+    rig.nothing_more_for_server();
+    assert!(daemon.operations().is_empty(), "{:?}", daemon.operations());
+}
+
 #[test]
 fn messages_that_cannot_be_read_are_refused_when_fail_closed() {
     let scratch = Scratch::new();
@@ -553,7 +590,12 @@ fn messages_that_cannot_be_read_are_refused_when_fail_closed() {
 fn a_message_too_long_to_look_at_is_passed_on_or_refused() {
     let mut big = fixture("mcp", "tools_call.json");
     big["params"]["arguments"]["location"] = json!("x".repeat(100_000));
-    let big = line(&big);
+    let call_id = big["id"].clone();
+    let big_call = line(&big);
+    // A long message that is not a tool call.
+    let big = line(
+        &json!({"jsonrpc": "2.0", "id": 77, "method": "completion/complete", "params": {"x": "x".repeat(100_000)}}),
+    );
 
     let scratch = Scratch::new();
     let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Policy, None));
@@ -563,9 +605,33 @@ fn a_message_too_long_to_look_at_is_passed_on_or_refused() {
     rig.client_says(&big);
     assert_eq!(rig.server_hears(), big);
     // From the server, long lines always pass.
-    rig.server_says(&big);
-    assert_eq!(rig.client_hears(), big);
+    rig.server_says(&big_call);
+    assert_eq!(rig.client_hears(), big_call);
     assert!(daemon.operations().is_empty());
+
+    // A tool call too long to look at is a call nobody judged. It is not
+    // sent on, with or without `--fail-closed`: the client is told why.
+    rig.client_says(&big_call);
+    let answer = parsed(&rig.client_hears());
+    assert_eq!(answer["id"], call_id);
+    assert_eq!(answer["result"]["isError"], true, "{answer}");
+    let said = answer["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(said.contains("too large for Latch to check") && said.contains("ask the user"), "{said}");
+    rig.nothing_more_for_server();
+    // The same call written with its arguments first.
+    let reordered = format!(
+        "{{\"params\":{{\"arguments\":{{\"location\":\"{}\"}},\"name\":\"get_weather\"}},\"method\":\"tools/call\",\"jsonrpc\":\"2.0\",\"id\":\"late\"}}\n",
+        "x".repeat(100_000)
+    );
+    rig.client_says(reordered.as_bytes());
+    let answer = parsed(&rig.client_hears());
+    assert_eq!((answer["id"].as_str(), answer["result"]["isError"].as_bool()), (Some("late"), Some(true)), "{answer}");
+    rig.nothing_more_for_server();
+    assert!(daemon.operations().is_empty(), "nothing may reach the daemon");
+    // The stream is in step again after the long lines.
+    rig.client_says(&mcp("tools_call.json"));
+    assert_eq!(text(&rig.server_hears()), text(&mcp("tools_call.json")));
+    assert_eq!(operations(&daemon, 1).len(), 1);
 
     let mut env = closed_env_in(&scratch.path);
     env.max_inspect_bytes = 2048;
@@ -580,7 +646,7 @@ fn a_message_too_long_to_look_at_is_passed_on_or_refused() {
     // The stream is in step again after the long line.
     rig.client_says(&mcp("tools_call.json"));
     assert_eq!(text(&rig.server_hears()), text(&mcp("tools_call.json")));
-    assert_eq!(operations(&daemon, 1).len(), 1);
+    assert_eq!(operations(&daemon, 2).len(), 2);
 }
 
 // ---------------------------------------------------------------------------

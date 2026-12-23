@@ -191,7 +191,9 @@ fn a_rule_that_allows_answers_the_agent_and_the_editor_is_not_asked() {
     rig.nothing_more_for_server();
 
     let seen = gates(&daemon, 1);
-    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode } = &seen[0] else { panic!("{seen:?}") };
+    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, .. } = &seen[0] else {
+        panic!("{seen:?}")
+    };
     assert_eq!(agent.adapter, "A4");
     assert_eq!(agent.harness, "my-agent");
     assert_eq!(agent.version.as_deref(), Some("1.0.0"));

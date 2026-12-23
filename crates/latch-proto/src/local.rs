@@ -27,6 +27,32 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
+/// Shortest withdraw key the daemon takes, in characters: 22 characters of
+/// base64url hold 128 bits.
+pub const WITHDRAW_KEY_MIN_CHARS: usize = 22;
+/// Longest withdraw key the daemon takes, in characters.
+pub const WITHDRAW_KEY_MAX_CHARS: usize = 128;
+
+/// Whether `key` has the form of a withdraw key: 22 to 128 characters from
+/// `A-Z a-z 0-9 - _`. The form is all that can be checked. That the key is
+/// random, and has at least 128 bits of it, is up to the caller that makes it.
+pub fn is_valid_withdraw_key(key: &str) -> bool {
+    (WITHDRAW_KEY_MIN_CHARS..=WITHDRAW_KEY_MAX_CHARS).contains(&key.len())
+        && key.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// A new withdraw key for one `gate` request: 256 random bits from the
+/// operating system, as 43 characters of base64url.
+///
+/// The key is a secret between the caller and the daemon. Whoever holds it
+/// can take the request back, so it is not logged, not printed, and not put
+/// where another program can read it.
+pub fn new_withdraw_key() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes).expect("the operating system gives random bytes");
+    crate::encoding::b64_encode(&bytes)
+}
+
 /// The action an adapter wants a decision on. The daemon adds the risk level.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct ActionInput {
@@ -102,6 +128,13 @@ pub enum Operation {
         /// Whether a person may be asked. Left out, it is `decide`.
         #[serde(default, skip_serializing_if = "is_default")]
         mode: GateMode,
+        /// A secret the caller chose for this request, so that it can take
+        /// the request back later with `withdraw`, also from another
+        /// connection and before it knows the event's identifier. See
+        /// [`new_withdraw_key`] and [`is_valid_withdraw_key`]. The daemon
+        /// never shows it: not in `status`, not in an answer, not in a log.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        withdraw_key: Option<String>,
     },
     /// Reports something that needs no decision from the caller. The daemon
     /// answers at once.
@@ -130,8 +163,22 @@ pub enum Operation {
     /// Takes back an event the daemon sent to the phones for the caller:
     /// the harness got its answer some other way. The event ends on every
     /// phone, and a `gate` that still waits for it is answered `ask`.
+    ///
+    /// Only the caller that raised the event may do this. It shows that it
+    /// is that caller in one of two ways: it sends `withdraw` on the
+    /// connection its `gate` was sent on and names the event, or it gives
+    /// the `withdraw_key` it sent with that `gate`. At least one of the two
+    /// fields is needed.
     #[serde(rename = "withdraw")]
-    Withdraw { event_id: String },
+    Withdraw {
+        /// The event to take back.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        event_id: Option<String>,
+        /// The key of the `gate` request to take back. Without `event_id`,
+        /// every waiting event raised with this key ends.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        withdraw_key: Option<String>,
+    },
     /// Decides a pending event from the workstation. Without `event_id`, the
     /// oldest pending event.
     #[serde(rename = "resolve")]
@@ -353,6 +400,9 @@ pub enum LocalErrorCode {
     /// device is already paired, too many devices are paired, or the relay
     /// refused it. Nothing was paired; start again with `pair.start`.
     PairingRefused,
+    /// The caller may not do this. Given to a `withdraw` that names an event
+    /// another connection raised and does not give that event's key.
+    NotAllowed,
     Internal,
 }
 
@@ -452,8 +502,13 @@ mod tests {
             r#"{"id":"1","op":"away","mode":"on","duration_ms":7200000}"#
         );
         assert_eq!(
-            text(Operation::Withdraw { event_id: "evt_1".into() }),
+            text(Operation::Withdraw { event_id: Some("evt_1".into()), withdraw_key: None }),
             r#"{"id":"1","op":"withdraw","event_id":"evt_1"}"#
+        );
+        let key = "q".repeat(43);
+        assert_eq!(
+            text(Operation::Withdraw { event_id: None, withdraw_key: Some(key.clone()) }),
+            format!(r#"{{"id":"1","op":"withdraw","withdraw_key":"{key}"}}"#)
         );
 
         // A gate without `mode` is a request for a decision, and `decide`
@@ -466,8 +521,11 @@ mod tests {
             diff: None,
             max_wait_ms: None,
             mode,
+            withdraw_key: None,
         };
         assert!(!text(gate(GateMode::Decide)).contains(r#""mode""#));
+        // A gate without a key does not write the field.
+        assert!(!text(gate(GateMode::Decide)).contains("withdraw_key"));
         assert!(text(gate(GateMode::ObserveOnly)).ends_with(r#","mode":"observe_only"}"#));
         let parsed: Request = serde_json::from_str(&text(gate(GateMode::Decide))).unwrap();
         assert_eq!(parsed.operation, gate(GateMode::Decide));
@@ -488,6 +546,17 @@ mod tests {
             assert_eq!(serde_json::to_string(&cause).unwrap(), format!("\"{name}\""));
         }
         assert_eq!(serde_json::to_string(&LocalErrorCode::PairingRefused).unwrap(), r#""pairing_refused""#);
+        assert_eq!(serde_json::to_string(&LocalErrorCode::NotAllowed).unwrap(), r#""not_allowed""#);
+
+        // A withdraw key has a fixed form, and a new one has it.
+        let made = new_withdraw_key();
+        assert_eq!(made.len(), 43);
+        assert!(is_valid_withdraw_key(&made));
+        assert_ne!(made, new_withdraw_key());
+        assert!(is_valid_withdraw_key(&"a".repeat(22)) && is_valid_withdraw_key(&"Z9_-".repeat(32)));
+        for bad in ["", "short", &"a".repeat(21), &"a".repeat(129), &format!("{} ", "a".repeat(30)), &"é".repeat(30)] {
+            assert!(!is_valid_withdraw_key(bad), "{bad:?}");
+        }
 
         // `stop_run` is written only when set.
         let plain = GateOutcome::new(Verdict::Deny, DecidedBy::Phone);

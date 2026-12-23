@@ -678,6 +678,30 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 diff: None,
                 max_wait_ms: None,
                 mode: GateMode::ObserveOnly,
+                withdraw_key: None,
+            },
+        ),
+    );
+    // A key as a caller makes one: 32 bytes, base64url. This one is not
+    // random, so that the examples stay the same.
+    let withdraw_key = latch_proto::encoding::b64_encode(&[7u8; 32]);
+    out.line(
+        "local/request-gate-withdraw-key.json",
+        &request(
+            "2",
+            Operation::Gate {
+                agent: agent.clone(),
+                action: action_input.clone(),
+                capabilities: Capabilities {
+                    can_block: true,
+                    can_steer: true,
+                    can_edit_args: false,
+                    can_cancel: false,
+                },
+                diff: None,
+                max_wait_ms: Some(55_000),
+                mode: Default::default(),
+                withdraw_key: Some(withdraw_key.clone()),
             },
         ),
     );
@@ -697,6 +721,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 diff: None,
                 max_wait_ms: Some(55_000),
                 mode: Default::default(),
+                withdraw_key: None,
             },
         ),
     );
@@ -748,7 +773,14 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         "local/request-away-for.json",
         &request("7", Operation::Away { mode: AwayMode::On, duration_ms: Some(7_200_000) }),
     );
-    out.line("local/request-withdraw.json", &request("15", Operation::Withdraw { event_id: fixtures::event_id() }));
+    out.line(
+        "local/request-withdraw.json",
+        &request("15", Operation::Withdraw { event_id: Some(fixtures::event_id()), withdraw_key: None }),
+    );
+    out.line(
+        "local/request-withdraw-key.json",
+        &request("15", Operation::Withdraw { event_id: None, withdraw_key: Some(withdraw_key) }),
+    );
     out.line(
         "local/request-resolve.json",
         &request(
@@ -943,6 +975,18 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     out.line(
         "local/response-error.json",
         &response("13", Outcome::Error { code: LocalErrorCode::NotFound, message: "no such device".into() }),
+    );
+    out.line(
+        "local/response-error-not-allowed.json",
+        &response(
+            "15",
+            Outcome::Error {
+                code: LocalErrorCode::NotAllowed,
+                message: "only the caller that raised this event can take it back: send `withdraw` on the \
+                          connection that sent the `gate`, or give the `withdraw_key` that `gate` carried"
+                    .into(),
+            },
+        ),
     );
     out.line(
         "local/response-error-pairing-refused.json",

@@ -232,11 +232,15 @@ program of its choice can get around Latch:
   socket and is run with `cargo test` is a low-risk command.
 - **It can switch Latch off** the same way: `away off`, revoke the phone, pair
   another one, or `shutdown`. Without the daemon, bypass mode runs everything.
-- **It can release a waiting request without any answer.** `withdraw` takes back
-  a request by its identifier, which `status` lists for every program. The hook
-  then gets `ask`, also in bypass mode, where `ask` means that the action runs
-  (`take_back` in `core.rs`). Tried: a second program withdrew a waiting
-  `git push` in bypass mode and the hook printed nothing.
+- **It cannot take back another program's request any more.** `withdraw` ends a
+  waiting request with `ask`, also in bypass mode, where `ask` means that the
+  action runs. The daemon now takes it only from the caller that raised the
+  request: on the connection that raised it, or with a random key that caller
+  sent along and that the daemon never shows (`take_back` in `core.rs`,
+  [the rule](protocol/06-local.md#who-may-withdraw)). Tried: a second program
+  that names a waiting `git push` from `status` gets the error `not_allowed`,
+  and the request keeps waiting. It can still approve that request with
+  `resolve`, as the first point says.
 - **It can edit files** from inside a program: the hooks, `config.toml`,
   `grants.json`, or a device file with a key of its own. The daemon reads the
   last two when it starts.
@@ -270,12 +274,42 @@ design: a broken Latch must not stop your work.
   its rules and mode would have asked.
 - In bypass mode there is no prompt. A running daemon answers `deny` instead
   (`no_decision` in `core.rs`). **When the daemon is stopped, crashed or too
-  slow, or when the call is larger than the hook (16 MiB) or the daemon
-  (24 MiB) reads, the action runs and nobody is asked.** The only trace is a
-  line in `logs/hooks.log`, and for the daemon's limit `socket.request_too_large`
-  in `latchd.log`.
+  slow, the action runs and nobody is asked.** The only trace is a line in
+  `logs/hooks.log`.
 
 So in bypass mode, stopping one process of yours removes the guard.
+
+Failing open is only for Latch's own failures. The rule is: **what the agent
+controls and Latch cannot judge is denied; what is Latch's own failure keeps
+the behaviour above.** The agent chooses the size of its call and what its
+arguments hold, so none of these may end in "no decision":
+
+| What the agent can send | Where it is caught | Answer |
+|:--|:--|:--|
+| A call larger than the hook reads (16 MiB) | every hook adapter (`hookkit`) | `deny` |
+| A call the hook's parser does not take: arguments nested more than 128 deep, half a surrogate pair, bytes that are not UTF-8, a number that is not one | every hook adapter | `deny` |
+| A `tools/call` longer than the MCP gate looks at (4 MiB), or one its parser does not take | `latch mcp-gate` | the call is refused with an error result |
+| A `gate` request larger than the daemon reads (24 MiB), or one it cannot parse | the daemon (`server.rs`) | `deny` |
+| A call whose policy check does not end in the daemon's own limit (10 seconds), or breaks | the daemon (`engine.rs`) | `deny` |
+
+The reason says that the call is too large or cannot be read, and tells the
+agent to make it smaller or ask the user. `logs/hooks.log` and `gate.unreadable`
+in `latchd.log` record it without the content.
+
+What stays "no decision", because the harness and not the agent writes it: hook
+input that is cut off or is not JSON at all, an event the adapter does not
+know, and an event that names no tool. A long line in `latch acp-wrap` or
+`latch codex-proxy` is passed on to the editor or front end, which then asks
+the user itself.
+
+These calls are judged, and the judgement is the policy's:
+
+- A tool that Latch does not know is medium risk. With the default thresholds
+  it is asked about in a session with prompts and **allowed in bypass mode**
+  (`bypass_ask_threshold` is `high`). Lower the threshold, or write a rule, to
+  change that.
+- A NUL byte, control characters, a command that is not text, or a `command`
+  that differs from the one in the arguments are asked about.
 
 **When nobody answers in time**, two limits count and the shorter one wins. The
 hook's own limit, just under 10 minutes, gives the harness's prompt, or a denial
@@ -336,9 +370,13 @@ false request without the workstation's identity key.
 **What you can do:** `latch devices revoke <device_id>` on the workstation. It
 deletes that phone's keys and closes its requests at once, also when the relay
 cannot be reached (`revoke` in `engine.rs`). Between the loss and that command
-the phone works. **A grant that the phone gave before stays in force**: revoking
-does not remove it. It ends by itself, after 15 minutes unless you raised
-`grant_ttl_seconds` (8 hours at most).
+the phone works. **The grants that the phone gave end with it**: what it
+allowed "for similar commands" is asked about again from that moment, and it is
+removed from `grants.json`. The same happens when a new pairing replaces the
+phone's earlier one. A pairing that is only marked as broken keeps its grants,
+because the daemon still accepts that phone's signed decisions; they end by
+themselves, after 15 minutes unless you raised `grant_ttl_seconds` (8 hours at
+most), or when you revoke the phone or pair it again.
 
 ## A compromised workstation
 
@@ -387,11 +425,12 @@ are explained in [protocol/open-items.md](protocol/open-items.md).
 
 | Weakness | Status |
 |:--|:--|
-| Any process running as you can use the socket: approve, withdraw, revoke, pair, stop | Open. The daemon checks the user, not the program |
-| In bypass mode an action runs unasked when the daemon does not answer the hook, or the call is too large to read | Open, by design of the hook |
-| In bypass mode a withdrawn request runs unasked, and any program of yours can withdraw one | Open. `withdraw` answers `ask` in every mode |
-| Revoking a phone leaves the grants it gave | Open. They end after `grant_ttl_seconds`, 15 minutes by default |
-| No lasting record of who decided what. `latchd.log` is rotated, and drops lines when it cannot keep up | Open. A log for finding faults, not an audit record |
+| Any process running as you can use the socket: approve, revoke, pair, stop | Open. The daemon checks the user, not the program |
+| In bypass mode an action runs unasked when the daemon does not answer the hook | Open, by design of the hook |
+| A call too large to read, or one that cannot be parsed, ends with no decision | Closed: it is denied in every mode |
+| In bypass mode a withdrawn request runs unasked | Closed for other programs: only the caller that raised a request can withdraw it, by its connection or by a key it chose. `withdraw` still answers `ask` in every mode, because the adapter itself says the question is settled |
+| Revoking a phone leaves the grants it gave | Closed. Each grant is stored with the device that gave it and ends when that device is revoked or replaced, in memory and in `grants.json`. A stored grant of a device that is not paired is not restored at start |
+| No lasting record of who decided what | Closed: the decision record (`decisions/`, `latch log`) has one line for every request that ended, written before the answer. It is a plain file: a program that runs as you can change it |
 | No visible notice when a hook gives up | Open. `logs/hooks.log` only |
 | A `.latch.toml` that does not parse replaced your own rules, deny rules included | Closed. Your own file stays in force and everything else is asked about. A broken `config.toml` keeps the deny rules that can still be read |
 | Low-risk commands run repository code without a question, and skip the harness's prompt | Open. Use `ask_bash_patterns` |

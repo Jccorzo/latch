@@ -185,5 +185,13 @@ pub fn gate_operation(agent: AgentInfo, action: ActionInput, purpose: Purpose, w
         }
         Purpose::ObserveOnly => (Capabilities::default(), GateMode::ObserveOnly),
     };
-    Operation::Gate { agent, action, capabilities, diff: None, max_wait_ms: Some(wait.as_millis() as u64), mode }
+    Operation::Gate {
+        agent,
+        action,
+        capabilities,
+        diff: None,
+        max_wait_ms: Some(wait.as_millis() as u64),
+        mode,
+        withdraw_key: None,
+    }
 }

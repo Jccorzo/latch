@@ -28,7 +28,7 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Set Latch up: find installed harnesses, install hooks, offer pairing
+    /// Set Latch up: install the hooks for Claude Code, offer pairing
     Init {
         /// Install without asking. Does not start pairing
         #[arg(long, short = 'y')]
@@ -61,7 +61,8 @@ pub enum Command {
     },
     /// Set when requests go to the phone
     Away {
-        /// on: always. off: never. auto: when the keyboard and mouse are idle
+        /// on: always. off: never. auto: as `presence` in daemon.toml says,
+        /// which is always unless you changed it
         #[arg(value_enum, default_value = "on")]
         mode: Mode,
         /// Keep `on` or `off` for this long, for example 30m, 2h or 1h30m,
@@ -84,6 +85,18 @@ pub enum Command {
         /// Text for the agent: why, or what to do instead
         #[arg(long)]
         reason: Option<String>,
+    },
+    /// Show the decision record: what was asked for and who decided
+    Log {
+        /// How many of the last decisions to show
+        #[arg(long, short = 'n', value_name = "COUNT", default_value_t = 20)]
+        lines: usize,
+        /// Show every decision that is kept
+        #[arg(long, conflicts_with = "lines")]
+        all: bool,
+        /// Print the lines as they are in the record, one JSON object each
+        #[arg(long)]
+        json: bool,
     },
     /// Check that everything is in place
     Doctor {
@@ -119,6 +132,7 @@ impl Command {
             Command::Pair { json, .. }
             | Command::Devices { json, .. }
             | Command::Status { json }
+            | Command::Log { json, .. }
             | Command::Doctor { json } => *json,
             _ => false,
         }

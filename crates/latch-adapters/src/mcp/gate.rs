@@ -19,11 +19,17 @@
 //!   client with a tool result that is marked as an error and carries the
 //!   reason. `ask`, no daemon, an error or the deadline send the request
 //!   on, unless [`GateEnv::fail_closed`] is set.
+//! - A `tools/call` that is one whole JSON object and that the parser
+//!   refuses for what its arguments hold is answered like a denied call.
 //! - A `notifications/cancelled` for a call that is waiting ends the wait:
 //!   the question is withdrawn, the call is never sent, no response is
 //!   written, and the server never hears of either message.
 //! - Memory is bounded: lines longer than [`GateEnv::max_inspect_bytes`]
 //!   are not kept, and at most [`GateEnv::max_pending_calls`] calls wait.
+//!   A `tools/call` that long is answered like a denied call, with or
+//!   without [`GateEnv::fail_closed`]: nobody judged it, and the agent
+//!   chooses how large its calls are. Any other message that long is
+//!   passed on unread.
 //! - When the server closes, the gate ends. When the client closes, the
 //!   server's input is closed, waiting calls are dropped, and what the
 //!   server still writes is passed on until it closes too or
@@ -48,13 +54,15 @@ use super::protocol::{
 use crate::bridge::child::run_child;
 use crate::bridge::daemon::{ask, withdraw, AskError, Question};
 use crate::bridge::lines::{
-    close, discard_long_line, lock, pass_long_line, read_frame, write_line, writer, Frame, Writer,
+    close, discard_long_line, lock, pass_long_line, read_frame, skim_long_line, write_line, writer, Frame, Writer,
 };
 use crate::bridge::rpc::{error_line, params_of, result_line, result_of, Head, Id};
 use crate::daemon::{label, shorten, verdict_word, GateRequest};
 use crate::failopen::{panic_message, Deadline};
+use crate::hookkit::{TOO_LARGE_REASON, UNREADABLE_REASON};
 use crate::hooklog::{default_log_path, HookLog};
 use crate::repo::repo_info;
+use crate::skim::Skimmer;
 
 /// The name this adapter gives in `hello`.
 pub const CLIENT_NAME: &str = concat!("latch-mcp-gate/", env!("CARGO_PKG_VERSION"));
@@ -353,9 +361,47 @@ fn pump_client<R: Read>(shared: &Arc<Shared>, from_client: R) -> GateEnd {
                 }
             }
             Ok(Frame::TooLong) => {
-                shared.log.warn("a line from the client was too long to look at and was passed on");
-                if !pass_long_line(&mut reader, &line, &shared.to_server) {
-                    return GateEnd::ServerClosed;
+                // What the start of the line says it is. A message that is
+                // plainly not a tool call is passed on unread, as before.
+                let mut skimmer = Skimmer::new();
+                skimmer.feed(&line);
+                let start = skimmer.skim();
+                let method = start.fields.get("method").and_then(serde_json::Value::as_str);
+                let is_response = start.fields.contains_key("result") || start.fields.contains_key("error");
+                if method.is_some_and(|method| method != TOOLS_CALL) || (method.is_none() && is_response) {
+                    shared.log.warn("a line from the client was too long to look at and was passed on");
+                    if !pass_long_line(&mut reader, &line, &shared.to_server) {
+                        return GateEnd::ServerClosed;
+                    }
+                    continue;
+                }
+                // A tool call, or a line that does not say what it is in
+                // the part that can be looked at. A call that cannot be
+                // judged is not run: the agent chooses how large it is.
+                if let Err(error) = skim_long_line(&mut reader, &line, &mut skimmer) {
+                    return GateEnd::ClientFailed(error.to_string());
+                }
+                let whole = skimmer.skim();
+                let id = whole.fields.get("id").and_then(Id::from_value);
+                let is_call = whole.fields.get("method").and_then(serde_json::Value::as_str) == Some(TOOLS_CALL);
+                let answer = match (is_call, id) {
+                    (true, Some(id)) => {
+                        shared.log.warn("tools/call: denied: the call is too long to look at");
+                        let text =
+                            crate::claude::deny_reason(latch_proto::local::DecidedBy::Policy, Some(TOO_LARGE_REASON));
+                        result_line(&id, &refused_result(&text, false))
+                    }
+                    (true, None) => {
+                        shared.log.warn("a tools/call notification too long to look at was dropped");
+                        continue;
+                    }
+                    (false, id) => {
+                        shared.log.warn("a line from the client was too long to say what it is and was refused");
+                        error_line(id.as_ref(), INVALID_REQUEST, "the message is longer than latch mcp-gate accepts")
+                    }
+                };
+                if !write_line(&shared.to_client, &answer) {
+                    return GateEnd::ClientClosed;
                 }
             }
             Err(error) => return GateEnd::ClientFailed(error.to_string()),
@@ -439,6 +485,9 @@ fn inspect_client_line(shared: &Arc<Shared>, line: &[u8], odd_lines: &mut u32) -
         None if line.iter().all(u8::is_ascii_whitespace) => Step::Pass,
         None => {
             let is_json = serde_json::from_slice::<IgnoredAny>(line).is_ok();
+            if let Some(id) = unparsed_call(line) {
+                return refuse_unparsed(shared, &id);
+            }
             if *odd_lines < MAX_ODD_LINE_WARNINGS {
                 *odd_lines += 1;
                 // Only the length: the content can hold anything.
@@ -462,6 +511,27 @@ fn inspect_client_line(shared: &Arc<Shared>, line: &[u8], odd_lines: &mut u32) -
     }
 }
 
+/// The id of a `tools/call` request that is one whole JSON object and that
+/// the parser refuses all the same: the fault is in what a value holds
+/// (nested too deeply, text that is not valid), and the agent fills the
+/// arguments of a call. `None` for anything else, a line that is cut off
+/// included.
+fn unparsed_call(line: &[u8]) -> Option<Id> {
+    if serde_json::from_slice::<serde_json::Value>(line).is_ok() {
+        return None;
+    }
+    let seen = crate::skim::skim(line);
+    let is_call = seen.whole && seen.fields.get("method").and_then(serde_json::Value::as_str) == Some(TOOLS_CALL);
+    seen.fields.get("id").filter(|_| is_call).and_then(Id::from_value)
+}
+
+/// Answers a call that could not be parsed like a denied call.
+fn refuse_unparsed(shared: &Shared, id: &Id) -> Step {
+    shared.log.warn("tools/call: denied: the call cannot be parsed");
+    let text = crate::claude::deny_reason(latch_proto::local::DecidedBy::Policy, Some(UNREADABLE_REASON));
+    Step::Answer(result_line(id, &refused_result(&text, false)))
+}
+
 fn track(known: &mut Known, id: Id, tracked: Tracked) {
     // Forgetting is harmless: a server name or a list of hints is missed.
     if known.tracked.len() >= MAX_TRACKED_REQUESTS && !known.tracked.contains_key(&id) {
@@ -475,6 +545,11 @@ fn track(known: &mut Known, id: Id, tracked: Tracked) {
 fn take_call(shared: &Arc<Shared>, id: Id, line: &[u8]) -> Step {
     let fail_closed = shared.env.fail_closed;
     let Some(call) = ToolCall::parse(line) else {
+        // Not the shape of the message, which the client writes, but what
+        // the arguments hold, which the agent writes.
+        if unparsed_call(line).is_some() {
+            return refuse_unparsed(shared, &id);
+        }
         if fail_closed {
             shared.log.warn("tools/call: refused: the request could not be read (--fail-closed)");
             return Step::Answer(error_line(

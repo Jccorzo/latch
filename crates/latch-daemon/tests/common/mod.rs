@@ -188,6 +188,7 @@ pub struct Gate {
     pub max_wait_ms: Option<u64>,
     pub cwd: Option<String>,
     pub diff: Option<latch_proto::event::DiffSummary>,
+    pub withdraw_key: Option<String>,
 }
 
 impl Gate {
@@ -200,6 +201,7 @@ impl Gate {
             max_wait_ms: None,
             cwd: None,
             diff: None,
+            withdraw_key: None,
         }
     }
 
@@ -241,6 +243,7 @@ impl Gate {
             diff: self.diff.clone(),
             max_wait_ms: self.max_wait_ms,
             mode: Default::default(),
+            withdraw_key: self.withdraw_key.clone(),
         }
     }
 }

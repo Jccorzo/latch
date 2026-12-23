@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:net";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, test } from "node:test";
-import { gateOrFallThrough, LatchClient, LatchError, notifyOrIgnore } from "../dist/index.js";
+import { gateOrFallThrough, LatchClient, LatchError, newWithdrawKey, notifyOrIgnore } from "../dist/index.js";
 import { FakeDaemon, NO_UNIX_SOCKET, until } from "./support.ts";
 
 const agent = { adapter: "A1", harness: "test", session_id: "s", bypass_mode: false } as const;
@@ -169,6 +169,29 @@ describe("client", { skip: NO_UNIX_SOCKET }, () => {
     await until(() => daemon.withdrawn === 1, "the withdrawal");
     const again = await ask(5000, controller.signal);
     assert.equal(again.opinion === false && again.error.kind, "aborted");
+  });
+
+  test("a gate with a key is withdrawn by that key, and the connection stays open", async () => {
+    const key = newWithdrawKey();
+    assert.match(key, /^[A-Za-z0-9_-]{43}$/);
+    assert.notEqual(key, newWithdrawKey());
+    // As the real daemon does: the gate is held, and the withdrawal ends it.
+    let end: (reply: object) => void = () => {};
+    daemon.onGate = () => new Promise((resolve) => (end = resolve));
+    const client = await connect();
+    const waiting = client.gate(request(), { timeoutMs: 10_000, withdrawKey: key });
+    await until(() => daemon.requests.length === 1, "the request");
+    assert.equal(await client.withdraw(key, { timeoutMs: 1000 }), true);
+    assert.deepEqual(daemon.requests, [
+      { id: "2", op: "gate", ...request(), max_wait_ms: 8000, withdraw_key: key },
+      { id: "3", op: "withdraw", withdraw_key: key },
+    ]);
+    end(FakeDaemon.outcome("ask", "withdrawn"));
+    assert.deepEqual(await waiting, { verdict: "ask", decided_by: "withdrawn" });
+    // The connection is still good for the next request.
+    daemon.onGate = () => FakeDaemon.outcome("deny", "phone");
+    assert.equal((await client.gate(request(), { timeoutMs: 1000 })).verdict, "deny");
+    client.close();
   });
 
   test("replies split over packets and with multi-byte text are read whole", async () => {

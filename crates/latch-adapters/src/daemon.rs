@@ -48,11 +48,43 @@ pub struct GateRequest {
 /// Connects, greets, and asks the daemon about one action. The daemon is
 /// told to answer before `deadline`.
 pub fn ask(socket: &Path, client_name: &str, request: GateRequest, deadline: Deadline) -> Result<GateOutcome, String> {
+    ask_with_key(socket, client_name, request, deadline, None)
+}
+
+/// As [`ask`], with a withdraw key (`latch_proto::local::new_withdraw_key`)
+/// that lets the caller take the question back from another thread with
+/// [`take_back`] while this call still waits.
+pub fn ask_with_key(
+    socket: &Path,
+    client_name: &str,
+    request: GateRequest,
+    deadline: Deadline,
+    withdraw_key: Option<String>,
+) -> Result<GateOutcome, String> {
     // Connect first: when the daemon is not running, which is the common
     // failure, nothing else is done.
     let mut client = connect(socket, client_name, deadline)?;
-    let operation = gate_operation(request, deadline)?;
+    let mut operation = gate_operation(request, deadline)?;
+    if let Operation::Gate { withdraw_key: key, .. } = &mut operation {
+        *key = withdraw_key;
+    }
     gate_outcome(client.call(operation, deadline.remaining()).map_err(|e| e.to_string())?)
+}
+
+/// Takes back the question that was asked with `withdraw_key`, on a
+/// connection of its own: the phones stop showing it, and the call that
+/// waits for it is answered "no decision". `Ok(false)` when the daemon has
+/// no such question waiting any more.
+///
+/// The key is never part of an error text.
+pub fn take_back(socket: &Path, client_name: &str, withdraw_key: &str, deadline: Deadline) -> Result<bool, String> {
+    let mut client = connect(socket, client_name, deadline)?;
+    let operation = Operation::Withdraw { event_id: None, withdraw_key: Some(withdraw_key.to_owned()) };
+    match client.call(operation, deadline.remaining()).map_err(|e| e.to_string())? {
+        Outcome::Ok => Ok(true),
+        Outcome::Error { code: latch_proto::local::LocalErrorCode::NotFound, .. } => Ok(false),
+        other => Err(unexpected(other)),
+    }
 }
 
 /// Connects, greets, and reports something that needs no decision.
@@ -94,6 +126,7 @@ pub(crate) fn gate_operation(request: GateRequest, deadline: Deadline) -> Result
         diff: request.diff,
         max_wait_ms: Some(max_wait.as_millis() as u64),
         mode: GateMode::Decide,
+        withdraw_key: None,
     })
 }
 

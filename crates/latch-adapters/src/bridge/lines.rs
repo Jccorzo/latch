@@ -74,6 +74,31 @@ pub(crate) fn discard_long_line<R: BufRead>(reader: &mut R, start: &[u8]) -> std
     skip_or_copy(reader, start, None)
 }
 
+/// Reads the rest of a long line and throws it away, after showing each
+/// piece to `skimmer`, which has already been fed `start`.
+pub(crate) fn skim_long_line<R: BufRead>(
+    reader: &mut R,
+    start: &[u8],
+    skimmer: &mut crate::skim::Skimmer,
+) -> std::io::Result<()> {
+    let mut feed = Feed(skimmer);
+    skip_or_copy(reader, start, Some(&mut feed))
+}
+
+/// Writing to this feeds a skimmer.
+struct Feed<'a>(&'a mut crate::skim::Skimmer);
+
+impl Write for Feed<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.feed(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn skip_or_copy<R: BufRead>(reader: &mut R, start: &[u8], mut writer: Option<&mut dyn Write>) -> std::io::Result<()> {
     if start.last() == Some(&b'\n') {
         return Ok(());

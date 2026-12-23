@@ -517,6 +517,15 @@ async fn a_phone_that_pairs_again_replaces_its_earlier_device_only_when_confirme
     let mut both = vec![old.device_id.clone(), other.device_id.clone()];
     both.sort();
 
+    // The earlier device gives a grant: the command runs without a question.
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = old.next_event().await;
+    other.next_event().await;
+    let with_grant = DecideOptions { pattern_grant: Some(event.suggested_grants[0].clone()), ..Default::default() };
+    old.decide(&event, DecisionKind::ApprovePattern, with_grant).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    assert_eq!(verdict(&answer(world.gate(Gate::bash(MEDIUM))).await), (Verdict::Allow, DecidedBy::Policy));
+
     // The new pairing has new keys, and so a new identifier, derived from
     // its request key.
     let (conn, slot_id, declined, replaces) = pair_again_until_code(&world, "declined-again", &old.device_id).await;
@@ -561,7 +570,9 @@ async fn a_phone_that_pairs_again_replaces_its_earlier_device_only_when_confirme
     world.wait_for_log(&["relay.device_revoked", &old.device_id, "\"asked_by_us\":true"]).await;
     assert!(old.poll().await.is_err(), "the relay no longer serves the earlier device");
 
-    // The next event goes to the devices that are left.
+    // The next event goes to the devices that are left. The grant of the
+    // replaced device ended with it, so its command is asked about again.
+    world.wait_for_log(&["grants.ended", &old.device_id]).await;
     let new = common::Phone::new(new);
     let gate = world.gate(Gate::bash(MEDIUM));
     let event = new.next_event().await;
@@ -1526,7 +1537,9 @@ async fn a_used_up_quota_is_answered_without_asking_the_relay() {
     world.stop().await;
 }
 
-/// An adapter takes back a request the harness answered itself.
+/// An adapter takes back a request the harness answered itself. It shows
+/// that the request is its own with the key it sent along. What another
+/// program can and cannot do is in `tests/security.rs`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_adapter_can_withdraw_a_request() {
     let world = World::start().await;
@@ -1535,9 +1548,12 @@ async fn an_adapter_can_withdraw_a_request() {
     // A request that waits: the phone is cleared, and the waiting call gets
     // `ask`, also in bypass mode, because the adapter says it is settled.
     for request in [Gate::bash(MEDIUM), Gate::bash(HIGH).bypass()] {
-        let gate = world.gate(request);
+        let key = latch_proto::local::new_withdraw_key();
+        let gate = world.gate(Gate { withdraw_key: Some(key.clone()), ..request });
         let event = phone.next_event().await;
-        let withdraw = Operation::Withdraw { event_id: event.event_id.clone() };
+        // On a connection of its own, while the `gate` still waits and the
+        // adapter has not been told the event's identifier.
+        let withdraw = Operation::Withdraw { event_id: None, withdraw_key: Some(key) };
         assert_eq!(world.call(withdraw.clone()).await, Outcome::Ok);
         let outcome = answer(gate).await;
         assert_eq!(verdict(&outcome), (Verdict::Ask, DecidedBy::Withdrawn));
@@ -1548,7 +1564,8 @@ async fn an_adapter_can_withdraw_a_request() {
         // The relay no longer takes a decision for it.
         assert!(phone.decide(&event, DecisionKind::Approve, biometric()).await.is_err());
         // Taking it back twice is an error, and so is an unknown event.
-        for operation in [withdraw, Operation::Withdraw { event_id: "evt_unknown".into() }] {
+        let unknown = Operation::Withdraw { event_id: Some("evt_unknown".into()), withdraw_key: None };
+        for operation in [withdraw, unknown] {
             match world.call(operation).await {
                 Outcome::Error { code: LocalErrorCode::NotFound, .. } => {}
                 other => panic!("{other:?}"),
@@ -1557,8 +1574,10 @@ async fn an_adapter_can_withdraw_a_request() {
     }
 
     // A notice from an adapter that cannot block: its answer names the
-    // event, and the adapter clears it when the harness has moved on.
-    let mut request = Gate::bash(MEDIUM).operation();
+    // event, and the adapter clears it when the harness has moved on. That
+    // is a later call on another connection, so it needs the key too.
+    let key = latch_proto::local::new_withdraw_key();
+    let mut request = Gate { withdraw_key: Some(key.clone()), ..Gate::bash(MEDIUM) }.operation();
     if let Operation::Gate { capabilities, .. } = &mut request {
         capabilities.can_block = false;
     }
@@ -1568,7 +1587,13 @@ async fn an_adapter_can_withdraw_a_request() {
     };
     let event = phone.next_event().await;
     assert_eq!(event.event_id, event_id);
-    assert_eq!(world.call(Operation::Withdraw { event_id: event_id.clone() }).await, Outcome::Ok);
+    let without_key = Operation::Withdraw { event_id: Some(event_id.clone()), withdraw_key: None };
+    match world.call(without_key).await {
+        Outcome::Error { code: LocalErrorCode::NotAllowed, .. } => {}
+        other => panic!("{other:?}"),
+    }
+    let with_key = Operation::Withdraw { event_id: Some(event_id.clone()), withdraw_key: Some(key) };
+    assert_eq!(world.call(with_key).await, Outcome::Ok);
     phone.wait_resolved(&event_id).await;
     world.stop().await;
 }
@@ -1800,7 +1825,12 @@ async fn status_reports_the_relay_the_quota_and_the_configuration() {
     // every action is asked about.
     std::fs::write(world.home.path().join("config.toml"), "this is not a policy file").unwrap();
     let problem = world.status().await.config_problem.expect("the broken file is reported");
-    assert!(problem.contains("config.toml") && problem.contains("every action is asked about"), "{problem}");
+    assert!(problem.contains("config.toml"), "{problem}");
+    // Deny rules still deny, so "every action is asked about" would be wrong.
+    assert!(
+        problem.ends_with("Until this is fixed, every action that a deny rule does not deny is asked about"),
+        "{problem}"
+    );
     let gate = world.gate(Gate::bash(LOW));
     let event = phone.next_event().await;
     phone.approve(&event).await;
@@ -1879,12 +1909,17 @@ async fn requests_that_are_too_large_or_unreadable_get_an_error_and_nothing_else
         let mut stream = BufReader::new(stream);
 
         // Over the limit: an error that names the request, so that the
-        // caller stops waiting and fails open.
-        let huge = format!("{{\"id\":\"big-1\",\"op\":\"gate\",\"pad\":\"{}\"}}", "x".repeat(100_000));
+        // caller stops waiting. A `gate` gets a verdict in place of the
+        // error: what cannot be read is denied (`tests/security.rs`).
+        let huge = format!("{{\"id\":\"big-1\",\"op\":\"notify\",\"pad\":\"{}\"}}", "x".repeat(100_000));
         let answer = exchange(&mut stream, huge.as_bytes());
         assert_eq!(answer["id"], "big-1");
         assert_eq!((answer["result"].as_str(), answer["code"].as_str()), (Some("error"), Some("bad_request")));
         assert!(answer["message"].as_str().unwrap().contains("4096"));
+        let huge = format!("{{\"id\":\"big-2\",\"op\":\"gate\",\"pad\":\"{}\"}}", "x".repeat(100_000));
+        let answer = exchange(&mut stream, huge.as_bytes());
+        assert_eq!((answer["id"].as_str(), answer["result"].as_str()), (Some("big-2"), Some("gate")));
+        assert_eq!(answer["outcome"]["verdict"], "deny");
 
         // The connection is still usable.
         let answer = exchange(&mut stream, br#"{"id":"2","op":"status"}"#);
@@ -1894,7 +1929,7 @@ async fn requests_that_are_too_large_or_unreadable_get_an_error_and_nothing_else
         for (line, id) in [
             (&b"this is not json"[..], ""),
             (&br#"{"id":"3","op":"no.such.op"}"#[..], "3"),
-            (&br#"{"id":"4","op":"gate"}"#[..], "4"),
+            (&br#"{"id":"4","op":"notify"}"#[..], "4"),
             (&br#"{"id":"5","op":"away","mode":"sometimes"}"#[..], "5"),
         ] {
             let answer = exchange(&mut stream, line);

@@ -8,7 +8,14 @@
 //!
 //! - [`run`]: read the input under a size limit and a deadline, ask `latchd`
 //!   under a deadline, print at most one line, and **fail open** on every
-//!   problem: nothing printed, exit code 0.
+//!   problem of Latch's own: nothing printed, exit code 0.
+//!
+//!   One kind of problem is not Latch's own and is not failed open. A tool
+//!   call that cannot be judged because of what the agent put into it (it is
+//!   larger than the hook reads, or its arguments are nested deeper or hold
+//!   text that the parser refuses) is **denied**, with a reason for the
+//!   agent. "No opinion" would run it in a session without permission
+//!   prompts, and the agent chooses the size and the content of its calls.
 //! - [`install`]: add and remove hook entries in a JSON configuration file,
 //!   for the two layouts harnesses use.
 //! - [`detect`]: find a harness's program and configuration directory.
@@ -28,11 +35,11 @@ use std::io::{Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use latch_proto::event::{AgentInfo, Capabilities, RunSummary};
-use latch_proto::local::{GateOutcome, Notice};
+use latch_proto::local::{DecidedBy, GateOutcome, Notice, Verdict};
 use serde_json::Value;
 
 use crate::daemon::{ask, decision_summary, tell};
@@ -40,6 +47,7 @@ pub use crate::daemon::{label, shorten, GateRequest, MAX_NOTICE_CHARS};
 use crate::failopen::{panic_message, run_with_deadline, Deadline, Guarded};
 use crate::hooklog::{default_log_path, HookLog};
 use crate::repo::repo_info;
+use crate::skim::{Skim, Skimmer};
 
 /// Writes the functions every adapter in this family has around its
 /// [`Harness`] type and its `PROGRAM`: `run_hook`, `detect`, `detect_in`.
@@ -128,7 +136,8 @@ pub struct HookEnv {
     pub notify_deadline: Duration,
     /// Longest wait for the harness to finish writing the input.
     pub input_deadline: Duration,
-    /// Input larger than this is not read, and the hook gives no answer.
+    /// Input larger than this is not kept. When it is a tool call, the call
+    /// is denied; anything else gets no answer.
     pub max_input_bytes: usize,
     /// The harness's version, when the caller knows it.
     pub harness_version: Option<String>,
@@ -219,7 +228,14 @@ pub trait Harness {
     fn capabilities(&self) -> Capabilities;
 
     /// Reads one hook input. An error means the bytes are not a hook input
-    /// of this harness; the hook then gives no answer.
+    /// of this harness; the hook then gives no answer, unless the input is
+    /// a tool call by its top level ([`run`]), which is denied.
+    ///
+    /// The runner also calls this with a stand-in for an input it could not
+    /// read whole: the top level of the input with short values only
+    /// ([`crate::skim::Skim`]). So which event and which tool a call is
+    /// must be read from short top-level fields, as every harness sends
+    /// them.
     ///
     /// This runs under the deadline for reading the input, on another
     /// thread. It may look at the file system (the repository of the
@@ -263,12 +279,49 @@ where
     EXIT_OK
 }
 
+/// What the agent reads when its call is larger than the hook reads.
+pub const TOO_LARGE_REASON: &str = "this call is too large for Latch to check. Make it smaller, or ask the user.";
+/// What the agent reads when its call fits and cannot be parsed.
+pub const UNREADABLE_REASON: &str = "Latch cannot read this call: its arguments are nested too deeply or hold text \
+                                     that is not valid. Change it, or ask the user.";
+
+/// Reading stops this many times the size limit after the start, whatever
+/// the input holds. Up to there the input is skimmed and not kept.
+const SKIM_LIMIT_FACTOR: usize = 16;
+
+/// Why an input could not be read whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unread {
+    /// It is larger than [`HookEnv::max_input_bytes`].
+    TooLarge,
+    /// It is one JSON object that the parser refuses.
+    NotParsed,
+}
+
 /// Why the input gave nothing to act on.
 enum InputProblem {
     /// It could not be read.
     Read(String),
+    /// It is too large, and is not a tool call this adapter asks about.
+    TooLarge(usize),
     /// It was read and is not a hook input of this harness.
     Decode(serde_json::Error),
+}
+
+/// What the input turned out to be.
+enum Input {
+    /// A hook input that was read whole.
+    Read(Box<Decoded>),
+    /// A tool call that should be asked about and could not be read.
+    Unjudged(Box<GateCall>, Unread),
+}
+
+/// The tool call in a skimmed input, when the adapter would ask about it.
+fn call_in(skim: &Skim, harness: &dyn Harness, env: &HookEnv) -> Option<Box<GateCall>> {
+    match harness.decode(&skim.stand_in(), env) {
+        Ok(Decoded::Gate(call)) => Some(call),
+        _ => None,
+    }
 }
 
 /// Returns the line to print, or `None` for no answer.
@@ -287,16 +340,49 @@ where
     // never answers, must not keep the hook alive.
     let max_bytes = env.max_input_bytes;
     let arrived = Arc::new(AtomicBool::new(false));
+    // What is known of an input that went over the size limit, for the
+    // case that the rest of it never ends.
+    let too_large: Arc<Mutex<Option<Skim>>> = Arc::new(Mutex::new(None));
     let (worker, worker_env, worker_arrived) = (Arc::clone(harness), env.clone(), Arc::clone(&arrived));
+    let worker_too_large = Arc::clone(&too_large);
+    let read_until = started + env.input_deadline * 3 / 4;
     let decoded = run_with_deadline(env.input_deadline, move || {
-        let raw = read_capped(stdin, max_bytes).map_err(InputProblem::Read)?;
+        let raw = match read_capped(stdin, max_bytes, read_until, &worker_too_large) {
+            Ok(raw) => raw,
+            Err(ReadProblem::Failed(problem)) => return Err(InputProblem::Read(problem)),
+            Err(ReadProblem::TooLarge(skim)) => {
+                return match call_in(&skim, worker.as_ref(), &worker_env) {
+                    Some(call) => Ok(Input::Unjudged(call, Unread::TooLarge)),
+                    None => Err(InputProblem::TooLarge(max_bytes)),
+                };
+            }
+        };
         worker_arrived.store(true, Ordering::SeqCst);
-        worker.decode(&raw, &worker_env).map_err(InputProblem::Decode)
+        match worker.decode(&raw, &worker_env) {
+            Ok(decoded) => Ok(Input::Read(Box::new(decoded))),
+            Err(error) => {
+                // The parser refused the input. When it is one whole JSON
+                // object all the same, the fault is in what a value holds,
+                // and the agent fills the values of a tool call.
+                let skim = crate::skim::skim(&raw);
+                match skim.whole.then(|| call_in(&skim, worker.as_ref(), &worker_env)).flatten() {
+                    Some(call) => Ok(Input::Unjudged(call, Unread::NotParsed)),
+                    None => Err(InputProblem::Decode(error)),
+                }
+            }
+        }
     });
     let decoded = match decoded {
-        Guarded::Done(Ok(decoded)) => decoded,
+        Guarded::Done(Ok(Input::Read(decoded))) => *decoded,
+        Guarded::Done(Ok(Input::Unjudged(call, why))) => return refuse(&call, why, env, harness.as_ref(), log),
         Guarded::Done(Err(InputProblem::Read(problem))) => {
             log.warn(&format!("no decision: the hook input could not be read: {problem}"));
+            return None;
+        }
+        Guarded::Done(Err(InputProblem::TooLarge(limit))) => {
+            log.warn(&format!(
+                "no decision: the hook input is larger than {limit} bytes and is not a tool call that is asked about"
+            ));
             return None;
         }
         Guarded::Done(Err(InputProblem::Decode(error))) => {
@@ -314,6 +400,17 @@ where
             return None;
         }
         Guarded::TimedOut => {
+            // An input that went over the limit and then never ended: what
+            // was seen of it decides.
+            let seen = too_large.lock().ok().and_then(|mut seen| seen.take());
+            if let Some(skim) = seen {
+                let (worker, worker_env) = (Arc::clone(harness), env.clone());
+                let call =
+                    run_with_deadline(Duration::from_secs(1), move || call_in(&skim, worker.as_ref(), &worker_env));
+                if let Guarded::Done(Some(call)) = call {
+                    return refuse(&call, Unread::TooLarge, env, harness.as_ref(), log);
+                }
+            }
             log.warn("no decision: the hook input did not arrive in time");
             return None;
         }
@@ -341,13 +438,76 @@ where
     }
 }
 
-fn read_capped<R: Read>(stdin: R, max_bytes: usize) -> Result<Vec<u8>, String> {
-    let mut bytes = Vec::new();
-    stdin.take(max_bytes as u64 + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
-    if bytes.len() > max_bytes {
-        return Err(format!("it is larger than {max_bytes} bytes"));
+/// The line that denies a tool call the hook could not read. The daemon is
+/// not asked: there is nothing to judge, and the answer is the same in
+/// every mode.
+fn refuse(call: &GateCall, why: Unread, env: &HookEnv, harness: &dyn Harness, log: &HookLog) -> Option<String> {
+    let (event, tool) = (label(&call.event), label(&call.native_tool));
+    let (reason, what) = match why {
+        Unread::TooLarge => (TOO_LARGE_REASON, format!("is larger than {} bytes", env.max_input_bytes)),
+        Unread::NotParsed => (UNREADABLE_REASON, "cannot be parsed".to_owned()),
+    };
+    let outcome = GateOutcome { reason: Some(reason.to_owned()), ..GateOutcome::new(Verdict::Deny, DecidedBy::Policy) };
+    let line = harness.render(call, &outcome);
+    match line {
+        Some(_) => log.warn(&format!("{event} {tool}: denied: the hook input {what}")),
+        None => log.error(&format!("{event} {tool}: no decision: the hook input {what}, and this hook cannot deny")),
     }
-    Ok(bytes)
+    line
+}
+
+/// Why nothing was read.
+enum ReadProblem {
+    /// The read failed.
+    Failed(String),
+    /// The input is larger than the limit. What its top level says is
+    /// here; the rest was not kept.
+    TooLarge(Skim),
+}
+
+/// Reads the whole input when it fits in `max_bytes`. A larger input is
+/// not kept: it is read on, in pieces, only to learn its top level, until
+/// it ends, says nothing more, is [`SKIM_LIMIT_FACTOR`] times too large, or
+/// `read_until` has passed.
+fn read_capped<R: Read>(
+    mut stdin: R,
+    max_bytes: usize,
+    read_until: Instant,
+    too_large: &Mutex<Option<Skim>>,
+) -> Result<Vec<u8>, ReadProblem> {
+    let failed = |error: std::io::Error| ReadProblem::Failed(error.to_string());
+    let mut bytes = Vec::new();
+    stdin.by_ref().take(max_bytes as u64 + 1).read_to_end(&mut bytes).map_err(failed)?;
+    if bytes.len() <= max_bytes {
+        return Ok(bytes);
+    }
+    let mut skimmer = Skimmer::new();
+    skimmer.feed(&bytes);
+    let mut seen = bytes.len();
+    drop(bytes);
+    let note = |skimmer: &Skimmer| {
+        if let Ok(mut slot) = too_large.lock() {
+            *slot = Some(skimmer.skim());
+        }
+    };
+    note(&skimmer);
+    let limit = max_bytes.saturating_mul(SKIM_LIMIT_FACTOR);
+    let mut piece = vec![0u8; 64 * 1024];
+    // An input that has not even opened its object by now is not a hook
+    // input, however long it goes on.
+    while skimmer.has_started() && skimmer.wants_more() && seen < limit && Instant::now() < read_until {
+        match stdin.read(&mut piece) {
+            Ok(0) => break,
+            Ok(count) => {
+                skimmer.feed(&piece[..count]);
+                seen = seen.saturating_add(count);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    note(&skimmer);
+    Err(ReadProblem::TooLarge(skimmer.skim()))
 }
 
 /// Asks the daemon about a tool call and builds the line to print.

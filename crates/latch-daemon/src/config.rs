@@ -14,6 +14,7 @@
 //! away_override_min = 720           # how long `latch away on|off` lasts
 //! relay_accept_wait_ms = 3000       # how long the relay may take to accept an event
 //! relay_ca_file = "/path/ca.pem"    # extra root certificates for the relay
+//! decision_record_keep_files = 20   # closed files of the decision record to keep; without it, all
 //! ```
 //!
 //! Every key is optional. An unknown key is an error, and the daemon does not
@@ -83,6 +84,7 @@ struct File {
     relay_accept_wait_ms: Option<u64>,
     relay_ca_file: Option<PathBuf>,
     grant_ttl_seconds: Option<u32>,
+    decision_record_keep_files: Option<u32>,
 }
 
 /// Everything the daemon needs to know to run. Tests build one directly and
@@ -124,8 +126,13 @@ pub struct Settings {
     pub pong_timeout: Duration,
     /// How long the answer to a pairing frame may take.
     pub relay_request_timeout: Duration,
-    /// Largest request line accepted on the local socket, in bytes.
+    /// Largest request line accepted on the local socket, in bytes. A
+    /// `gate` request over it is answered `deny`.
     pub max_request_bytes: usize,
+    /// How long judging one action may take, the reading of the policy
+    /// files included. An action that cannot be judged in this time is
+    /// denied.
+    pub policy_check_limit: Duration,
     /// Most local connections served at the same time.
     pub max_connections: usize,
     /// Most requests in progress on one local connection.
@@ -136,6 +143,13 @@ pub struct Settings {
     pub log_to_stderr: bool,
     /// The log file is rotated before it grows past this size.
     pub log_max_bytes: u64,
+    /// A file of the decision record is closed, and a new one begun, before
+    /// it grows past this size. See [`crate::record`].
+    pub record_max_bytes: u64,
+    /// How many closed files of the decision record are kept. `None`, the
+    /// default, keeps them all: nothing of the record is deleted unless
+    /// `decision_record_keep_files` in `daemon.toml` says how much to keep.
+    pub record_keep_files: Option<u32>,
     /// The lifetime of the pattern grants this workstation suggests, in
     /// seconds: 900 unless `daemon.toml` says otherwise, and at most
     /// `latch_proto::decision::MAX_GRANT_TTL_SECONDS`. Zero: no grants are
@@ -163,11 +177,14 @@ impl Settings {
             pong_timeout: Duration::from_secs(10),
             relay_request_timeout: Duration::from_secs(5),
             max_request_bytes: 24 * 1024 * 1024,
+            policy_check_limit: Duration::from_secs(10),
             max_connections: 256,
             max_requests_per_connection: 32,
             log_level: Level::Info,
             log_to_stderr: false,
             log_max_bytes: 5 * 1024 * 1024,
+            record_max_bytes: 8 * 1024 * 1024,
+            record_keep_files: None,
             grant_ttl_seconds: latch_proto::decision::DEFAULT_GRANT_TTL_SECONDS,
         }
     }
@@ -228,6 +245,7 @@ impl Settings {
             }
             settings.grant_ttl_seconds = seconds;
         }
+        settings.record_keep_files = file.decision_record_keep_files;
         Ok(settings)
     }
 }

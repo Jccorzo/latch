@@ -26,6 +26,7 @@
 //! | [`presence`] | Whether somebody is at the workstation |
 //! | [`config`] | The daemon's own settings (`daemon.toml`) |
 //! | [`log`] | The log file |
+//! | [`record`] | The decision record: one line for every request that ended |
 //!
 //! The rule that matters most: **the agent never hangs because of Latch.**
 //! Every wait has a time limit, and when Latch has no decision it says so
@@ -38,8 +39,12 @@
 //!
 //! Not built yet: diff review with file hashes, the local grace period
 //! (presence from idle time is there, and off unless the settings ask for
-//! it), loop detection, and the Windows named pipe. On Windows the daemon
-//! does not start.
+//! it), and loop detection.
+//!
+//! On Windows the daemon listens on a named pipe (`server_windows.rs`)
+//! that only the user it runs as can open. To verify: that code was run
+//! under Wine only, never on Windows, and the `latch` command refuses to
+//! run on Windows, so nothing there can be set up with it.
 
 #![warn(missing_docs)]
 
@@ -50,6 +55,7 @@ mod engine;
 pub mod log;
 mod pairing;
 pub mod presence;
+pub mod record;
 pub mod relay;
 #[cfg(any(unix, windows))]
 mod server;
@@ -228,6 +234,7 @@ impl Daemon {
         );
         let socket_path = home.join("latchd.sock");
         let engine = Engine::new(settings, log, store, identity, presence, link, scrub, state, stop.clone());
+        engine.check_policy_at_start().await;
         let dispatcher = tokio::spawn(engine.clone().run(incoming, stopped.clone()));
 
         #[cfg(any(unix, windows))]

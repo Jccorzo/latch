@@ -114,7 +114,8 @@ Not compatible:
 
 | Change | Before | Now |
 |:--|:--|:--|
-| A new request, `withdraw` | An adapter could take back a waiting request only by closing its connection | `{"op":"withdraw","event_id":…}` ends the event on the phones; a `gate` that waits for it is answered `ask` with `decided_by: "withdrawn"` |
+| A new request, `withdraw` | An adapter could take back a waiting request only by closing its connection | `{"op":"withdraw",…}` ends the event on the phones; a `gate` that waits for it is answered `ask` with `decided_by: "withdrawn"`. **Only the caller that raised the event may send it**: it names the event with `event_id` on the connection that raised it, or it gives the `withdraw_key` it sent with the `gate`, on any connection. A `withdraw` that names an event from another connection without its key is refused with `not_allowed` ([06-local.md](06-local.md#who-may-withdraw)) |
+| A new error code, `not_allowed` | — | The caller may not do this. Given to a `withdraw` of an event another caller raised |
 | New values of `decided_by` | A request from an adapter that cannot block was answered with `policy`; with no device paired, `offline` | `cannot_block` and `no_device`. Also `withdrawn`. A client that matches on `decided_by` has to know them |
 | A new error code, `pairing_refused` | A pairing the daemon or the relay refused was `bad_request` or `relay_unavailable` | `pairing_refused` |
 | `pair.code` carries `platform` | `slot_id`, `code`, `device_label` | Also `platform`, required |
@@ -128,6 +129,7 @@ Compatible (a field that may be left out, with the old behaviour when it is):
 |:--|:--|
 | `away.duration_ms` | How long `on` or `off` lasts. Left out, the daemon's configured time, as before |
 | `gate.mode` | `observe_only`: judged by policy and logged, never sent to a phone. Left out, `decide`, as before |
+| `gate.withdraw_key` | A secret the caller chose, at least 128 random bits as 22 to 128 characters of `A-Z a-z 0-9 - _`, with which it can take the request back. Never shown by the daemon. Left out, the request can be taken back only on its own connection, or by closing it |
 | `notify.capabilities` | What the adapter can do later if the phone answers a loop notice. Left out, nothing |
 | `pair.code`: `replaces`; `pair.done`: `replaced_device_id` | The paired device that a new pairing removes, when the phone said it replaces one ([01-pairing.md](01-pairing.md#pairing-again)) |
 | `broken_since_unix_ms` in each entry of `devices` (`status` and `devices.list`) | The phone said, in a notice the daemon verified, that it cannot use this pairing's session. Show it and tell the user to pair again. Left out for a pairing that works |

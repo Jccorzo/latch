@@ -88,9 +88,9 @@ const MAX_REPLY_CHARS = 32 * 1024 * 1024;
  * Several requests may be under way at the same time: replies are matched by
  * id, in whatever order they arrive. Closing the connection cancels the gate
  * requests that are still open on it, and the daemon then withdraws them from
- * the user's phones. The protocol's `withdraw` needs the event's identifier,
- * which a waiting gate does not know yet, so use one connection for each gate
- * that may have to be cancelled.
+ * the user's phones. To cancel one gate and keep the connection, give the
+ * gate a key (`withdrawKey`, from `newWithdrawKey`) and call `withdraw` with
+ * it, on this connection or on another one.
  */
 export class LatchClient {
   /** The version of the daemon, as it reports it. */
@@ -164,14 +164,35 @@ export class LatchClient {
    * Asks for a decision. The daemon is told to answer a little before
    * `timeoutMs`, so that its answer still arrives in time.
    */
-  async gate(request: GateRequest, options: RequestOptions): Promise<GateOutcome> {
+  async gate(request: GateRequest, options: RequestOptions & { withdrawKey?: string }): Promise<GateOutcome> {
     const margin = Math.min(2000, options.timeoutMs / 4);
     const max_wait_ms = Math.max(1, Math.floor(options.timeoutMs - margin));
     const { agent, action, capabilities } = request;
-    const reply = await this.#request({ op: "gate", agent, action, capabilities, max_wait_ms }, options);
+    const key = options.withdrawKey === undefined ? {} : { withdraw_key: options.withdrawKey };
+    const reply = await this.#request({ op: "gate", agent, action, capabilities, max_wait_ms, ...key }, options);
     const outcome = readOutcome(reply);
     if (!outcome) throw new LatchError("protocol", "latchd sent a decision this plugin does not understand");
     return outcome;
+  }
+
+  /**
+   * Takes back the gate request that was sent with `withdrawKey`, on any
+   * connection: the phones stop showing it, and the gate is answered `ask`
+   * with `decided_by: "withdrawn"`. False when no such request is waiting.
+   *
+   * Only the caller that raised a request can take it back. The daemon
+   * refuses a withdrawal by event identifier from another connection.
+   */
+  async withdraw(withdrawKey: string, options: RequestOptions): Promise<boolean> {
+    let reply: Reply;
+    try {
+      reply = await this.#request({ op: "withdraw", withdraw_key: withdrawKey }, options);
+    } catch (error) {
+      if (error instanceof LatchError && error.kind === "refused" && error.code === "not_found") return false;
+      throw error;
+    }
+    if (reply.result !== "ok") throw new LatchError("protocol", `unexpected answer \`${reply.result}\` to a withdrawal`);
+    return true;
   }
 
   /** Reports something. The daemon also answers `ok` when it drops the notice. */

@@ -17,7 +17,8 @@ See the [latch-compat notes](../crates/latch-compat/README.md) and
 
 ## latch
 
-Talks to a running `latchd`. Exit codes: 0 the command did what was asked, 1 it
+Talks to a running `latchd`; `latch log`, `latch doctor` and `latch hook` also
+work without one. Exit codes: 0 the command did what was asked, 1 it
 did not and the reason is printed, 2 the command line was not understood.
 `latch hook` always exits with 0.
 
@@ -31,12 +32,13 @@ turns colours off.
 | `latch pair --accept-code CODE` | Accepts only if the code is `CODE`, and asks nothing. `-` reads the expected code from standard input once a phone has answered |
 | `latch pair --json --accept-code CODE` | The same with one JSON object per line: `started`, `code`, `paired`. `code` has the phone's `platform`, and `replaces_device_id` when the phone was paired before; `paired` then has `replaced_device_id` |
 | `latch devices [list] [--json]` | Lists paired phones. A phone that reported that its keys no longer work is marked `BROKEN since` a date; pair it again |
-| `latch devices revoke <device_id> [--json]` | Removes a phone and its keys. Temporary permissions that it gave stay until they end |
-| `latch status [--json]` | The daemon, the relay connection and why it is down, away mode and until when, a mistake in a policy file, phones, waiting requests, and the push quota |
+| `latch devices revoke <device_id> [--json]` | Removes a phone and its keys. Temporary permissions that it gave end at once |
+| `latch status [--json]` | The daemon, the relay connection and why it is down, away mode and until when, a mistake in a policy file or a setting in it that does nothing, phones, waiting requests, and the push quota |
 | `latch away [on\|off\|auto]` | `on`: always send to the phone. `off`: never. `auto`: what `presence` in `daemon.toml` says. The default is `on` |
 | `latch away <mode> --for DURATION` | Keeps the mode for a time such as `30m`, `2h` or `1h30m`, 30 days at most, then goes back to `auto`. The daemon keeps the time and the command returns at once. `latch away auto` goes back early. Not with `auto` |
 | `latch approve [event_id]` | Allows a waiting request. The identifier can be left out when exactly one waits |
 | `latch deny [event_id] [--reason TEXT]` | Denies it. The agent reads the text |
+| `latch log [-n COUNT] [--all] [--json]` | Shows the [decision record](privacy.md#the-decision-record): the last 20 requests that ended, or `COUNT` of them, or all that are kept. One line each: the time (UTC), the verdict, who decided, the tool, the risk, and how it ended. `--json` prints the lines as they are in the files. It reads the files itself and needs no daemon |
 | `latch doctor [--json]` | Checks the set-up. See [troubleshooting.md](troubleshooting.md#latch-doctor) |
 | `latch hook claude`, `latch hook codex` | Called by the agent's hook. Reads one event from standard input |
 | `latch completions <shell>` | Prints a completion script |
@@ -46,9 +48,11 @@ Notes:
 - `latch approve` needs no phone, no code and no biometric check, also for
   high and critical risk. Any program running as you can do the same. See
   [threat-model.md](threat-model.md#the-coding-agent-itself).
-- `latch away auto` prints that requests go to the phone "when the keyboard and
-  mouse are idle". That is true only with `presence = "system"`. With the
-  default, `auto` always sends them.
+- In mode `auto`, `presence` in `daemon.toml` says when requests go to the
+  phone. With the default, `"away"`, that is always. Only `"system"` looks at
+  the keyboard and mouse. `latch status` cannot see which of these is set, so
+  it says "you are taken to be away" or "you are taken to be at this computer"
+  and not what the keyboard did.
 - Without `--for`, `on` and `off` last `away_override_min` minutes (12 hours by
   default).
 - `latch status` does not list notices, such as a loop notice.
@@ -79,6 +83,7 @@ The daemon. It moves to the background once its socket answers, and waits up to
 | `--relay URL` | The relay. Wins over `daemon.toml` |
 | `--foreground` | Stay in the terminal, and write the log there as well |
 | `--headless` | Nobody sits at this machine: always treat the user as away |
+| `--check-config` | Reads `daemon.toml`, says whether `latchd` would start with it, and exits with 0 or 1. Starts nothing. `latch doctor` uses it |
 | `-h`, `--help`; `-V`, `--version` | |
 
 To stop it, press Ctrl-C with `--foreground`, or send the process a normal

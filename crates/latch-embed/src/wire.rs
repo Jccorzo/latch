@@ -325,7 +325,7 @@ mod tests {
             .directory("/src/orders")
             .diff(Diff { files_changed: 1, insertions: 2, deletions: 3, text: Some("+é\n-b\n".into()) })
             .accept_edited_args();
-        let reference::Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode } =
+        let reference::Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, withdraw_key } =
             read(&gate(2, &embedder(), &request, 5000)).operation
         else {
             panic!()
@@ -341,6 +341,8 @@ mod tests {
         assert!(capabilities.can_block && capabilities.can_steer && capabilities.can_edit_args);
         assert_eq!(max_wait_ms, Some(5000));
         assert_eq!(mode, reference::GateMode::Decide);
+        // This crate withdraws by closing the connection, so it sends no key.
+        assert_eq!(withdraw_key, None);
         let hunks = diff.unwrap().inline_hunks.unwrap();
         assert_eq!((hunks.encoding, hunks.data), (HunkEncoding::Plain, "+é\n-b\n".as_bytes().to_vec()));
     }

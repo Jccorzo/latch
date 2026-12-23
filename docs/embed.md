@@ -39,7 +39,7 @@ an embedder wants, one by one:
 | An embedder wants to | Covered today? |
 |:--|:--|
 | 1. Ask for a decision, and get allow, deny or a text back | **Yes**: `gate` |
-| 1b. Withdraw when its own prompt answered first | **Yes, by closing the connection** that carries the request: the daemon withdraws the event and the phone clears it. There is also an operation, `withdraw`, that takes an event identifier. What the user answered is not recorded ([W](#w-withdraw-with-the-local-answer)) |
+| 1b. Withdraw when its own prompt answered first | **Yes, by closing the connection** that carries the request: the daemon withdraws the event and the phone clears it. There is also an operation, `withdraw`, for a request that was sent with a `withdraw_key`. What the user answered is not recorded ([W](#w-withdraw-with-the-local-answer)) |
 | 1c. Keep asking when the user walks away *after* the request | **No**: while the user is at the workstation, `gate` answers `ask` at once and is over ([A](#a-ask-when-the-user-leaves)) |
 | 2. Report "finished", "needs attention", "stuck" | **Yes**: `notify`. The answer does not say whether a phone was told ([N](#n-say-what-happened-to-a-notice)) |
 | 3. Know whether Latch is installed, running, paired, and whether the user is away | **Yes**: "running" by connecting, the rest from `status`, which also has the push quota and says why the relay is not connected. "Installed" is a guess from the file system. Whether a phone would be asked has to be worked out from several fields ([Q](#q-say-in-status-whether-a-phone-would-be-asked)) |
@@ -171,8 +171,14 @@ tried; the crate and the package do not support Windows.
   connection of its own. Closing only the sending side does not withdraw.
   To verify: the daemon's detection of a closed connection was checked on
   Linux only.
-- **`withdraw`** with an `event_id` does it from another connection. You know
-  that identifier only for a request with `can_block: false`, or from `status`.
+- **`withdraw`** does it and keeps the connection. Send a `withdraw_key` with
+  the `gate` (32 random bytes in base64url, a new one for each request, kept in
+  memory only) and give the same key in `withdraw`, on any connection. Without
+  a key, `withdraw` takes an `event_id` and works only on the connection that
+  sent the `gate`. A request that another program raised cannot be withdrawn:
+  the error is `not_allowed`
+  ([protocol](protocol/06-local.md#who-may-withdraw)). The crate and the
+  package do not send a key; they close the connection.
   A withdrawn request is answered `ask`, `withdrawn`, also in bypass mode.
 - The outcome can have `stop_run: true`, only with `deny`. It means that the user
   wants the whole run to end. It comes only after a `loop_detected` notice of the
@@ -196,6 +202,13 @@ others.
 | `withdrawn` | The request was taken back | always `ask` |
 
 "No decision" is `ask`, and `deny` when you sent `bypass_mode: true`.
+
+A `gate` that the daemon cannot read is answered `deny` by `policy`, whatever
+`bypass_mode` says, with a `reason` for the agent: a request line over the size
+limit, a line that cannot be parsed, or an action whose policy check does not
+end. The daemon does not let an action through that it could not judge. Write
+`id` and `op` as the first two members of a request, as the examples do: that
+is how the daemon finds them in a line it cannot read as a whole.
 
 **`notify`** reports something ([kinds](protocol/06-local.md#notify)).
 
@@ -233,8 +246,7 @@ untrusted when you print them.
 **Limits** of today's daemon: 256 connections at a time for all programs, 32
 requests in progress on one connection, 24 MiB for one request line.
 
-**Not for embedders**, though the protocol has them: `resolve`, `withdraw` of a
-request that is not yours,
+**Not for embedders**, though the protocol has them: `resolve`,
 `devices.revoke` and `shutdown`; see [Security](#security). `away` is fine
 behind a switch that the user flips. To offer pairing in your own interface,
 use the three requests in [Pairing](protocol/06-local.md#pairing) on one
@@ -349,9 +361,10 @@ reaches the phone; whether an app shows it is up to the app.
 
 ### W. Withdraw with the local answer
 
-`withdraw` exists, but it takes an event identifier, which the caller of a waiting
-`gate` does not get, and works for every program's requests. Proposed is a form
-that withdraws one request on a shared connection and says why:
+`withdraw` exists, and only the caller that raised a request can use it: with
+the `withdraw_key` it sent in `gate`, or with the event identifier on the same
+connection. It does not say what the user answered. Proposed is a form that
+withdraws one request on a shared connection and says why:
 
 ```text
 → {"id":"6","op":"withdraw","request_id":"2","answered":"allow"}

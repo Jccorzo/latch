@@ -28,6 +28,7 @@ start, and says why.
 | `away_override_min` | `720` | How long `latch away on` and `latch away off` last, in minutes. At least 1 |
 | `relay_accept_wait_ms` | `3000` | How long the relay may take to accept a request before Latch gives up on it. 100 to 60000 |
 | `relay_ca_file` | none | A PEM file with extra root certificates, for a relay with a private certificate |
+| `decision_record_keep_files` | all | How many closed files of the [decision record](privacy.md#the-decision-record) are kept, 8 MiB each. Without the key nothing of the record is ever deleted |
 | `grant_ttl_seconds` | `900` | How long a temporary permission given on the phone lasts, in seconds. 28800 (8 hours) at most. `0` turns these permissions off: the phone is offered none |
 
 `latchd --headless` sets presence to "always away" whatever the file says.
@@ -56,7 +57,18 @@ controls its `.latch.toml`, so that file cannot give an agent more freedom:
 A repository's `ask_threshold` also lowers the threshold of bypass mode.
 
 What is ignored is counted in the daemon log (`policy.config`,
-`ignored_repository_settings`). No command shows you which settings they were.
+`ignored_repository_settings`). `latch doctor`, run inside the repository,
+names each ignored setting with its line.
+
+**Settings that do nothing.** Some keys are accepted and have no effect in
+this release: `local_grace_sec`, everything in `[loop_detection]` and
+`[shim]`, and the second approver that `escalate_paths` was made for (the
+paths themselves do ask). The tables below mark them. So that you do not
+count on a guard that is not there, Latch tells you when a file has one:
+`latchd` writes `policy.setting_without_effect` to its log when it starts
+and when the setting appears, `latch status` shows it in the `Config` line,
+and `latch doctor` lists every one. The same three places say when
+`approval_timeout_min` is longer than the hooks wait.
 
 Two limits of this rule:
 
@@ -76,10 +88,9 @@ Two limits of this rule:
 In both cases no allow rule and no temporary grant counts until the file is
 fixed, and the daemon log has `policy.config` with `locked_down: true` and the
 mistakes under `problems`. `latch status` shows one of them, with the sentence
-"every action is asked about"; that is not exact, because deny rules still
-deny.
-`latch doctor` finds errors in `config.toml`. It does not look at
-`.latch.toml` or `daemon.toml`.
+"every action that a deny rule does not deny is asked about".
+`latch doctor` finds errors in `config.toml`, in `daemon.toml`, and in the
+`.latch.toml` of the repository you run it in.
 
 Source: [`latch-policy/src/config.rs`](../crates/latch-policy/src/config.rs).
 

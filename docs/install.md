@@ -207,6 +207,7 @@ change. If you move `latch`, run `latch init` again.
 | `~/.latch/devices/` | **Secret.** One file for each paired phone, with session keys | `latchd` |
 | `~/.latch/grants.json`, `state.json` | Temporary allow rules; away mode and revocations not sent yet | `latchd` |
 | `~/.latch/latchd.lock`, `latchd.sock` | Lock and local socket | `latchd` |
+| `~/.latch/decisions/` | The decision record: who decided what, without the commands | `latchd` |
 | `~/.latch/logs/` | `latchd.log` and older copies, `hooks.log` | `latchd`, `latch hook` |
 | `~/.latch/cache/` | The version of Claude Code that was found | `latch hook` |
 | `~/.latch/shims/` | Stand-ins for commands, if you use them | `latch-shim install` |

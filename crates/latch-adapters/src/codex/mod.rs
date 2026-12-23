@@ -18,10 +18,14 @@
 //!
 //! What was read in Codex's source, and what is still an assumption, is
 //! written down in `docs/codex.md` in this crate. A real Codex binary
-//! (0.179.0) was run without an account: its version output, how it loads
-//! and trusts `hooks.json`, the app-server handshake and its schemas were
-//! checked that way. No turn was run, so Codex has never called the hook
-//! and the proxy has never seen a real approval request.
+//! (0.179.0) was run in two ways. Without an account: its version output,
+//! how it loads and trusts `hooks.json`, the app-server handshake and its
+//! schemas. With a script in the place of the model
+//! (`compat/recipes/openai-codex`): `codex exec` called `latch hook codex`,
+//! and the lab's automated scenarios passed once. No turn with a real model
+//! was run, the hooks were never approved by a person inside Codex (the
+//! runs skip that with a flag), and the proxy has never seen a real
+//! approval request.
 
 pub mod appserver;
 mod detect;

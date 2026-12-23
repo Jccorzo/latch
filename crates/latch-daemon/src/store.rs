@@ -230,6 +230,12 @@ pub struct GrantRecord {
     /// counts as low.
     #[serde(default = "lowest_risk")]
     pub origin_risk: RiskLevel,
+    /// The device whose decision gave the grant. When that device is
+    /// revoked, the grant ends. A record written before this field existed
+    /// has none; it ends when any device is revoked, because nothing shows
+    /// that another device gave it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
 }
 
 fn lowest_risk() -> RiskLevel {
@@ -819,9 +825,14 @@ mod tests {
             repository_root: None,
             created_at_unix_ms: 5,
             origin_risk: RiskLevel::Medium,
+            device_id: Some("dev_a".into()),
         };
         store.save_grants(std::slice::from_ref(&grant)).unwrap();
         assert_eq!(store.load_grants().unwrap(), vec![grant.clone()]);
+        // A record from before grants kept their giver has none.
+        let mut old = serde_json::to_value(&grant).unwrap();
+        old.as_object_mut().unwrap().remove("device_id");
+        assert_eq!(serde_json::from_value::<GrantRecord>(old).unwrap().device_id, None);
         // A record from before grants kept the risk they came from covers
         // low risk only.
         let mut old = serde_json::to_value(&grant).unwrap();

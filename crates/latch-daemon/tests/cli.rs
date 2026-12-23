@@ -137,6 +137,23 @@ async fn the_latch_command_shows_status_and_pairs_a_phone() {
     let outcome = tokio::time::timeout(STEP, gate).await.unwrap().unwrap();
     assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Allow, DecidedBy::Phone));
 
+    // `latch log` shows who decided, from the record the daemon wrote, and
+    // nothing of what the command was.
+    let mut command = latch(&program, &world, &["log"]);
+    let output = blocking(move || command.output().expect("latch runs")).await;
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let line = text.lines().last().expect("a decision is shown");
+    for part in ["  allow  ", &format!("phone {}", phone.device_id), "Bash: npm", "APPROVE", &event.event_id] {
+        assert!(line.contains(part), "{part:?} is not in {text:?}");
+    }
+    assert!(!text.contains("left-pad"), "{text}");
+    let last = json_of(&program, &world, &["log", "--json", "-n", "1"]).await;
+    assert_eq!(
+        (&last["event_id"], &last["verdict"]),
+        (&serde_json::json!(event.event_id), &serde_json::json!("allow"))
+    );
+
     // A wrong code pairs nothing.
     let other_dir = world.phones.path().join("other-phone");
     let mut command = latch(&program, &world, &["pair", "--json", "--accept-code", "-"]);
@@ -175,4 +192,61 @@ async fn the_latch_command_shows_status_and_pairs_a_phone() {
     assert_eq!(json_of(&program, &world, &["status", "--json"]).await["devices"], serde_json::json!([]));
 
     world.stop().await;
+}
+
+/// With a mistake in `daemon.toml` the daemon does not start, so the daemon
+/// cannot say what is wrong. `latch doctor` asks the `latchd` program, which
+/// reads the file and starts nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_doctor_asks_latchd_whether_daemon_toml_can_be_used() {
+    let program = blocking(latch_program).await;
+    let latchd = PathBuf::from(env!("CARGO_BIN_EXE_latchd"));
+    assert_eq!(latchd.parent(), program.parent(), "cargo puts both programs in one directory");
+    let (home, user_home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let file = home.path().join("daemon.toml");
+    let settings_check = |text: Option<&str>| {
+        match text {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => drop(std::fs::remove_file(&file)),
+        }
+        let mut command = Command::new(&program);
+        command.args(["doctor", "--json"]).current_dir(home.path());
+        command.env("LATCH_HOME", home.path()).env("HOME", user_home.path()).env("PATH", "").env("NO_COLOR", "1");
+        let output = command.output().expect("latch runs");
+        let report: Value = serde_json::from_slice(&output.stdout).expect("one JSON object");
+        let check = report["checks"].as_array().unwrap().iter().find(|check| check["name"] == "settings").unwrap();
+        (check["state"].as_str().unwrap().to_owned(), check["detail"].as_str().unwrap().to_owned())
+    };
+    let (state, detail) = settings_check(None);
+    assert_eq!(state, "ok");
+    assert!(detail.ends_with("daemon.toml; the defaults apply"), "{detail}");
+    let (state, detail) = settings_check(Some("relay = \"https://relay.example\"\ndecision_record_keep_files = 3\n"));
+    assert_eq!(state, "ok", "{detail}");
+    assert!(detail.ends_with("daemon.toml is valid"), "{detail}");
+    let (state, detail) = settings_check(Some("relay = \"https://relay.example\"\nlog_levl = \"debug\"\n"));
+    assert_eq!(state, "fail");
+    assert!(detail.contains("unknown field `log_levl`") && detail.contains("latchd does not start"), "{detail}");
+    // A value from the file is not repeated.
+    let (state, detail) = settings_check(Some("log_level = \"hunter2\"\n"));
+    assert_eq!(state, "fail");
+    assert!(detail.contains("log_level") && !detail.contains("hunter2"), "{detail}");
+    let (state, detail) = settings_check(Some("relay = \"http://relay.example\"\n"));
+    assert_eq!(state, "fail", "plain HTTP to another machine is refused: {detail}");
+
+    // The check started nothing and left nothing behind.
+    let mut left: Vec<String> = std::fs::read_dir(home.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["daemon.toml"]);
+    // The option by itself: 0 for a file that can be used, 1 for one that cannot.
+    let check = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        let output = Command::new(&latchd).arg("--check-config").arg("--home").arg(home.path()).output().unwrap();
+        (output.status.code(), String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    assert_eq!(check("").0, Some(0));
+    assert_eq!(check("label = \"x\"\n").1, "the settings are valid; the relay is not set\n");
+    assert_eq!(check("nonsense = 1\n").0, Some(1));
 }

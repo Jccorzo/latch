@@ -39,13 +39,22 @@ pub fn status(ui: &Ui, json: bool) -> Result<(), Failure> {
             ui.paint(Tone::Bad, &format!("not connected{why}{since}"))
         }
     };
-    row("Relay", format!("{} ({connection})", safe(&status.relay)));
+    let no_relay = status.relay_disconnect_reason == Some(RelayDisconnectReason::NotConfigured);
+    if no_relay {
+        let what = "none set: nothing goes to a phone. Set `relay` in daemon.toml, or start `latchd --relay URL`";
+        row("Relay", ui.paint(Tone::Bad, what));
+    } else {
+        row("Relay", format!("{} ({connection})", safe(&status.relay)));
+    }
+    // The daemon looks at the keyboard only with `presence = "system"`.
+    // The status does not say which source it uses, so these lines say
+    // what the daemon assumes and not what the keyboard did.
     let presence = match status.away_reason {
         AwayReason::ManualOn => "requests go to the phone",
         AwayReason::ManualOff => "nothing goes to the phone",
-        AwayReason::Idle => "the keyboard is idle, so requests go to the phone",
-        AwayReason::Headless => "this machine has no keyboard, so requests go to the phone",
-        AwayReason::Active => "you are at the keyboard",
+        AwayReason::Idle => "you are taken to be away, so requests go to the phone",
+        AwayReason::Headless => "latchd runs with --headless, so requests go to the phone",
+        AwayReason::Active => "you are taken to be at this computer, so only a session without prompts asks the phone",
     };
     let ends = match status.away_until_unix_ms {
         Some(ends) => format!(", back to auto in {}", duration::format(until(ends))),
@@ -73,6 +82,7 @@ pub fn status(ui: &Ui, json: bool) -> Result<(), Failure> {
         ui.line("Decide with `latch approve <event>` or `latch deny <event>`.");
     }
     let quota = match status.quota {
+        None if no_relay => "none: no relay is set".to_owned(),
         None => "not reported by the relay yet".to_owned(),
         Some(quota) => {
             let resets = duration::format(until(quota.resets_at_unix_ms));
