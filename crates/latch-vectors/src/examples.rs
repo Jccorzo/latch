@@ -17,12 +17,12 @@ use latch_proto::local::{
 };
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
-    http_status, DecisionRequest, DeviceEventsResponse, ErrorBody, PairCompleteRequest, PhoneMessage, PushEnvironment,
-    PushRegistration, QueuedEvent, SessionBrokenRequest, WorkstationMessage,
+    http_status, DecisionRequest, DeviceEventsResponse, EntryType, ErrorBody, PairCompleteRequest, PhoneMessage,
+    PushEnvironment, PushRegistration, QueuedEvent, SessionBrokenRequest, WorkstationMessage,
 };
 use latch_proto::relay::{
     Delivery, DeliveryKind, ErrorCode, LiveActivityState, LiveActivityStatus, Quota, RelayDevice, RelayFrame, Urgency,
-    WorkstationFrame,
+    WorkstationFrame, FEATURE_DECISION_ACK, FEATURE_MESSAGES, FEATURE_RESULTS, RESULT_LIFETIME_MS,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -317,7 +317,6 @@ fn accepted_decisions() -> String {
         EventType::DiffReview => fixtures::diff_event_inline(),
         EventType::LoopDetected => fixtures::loop_event(),
         EventType::RunComplete => fixtures::run_complete_event(),
-        EventType::EventResolved => fixtures::event_resolved_event(),
         EventType::Attention => fixtures::attention_event(),
         EventType::Unknown(name) => fixtures::unknown_event(&name),
     };
@@ -325,7 +324,7 @@ fn accepted_decisions() -> String {
     // Two rows change the event and not its capabilities.
     const NO_GRANT: &str = "all; no suggested grant";
     const CRITICAL: &str = "all; risk CRITICAL";
-    let rows: [(EventType, &str, Capabilities); 15] = [
+    let rows: [(EventType, &str, Capabilities); 14] = [
         (EventType::ApprovalRequest, "none", none),
         (
             EventType::ApprovalRequest,
@@ -342,7 +341,6 @@ fn accepted_decisions() -> String {
         (EventType::LoopDetected, "can_steer", Capabilities { can_steer: true, ..none }),
         (EventType::LoopDetected, "all", fixtures::all_capabilities()),
         (EventType::RunComplete, "all", fixtures::all_capabilities()),
-        (EventType::EventResolved, "all", fixtures::all_capabilities()),
         (EventType::Attention, "all", fixtures::all_capabilities()),
         (EventType::Unknown("(any unknown type)".into()), "all", fixtures::all_capabilities()),
     ];
@@ -539,10 +537,33 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             oldest_expires_at_unix_ms: Some(fixtures::EXPIRES_AT),
         },
     );
-    out.json("relay/event.resolved.json", &WorkstationFrame::EventResolved { event_id: fixtures::event_id() });
+    // The results come from `vectors/envelope.json`: the envelopes that
+    // hold an accepted and a refused decision.
+    let result_vector = |name: &str| {
+        src.envelope.signed_messages.messages.iter().find(|m| m.name == name).expect("result vector exists")
+    };
+    let result_envelope = |name: &str| unhex(&result_vector(name).envelope_hex).expect("vector hex");
+    let result_message = |name: &str| result_vector(name).message.clone();
     out.json(
-        "relay/decision.ack.json",
-        &WorkstationFrame::DecisionAck { event_id: fixtures::event_id(), device_id: fixtures::device_id() },
+        "relay/event.resolved.json",
+        &WorkstationFrame::EventResolved {
+            event_id: fixtures::event_id(),
+            deliveries: vec![Delivery {
+                device_id: fixtures::device_id(),
+                ciphertext: result_envelope("decision_accepted"),
+            }],
+        },
+    );
+    out.json("relay/decision.ack.json", &WorkstationFrame::DecisionAck { seq: 17 });
+    out.json(
+        "relay/message.send.json",
+        &WorkstationFrame::MessageSend {
+            message_id: fixtures::message_id(),
+            device_id: fixtures::device_id(),
+            expires_at_unix_ms: fixtures::DECIDED_AT + 3_600_000,
+            alert: true,
+            ciphertext: result_envelope("decision_refused"),
+        },
     );
     out.json(
         "relay/blob.request.json",
@@ -572,9 +593,15 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             account_id: "acct_example".into(),
             tier: "example-tier".into(),
             quota: quota(),
-            features: vec!["example_feature".into()],
+            features: vec![
+                FEATURE_DECISION_ACK.into(),
+                FEATURE_RESULTS.into(),
+                FEATURE_MESSAGES.into(),
+                "example_feature".into(),
+            ],
             server_time_unix_ms: fixtures::ISSUED_AT,
             devices: vec![relay_device()],
+            backlog: 1,
         },
     );
     out.json(
@@ -602,9 +629,11 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         &RelayFrame::Decision {
             event_id: fixtures::event_id(),
             device_id: fixtures::device_id(),
+            seq: Some(17),
             ciphertext: envelope_bytes(2),
         },
     );
+    out.json("relay/message.accepted.json", &RelayFrame::MessageAccepted { message_id: fixtures::message_id() });
     out.json(
         "relay/blob.ticket.json",
         &RelayFrame::BlobTicket {
@@ -693,7 +722,6 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     );
     out.json("events/loop-detected.json", &fixtures::loop_event());
     out.json("events/run-complete.json", &fixtures::run_complete_event());
-    out.json("events/event-resolved.json", &fixtures::event_resolved_event());
     out.json("events/attention.json", &fixtures::attention_event());
     out.json("events/approval-request-redacted.json", &fixtures::approval_event_redacted());
     out.json("events/diff-review-omitted.json", &fixtures::diff_event_omitted());
@@ -745,14 +773,35 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     out.json(
         "phone/device-events-response.json",
         &DeviceEventsResponse {
-            events: vec![QueuedEvent {
-                seq: 4,
-                event_id: fixtures::event_id(),
-                kind: DeliveryKind::Alert,
-                expires_at_unix_ms: fixtures::EXPIRES_AT,
-                ciphertext: envelope_bytes(1),
-            }],
-            resolved: vec![fixtures::id(latch_proto::ids::EVENT_PREFIX, 12)],
+            events: vec![
+                QueuedEvent {
+                    seq: 4,
+                    entry: EntryType::Event,
+                    event_id: fixtures::event_id(),
+                    message_id: None,
+                    kind: DeliveryKind::Alert,
+                    expires_at_unix_ms: fixtures::EXPIRES_AT,
+                    ciphertext: envelope_bytes(1),
+                },
+                QueuedEvent {
+                    seq: 5,
+                    entry: EntryType::Message,
+                    event_id: String::new(),
+                    message_id: Some(fixtures::message_id()),
+                    kind: DeliveryKind::Alert,
+                    expires_at_unix_ms: fixtures::DECIDED_AT + 3_600_000,
+                    ciphertext: result_envelope("decision_refused"),
+                },
+                QueuedEvent {
+                    seq: 7,
+                    entry: EntryType::Resolved,
+                    event_id: fixtures::event_id(),
+                    message_id: None,
+                    kind: DeliveryKind::Background,
+                    expires_at_unix_ms: fixtures::DECIDED_AT + RESULT_LIFETIME_MS,
+                    ciphertext: result_envelope("decision_accepted"),
+                },
+            ],
             paired: true,
             pairing_reveal: None,
             session_broken: None,
@@ -762,7 +811,6 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         "phone/device-events-response-pairing.json",
         &DeviceEventsResponse {
             events: Vec::new(),
-            resolved: Vec::new(),
             paired: false,
             pairing_reveal: Some(fixtures::PAIRING_REVEAL.to_vec()),
             session_broken: None,
@@ -772,7 +820,6 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         "phone/device-events-response-session-broken.json",
         &DeviceEventsResponse {
             events: Vec::new(),
-            resolved: Vec::new(),
             paired: true,
             pairing_reveal: None,
             session_broken: Some(from_workstation.notice.clone()),
@@ -809,10 +856,15 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     );
     out.json(
         "phone/workstation-message-decision-refused.json",
-        &WorkstationMessage::DecisionRefused {
-            event_id: fixtures::event_id(),
-            reason: latch_proto::phone::RefusalReason::PresenceRequired,
-        },
+        &serde_json::from_str::<WorkstationMessage>(&result_message("decision_refused")).expect("a result parses"),
+    );
+    out.json(
+        "phone/workstation-message-decision-accepted.json",
+        &serde_json::from_str::<WorkstationMessage>(&result_message("decision_accepted")).expect("a result parses"),
+    );
+    out.json(
+        "phone/workstation-message-event-over.json",
+        &serde_json::from_str::<WorkstationMessage>(&result_message("event_over")).expect("a result parses"),
     );
     out.json(
         "phone/phone-message-decision.json",

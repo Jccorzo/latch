@@ -143,6 +143,7 @@ pub fn decision_error_name(error: &DecisionError) -> &'static str {
         DecisionError::ActionChanged => "action_changed",
         DecisionError::FilesChanged => "files_changed",
         DecisionError::Expired => "expired",
+        DecisionError::DecidedBeforeIssued => "decided_before_issued",
         DecisionError::NotAccepted => "not_accepted",
         DecisionError::PresenceRequired => "presence_required",
         DecisionError::Incomplete => "incomplete",

@@ -316,9 +316,11 @@ async function wrongKey(env: Environment): Promise<Facts> {
   await phone.store.update(async (state) => ({ state: withDecisionKey(state!, other.decisionPublicKey), result: undefined }));
   await phone.decide(event.eventJson, "approve", approve, other.decisionKey);
   equal(decisionsSent, 1, "decisions sent");
-  const refused = await phone.waitFor("decisionRefused");
+  const refused = await phone.waitFor("decisionResult");
   equal(refused.eventId, event.summary.eventId, "the event of the refusal");
+  equal(refused.outcome, "refused", "the daemon's answer");
   equal(refused.reason, "badSignature", "the daemon's reason");
+  equal(refused.eventOver, false, "the event is not over");
   const status = (await env.control({ op: "gateDone", gateId })) as { done: boolean };
   equal(status.done, false, "the event still waits");
 

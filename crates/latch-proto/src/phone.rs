@@ -564,8 +564,9 @@ pub enum RefusalReason {
     /// A line comment names a path the event does not list, has no line or
     /// no text, or the comments are over a limit.
     InvalidComments,
-    /// The decision says it was made before the event was issued
-    /// (`decided_at_unix_ms`, with the allowance for clocks that differ).
+    /// The decision says it was made more than [`MAX_CLOCK_SKEW_MS`] before
+    /// the event was issued. The device's clock is behind the
+    /// workstation's by more than the allowance.
     DecidedBeforeIssued,
     /// The decision passed every check, and a rule on the workstation
     /// denies the action with the arguments the phone edited. The event is
@@ -579,12 +580,13 @@ pub enum RefusalReason {
 impl RefusalReason {
     /// The reasons `latch_crypto::decision::check` gives, in the order its
     /// checks run. There is a test vector for each.
-    pub const CHECKS: [RefusalReason; 11] = [
+    pub const CHECKS: [RefusalReason; 12] = [
         RefusalReason::WrongTarget,
         RefusalReason::BadSignature,
         RefusalReason::ActionChanged,
         RefusalReason::FilesChanged,
         RefusalReason::Expired,
+        RefusalReason::DecidedBeforeIssued,
         RefusalReason::NotAccepted,
         RefusalReason::PresenceRequired,
         RefusalReason::Incomplete,

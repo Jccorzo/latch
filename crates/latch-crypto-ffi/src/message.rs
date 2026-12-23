@@ -9,7 +9,10 @@
 
 use latch_proto::decision::DecisionKind as ProtoDecisionKind;
 use latch_proto::event::{Event, EventType as ProtoEventType, RiskLevel as ProtoRiskLevel};
-use latch_proto::phone::{RefusalReason as ProtoRefusalReason, WorkstationMessage};
+use latch_proto::phone::{
+    DecisionOutcome as ProtoDecisionOutcome, EndedBy as ProtoEndedBy, RefusalReason as ProtoRefusalReason,
+    WorkstationMessage,
+};
 use zeroize::Zeroizing;
 
 use crate::decision::{GrantScope, PatternGrant};
@@ -29,8 +32,6 @@ pub enum EventType {
     LoopDetected,
     /// The agent stopped. Takes no decision.
     RunComplete,
-    /// An earlier event was decided elsewhere. Takes no decision.
-    EventResolved,
     /// The agent needs its user: it waits for input or has something to
     /// say. Takes no decision. The text is `attention.message` in the
     /// event's JSON.
@@ -171,8 +172,6 @@ pub struct EventSummary {
     pub issued_at_unix_ms: u64,
     /// After this time, by the workstation's clock, no decision is taken.
     pub expires_at_unix_ms: u64,
-    /// For `EventResolved`: the event that was decided elsewhere.
-    pub resolves_event_id: Option<String>,
     /// The event's diff, when it is too large to travel inside the event.
     pub blob: Option<BlobSummary>,
     /// The grants the user may give with `ApprovePattern`, narrowest
@@ -241,7 +240,6 @@ pub(crate) fn summarize(event: &Event) -> Result<EventSummary, &'static str> {
             ProtoEventType::DiffReview => EventType::DiffReview,
             ProtoEventType::LoopDetected => EventType::LoopDetected,
             ProtoEventType::RunComplete => EventType::RunComplete,
-            ProtoEventType::EventResolved => EventType::EventResolved,
             ProtoEventType::Attention => EventType::Attention,
             ProtoEventType::Unknown(_) => EventType::Unknown,
         },
@@ -260,7 +258,6 @@ pub(crate) fn summarize(event: &Event) -> Result<EventSummary, &'static str> {
         redacted: event.redacted || event.action.as_ref().is_some_and(|action| action.redacted),
         issued_at_unix_ms: event.integrity.issued_at_unix_ms,
         expires_at_unix_ms: event.integrity.expires_at_unix_ms,
-        resolves_event_id: event.resolves_event_id.clone(),
         blob,
     })
 }
@@ -310,6 +307,17 @@ pub enum RefusalReason {
     /// A line comment is not about the event's diff, or the comments are
     /// over a limit.
     InvalidComments,
+    /// The decision says it was made more than five minutes before the
+    /// event was issued. This phone's clock is behind the workstation's:
+    /// tell the user to set it.
+    DecidedBeforeIssued,
+    /// The decision passed every check, and a rule on the workstation
+    /// denies the action with the arguments this phone edited. The event is
+    /// over: the action was denied.
+    DeniedByPolicy,
+    /// A reason this version does not know. Show the decision as refused,
+    /// without a reason.
+    Unknown,
 }
 
 impl RefusalReason {
@@ -326,6 +334,75 @@ impl RefusalReason {
             ProtoRefusalReason::UnexpectedField => RefusalReason::UnexpectedField,
             ProtoRefusalReason::InvalidGrant => RefusalReason::InvalidGrant,
             ProtoRefusalReason::InvalidComments => RefusalReason::InvalidComments,
+            ProtoRefusalReason::DecidedBeforeIssued => RefusalReason::DecidedBeforeIssued,
+            ProtoRefusalReason::DeniedByPolicy => RefusalReason::DeniedByPolicy,
+            ProtoRefusalReason::Unknown(_) => RefusalReason::Unknown,
+        }
+    }
+}
+
+/// What became of a decision of this phone, or of an event. The values are
+/// the protocol's; see `docs/protocol/04-decisions.md`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum DecisionOutcome {
+    /// This phone's decision passed every check and was carried out.
+    Accepted,
+    /// This phone's decision was not carried out. `reason` says why.
+    Refused,
+    /// This phone's decision came for an event that was not waiting any
+    /// more. It changed nothing.
+    TooLate,
+    /// The event is over, and no decision of this phone ended it.
+    Resolved,
+    /// An outcome this version does not know. Go by `event_over`, and say
+    /// nothing about the decision.
+    Unknown,
+}
+
+impl DecisionOutcome {
+    fn from_proto(outcome: ProtoDecisionOutcome) -> Self {
+        match outcome {
+            ProtoDecisionOutcome::Accepted => DecisionOutcome::Accepted,
+            ProtoDecisionOutcome::Refused => DecisionOutcome::Refused,
+            ProtoDecisionOutcome::TooLate => DecisionOutcome::TooLate,
+            ProtoDecisionOutcome::Resolved => DecisionOutcome::Resolved,
+            ProtoDecisionOutcome::Unknown(_) => DecisionOutcome::Unknown,
+        }
+    }
+}
+
+/// Who or what ended an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum EndedBy {
+    /// A decision of this phone.
+    ThisDevice,
+    /// A decision of another device paired with the workstation.
+    OtherDevice,
+    /// The user answered on the workstation itself.
+    Workstation,
+    /// A rule on the workstation.
+    Policy,
+    /// Nobody answered before the event's time ran out.
+    Timeout,
+    /// The request was taken back, or could no longer be answered. Nobody
+    /// decided.
+    Withdrawn,
+    /// A value this version does not know.
+    Unknown,
+}
+
+impl EndedBy {
+    fn from_proto(ended_by: ProtoEndedBy) -> Self {
+        match ended_by {
+            ProtoEndedBy::ThisDevice => EndedBy::ThisDevice,
+            ProtoEndedBy::OtherDevice => EndedBy::OtherDevice,
+            ProtoEndedBy::Workstation => EndedBy::Workstation,
+            ProtoEndedBy::Policy => EndedBy::Policy,
+            ProtoEndedBy::Timeout => EndedBy::Timeout,
+            ProtoEndedBy::Withdrawn => EndedBy::Withdrawn,
+            ProtoEndedBy::Unknown(_) => EndedBy::Unknown,
         }
     }
 }
@@ -351,14 +428,26 @@ pub enum IncomingMessage {
         /// The whole event as JSON, in the protocol's event schema.
         event_json: String,
     },
-    /// The workstation refused a decision this phone sent. The event still
-    /// waits: show it as unanswered again, with the reason, so the user does
-    /// not believe the decision counted.
-    DecisionRefused {
-        /// The event the refused decision was for.
+    /// What became of a decision this phone sent, or how an event ended.
+    ///
+    /// Go by `event_over` and not by `outcome` to decide whether the event
+    /// is finished. While it is not over, show it as unanswered again, with
+    /// the reason, so the user does not believe the decision counted. Until
+    /// this message arrives, the phone knows only that the relay stored the
+    /// decision: say "sent", not "done".
+    DecisionResult {
+        /// The event.
         event_id: String,
-        /// Why it was refused.
-        reason: RefusalReason,
+        /// What became of this phone's decision, or of the event.
+        outcome: DecisionOutcome,
+        /// Why, when `outcome` is `Refused`.
+        reason: Option<RefusalReason>,
+        /// True when the event is over: clear it. False when it still waits
+        /// and takes another decision.
+        event_over: bool,
+        /// Who or what ended the event, when it is over and the workstation
+        /// knows.
+        decided_by: Option<EndedBy>,
     },
     /// The envelope was authentic, but this version of the library cannot
     /// use what was inside. The session moved all the same: store
@@ -402,11 +491,17 @@ fn read_message(plaintext: &[u8], workstation_id: &str) -> IncomingMessage {
                 (_, Err(_)) => unsupported("the event could not be written as JSON"),
             }
         }
-        Ok(WorkstationMessage::DecisionRefused { event_id, reason }) => {
+        Ok(WorkstationMessage::DecisionResult { event_id, outcome, reason, event_over, decided_by }) => {
             if path_segment(&event_id).is_none() {
                 return unsupported("the event identifier is not valid");
             }
-            IncomingMessage::DecisionRefused { event_id, reason: RefusalReason::from_proto(reason) }
+            IncomingMessage::DecisionResult {
+                event_id,
+                outcome: DecisionOutcome::from_proto(outcome),
+                reason: reason.map(RefusalReason::from_proto),
+                event_over,
+                decided_by: decided_by.map(EndedBy::from_proto),
+            }
         }
     }
 }

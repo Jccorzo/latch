@@ -6,7 +6,7 @@ use latch_proto::decision::{
     Decision, LineComment, SignatureAlg, SignedDecision, MAX_COMMENTS, MAX_COMMENTS_TEXT_BYTES,
 };
 use latch_proto::event::{required_presence, Event};
-use latch_proto::phone::RefusalReason;
+use latch_proto::phone::{RefusalReason, MAX_CLOCK_SKEW_MS};
 use p256::ecdsa::signature::Verifier;
 use p256::ecdsa::{DerSignature, VerifyingKey};
 
@@ -48,6 +48,12 @@ pub enum DecisionError {
     FilesChanged,
     #[error("the event expired")]
     Expired,
+    /// `decided_at_unix_ms` is more than
+    /// `latch_proto::phone::MAX_CLOCK_SKEW_MS` before the event was issued.
+    /// Nobody decides an event before it exists: the clock of the device or
+    /// of the workstation is wrong.
+    #[error("the decision is dated before the event was issued: one of the two clocks is wrong")]
+    DecidedBeforeIssued,
     #[error("this event does not accept that decision")]
     NotAccepted,
     /// The decision's `user_presence` is less than
@@ -74,8 +80,8 @@ pub enum DecisionError {
 }
 
 impl DecisionError {
-    /// The value a workstation sends to the phone in a `decision_refused`
-    /// message.
+    /// The value a workstation sends to the phone as the `reason` of a
+    /// `decision_result` message.
     pub fn reason(&self) -> RefusalReason {
         match self {
             DecisionError::WrongTarget => RefusalReason::WrongTarget,
@@ -83,6 +89,7 @@ impl DecisionError {
             DecisionError::ActionChanged => RefusalReason::ActionChanged,
             DecisionError::FilesChanged => RefusalReason::FilesChanged,
             DecisionError::Expired => RefusalReason::Expired,
+            DecisionError::DecidedBeforeIssued => RefusalReason::DecidedBeforeIssued,
             DecisionError::NotAccepted => RefusalReason::NotAccepted,
             DecisionError::PresenceRequired => RefusalReason::PresenceRequired,
             DecisionError::Incomplete => RefusalReason::Incomplete,
@@ -119,6 +126,12 @@ pub fn check_unsigned(event: &Event, d: &Decision, device_id: &str, now_unix_ms:
     }
     if now_unix_ms > event.integrity.expires_at_unix_ms {
         return Err(DecisionError::Expired);
+    }
+    // The two clocks may differ by as much as the relay allows a request's
+    // timestamp to differ. A decision older than that was made for
+    // something else, or by a device whose clock the user has to set.
+    if d.decided_at_unix_ms.saturating_add(MAX_CLOCK_SKEW_MS) < event.integrity.issued_at_unix_ms {
+        return Err(DecisionError::DecidedBeforeIssued);
     }
     if !event.accepted_decisions().contains(&d.decision) {
         return Err(DecisionError::NotAccepted);
@@ -186,7 +199,9 @@ fn comments_are_valid(event: &Event, comments: &[LineComment]) -> bool {
 /// 1. it names this event, this workstation and the device it came from;
 /// 2. its signature verifies against that device's decision key;
 /// 3. its hashes equal the ones in the event;
-/// 4. the event has not expired;
+/// 4. the event has not expired, and the decision is not dated more than
+///    five minutes (`latch_proto::phone::MAX_CLOCK_SKEW_MS`) before the
+///    event was issued;
 /// 5. the event type and the adapter's capabilities accept the decision;
 /// 6. its `user_presence` is at least what
 ///    `latch_proto::event::required_presence` asks for: `device_unlocked`
@@ -267,13 +282,16 @@ impl SoftwareDecisionKey {
         self.0.verifying_key().to_sec1_point(false).as_bytes().to_vec()
     }
 
-    pub fn sign(&self, decision: Decision) -> SignedDecision {
+    /// The ASN.1 DER signature over `bytes`: ECDSA over P-256 with SHA-256.
+    pub(crate) fn sign_bytes(&self, bytes: &[u8]) -> Vec<u8> {
         use p256::ecdsa::signature::Signer;
-        let signature: DerSignature = self.0.sign(&decision.signing_input());
-        SignedDecision {
-            decision,
-            signature: DecisionSignature { alg: SignatureAlg::Es256, sig: signature.as_bytes().to_vec() },
-        }
+        let signature: DerSignature = self.0.sign(bytes);
+        signature.as_bytes().to_vec()
+    }
+
+    pub fn sign(&self, decision: Decision) -> SignedDecision {
+        let sig = self.sign_bytes(&decision.signing_input());
+        SignedDecision { decision, signature: DecisionSignature { alg: SignatureAlg::Es256, sig } }
     }
 }
 
@@ -414,6 +432,27 @@ mod tests {
         let signed = key.sign(decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked));
         assert_eq!(check(&event, &signed, "dev_1", &key.public_sec1(), 2_000), Ok(()));
         assert_eq!(check(&event, &signed, "dev_1", &key.public_sec1(), 2_001), Err(DecisionError::Expired));
+    }
+
+    #[test]
+    fn a_decision_dated_before_its_event_is_refused_with_an_allowance_for_the_clocks() {
+        let key = SoftwareDecisionKey::generate();
+        let mut event = event(RiskLevel::Medium);
+        let issued = 1_800_000_000_000;
+        event.integrity.issued_at_unix_ms = issued;
+        event.integrity.expires_at_unix_ms = issued + 60_000;
+        let at = |decided_at_unix_ms| {
+            let decision = decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
+            let signed = key.sign(Decision { decided_at_unix_ms, ..decision });
+            check(&event, &signed, "dev_1", &key.public_sec1(), issued + 1_000)
+        };
+        // A phone whose clock is behind by as much as the allowance.
+        assert_eq!(at(issued - MAX_CLOCK_SKEW_MS), Ok(()));
+        assert_eq!(at(issued - MAX_CLOCK_SKEW_MS - 1), Err(DecisionError::DecidedBeforeIssued));
+        assert_eq!(at(0), Err(DecisionError::DecidedBeforeIssued));
+        // A phone whose clock is ahead: only the event's own time counts,
+        // by the workstation's clock.
+        assert_eq!(at(u64::MAX), Ok(()));
     }
 
     #[test]

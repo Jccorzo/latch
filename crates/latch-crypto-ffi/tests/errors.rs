@@ -436,6 +436,21 @@ fn event_expired() {
 }
 
 #[test]
+fn a_clock_that_is_far_behind_is_reported_before_the_user_signs() {
+    let (mut workstation, mut phone) = pair();
+    let event = workstation.event(ProtoRiskLevel::Low);
+    let (_, json) = phone.open_event(&workstation.seal_event(&event));
+    let issued = event.integrity.issued_at_unix_ms;
+    let at = |now| {
+        let options = options(UserPresence::DeviceUnlocked);
+        prepare_decision_at(phone.state.clone(), json.clone(), DecisionKind::Approve, options, now).map(|_| ())
+    };
+    let allowance = latch_proto::phone::MAX_CLOCK_SKEW_MS;
+    assert_eq!(at(issued - allowance), Ok(()));
+    assert_eq!(at(issued - allowance - 1), Err(LatchError::ClockBehind));
+}
+
+#[test]
 fn refused_decisions() {
     let (mut workstation, mut phone) = pair();
     let mut event = workstation.event(ProtoRiskLevel::High);
@@ -789,6 +804,7 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
         )
         .map_err(|error| match error {
             DecisionError::Expired => LatchError::EventExpired,
+            DecisionError::DecidedBeforeIssued => LatchError::ClockBehind,
             DecisionError::NotAccepted => LatchError::DecisionNotAccepted,
             DecisionError::PresenceRequired => LatchError::PresenceRequired,
             DecisionError::Incomplete => LatchError::DecisionIncomplete,

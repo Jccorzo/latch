@@ -254,6 +254,7 @@ fn refusal(error: DecisionError) -> LatchError {
             LatchError::InvalidArgument("the prepared decision is damaged")
         }
         DecisionError::Expired => LatchError::EventExpired,
+        DecisionError::DecidedBeforeIssued => LatchError::ClockBehind,
         DecisionError::NotAccepted => LatchError::DecisionNotAccepted,
         DecisionError::PresenceRequired => LatchError::PresenceRequired,
         DecisionError::Incomplete => LatchError::DecisionIncomplete,
@@ -275,9 +276,9 @@ fn refusal(error: DecisionError) -> LatchError {
 ///
 /// Errors: `InvalidState`, `InvalidArgument` (the event or the edited
 /// arguments are not valid JSON), `WrongSession` (the event is from another
-/// workstation), `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`,
-/// `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`,
-/// `InvalidComments`.
+/// workstation), `EventExpired`, `ClockBehind`, `DecisionNotAccepted`,
+/// `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`,
+/// `InvalidGrant`, `InvalidComments`.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn prepare_decision(
@@ -398,9 +399,9 @@ fn signature_to_der(signature: &[u8], encoding: SignatureEncoding) -> Result<Vec
 ///
 /// Errors: `InvalidState`, `InvalidArgument` (`prepared` is damaged),
 /// `InvalidSignature`, `WrongSession` (`state` is another session's),
-/// `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`,
-/// `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`,
-/// `TooLarge`.
+/// `EventExpired`, `ClockBehind`, `DecisionNotAccepted`,
+/// `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`,
+/// `InvalidGrant`, `TooLarge`.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn finish_decision(

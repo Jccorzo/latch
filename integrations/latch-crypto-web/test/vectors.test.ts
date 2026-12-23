@@ -301,8 +301,15 @@ test("envelope.json: the workstation's signed messages open, in order, and only 
           assert.deepEqual(message.summary, latch.eventSummary(message.eventJson));
         }
         break;
-      case "decision_refused":
-        assert.deepEqual(message, { type: "decisionRefused", eventId: sent.event_id, reason: camel(sent.reason) });
+      case "decision_result":
+        assert.deepEqual(message, {
+          type: "decisionResult",
+          eventId: sent.event_id,
+          outcome: camel(sent.outcome),
+          eventOver: sent.event_over,
+          ...(sent.reason === undefined ? {} : { reason: camel(sent.reason) }),
+          ...(sent.decided_by === undefined ? {} : { decidedBy: camel(sent.decided_by) }),
+        });
         break;
       default:
         // A message of a kind this version does not know: the envelope
@@ -503,11 +510,12 @@ const REFUSALS: Record<string, LatchErrorCode> = {
   action_changed: "InvalidArgument",
   files_changed: "InvalidArgument",
   expired: "EventExpired",
+  decided_before_issued: "ClockBehind",
   presence_required: "PresenceRequired",
 };
 
 test("decision.json: every decision the workstation refuses is refused before it is sealed", () => {
-  assert.equal(decision.rejections.length, 108);
+  assert.equal(decision.rejections.length, 109);
   const seen = new Map<string, number>();
   for (const refused of decision.rejections) {
     const event = decision.events[refused.event];

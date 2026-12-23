@@ -181,9 +181,10 @@ fun main(args: Array<String>) {
     // The workstation says it refused a decision.
     val fourth = openEnvelope(state, unhex(workstation.ask("refuse", "envelope")))
     state = fourth.newState
-    val refused = fourth.message as IncomingMessage.DecisionRefused
+    val refused = fourth.message as IncomingMessage.DecisionResult
     check(refused.eventId == notice.summary.eventId)
-    check(refused.reason == RefusalReason.PRESENCE_REQUIRED)
+    check(refused.outcome == DecisionOutcome.REFUSED && !refused.eventOver)
+    check(refused.reason == RefusalReason.PRESENCE_REQUIRED && refused.decidedBy == null)
     check(sessionInfo(state).generation == 8uL) { "generation is ${sessionInfo(state).generation}" }
 
     // A refusal from the relay, read from its body, and from the status alone.

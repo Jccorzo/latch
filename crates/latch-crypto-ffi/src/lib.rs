@@ -55,8 +55,8 @@ pub use decision::{finish_decision, prepare_decision};
 pub use error::LatchError;
 pub use keys::{create_device_keys, DeviceKeys};
 pub use message::{
-    event_summary, open_envelope, BlobSummary, DecisionKind, EventSummary, EventType, IncomingMessage, OpenedEnvelope,
-    RefusalReason, RiskLevel,
+    event_summary, open_envelope, BlobSummary, DecisionKind, DecisionOutcome, EndedBy, EventSummary, EventType,
+    IncomingMessage, OpenedEnvelope, RefusalReason, RiskLevel,
 };
 pub use notice::{
     check_session_broken, finish_session_broken, prepare_session_broken, session_broken_request, SessionBroken,
@@ -69,7 +69,7 @@ pub use pairing::{
 pub use relay::sign_request;
 pub use relay::{
     decode_base64url, events_request, finish_request, parse_error_response, parse_events_response, push_token_request,
-    request_signing_input, sign_request_at, DeliveryKind, EventsResponse, HttpHeader, HttpRequest, QueuedEnvelope,
+    request_signing_input, sign_request_at, DeliveryKind, EntryType, EventsResponse, HttpHeader, HttpRequest, QueuedEntry,
     RelayErrorCode, RelayRefusal, RelayRequest, SealedEnvelopeRule,
 };
 pub use signature::{p256_signature_der_to_raw, p256_signature_raw_to_der, P256_RAW_SIGNATURE_LEN};

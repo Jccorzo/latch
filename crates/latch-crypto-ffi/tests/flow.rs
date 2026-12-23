@@ -14,7 +14,7 @@ use latch_proto::ids::unix_ms;
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
     http_status, parse_timestamp, request_signing_input as proto_request_signing_input, DecisionRequest,
-    DeviceEventsResponse, ErrorBody, PairCompleteRequest, PhoneMessage, PushRegistration as ProtoPushRegistration,
+    DeviceEventsResponse, EntryType as ProtoEntryType, ErrorBody, PairCompleteRequest, PhoneMessage, PushRegistration as ProtoPushRegistration,
     QueuedEvent, WorkstationMessage,
 };
 use latch_proto::relay::{DeliveryKind as ProtoDeliveryKind, ErrorCode};
@@ -110,7 +110,6 @@ fn pair_receive_and_approve() {
     let answer = |reveal: Option<Vec<u8>>| {
         let body = serde_json::to_vec(&latch_proto::phone::DeviceEventsResponse {
             events: Vec::new(),
-            resolved: Vec::new(),
             paired: false,
             pairing_reveal: reveal,
             session_broken: None,
@@ -214,7 +213,6 @@ fn pair_receive_and_approve() {
     assert!(!summary.acknowledge_only);
     assert_eq!(summary.issued_at_unix_ms, event.integrity.issued_at_unix_ms);
     assert_eq!(summary.expires_at_unix_ms, event.integrity.expires_at_unix_ms);
-    assert_eq!(summary.resolves_event_id, None);
     assert_eq!(summary.blob, None);
     assert!(!summary.redacted);
     assert_eq!(serde_json::from_str::<Event>(&json).unwrap(), event, "the JSON is the whole event");
@@ -470,37 +468,83 @@ fn damaged_states_are_refused() {
     }
 }
 
+/// The wire name of a case of this library: `BadSignature` is
+/// `bad_signature`.
+fn snake<T: std::fmt::Debug>(case: T) -> String {
+    format!("{case:?}").chars().fold(String::new(), |mut out, c| {
+        if c.is_ascii_uppercase() && !out.is_empty() {
+            out.push('_');
+        }
+        out.push(c.to_ascii_lowercase());
+        out
+    })
+}
+
 #[test]
-fn a_refused_decision_is_surfaced() {
-    let (mut workstation, mut phone) = pair();
-    let refused = WorkstationMessage::DecisionRefused {
-        event_id: "evt_1".into(),
-        reason: latch_proto::phone::RefusalReason::PresenceRequired,
+fn the_result_of_a_decision_is_surfaced() {
+    use latch_proto::phone::{
+        DecisionOutcome as ProtoOutcome, EndedBy as ProtoEndedBy, RefusalReason as ProtoRefusalReason,
     };
-    assert_eq!(
-        phone.open(&workstation.seal(&refused)).unwrap(),
-        IncomingMessage::DecisionRefused { event_id: "evt_1".into(), reason: RefusalReason::PresenceRequired }
-    );
-    // Every reason of the protocol has a case here, with the same name.
-    for reason in latch_proto::phone::RefusalReason::ALL {
-        let message = WorkstationMessage::DecisionRefused { event_id: "evt_1".into(), reason };
-        let IncomingMessage::DecisionRefused { reason: ours, .. } = phone.open(&workstation.seal(&message)).unwrap()
+    let (mut workstation, mut phone) = pair();
+    let result = |outcome, reason, event_over, decided_by| WorkstationMessage::DecisionResult {
+        event_id: "evt_1".into(),
+        outcome,
+        reason,
+        event_over,
+        decided_by,
+    };
+    // Every outcome, reason and end of the protocol has a case here, with
+    // the same name.
+    for outcome in ProtoOutcome::ALL {
+        let sent = result(outcome.clone(), None, true, None);
+        let IncomingMessage::DecisionResult { outcome: ours, .. } = phone.open(&workstation.seal(&sent)).unwrap()
+        else {
+            panic!("{outcome:?} was not read as a result");
+        };
+        assert_eq!(snake(ours), serde_json::to_value(&outcome).unwrap());
+    }
+    for reason in ProtoRefusalReason::ALL {
+        let sent = result(ProtoOutcome::Refused, Some(reason.clone()), false, None);
+        let IncomingMessage::DecisionResult { reason: Some(ours), event_over: false, .. } =
+            phone.open(&workstation.seal(&sent)).unwrap()
         else {
             panic!("{reason:?} was not read as a refusal");
         };
-        let snake: String = format!("{ours:?}").chars().fold(String::new(), |mut out, c| {
-            if c.is_ascii_uppercase() && !out.is_empty() {
-                out.push('_');
-            }
-            out.push(c.to_ascii_lowercase());
-            out
-        });
-        assert_eq!(snake, reason.as_wire());
+        assert_eq!(snake(ours), reason.as_wire());
     }
+    for ended_by in ProtoEndedBy::ALL {
+        let sent = result(ProtoOutcome::Resolved, None, true, Some(ended_by.clone()));
+        let IncomingMessage::DecisionResult { decided_by: Some(ours), event_over: true, .. } =
+            phone.open(&workstation.seal(&sent)).unwrap()
+        else {
+            panic!("{ended_by:?} was not read as an end");
+        };
+        assert_eq!(snake(ours), serde_json::to_value(&ended_by).unwrap());
+    }
+
+    // Values of a later version. The phone still learns whether the event
+    // is over, which is what it acts on.
+    let later = workstation.seal_text(
+        br#"{"type":"decision_result","event_id":"evt_1","outcome":"later","reason":"later","event_over":true,"decided_by":"later","more":1}"#,
+    );
+    assert_eq!(
+        phone.open(&later).unwrap(),
+        IncomingMessage::DecisionResult {
+            event_id: "evt_1".into(),
+            outcome: DecisionOutcome::Unknown,
+            reason: Some(RefusalReason::Unknown),
+            event_over: true,
+            decided_by: Some(EndedBy::Unknown),
+        }
+    );
+
     // An identifier that could not be an event's is not passed on.
-    let odd = WorkstationMessage::DecisionRefused {
+    let odd = WorkstationMessage::DecisionResult {
         event_id: "../x".into(),
-        reason: latch_proto::phone::RefusalReason::Expired,
+        outcome: ProtoOutcome::Refused,
+        reason: Some(ProtoRefusalReason::Expired),
+        event_over: false,
+        decided_by: None,
     };
     assert!(matches!(phone.open(&workstation.seal(&odd)).unwrap(), IncomingMessage::Unsupported { .. }));
 }
@@ -577,43 +621,74 @@ fn the_events_response_is_read_and_ordered() {
     let paired = workstation.seal_paired();
     let event = workstation.event(ProtoRiskLevel::Low);
     let event_envelope = workstation.seal_event(&event);
+    let result = workstation.seal(&WorkstationMessage::DecisionResult {
+        event_id: event.event_id.clone(),
+        outcome: latch_proto::phone::DecisionOutcome::Accepted,
+        reason: None,
+        event_over: true,
+        decided_by: Some(latch_proto::phone::EndedBy::ThisDevice),
+    });
+    let entry = |seq, entry, kind, ciphertext: &[u8]| QueuedEvent {
+        seq,
+        entry,
+        event_id: String::new(),
+        message_id: None,
+        kind,
+        expires_at_unix_ms: 5,
+        ciphertext: ciphertext.to_vec(),
+    };
     // The relay may answer in any order.
     let response = DeviceEventsResponse {
         events: vec![
             QueuedEvent {
-                seq: 2,
                 event_id: event.event_id.clone(),
-                kind: ProtoDeliveryKind::Alert,
                 expires_at_unix_ms: event.integrity.expires_at_unix_ms,
-                ciphertext: event_envelope.clone(),
+                ..entry(2, ProtoEntryType::Event, ProtoDeliveryKind::Alert, &event_envelope)
             },
             QueuedEvent {
-                seq: 1,
-                event_id: "evt_paired".into(),
-                kind: ProtoDeliveryKind::Background,
-                expires_at_unix_ms: 5,
-                ciphertext: paired.clone(),
+                message_id: Some("msg_1".into()),
+                ..entry(1, ProtoEntryType::Message, ProtoDeliveryKind::Background, &paired)
             },
+            QueuedEvent {
+                event_id: event.event_id.clone(),
+                ..entry(4, ProtoEntryType::Resolved, ProtoDeliveryKind::Background, &result)
+            },
+            QueuedEvent {
+                event_id: "evt_old".into(),
+                ..entry(3, ProtoEntryType::Resolved, ProtoDeliveryKind::Background, &[])
+            },
+            entry(5, ProtoEntryType::Unknown("later".into()), ProtoDeliveryKind::Background, b"later"),
         ],
-        resolved: vec!["evt_old".into()],
         pairing_reveal: None,
         paired: true,
         session_broken: None,
     };
     let parsed = parse_events_response(serde_json::to_vec(&response).unwrap()).unwrap();
     assert!(parsed.paired);
-    assert_eq!(parsed.resolved, vec!["evt_old".to_owned()]);
-    assert_eq!(parsed.envelopes.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2]);
-    assert_eq!(parsed.envelopes[0].kind, DeliveryKind::Background);
-    assert_eq!(parsed.envelopes[0].envelope, paired);
-    assert_eq!(parsed.envelopes[1].kind, DeliveryKind::Alert);
-    assert_eq!(parsed.envelopes[1].event_id, event.event_id);
-    assert_eq!(parsed.envelopes[1].expires_at_unix_ms, event.integrity.expires_at_unix_ms);
+    let entries = &parsed.entries;
+    assert_eq!(entries.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5]);
+    assert_eq!(
+        entries.iter().map(|e| e.entry_type).collect::<Vec<_>>(),
+        vec![EntryType::Message, EntryType::Event, EntryType::Resolved, EntryType::Resolved, EntryType::Unknown]
+    );
+    assert_eq!(entries[0].kind, DeliveryKind::Background);
+    assert_eq!((entries[0].event_id.as_deref(), entries[0].message_id.as_deref()), (None, Some("msg_1")));
+    assert_eq!(entries[0].envelope.as_ref(), Some(&paired));
+    assert_eq!(entries[1].kind, DeliveryKind::Alert);
+    assert_eq!((entries[1].event_id.as_ref(), entries[1].message_id.as_ref()), (Some(&event.event_id), None));
+    assert_eq!(entries[1].expires_at_unix_ms, event.integrity.expires_at_unix_ms);
+    // Over, and the workstation did not say how: there is nothing to open.
+    assert_eq!((entries[2].event_id.as_deref(), entries[2].envelope.as_ref()), (Some("evt_old"), None));
 
     // In that order they open.
-    assert!(matches!(phone.open(&parsed.envelopes[0].envelope).unwrap(), IncomingMessage::Paired { .. }));
-    let (summary, _) = phone.open_event(&parsed.envelopes[1].envelope);
+    let mut open = |at: usize| phone.open(entries[at].envelope.as_ref().unwrap()).unwrap();
+    assert!(matches!(open(0), IncomingMessage::Paired { .. }));
+    let IncomingMessage::Event { summary, .. } = open(1) else { panic!("the second entry is the event") };
     assert_eq!(summary.event_id, event.event_id);
+    assert!(matches!(
+        open(3),
+        IncomingMessage::DecisionResult { outcome: DecisionOutcome::Accepted, event_over: true, .. }
+    ));
 
     // An envelope from a push payload arrives as text.
     assert_eq!(decode_base64url(b64_encode(&event_envelope)).unwrap(), event_envelope);
@@ -1164,7 +1239,6 @@ fn a_notice_counts_only_when_this_pairings_workstation_signed_it_for_this_sessio
     // It arrives in the relay's answer, and is read from there.
     let response = DeviceEventsResponse {
         events: vec![],
-        resolved: vec![],
         paired: true,
         pairing_reveal: None,
         session_broken: Some(good.clone()),

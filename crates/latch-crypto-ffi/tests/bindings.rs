@@ -41,7 +41,7 @@ const FUNCTIONS: [&str; 26] = [
 ];
 
 /// Every case of `LatchError`.
-const ERRORS: [&str; 26] = [
+const ERRORS: [&str; 27] = [
     "InvalidPairingLink",
     "InvalidKey",
     "InvalidState",
@@ -58,6 +58,7 @@ const ERRORS: [&str; 26] = [
     "NoticeIgnored",
     "TooLarge",
     "EventExpired",
+    "ClockBehind",
     "ForgedMessage",
     "DecisionNotAccepted",
     "DecisionIncomplete",

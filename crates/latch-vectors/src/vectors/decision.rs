@@ -10,6 +10,7 @@ use latch_proto::decision::{
 };
 use latch_proto::event::{Event, RiskLevel};
 use latch_proto::json_text::JsonText;
+use latch_proto::phone::MAX_CLOCK_SKEW_MS;
 use serde::{Deserialize, Serialize};
 
 use crate::fixtures;
@@ -1004,6 +1005,17 @@ pub fn generate() -> DecisionFile {
     let expired = approve_medium.clone();
     b.reject("expired", "Checked one millisecond after expires_at_unix_ms.", "approval_medium", expired, "expired");
     b.rejections.last_mut().expect("just pushed").now_unix_ms = fixtures::EXPIRES_AT + 1;
+
+    let mut d = decision(&medium, DecisionKind::Approve, UserPresence::DeviceUnlocked);
+    d.decided_at_unix_ms = fixtures::ISSUED_AT - MAX_CLOCK_SKEW_MS - 1;
+    let signed = b.sign(d);
+    b.reject(
+        "decided_before_issued",
+        "decided_at_unix_ms is one millisecond more than five minutes before issued_at_unix_ms.",
+        "approval_medium",
+        signed,
+        "decided_before_issued",
+    );
 
     let signed = b.sign(decision(&medium, DecisionKind::Revert, UserPresence::DeviceUnlocked));
     b.reject(

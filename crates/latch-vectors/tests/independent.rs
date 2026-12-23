@@ -512,7 +512,7 @@ fn messages_from_the_workstation_are_signed_as_documented() {
         .iter()
         .map(|m| serde_json::from_str::<serde_json::Value>(&m.message).unwrap()["type"].as_str().unwrap().to_owned())
         .collect();
-    for wanted in ["paired", "event", "decision_refused", "future_message"] {
+    for wanted in ["paired", "event", "decision_result", "future_message"] {
         assert!(types.iter().any(|t| t == wanted), "no signed message of type {wanted}");
     }
 

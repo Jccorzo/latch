@@ -496,25 +496,9 @@ pub fn run_complete_event() -> Event {
     }
 }
 
-/// An `EVENT_RESOLVED` event that clears the example approval request.
-pub fn event_resolved_event() -> Event {
-    Event {
-        schema_version: SCHEMA_VERSION.into(),
-        event_id: id(latch_proto::ids::EVENT_PREFIX, 11),
-        event_type: EventType::EventResolved,
-        workstation: workstation_ref(),
-        agent: None,
-        action: None,
-        diff_summary: None,
-        loop_info: None,
-        run_summary: None,
-        resolves_event_id: Some(event_id()),
-        suggested_grants: Vec::new(),
-        capabilities: Capabilities::default(),
-        integrity: integrity(None, None),
-        attention: None,
-        redacted: false,
-    }
+/// The identifier of the example message that is not an event.
+pub fn message_id() -> String {
+    id(latch_proto::ids::MESSAGE_PREFIX, 13)
 }
 
 /// A decision of the given kind that answers `event`, with no optional

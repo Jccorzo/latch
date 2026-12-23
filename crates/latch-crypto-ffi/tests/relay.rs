@@ -107,7 +107,7 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     // accepted: the relay took the auth key from the pairing request.
     let waiting = phone.poll(&net, 0).await;
     assert!(!waiting.paired);
-    assert!(waiting.envelopes.is_empty());
+    assert!(waiting.entries.is_empty());
 
     // The workstation checks the handshake and accepts.
     let (device, handshake) = workstation.wait_completed(&slot_id).await.unwrap();
@@ -167,17 +167,17 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     let event = workstation.approval_event(Duration::from_secs(120), ProtoRiskLevel::Medium);
     workstation.deliver(&phone.device_id, &event).await.unwrap();
     let queued = phone.poll(&net, 0).await;
-    assert_eq!(queued.envelopes.len(), 1);
-    assert_eq!(queued.envelopes[0].event_id, event.event_id);
-    assert_eq!(queued.envelopes[0].kind, DeliveryKind::Alert);
-    let seq = queued.envelopes[0].seq;
-    let IncomingMessage::Event { summary, event_json } = phone.open(&queued.envelopes[0].envelope) else {
+    assert_eq!(queued.entries.len(), 1);
+    assert_eq!(queued.entries[0].event_id.as_ref(), Some(&event.event_id));
+    assert_eq!(queued.entries[0].kind, DeliveryKind::Alert);
+    let seq = queued.entries[0].seq;
+    let IncomingMessage::Event { summary, event_json } = phone.open(queued.entries[0].envelope.as_ref().unwrap()) else {
         panic!("the envelope holds an event");
     };
     assert_eq!(summary.event_id, event.event_id);
     assert!(summary.accepted_decisions.contains(&DecisionKind::Steer));
     // Asked again after that number, the relay has nothing new.
-    assert!(phone.poll(&net, seq).await.envelopes.is_empty());
+    assert!(phone.poll(&net, seq).await.entries.is_empty());
 
     // Requests the relay refuses, read from its error body.
     let request = events_request(phone.device_id.clone(), 0).unwrap();
@@ -295,8 +295,8 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     });
     workstation.deliver(&phone.device_id, &review).await.unwrap();
     let queued = phone.poll(&net, seq).await;
-    assert_eq!(queued.envelopes.len(), 1);
-    let IncomingMessage::Event { summary, event_json } = phone.open(&queued.envelopes[0].envelope) else {
+    assert_eq!(queued.entries.len(), 1);
+    let IncomingMessage::Event { summary, event_json } = phone.open(queued.entries[0].envelope.as_ref().unwrap()) else {
         panic!("the envelope holds an event");
     };
     let download = summary.blob.expect("the summary names the blob").request;

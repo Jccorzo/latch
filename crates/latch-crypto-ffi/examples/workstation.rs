@@ -25,7 +25,7 @@ use latch_crypto::pairing::{AcceptedPairing, PairingOffer};
 use latch_proto::event::{Action, Capabilities, Event, EventType, Integrity, RiskLevel, WorkstationRef};
 use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
 use latch_proto::pairing::PairingLink;
-use latch_proto::phone::{DecisionRequest, PhoneMessage, RefusalReason, WorkstationMessage};
+use latch_proto::phone::{DecisionOutcome, DecisionRequest, PhoneMessage, RefusalReason, WorkstationMessage};
 
 struct Workstation {
     /// The identity key: its public half is in the link, and it signs
@@ -150,7 +150,13 @@ impl Workstation {
             }
             "refuse" => {
                 let event_id = self.event.as_ref().ok_or("no event was sent")?.event_id.clone();
-                self.seal(&WorkstationMessage::DecisionRefused { event_id, reason: RefusalReason::PresenceRequired })
+                self.seal(&WorkstationMessage::DecisionResult {
+                    event_id,
+                    outcome: DecisionOutcome::Refused,
+                    reason: Some(RefusalReason::PresenceRequired),
+                    event_over: false,
+                    decided_by: None,
+                })
             }
             _ => Err("unknown command".into()),
         }

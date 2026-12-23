@@ -30,8 +30,8 @@ record!(out PairingResponse {
 record!(both RelayRequest { method, path, body });
 record!(out HttpHeader { name, value });
 record!(out HttpRequest { method, url, headers, body });
-record!(out QueuedEnvelope { seq, event_id, kind, expires_at_unix_ms, envelope });
-record!(out EventsResponse { paired, envelopes, resolved, pairing_reveal, session_broken });
+record!(out QueuedEntry { seq, entry_type, event_id, message_id, kind, expires_at_unix_ms, envelope });
+record!(out EventsResponse { paired, entries, pairing_reveal, session_broken });
 record!(out RelayRefusal { code, message, sealed_envelope });
 record!(both PatternGrant { pattern, ttl_seconds, scope });
 record!(in LineComment { path, side, line, text });
@@ -51,7 +51,6 @@ record!(out EventSummary {
     redacted,
     issued_at_unix_ms,
     expires_at_unix_ms,
-    resolves_event_id,
     blob,
     suggested_grants,
     comment_decisions,
@@ -71,6 +70,7 @@ record!(out SessionBroken { workstation_id, device_id, sent_at_unix_ms });
 cases!(in Platform { Ios, Android, Web });
 cases!(in PushEnvironment { Sandbox, Production });
 cases!(out DeliveryKind { Alert, Background, LiveActivity });
+cases!(out EntryType { Event, Message, Resolved, Unknown });
 cases!(out RelayErrorCode {
     BadRequest,
     Unauthorized,
@@ -88,7 +88,7 @@ cases!(in UserPresence { NotVerified, DeviceUnlocked, Biometric });
 cases!(both GrantScope { Session, Repository, Worktree });
 cases!(in DiffSide { Old, New });
 cases!(in SignatureEncoding { Der, Raw });
-cases!(out EventType { ApprovalRequest, DiffReview, LoopDetected, RunComplete, EventResolved, Attention, Unknown });
+cases!(out EventType { ApprovalRequest, DiffReview, LoopDetected, RunComplete, Attention, Unknown });
 cases!(out RiskLevel { Low, Medium, High, Critical, Unknown });
 cases!(both DecisionKind {
     Approve,
@@ -113,10 +113,15 @@ cases!(out RefusalReason {
     Incomplete,
     UnexpectedField,
     InvalidGrant,
-    InvalidComments
+    InvalidComments,
+    DecidedBeforeIssued,
+    DeniedByPolicy,
+    Unknown
 });
+cases!(out DecisionOutcome { Accepted, Refused, TooLate, Resolved, Unknown });
+cases!(out EndedBy { ThisDevice, OtherDevice, Workstation, Policy, Timeout, Withdrawn, Unknown });
 
-list_of!(out String, HttpHeader, QueuedEnvelope, DecisionKind, PatternGrant);
+list_of!(out String, HttpHeader, QueuedEntry, DecisionKind, PatternGrant);
 list_of!(in LineComment);
 
 // `comments` may be left out, as in Swift and Kotlin, where it has the
@@ -193,10 +198,13 @@ impl ToJs for IncomingMessage {
                 out.field("event_json", event_json);
                 out.done()
             }
-            IncomingMessage::DecisionRefused { event_id, reason } => {
-                let out = case("DecisionRefused");
+            IncomingMessage::DecisionResult { event_id, outcome, reason, event_over, decided_by } => {
+                let out = case("DecisionResult");
                 out.field("event_id", event_id);
+                out.field("outcome", outcome);
                 out.field("reason", reason);
+                out.field("event_over", event_over);
+                out.field("decided_by", decided_by);
                 out.done()
             }
             IncomingMessage::Unsupported { reason } => {
@@ -227,6 +235,7 @@ pub(crate) fn error_code(error: &LatchError) -> &'static str {
         LatchError::NoticeIgnored => "NoticeIgnored",
         LatchError::TooLarge => "TooLarge",
         LatchError::EventExpired => "EventExpired",
+        LatchError::ClockBehind => "ClockBehind",
         LatchError::DecisionNotAccepted => "DecisionNotAccepted",
         LatchError::DecisionIncomplete => "DecisionIncomplete",
         LatchError::DecisionUnexpectedField => "DecisionUnexpectedField",

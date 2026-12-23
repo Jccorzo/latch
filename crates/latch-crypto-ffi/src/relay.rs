@@ -7,8 +7,8 @@ use latch_proto::encoding::{b64_decode, b64_encode};
 use latch_proto::ids::is_valid_id;
 use latch_proto::pairing::validate_relay_url;
 use latch_proto::phone::{
-    request_signing_input as proto_signing_input, DeviceEventsResponse, ErrorBody, HEADER_DEVICE, HEADER_SIGNATURE,
-    HEADER_TIMESTAMP,
+    request_signing_input as proto_signing_input, DeviceEventsResponse, EntryType as ProtoEntryType, ErrorBody,
+    HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
 };
 use latch_proto::relay::{DeliveryKind as ProtoDeliveryKind, ErrorCode};
 
@@ -297,7 +297,7 @@ pub fn finish_request(
 
 /// The request that fetches what the relay holds for this phone.
 ///
-/// `after_seq` is the highest [`QueuedEnvelope::seq`] the phone has handled,
+/// `after_seq` is the highest [`QueuedEntry::seq`] the phone has handled,
 /// or 0. Read the answer with [`parse_events_response`].
 ///
 /// Errors: `InvalidArgument` (the device identifier is malformed).
@@ -349,24 +349,46 @@ pub enum DeliveryKind {
     LiveActivity,
 }
 
-/// One envelope waiting for this phone.
+/// What an entry of the relay's list is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum EntryType {
+    /// An event. `event_id` and `envelope` are present.
+    Event,
+    /// A message that is not an event: a result. `message_id` and
+    /// `envelope` are present.
+    Message,
+    /// The event `event_id` is over: clear it from the screen. `envelope`
+    /// is present when the workstation said how it ended.
+    Resolved,
+    /// A type this version does not know. Skip the entry, and count its
+    /// `seq` as handled.
+    Unknown,
+}
+
+/// One entry of the relay's list for this phone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
-pub struct QueuedEnvelope {
+pub struct QueuedEntry {
     /// The relay's delivery counter for this phone, starting at 1. Pass the
     /// highest one handled as `after_seq` next time. It is not the
     /// envelope's own sequence number.
     pub seq: u64,
+    /// What the entry is.
+    pub entry_type: EntryType,
     /// The event's identifier as the relay knows it. Not authenticated:
-    /// trust the one inside the envelope.
-    pub event_id: String,
-    /// How the relay delivered it.
+    /// trust the one inside the envelope. Absent for a message.
+    pub event_id: Option<String>,
+    /// The message's identifier as the relay knows it, for a message only.
+    pub message_id: Option<String>,
+    /// How the relay announced it.
     pub kind: DeliveryKind,
     /// When the relay drops it. Not authenticated: trust the event's own
     /// expiry.
     pub expires_at_unix_ms: u64,
-    /// Pass this to `open_envelope`.
-    pub envelope: Vec<u8>,
+    /// Pass this to `open_envelope`. Absent for an event that is over when
+    /// the workstation did not say how it ended.
+    pub envelope: Option<Vec<u8>>,
 }
 
 /// The relay's answer to [`events_request`].
@@ -376,10 +398,10 @@ pub struct EventsResponse {
     /// False until the workstation accepts the pairing. This is the relay's
     /// word; the workstation's own is the `Paired` message.
     pub paired: bool,
-    /// Waiting envelopes, lowest `seq` first. Open them in this order.
-    pub envelopes: Vec<QueuedEnvelope>,
-    /// Events decided elsewhere. Clear them from the screen.
-    pub resolved: Vec<String>,
+    /// What waits for this phone, lowest `seq` first: events, messages that
+    /// are not events, and the word that an event is over. Handle them in
+    /// this order.
+    pub entries: Vec<QueuedEntry>,
     /// During pairing: the value the workstation revealed, once it has read
     /// this phone's pairing message. Pass it to `pairing_code`, which
     /// checks it and gives the six digits to show. Absent before that.
@@ -400,30 +422,36 @@ pub fn parse_events_response(body: Vec<u8>) -> Result<EventsResponse, LatchError
     guard(|| {
         let response: DeviceEventsResponse = serde_json::from_slice(&body)
             .map_err(|_| LatchError::InvalidArgument("the body is not an events response"))?;
-        let mut envelopes: Vec<QueuedEnvelope> = response
+        let mut entries: Vec<QueuedEntry> = response
             .events
             .into_iter()
-            .map(|queued| QueuedEnvelope {
+            .map(|queued| QueuedEntry {
                 seq: queued.seq,
-                event_id: queued.event_id,
+                entry_type: match queued.entry {
+                    ProtoEntryType::Event => EntryType::Event,
+                    ProtoEntryType::Message => EntryType::Message,
+                    ProtoEntryType::Resolved => EntryType::Resolved,
+                    ProtoEntryType::Unknown(_) => EntryType::Unknown,
+                },
+                event_id: Some(queued.event_id).filter(|id| !id.is_empty()),
+                message_id: queued.message_id,
                 kind: match queued.kind {
                     ProtoDeliveryKind::Alert => DeliveryKind::Alert,
                     ProtoDeliveryKind::Background => DeliveryKind::Background,
                     ProtoDeliveryKind::LiveActivity => DeliveryKind::LiveActivity,
                 },
                 expires_at_unix_ms: queued.expires_at_unix_ms,
-                envelope: queued.ciphertext,
+                envelope: Some(queued.ciphertext).filter(|envelope| !envelope.is_empty()),
             })
             .collect();
-        envelopes.sort_by_key(|e| e.seq);
+        entries.sort_by_key(|e| e.seq);
         let session_broken = match &response.session_broken {
             Some(notice) => Some(serde_json::to_vec(notice).map_err(|_| LatchError::Internal)?),
             None => None,
         };
         Ok(EventsResponse {
             paired: response.paired,
-            envelopes,
-            resolved: response.resolved,
+            entries,
             pairing_reveal: response.pairing_reveal,
             session_broken,
         })

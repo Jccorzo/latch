@@ -215,12 +215,14 @@ check(try sessionInfo(state: state).generation == 7)
 // The workstation says it refused a decision.
 let fourth = try openEnvelope(state: state, envelope: unhex(workstation.ask("refuse", "envelope")))
 state = fourth.newState
-guard case let .decisionRefused(refusedEventId, refusedReason) = fourth.message else {
+guard case let .decisionResult(refusedEventId, refusedOutcome, refusedReason, refusedOver, refusedBy) = fourth.message
+else {
     check(false, "expected a refused decision")
     exit(1)
 }
 check(refusedEventId == noticeSummary.eventId)
-check(refusedReason == .presenceRequired)
+check(refusedOutcome == .refused && !refusedOver)
+check(refusedReason == .presenceRequired && refusedBy == nil)
 check(try sessionInfo(state: state).generation == 8)
 
 // A refusal from the relay, read from its body, and from the status alone.

@@ -1,7 +1,9 @@
 //! Vectors for envelopes and the ratchet.
 
 use latch_crypto::session::{Role, Session};
-use latch_proto::phone::{workstation_message_signing_input, WorkstationMessage};
+use latch_proto::phone::{
+    workstation_message_signing_input, DecisionOutcome, EndedBy, RefusalReason, WorkstationMessage,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::fixtures;
@@ -1150,10 +1152,35 @@ fn signed_messages() -> SignedMessages {
         ),
         (
             "decision_refused",
-            "The workstation did not accept a decision.",
-            json(&WorkstationMessage::DecisionRefused {
+            "The workstation did not accept a decision of this device, and the event still waits.",
+            json(&WorkstationMessage::DecisionResult {
                 event_id: fixtures::event_id(),
-                reason: latch_proto::phone::RefusalReason::Expired,
+                outcome: DecisionOutcome::Refused,
+                reason: Some(RefusalReason::PresenceRequired),
+                event_over: false,
+                decided_by: None,
+            }),
+        ),
+        (
+            "decision_accepted",
+            "The workstation carried out the decision of this device, and the event is over.",
+            json(&WorkstationMessage::DecisionResult {
+                event_id: fixtures::event_id(),
+                outcome: DecisionOutcome::Accepted,
+                reason: None,
+                event_over: true,
+                decided_by: Some(EndedBy::ThisDevice),
+            }),
+        ),
+        (
+            "event_over",
+            "The event is over, and another device decided it.",
+            json(&WorkstationMessage::DecisionResult {
+                event_id: fixtures::event_id(),
+                outcome: DecisionOutcome::Resolved,
+                reason: None,
+                event_over: true,
+                decided_by: Some(EndedBy::OtherDevice),
             }),
         ),
         (

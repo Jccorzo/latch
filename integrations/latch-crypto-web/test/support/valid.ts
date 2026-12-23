@@ -88,13 +88,20 @@ const eventsBody = utf8(
     events: [
       {
         seq: 1,
+        type: "event",
         event_id: "evt_00000000000000000000000004",
         kind: "alert",
         expires_at_unix_ms: 1_800_000_090_000,
         ciphertext: envelope.signed_messages.messages[0].envelope_hex.length > 0 ? "AAAA" : "",
       },
+      {
+        seq: 2,
+        type: "resolved",
+        event_id: "evt_00000000000000000000000003",
+        kind: "background",
+        expires_at_unix_ms: 1_800_000_090_000,
+      },
     ],
-    resolved: ["evt_00000000000000000000000003"],
     paired: true,
     pairing_reveal: Buffer.from(hex(pairing.vectors[0].inputs.reveal_hex)).toString("base64url"),
     session_broken: genuineNotice.notice,

@@ -73,6 +73,12 @@ pub enum LatchError {
     /// The event's time to answer is over.
     #[error("the event has expired")]
     EventExpired,
+    /// This device's clock is more than five minutes behind the
+    /// workstation's: what it signs now would be dated before the event it
+    /// answers, and the workstation refuses that. Tell the user to set the
+    /// clock.
+    #[error("this device's clock is behind the workstation's")]
+    ClockBehind,
     /// The event does not take this kind of decision.
     #[error("the event does not accept this decision")]
     DecisionNotAccepted,

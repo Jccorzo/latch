@@ -193,8 +193,9 @@ export class WebPhone {
     const { deviceId } = this.pairing;
     const response = latch.parseEventsResponse(await this.sendSigned(latch.eventsRequest(deviceId, this.pairing.lastSeq)));
     const handled: Handled[] = [];
-    for (const queued of response.envelopes) {
-      handled.push(await this.open(queued.envelope, queued.seq));
+    for (const queued of response.entries) {
+      // An event that is over may come without a result: nothing to open.
+      if (queued.envelope !== undefined) handled.push(await this.open(queued.envelope, queued.seq));
       if (queued.seq > this.pairing.lastSeq) this.pairing.lastSeq = queued.seq;
     }
     return { handled, response };
