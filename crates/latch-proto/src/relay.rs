@@ -278,8 +278,9 @@ pub enum WorkstationFrame {
     /// has fetched it or until `expires_at_unix_ms`.
     #[serde(rename = "message.send")]
     MessageSend {
-        /// Chosen by the workstation. A frame sent again with the same
-        /// identifier is stored once.
+        /// Chosen by the workstation, new for every message, also over all
+        /// its devices. A frame sent again with the same identifier is
+        /// stored once.
         message_id: String,
         device_id: String,
         /// When the relay drops the message. Not later than

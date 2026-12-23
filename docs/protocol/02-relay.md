@@ -824,7 +824,10 @@ What a relay does with it:
   deliveries than an event may have) is refused as a whole: `bad_request`, or
   `too_large` for an envelope over the limit, with the `event_id` in
   `reference`.
-- The results count against no quota.
+- The results count against no quota. A relay MAY limit how many frames with
+  `deliveries` it takes in a day for events that it does not hold, because it
+  cannot tell them from a way to store data for free. It answers one more
+  with `rate_limited` and the `event_id` in `reference`.
 
 The frame has no answer, so a workstation keeps it and sends it again after
 every login: until the event's expiry or for ten minutes after the event
@@ -860,7 +863,7 @@ feature `messages`.
 
 | Field | Required | Value |
 |:--|:--|:--|
-| `message_id` | yes | Chosen by the workstation, new for every message |
+| `message_id` | yes | Chosen by the workstation, new for every message, also over all its devices: the relay knows a message of the workstation by this identifier alone. The same one for another device is the same message, and is not stored |
 | `device_id` | yes | The device the envelope is for |
 | `expires_at_unix_ms` | yes | When the relay drops the message. At most 24 hours ahead of the relay's clock (`MAX_MESSAGE_LIFETIME_MS`) |
 | `alert` | no | `true` asks the relay to announce the message with an alert push, of urgency `high` ([05-phone-api.md](05-phone-api.md#the-body)). Left out, or `false`: no push at all. The device finds the message when it next asks |
@@ -1206,7 +1209,10 @@ relay policy
 it could read, over a rate limit for example, it answers with an `error` that
 names the frame in `reference`, or it closes the connection. `event.resolved`
 and the acknowledgements have no answer when all is well, so a workstation
-cannot notice such a loss by itself. The identifier that names a frame is the
+cannot notice such a loss by itself. `decision.ack` has no identifier, so an
+`error` about one names nothing. That does no harm: the relay still has the
+decision, delivers it again after the next login, and gets another
+acknowledgement. The identifier that names a frame is the
 first of these it has: `request_id`, `slot_id`, `message_id`, `event_id`,
 `device_id`.
 
