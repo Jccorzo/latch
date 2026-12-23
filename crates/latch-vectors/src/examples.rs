@@ -17,12 +17,12 @@ use latch_proto::local::{
 };
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
-    http_status, DecisionRequest, DeviceEventsResponse, EntryType, ErrorBody, PairCompleteRequest, PhoneMessage,
-    PushEnvironment, PushRegistration, QueuedEvent, SessionBrokenRequest, WorkstationMessage,
+    http_status, DecisionRequest, DeviceEventsResponse, EntryType, ErrorBody, MessageRequest, PairCompleteRequest,
+    PhoneMessage, PushEnvironment, PushRegistration, QueuedEvent, SessionBrokenRequest, WorkstationMessage,
 };
 use latch_proto::relay::{
     Delivery, DeliveryKind, ErrorCode, LiveActivityState, LiveActivityStatus, Quota, RelayDevice, RelayFrame, Urgency,
-    WorkstationFrame, FEATURE_DECISION_ACK, FEATURE_MESSAGES, FEATURE_RESULTS, RESULT_LIFETIME_MS,
+    WorkstationFrame, FEATURE_COMMANDS, FEATURE_DECISION_ACK, FEATURE_MESSAGES, FEATURE_RESULTS, RESULT_LIFETIME_MS,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -31,6 +31,7 @@ use crate::fixtures;
 use crate::json::{line, pretty, sorted_pretty};
 use crate::parts::{render, unhex, Part, Parts};
 use crate::vectors::blob;
+use crate::vectors::command::CommandFile;
 use crate::vectors::decision::DecisionFile;
 use crate::vectors::digest::DigestFile;
 use crate::vectors::envelope::{self, EnvelopeFile};
@@ -47,6 +48,8 @@ pub struct Sources<'a> {
     pub envelope: &'a EnvelopeFile,
     /// `vectors/decision.json`.
     pub decision: &'a DecisionFile,
+    /// `vectors/command.json`.
+    pub command: &'a CommandFile,
     /// `vectors/action-digest.json`.
     pub digest: &'a DigestFile,
     /// `vectors/relay-hello.json`.
@@ -63,6 +66,19 @@ pub fn decision_request_body(pairing: &PairingFile) -> String {
     let envelope = &pairing.vectors[0].expected.envelopes[2];
     assert_eq!(envelope.sender, "phone");
     let request = DecisionRequest { ciphertext: unhex(&envelope.envelope_hex).expect("vector hex") };
+    serde_json::to_string(&request).expect("request serialises")
+}
+
+/// The body of the example `POST /v1/devices/{device_id}/messages`: the
+/// phone's stop from the pairing vector, as compact JSON.
+pub fn message_request_body(pairing: &PairingFile) -> String {
+    let envelope = &pairing.vectors[0].expected.envelopes[3];
+    assert_eq!(envelope.sender, "phone");
+    let request = MessageRequest {
+        message_id: fixtures::phone_message_id(),
+        expires_at_unix_ms: crate::vectors::command::stop().expires_at_unix_ms,
+        ciphertext: unhex(&envelope.envelope_hex).expect("vector hex"),
+    };
     serde_json::to_string(&request).expect("request serialises")
 }
 
@@ -105,7 +121,12 @@ fn envelope_sizes(pairing: &PairingFile) -> String {
             base64_len(envelope_len(blocks))
         ));
     };
-    let names = ["paired", "event (the approval request example)", "decision (the approve example)"];
+    let names = [
+        "paired",
+        "event (the approval request example)",
+        "decision (the approve example)",
+        "command (the stop example)",
+    ];
     for (name, envelope) in names.iter().zip(&pairing.vectors[0].expected.envelopes) {
         let payload_len = envelope.payload_hex.len() / 2;
         assert_eq!(envelope.envelope_hex.len() / 2, envelope_len(blocks_for(payload_len)));
@@ -556,6 +577,13 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     );
     out.json("relay/decision.ack.json", &WorkstationFrame::DecisionAck { seq: 17 });
     out.json(
+        "relay/message.ack.json",
+        &WorkstationFrame::MessageAck {
+            device_id: fixtures::device_id(),
+            message_id: fixtures::phone_message_id(),
+        },
+    );
+    out.json(
         "relay/message.send.json",
         &WorkstationFrame::MessageSend {
             message_id: fixtures::message_id(),
@@ -597,11 +625,12 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 FEATURE_DECISION_ACK.into(),
                 FEATURE_RESULTS.into(),
                 FEATURE_MESSAGES.into(),
+                FEATURE_COMMANDS.into(),
                 "example_feature".into(),
             ],
             server_time_unix_ms: fixtures::ISSUED_AT,
             devices: vec![relay_device()],
-            backlog: 1,
+            backlog: 2,
         },
     );
     out.json(
@@ -631,6 +660,14 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             device_id: fixtures::device_id(),
             seq: Some(17),
             ciphertext: envelope_bytes(2),
+        },
+    );
+    out.json(
+        "relay/message.json",
+        &RelayFrame::Message {
+            device_id: fixtures::device_id(),
+            message_id: fixtures::phone_message_id(),
+            ciphertext: envelope_bytes(3),
         },
     );
     out.json("relay/message.accepted.json", &RelayFrame::MessageAccepted { message_id: fixtures::message_id() });
@@ -737,6 +774,9 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     let pattern = src.decision.vectors.iter().find(|v| v.name == "approve_pattern").expect("decision vector exists");
     out.table("decisions/approve-pattern-signing-input.txt", &pattern.signing_input_parts);
     out.text("decisions/fields-by-kind.txt", decision_fields());
+    let stop = src.command.vectors.iter().find(|v| v.name == "stop").expect("command vector exists");
+    out.json("decisions/stop.json", &stop.signed);
+    out.table("decisions/stop-signing-input.txt", &stop.signing_input_parts);
     out.text("events/accepted-decisions.txt", accepted_decisions());
 
     // Phone API.
@@ -831,6 +871,10 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         "phone/decision-request.json",
         &serde_json::from_str::<DecisionRequest>(&decision_request_body(src.pairing)).expect("body parses"),
     );
+    out.json(
+        "phone/message-request.json",
+        &serde_json::from_str::<MessageRequest>(&message_request_body(src.pairing)).expect("body parses"),
+    );
     let post = src.phone_request.vectors.iter().find(|v| v.name == "post_decision").expect("request vector exists");
     out.table("phone/request-signing-input.txt", &post.signing_input_parts);
     let mut headers = format!("{} {} HTTP/1.1\n", post.method, post.path_and_query);
@@ -870,6 +914,16 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         "phone/phone-message-decision.json",
         &serde_json::from_str::<PhoneMessage>(&envelopes[2].message).expect("vector payload parses"),
     );
+    out.json(
+        "phone/phone-message-command.json",
+        &serde_json::from_str::<PhoneMessage>(&envelopes[3].message).expect("vector payload parses"),
+    );
+    for name in ["command_kept", "command_stopped", "command_refused"] {
+        out.json(
+            &format!("phone/workstation-message-{}.json", name.replace('_', "-")),
+            &serde_json::from_str::<WorkstationMessage>(&result_message(name)).expect("a result parses"),
+        );
+    }
 
     // Local socket protocol: one line per message.
     let agent = fixtures::agent();

@@ -27,6 +27,7 @@ const RELAY = "https://relay.example";
 
 const pairing = vectors("pairing.json");
 const decision = vectors("decision.json");
+const command = vectors("command.json");
 const envelope = vectors("envelope.json");
 const requests = vectors("phone-request.json");
 const notice = vectors("notice.json");
@@ -207,7 +208,7 @@ test("identifiers.json: a device identifier is the one its auth key gives", () =
 // ---------------------------------------------------------- phone requests
 
 test("phone-request.json: the bytes to sign, and the signed request", () => {
-  assert.equal(requests.vectors.length, 4);
+  assert.equal(requests.vectors.length, 5);
   for (const vector of requests.vectors) {
     const request = { method: vector.method, path: vector.path_and_query, body: utf8(vector.body) };
     const time = BigInt(vector.timestamp_unix_ms);
@@ -273,12 +274,12 @@ function envelopePhone(overrides: { workstationId?: string; deviceId?: string; s
 test("envelope.json: the workstation's signed messages open, in order, and only once", () => {
   let state = envelopePhone();
   const messages = envelope.signed_messages.messages;
-  assert.equal(messages.length, 7);
+  assert.equal(messages.length, 10);
   // One of them is sealed with its payload compressed. It is opened by the
   // same call, and what the app gets does not say which form it had.
   assert.deepEqual(
     messages.map((vector: Vectors) => vector.compression),
-    [0, 0, 0, 0, 0, 0, 1],
+    [0, 0, 0, 0, 0, 0, 1, 0, 0, 0],
   );
   for (const [index, vector] of messages.entries()) {
     const sent = JSON.parse(vector.message);
@@ -309,6 +310,15 @@ test("envelope.json: the workstation's signed messages open, in order, and only 
           eventOver: sent.event_over,
           ...(sent.reason === undefined ? {} : { reason: camel(sent.reason) }),
           ...(sent.decided_by === undefined ? {} : { decidedBy: camel(sent.decided_by) }),
+        });
+        break;
+      case "command_result":
+        assert.deepEqual(message, {
+          type: "commandResult",
+          commandId: sent.command_id,
+          outcome: camel(sent.outcome),
+          ...(sent.reason === undefined ? {} : { reason: camel(sent.reason) }),
+          ...(sent.until_unix_ms === undefined ? {} : { untilUnixMs: BigInt(sent.until_unix_ms) }),
         });
         break;
       default:
@@ -561,6 +571,83 @@ test("decision.json: what is refused without a signature is refused when the dec
       code = codeOf(() => atTime(refused.now_unix_ms, () => latch.finishDecision(state, prepared, anySignature, "der")));
     }
     assert.equal(code, REFUSALS[refused.expected_error], refused.name);
+  }
+});
+
+// --------------------------------------------------------------- commands
+
+/** The phone of command.json. */
+function commandPhone(key = hex(command.decision_public_sec1_hex)): Uint8Array {
+  return decisionPhone({ workstation: { id: command.workstation_id } }, key, command.device_id);
+}
+
+test("command.json: the bytes to sign have the vector's fields, and its signature finishes the stop", () => {
+  assert.equal(command.vectors.length, 5);
+  for (const vector of command.vectors) {
+    const { signature, ...unsigned } = vector.signed;
+    const state = commandPhone();
+    // The module chooses the identifier, so its bytes to sign are the
+    // vector's with another identifier of the same length in them.
+    const prepared = withRandom(nonceOf(unsigned), () =>
+      atTime(unsigned.issued_at_unix_ms, () =>
+        latch.prepareStop(
+          state,
+          { harness: unsigned.harness, sessionId: unsigned.session_id },
+          unsigned.user_presence === "biometric" ? "biometric" : "deviceUnlocked",
+        ),
+      ),
+    );
+    const id = toHex(utf8(JSON.parse(text(prepared.prepared)).command.command_id));
+    assert.equal(id.length, unsigned.command_id.length * 2);
+    assert.equal(toHex(prepared.signingInput), vector.signing_input_hex.replace(toHex(utf8(unsigned.command_id)), id), vector.name);
+
+    // The vector's own command, with its own signature.
+    const own = utf8(JSON.stringify({ v: 1, command: unsigned }));
+    const sealed = atTime(vector.now_unix_ms, () => latch.finishCommand(state, own, hex(vector.signature_der_hex), "der"));
+    assert.equal(sealed.commandId, unsigned.command_id);
+    assert.equal(sealed.expiresAtUnixMs, BigInt(unsigned.expires_at_unix_ms));
+    assert.equal(sealed.request.method, "POST");
+    assert.equal(sealed.request.path, `/v1/devices/${command.device_id}/messages`);
+    const body = JSON.parse(text(sealed.request.body));
+    assert.deepEqual(fromBase64url(body.ciphertext), sealed.envelope);
+    assert.equal(body.expires_at_unix_ms, unsigned.expires_at_unix_ms);
+    assert.match(body.message_id, /^msg_[0-9A-HJKMNP-TV-Z]{26}$/);
+    assert.equal(latch.sessionInfo(sealed.newState).generation, 1n);
+    assert.equal(signature.alg, "ES256");
+  }
+});
+
+test("command.json: every stop the workstation refuses is refused before it is sealed", () => {
+  // Every refusal that names a part `prepareStop` sets itself means that
+  // the prepared bytes are damaged.
+  const refusals: Record<string, LatchErrorCode> = {
+    wrong_target: "WrongSession",
+    bad_signature: "InvalidSignature",
+    expired: "CommandExpired",
+    issued_in_future: "InvalidArgument",
+    invalid_lifetime: "InvalidArgument",
+    presence_required: "PresenceRequired",
+    incomplete: "InvalidArgument",
+  };
+  const seen = new Set<string>();
+  for (const refused of command.rejections) {
+    const { signature, ...unsigned } = refused.signed;
+    const prepared = utf8(JSON.stringify({ v: 1, command: unsigned }));
+    const state = commandPhone(hex(refused.decision_key_hex));
+    const code = codeOf(() =>
+      atTime(refused.now_unix_ms, () => latch.finishCommand(state, prepared, fromBase64url(signature.sig), "der")),
+    );
+    assert.equal(code, refusals[refused.expected_error], `${refused.name}: ${refused.expected_error}`);
+    seen.add(refused.expected_error);
+  }
+  assert.deepEqual([...seen].sort(), Object.keys(refusals).sort());
+  for (const unreadable of command.unreadable) {
+    const { signature: _, ...unsigned } = JSON.parse(unreadable.input);
+    // A command without a signature is one that was not finished.
+    if (unreadable.name === "no_signature") continue;
+    const prepared = utf8(JSON.stringify({ v: 1, command: unsigned }));
+    const finish = () => latch.finishCommand(commandPhone(), prepared, hex(command.vectors[0].signature_der_hex), "der");
+    throwsCode(() => atTime(command.vectors[0].now_unix_ms, finish), "InvalidArgument", unreadable.name);
   }
 });
 

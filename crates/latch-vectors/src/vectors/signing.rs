@@ -638,7 +638,7 @@ fn request_vector(
 
 /// Builds `vectors/phone-request.json`. `decision_body` is the body of the
 /// example decision request, so that the same bytes appear in both places.
-pub fn generate_phone_request(decision_body: &str, push_body: &str) -> PhoneRequestFile {
+pub fn generate_phone_request(decision_body: &str, message_body: &str, push_body: &str) -> PhoneRequestFile {
     let auth = fixtures::phone_auth();
     let other = SigningIdentity::from_bytes(&fixtures::OTHER_SIGNING_SECRET);
     let device_id = fixtures::device_id();
@@ -672,6 +672,15 @@ pub fn generate_phone_request(decision_body: &str, push_body: &str) -> PhoneRequ
         &format!("/v1/devices/{device_id}/push-token"),
         now + 2_000,
         push_body,
+    );
+
+    let stop = request_vector(
+        "post_message",
+        "A stop command. The body names the message and its expiry in clear.",
+        "POST",
+        &format!("/v1/devices/{device_id}/messages"),
+        now + 3_000,
+        message_body,
     );
 
     let reject = |name: &str, description: &str, change: &dyn Fn(&mut RequestRejection), expected_error: &str| {
@@ -776,7 +785,7 @@ pub fn generate_phone_request(decision_body: &str, push_body: &str) -> PhoneRequ
         ],
         auth_secret_hex: hex::encode(fixtures::PHONE_AUTH_SECRET),
         auth_public_hex: hex::encode(auth.public()),
-        vectors: vec![get, get_lower, post, put],
+        vectors: vec![get, get_lower, post, put, stop],
         rejections,
         timestamps,
         timestamp_rejections,

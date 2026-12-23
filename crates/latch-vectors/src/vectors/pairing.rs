@@ -333,10 +333,12 @@ pub fn first_messages() -> Vec<(&'static str, String)> {
         workstation_id: fixtures::workstation_id(),
         workstation_label: fixtures::WORKSTATION_LABEL.into(),
     };
+    let stop = fixtures::decision_key().sign_command(super::command::stop());
     vec![
         ("workstation", json(&paired)),
         ("workstation", json(&WorkstationMessage::Event { event: Box::new(event) })),
         ("phone", json(&PhoneMessage::Decision { decision: Box::new(decision) })),
+        ("phone", json(&PhoneMessage::Command { command: Box::new(stop) })),
     ]
 }
 
@@ -445,8 +447,8 @@ pub fn generate() -> PairingFile {
     let base = base_inputs(None);
     let main = pairing_vector(
         "pairing",
-        "A complete pairing, then the first three envelopes of the session: the workstation confirms the pairing, \
-         sends an event, and the phone returns a decision.",
+        "A complete pairing, then the first four envelopes of the session: the workstation confirms the pairing, \
+         sends an event, and the phone returns a decision and then stops the agent.",
         base.clone(),
         true,
     );

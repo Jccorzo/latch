@@ -4,7 +4,7 @@
 
 use latch_crypto::session::Role;
 use latch_crypto::CryptoError;
-use latch_vectors::vectors::{blob, decision, digest, envelope, identifiers, notice, pairing, signing, unknown};
+use latch_vectors::vectors::{blob, command, decision, digest, envelope, identifiers, notice, pairing, signing, unknown};
 use latch_vectors::{docs_dir, fixtures, manual, Vectors};
 
 fn committed() -> Vectors {
@@ -16,7 +16,7 @@ fn pairing_vectors_hold() {
     let file = committed().pairing;
     pairing::verify(&file).unwrap();
     assert!(file.vectors.len() >= 2 && file.handshake_rejections.len() >= 10 && file.link_rejections.len() >= 10);
-    assert_eq!(file.vectors[0].expected.envelopes.len(), 3);
+    assert_eq!(file.vectors[0].expected.envelopes.len(), 4);
     assert_eq!(file.vectors[0].expected.code.len(), 6);
     assert!(file.vectors[0].expected.code.bytes().all(|b| b.is_ascii_digit()));
     // Both public keys of the device description have vectors that must be
@@ -152,6 +152,39 @@ fn decision_vectors_hold() {
 
 /// A file in which a refused text became an accepted one, or the other way
 /// round, does not pass.
+#[test]
+fn command_vectors_hold() {
+    let file = committed().command;
+    command::verify(&file).unwrap();
+    // One rejection or more for each check, by its name on the wire.
+    let errors: std::collections::BTreeSet<&str> = file.rejections.iter().map(|r| r.expected_error.as_str()).collect();
+    let reasons: std::collections::BTreeSet<&str> =
+        latch_proto::command::CommandRefusal::CHECKS.iter().map(|r| r.as_wire()).collect();
+    assert_eq!(errors, reasons);
+    // The example session is the one of the example event, so an app can
+    // build this stop from that event.
+    let event = committed().decision.events["approval_medium"].clone();
+    let agent = event.agent.expect("the example event has an agent");
+    let stop = &file.vectors.iter().find(|v| v.name == "stop").expect("the vector exists").signed.command;
+    assert_eq!((stop.harness.as_str(), stop.session_id.as_str()), (agent.harness.as_str(), agent.session_id.as_str()));
+    // A signature on a decision, by the same key, is none on a command.
+    let mut mixed = file.vectors[0].signed.clone();
+    mixed.signature = committed().decision.vectors[0].signed.signature.clone();
+    let key = hex::decode(&file.decision_public_sec1_hex).unwrap();
+    assert!(latch_crypto::command::verify_signature(&mixed, &key).is_err());
+
+    // `verify` notices a file that is wrong.
+    let mut wrong = committed().command;
+    wrong.vectors[0].signed.command.session_id.push('x');
+    assert!(command::verify(&wrong).unwrap_err().contains("signing input"));
+    let mut wrong = committed().command;
+    wrong.rejections[0].signed = wrong.vectors[0].signed.clone();
+    assert!(command::verify(&wrong).unwrap_err().contains("must be refused"));
+    let mut wrong = committed().command;
+    wrong.unreadable[0].input = serde_json::to_string(&wrong.vectors[0].signed).unwrap();
+    assert!(command::verify(&wrong).unwrap_err().contains("must not be"));
+}
+
 #[test]
 fn json_text_vectors_cannot_be_swapped() {
     let file = committed().digest;
@@ -511,6 +544,7 @@ fn committed_vectors_equal_generated_vectors() {
     assert_eq!(committed.pairing, generated.pairing, "pairing.json");
     assert_eq!(committed.envelope, generated.envelope, "envelope.json");
     assert_eq!(committed.decision, generated.decision, "decision.json");
+    assert_eq!(committed.command, generated.command, "command.json");
     assert_eq!(committed.digest, generated.digest, "action-digest.json");
     assert_eq!(committed.relay_hello, generated.relay_hello, "relay-hello.json");
     assert_eq!(committed.phone_request, generated.phone_request, "phone-request.json");

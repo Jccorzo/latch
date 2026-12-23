@@ -3,6 +3,7 @@
 //! checks a loaded file against `latch-proto` and `latch-crypto`.
 
 pub mod blob;
+pub mod command;
 pub mod decision;
 pub mod digest;
 pub mod envelope;

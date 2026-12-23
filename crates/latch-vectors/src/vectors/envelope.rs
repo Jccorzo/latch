@@ -1,6 +1,7 @@
 //! Vectors for envelopes and the ratchet.
 
 use latch_crypto::session::{Role, Session};
+use latch_proto::command::{CommandOutcome, CommandRefusal};
 use latch_proto::phone::{
     workstation_message_signing_input, DecisionOutcome, EndedBy, RefusalReason, WorkstationMessage,
 };
@@ -1194,6 +1195,36 @@ fn signed_messages() -> SignedMessages {
             "An approval request with a diff. As it is, the message is too long for a push; compressed, its \
              envelope fits. The signature covers the message as it is, and sits in the stream in a stored block.",
             json(&WorkstationMessage::Event { event: Box::new(fixtures::approval_event_with_long_inline_diff()) }),
+        ),
+        (
+            "command_kept",
+            "The agent this device stopped asks for nothing right now. The stop is kept for one hour.",
+            json(&WorkstationMessage::CommandResult {
+                command_id: fixtures::command_id(),
+                outcome: CommandOutcome::Kept,
+                reason: None,
+                until_unix_ms: Some(fixtures::DECIDED_AT + 3_600_000),
+            }),
+        ),
+        (
+            "command_stopped",
+            "The agent asked for something, was refused, and its run was ended.",
+            json(&WorkstationMessage::CommandResult {
+                command_id: fixtures::command_id(),
+                outcome: CommandOutcome::Stopped,
+                reason: None,
+                until_unix_ms: None,
+            }),
+        ),
+        (
+            "command_refused",
+            "The workstation did not carry out the command: it came too late.",
+            json(&WorkstationMessage::CommandResult {
+                command_id: fixtures::command_id(),
+                outcome: CommandOutcome::Refused,
+                reason: Some(CommandRefusal::Expired),
+                until_unix_ms: None,
+            }),
         ),
     ];
     let mut workstation = new_session(Role::Workstation);

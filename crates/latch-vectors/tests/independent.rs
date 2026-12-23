@@ -843,3 +843,31 @@ fn a_decision_is_signed_over_the_text_of_its_edited_arguments() {
     }
     assert!(raw["agent_text"].as_array().unwrap().len() >= 3);
 }
+
+#[test]
+fn a_command_is_signed_as_documented() {
+    // 04-decisions.md, "Stopping an agent at any time", from the committed
+    // JSON alone.
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(docs_dir().join("vectors/command.json")).unwrap()).unwrap();
+    let public = unhex(raw["decision_public_sec1_hex"].as_str().unwrap()).unwrap();
+    let key = p256::ecdsa::VerifyingKey::from_sec1_bytes(&public).unwrap();
+    let decode = |text: &str| latch_proto::encoding::b64_decode(text).unwrap();
+    let cases = raw["vectors"].as_array().unwrap();
+    assert!(cases.len() >= 5);
+    for case in cases {
+        let c = &case["signed"];
+        let mut input = b"latch/v1/command\0".to_vec();
+        for name in ["command_id", "workstation_id", "device_id", "command", "harness", "session_id"] {
+            opt_field(&mut input, Some(c[name].as_str().unwrap().as_bytes()));
+        }
+        for name in ["issued_at_unix_ms", "expires_at_unix_ms"] {
+            input.extend_from_slice(&c[name].as_u64().unwrap().to_be_bytes());
+        }
+        opt_field(&mut input, Some(&decode(c["nonce"].as_str().unwrap())));
+        opt_field(&mut input, Some(c["user_presence"].as_str().unwrap().as_bytes()));
+        assert_eq!(hex::encode(&input), case["signing_input_hex"].as_str().unwrap(), "{}", case["name"]);
+        let signature = p256::ecdsa::DerSignature::from_bytes(&decode(c["signature"]["sig"].as_str().unwrap())).unwrap();
+        p256::ecdsa::signature::Verifier::verify(&key, &input, &signature).unwrap();
+    }
+}

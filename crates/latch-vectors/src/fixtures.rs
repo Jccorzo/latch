@@ -10,6 +10,7 @@ use latch_proto::event::{
     Action, AgentInfo, Attention, BlobRef, Capabilities, DiffSummary, Event, EventType, HunkEncoding, InlineHunks,
     Integrity, LoopInfo, LoopKind, RiskLevel, RunSummary, WorkstationRef, INLINE_PATCH_MAX_BYTES,
 };
+use latch_proto::ids::{COMMAND_PREFIX, MESSAGE_PREFIX};
 use latch_proto::json_text::JsonText;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform};
 use latch_proto::SCHEMA_VERSION;
@@ -93,9 +94,17 @@ pub fn slot_id() -> String {
 
 /// The identifier of the example message that is not an event.
 pub fn message_id() -> String {
-    // The other identifiers here are a prefix and 26 digits; the prefix of
-    // a message is its own.
-    format!("msg_{:026}", 21)
+    id(MESSAGE_PREFIX, 21)
+}
+
+/// The example stop command.
+pub fn command_id() -> String {
+    id(COMMAND_PREFIX, 22)
+}
+
+/// The identifier of the example message the phone sends its command in.
+pub fn phone_message_id() -> String {
+    id(MESSAGE_PREFIX, 23)
 }
 
 /// The main event in every example.

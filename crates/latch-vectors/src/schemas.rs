@@ -1,13 +1,14 @@
 //! JSON Schemas for the wire types, generated from `latch-proto`.
 
+use latch_proto::command::SignedCommand;
 use latch_proto::decision::{Decision, SignedDecision};
 use latch_proto::event::Event;
 use latch_proto::local::{ActionInput, Operation, Outcome, Request, Response};
 use latch_proto::notice::SessionBrokenNotice;
 use latch_proto::pairing::DeviceDescription;
 use latch_proto::phone::{
-    DecisionRequest, DeviceEventsResponse, ErrorBody, PairCompleteRequest, PhoneMessage, PushRegistration,
-    SessionBrokenRequest, WorkstationMessage,
+    DecisionRequest, DeviceEventsResponse, ErrorBody, MessageRequest, PairCompleteRequest, PhoneMessage,
+    PushRegistration, SessionBrokenRequest, WorkstationMessage,
 };
 use latch_proto::push::PushBody;
 use latch_proto::relay::{LiveActivityState, RelayFrame, WorkstationFrame};
@@ -23,6 +24,7 @@ pub fn all() -> Vec<(&'static str, Schema)> {
         ("event.json", schema_for!(Event)),
         ("decision.json", schema_for!(Decision)),
         ("signed-decision.json", schema_for!(SignedDecision)),
+        ("signed-command.json", schema_for!(SignedCommand)),
         ("device-description.json", schema_for!(DeviceDescription)),
         ("workstation-frame.json", schema_for!(WorkstationFrame)),
         ("relay-frame.json", schema_for!(RelayFrame)),
@@ -32,6 +34,7 @@ pub fn all() -> Vec<(&'static str, Schema)> {
         ("push-body.json", schema_for!(PushBody)),
         ("device-events-response.json", schema_for!(DeviceEventsResponse)),
         ("decision-request.json", schema_for!(DecisionRequest)),
+        ("message-request.json", schema_for!(MessageRequest)),
         ("session-broken-notice.json", schema_for!(SessionBrokenNotice)),
         ("session-broken-request.json", schema_for!(SessionBrokenRequest)),
         ("error-body.json", schema_for!(ErrorBody)),

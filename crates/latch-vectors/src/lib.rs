@@ -43,6 +43,8 @@ pub struct Vectors {
     pub envelope: vectors::envelope::EnvelopeFile,
     /// `vectors/decision.json`.
     pub decision: vectors::decision::DecisionFile,
+    /// `vectors/command.json`.
+    pub command: vectors::command::CommandFile,
     /// `vectors/action-digest.json`.
     pub digest: vectors::digest::DigestFile,
     /// `vectors/relay-hello.json`.
@@ -69,11 +71,13 @@ impl Vectors {
         let pairing = vectors::pairing::generate();
         let phone_request = vectors::signing::generate_phone_request(
             &examples::decision_request_body(&pairing),
+            &examples::message_request_body(&pairing),
             &vectors::push::web_push_example().to_string(),
         );
         Vectors {
             envelope: vectors::envelope::generate(),
             decision: vectors::decision::generate(),
+            command: vectors::command::generate(),
             digest: vectors::digest::generate(),
             relay_hello: vectors::signing::generate_relay_hello(),
             blob: vectors::blob::generate(),
@@ -92,6 +96,7 @@ impl Vectors {
         vectors::pairing::verify(&self.pairing).map_err(|e| format!("pairing.json: {e}"))?;
         vectors::envelope::verify(&self.envelope).map_err(|e| format!("envelope.json: {e}"))?;
         vectors::decision::verify(&self.decision).map_err(|e| format!("decision.json: {e}"))?;
+        vectors::command::verify(&self.command).map_err(|e| format!("command.json: {e}"))?;
         vectors::digest::verify(&self.digest).map_err(|e| format!("action-digest.json: {e}"))?;
         vectors::signing::verify_relay_hello(&self.relay_hello).map_err(|e| format!("relay-hello.json: {e}"))?;
         vectors::signing::verify_phone_request(&self.phone_request).map_err(|e| format!("phone-request.json: {e}"))?;
@@ -115,6 +120,7 @@ impl Vectors {
             pairing: read(dir, "pairing.json")?,
             envelope: read(dir, "envelope.json")?,
             decision: read(dir, "decision.json")?,
+            command: read(dir, "command.json")?,
             digest: read(dir, "action-digest.json")?,
             relay_hello: read(dir, "relay-hello.json")?,
             phone_request: read(dir, "phone-request.json")?,
@@ -132,6 +138,7 @@ impl Vectors {
             ("vectors/pairing.json".into(), json::pretty(&self.pairing)),
             ("vectors/envelope.json".into(), json::pretty(&self.envelope)),
             ("vectors/decision.json".into(), json::pretty(&self.decision)),
+            ("vectors/command.json".into(), json::pretty(&self.command)),
             ("vectors/action-digest.json".into(), json::pretty(&self.digest)),
             ("vectors/relay-hello.json".into(), json::pretty(&self.relay_hello)),
             ("vectors/phone-request.json".into(), json::pretty(&self.phone_request)),
@@ -153,6 +160,7 @@ pub fn generate() -> BTreeMap<String, String> {
         pairing: &vectors.pairing,
         envelope: &vectors.envelope,
         decision: &vectors.decision,
+        command: &vectors.command,
         digest: &vectors.digest,
         relay_hello: &vectors.relay_hello,
         phone_request: &vectors.phone_request,
