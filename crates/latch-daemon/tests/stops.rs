@@ -260,6 +260,32 @@ async fn an_approval_does_not_overtake_a_later_stop() {
     world.stop().await;
 }
 
+/// The answer to an approval got lost, and the phone sends the same bytes
+/// again when the event is long over. The relay says that it has them: a
+/// "no such event" would make the phone use the number again, and its next
+/// message, a stop, would be dropped as a repeat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_repeated_approval_does_not_cost_the_phone_its_next_stop() {
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = phone.next_event().await;
+    let event_id = event.event_id.clone();
+    let options = DecideOptions::default();
+    let (_, envelope) =
+        phone.with(move |p| p.seal_decision(&event, DecisionKind::Approve, options)).await.expect("the phone can seal");
+    let post = |envelope: Vec<u8>, event_id: String| phone.with(move |p| p.send_envelope(&event_id, envelope));
+    post(envelope.clone(), event_id.clone()).await.expect("the relay takes the approval");
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone, false));
+    phone.wait_result(&event_id).await;
+
+    post(envelope, event_id).await.expect("the same request again is answered as the first was");
+    let command_id = stop(&phone).await;
+    assert_eq!(phone.wait_command(&command_id).await.0, CommandOutcome::Kept);
+    assert_eq!(verdict(&answer(world.gate(Gate::bash(LOW))).await), (Verdict::Deny, DecidedBy::Phone, true));
+    world.stop().await;
+}
+
 /// The daemon carries out the stop and cannot save the session it was read
 /// with, as when it goes down in between. The relay delivers the command
 /// again, and nothing is stopped a second time.
