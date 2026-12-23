@@ -42,12 +42,14 @@ sequenceDiagram
    level it runs. Otherwise a person must decide. See
    [configuration.md](configuration.md).
 4. **Scrubber.** For a request that will be sent, the daemon replaces what
-   looks like a secret in the command, the arguments and the diff, and cuts
-   long text. If the scrubber refuses the text, nothing is sent.
-5. **Relay.** The daemon encrypts the request once for each paired phone and
-   sends it over one outgoing WebSocket. The relay passes it on. It has no key
+   looks like a secret in the command, the arguments, the working directory and
+   the diff, and cuts long text. Names of repositories and branches are not
+   scrubbed. If the scrubber refuses the text, nothing is sent.
+5. **Relay.** The daemon signs the request with the workstation's key, encrypts
+   it once for each paired phone and sends it over one outgoing WebSocket. The relay passes it on. It has no key
    that opens it.
-6. **Phone.** The phone decrypts the request, shows it, and signs the answer
+6. **Phone.** The phone decrypts the request, checks the workstation's signature,
+   shows it, and signs the answer
    with its decision key. The answer names the event, the workstation, the
    device and the hash of the action.
 7. **Back.** The daemon opens the answer and checks it
@@ -59,10 +61,66 @@ An `allow` from Latch skips the harness's own question. That is also true when
 the policy allowed the call and no person saw it.
 
 A denial can carry text. "Redirect" is a denial with instructions: the agent
-reads them as the reason.
+reads them as the reason. If the request came with a diff, the instructions can
+carry comments on single lines; the agent gets them as one text. No adapter that
+you can start today sends a diff, so this is built and not in use.
+
+What an answer needs:
+
+- Every answer needs at least an unlocked phone.
+- An answer that lets a high-risk or critical action run needs a biometric check
+  as well. The daemon takes both on the phone app's word; see
+  [threat-model.md](threat-model.md#a-stolen-or-compromised-phone).
+
+**"Allow similar" for a while.** For an action of medium risk the workstation can
+suggest a temporary permission, for example for the same command in this working
+tree. The phone can accept a suggestion as it is. It cannot write one or change
+one. A permission:
+
+- is never suggested for high or critical risk, and never covers an action of
+  more risk than the one it came from, nor of more than medium;
+- lasts 15 minutes, or what `grant_ttl_seconds` in `daemon.toml` says, 8 hours at
+  most;
+- stays in force when you revoke the phone that gave it.
 
 Codex works the same way with other events; see
 [adapters.md](adapters.md#a1-hooks).
+
+## Pairing
+
+`latch pair` shows a QR code that holds a link. The link works once and carries a
+secret and a commitment to a second value. The phone answers through the relay.
+Only then does the workstation reveal the second value, and both sides show a
+six-digit code made from it. So nobody can try out answers until a code fits.
+You compare the two codes; that step is still needed, because someone else may
+have seen the QR code.
+
+A phone that pairs again can say which earlier device it replaces. `latch pair`
+tells you, and removes the old entry when you confirm.
+
+When one side can no longer use the keys of a pairing, it tells the other in a
+signed notice. `latch status` and `latch devices` then show the phone as
+`BROKEN` with the date. Pair it again.
+
+## Stopping a run
+
+**You cannot stop an agent from the phone whenever you want.** You can deny the
+request that waits; the agent then goes on.
+
+There is one exception. When a program reports that an agent repeats itself or
+hangs, the phone gets a loop notice, and "stop" can be one of its answers.
+Nothing waits for that answer, so the daemon keeps it for one hour. It takes
+effect at the agent's next request: that request is denied, and the adapter is
+told to end the run. An agent that asks nothing more is not reached.
+
+| Part | State |
+|:--|:--|
+| Who sends a loop notice that offers "stop" | Only the terminal wrapper, `latch-pty-run --type-answers`. The wrapper ends the program itself. Tried with a stand-in program |
+| Who else sends a loop notice | The OpenCode 1 plugin, and applications that embed Latch. These notices offer only "go on" |
+| Adapters that can end the turn when told to | Claude Code, Gemini CLI, Qwen Code, Crush, Factory Droid, the Codex app-server proxy and the ACP bridge. **Built, not verified against the tools.** None of them sends a loop notice, so today nothing makes the daemon tell them |
+| Adapters that cannot | Codex hooks, GitHub Copilot CLI, Goose, Cursor, the MCP gate, and the plugins for OpenCode and Pi. They refuse the one call |
+
+"Pause" does the same as "stop": nothing can resume the run.
 
 ## When the phone is asked
 
@@ -74,7 +132,8 @@ needs a person goes to the phone. Two things change that:
   While you are at the workstation, requests are left to the harness's prompt.
 
 In bypass mode the harness has no prompt. The phone is then asked even when you
-seem to be at the workstation.
+seem to be at the workstation, but not with `latch away off`: the action is
+denied instead.
 
 ## Who can see what
 
@@ -89,7 +148,7 @@ seem to be at the workstation.
 | Whether and when a request was answered | yes | yes | yes |
 | What the answer was | yes | no | its own |
 | Session keys | yes | no | yes |
-| Workstation identity key | yes | no | no |
+| Workstation identity key, private part | yes | no | no |
 | Decision key | no | no | yes |
 
 The phone sees plaintext. Anyone who can read the phone can read the requests.
@@ -112,18 +171,21 @@ running cannot.
 | Policy allows | runs | runs |
 | Policy denies | denied | denied |
 | Daemon not running, or too slow, or the hook fails | harness's own prompt | **the action runs, nobody is asked** |
+| The call is larger than 16 MiB, the hook's limit | harness's own prompt | **the action runs, nobody is asked** |
+| A program on this machine withdraws the request | harness's own prompt | **the action runs, nobody is asked** |
 | Relay not reachable, or it does not accept the request within 3 seconds | harness's own prompt | denied |
 | No phone paired | harness's own prompt | denied |
 | `latch away off` | harness's own prompt | denied |
-| The scrubber refuses the text, or the request is too large | harness's own prompt | denied |
+| The scrubber refuses the text, or the request is too large to send | harness's own prompt | denied |
 | The relay's push quota is used up | harness's own prompt | denied |
 | Phone silent until the hook's own limit (just under 10 minutes) | harness's own prompt | denied |
 | Phone silent until `approval_timeout_min` | what `default_timeout_action` says; the default is to deny | denied |
-| A policy file cannot be read | everything is asked, also what your deny rules would stop | the same |
+| `.latch.toml` cannot be read | your deny rules still deny; every other action in that repository is asked | the same |
+| `config.toml` cannot be read | deny rules that can still be read deny; everything else is asked | the same |
 
 "Harness's own prompt" means that the harness goes through its normal
-permission flow. A run without a terminal has nobody to ask.
-To verify: in a `claude -p` run, Claude Code denies such a call.
+permission flow. A run without a terminal has nobody to ask: in a `claude -p`
+run, Claude Code 2.1.355 refused such a call.
 
 Two details:
 
@@ -146,8 +208,10 @@ Where this is in the code: `run_hook` in
   unchanged between the request and the approval. `latch-git` can take
   snapshots and revert, but the daemon does not use it.
 - A local notification and grace period before the phone is asked.
-- Loop, hang and budget detection.
-- Stopping an agent from the phone. A `KILL` answer to an event is only a
-  denial today.
+- Loop, hang and budget detection in the daemon. Only the terminal wrapper looks
+  for repeated output and long silence.
+- Stopping an agent from the phone at any time.
 - New session keys while a pairing lasts. The keys move forward by hashing
-  only.
+  only, so a copied key stays useful until you pair again.
+- A lasting record of who decided what. The daemon's log is for finding faults;
+  it is rotated and can drop lines.
