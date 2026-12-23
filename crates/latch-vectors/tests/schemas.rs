@@ -74,5 +74,6 @@ fn schemas_describe_the_examples() {
         }
         checked += 1;
     }
-    assert_eq!(checked, 23, "one example for each of the 11 workstation frames and 12 relay frames");
+    let known = latch_proto::relay::WORKSTATION_FRAME_TYPES.len() + latch_proto::relay::RELAY_FRAME_TYPES.len();
+    assert_eq!(checked, known, "one example for each workstation frame and each relay frame");
 }

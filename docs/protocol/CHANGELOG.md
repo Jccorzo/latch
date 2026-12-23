@@ -102,6 +102,17 @@ Not changed: a device has one decision key (`decision_key`), and it signs
 every decision. `user_presence` stays the phone app's own statement
 ([open-items.md](open-items.md#r-5-user_presence-is-self-reported)).
 
+### Changed after `0.1.0-alpha.1`
+
+Version 1 is a draft until the first release without a pre-release label
+([README.md](README.md#versioning)). These changes were made to version 1
+after the tag `v0.1.0-alpha.1`, without a new number. A relay, a workstation
+and a phone app built from that tag have to be updated together.
+
+| Change | At `0.1.0-alpha.1` | Now |
+|:--|:--|:--|
+| Decisions are acknowledged: a new frame, `decision.ack` | The relay sent a `decision` frame once, or held it until the next `hello` when the workstation was away. A frame written to a connection that broke was lost, and the phone had been told 204 | The relay stores a decision before it answers the phone and delivers it at once and again after every `hello_ack`, until the workstation sends `decision.ack {event_id, device_id}`, or `event.resolved` for the event, or the event expires, or the device is revoked. A workstation acknowledges after it has saved what the decision changed, and acknowledges a refused, an unusable and a repeated decision too. A relay holds one decision for each device and event: the same envelope again is 204 and changes nothing, another one is 429 `rate_limited` until the first is acknowledged ([02-relay.md](02-relay.md#decisionack-workstation-to-relay)). A workstation of the tag never acknowledges, so such a relay delivers each decision to it again after every login until the event ends; the repeats do not open and are ignored |
+
 ## Local protocol version 1
 
 `LOCAL_PROTOCOL_VERSION` goes from 0 to 1. This is the protocol between

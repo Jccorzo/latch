@@ -146,8 +146,9 @@ The types carry these values; nothing says what they are or bounds them:
 - the largest frame, envelope and number of deliveries in one `event.send`;
 - how long the relay keeps an undelivered event, and whether it may drop one
   before or after `expires_at_unix_ms`;
-- whether the relay keeps a `decision` for a workstation that is offline, and
-  for how long;
+- how many unacknowledged decisions a relay keeps for one workstation. That
+  it keeps them, and until when, is settled (see [Settled](#settled),
+  "Decisions are acknowledged");
 - whether frames are answered in order, what happens to frames sent before
   `hello_ack`, and whether an `error` closes the connection;
 - the meaning of `ping.t` and `pong.t`, and the keep-alive interval;
@@ -627,6 +628,41 @@ and a new scope `worktree`. These details were chosen with it:
 
 ---
 
+### C-20. To confirm: the details of `decision.ack`
+
+Decided: a relay stores a decision before it answers the phone and delivers
+it again after every `hello_ack` until the workstation acknowledges it, the
+event is resolved or expires, or the device is revoked
+([02-relay.md](02-relay.md#decisionack-workstation-to-relay)). Chosen here:
+
+- **The acknowledgement names `event_id` and `device_id`, and a relay holds
+  one decision for each such pair.** Without that, an acknowledgement could
+  not say which of two decisions of one device for one event it means. So a
+  second, different envelope from the same device for the same event is
+  refused with 429 `rate_limited` until the first is acknowledged, and the
+  same envelope again is taken and not stored twice. The other way is an
+  identifier of the relay's own in the `decision` frame, echoed in the
+  acknowledgement; it was not taken because it adds a field to an existing
+  frame and a counter the relay must keep across restarts.
+- **A refused and an unusable decision are acknowledged.** The
+  acknowledgement means "do not deliver this again" and carries no verdict.
+  The verdict travels encrypted, from the workstation.
+- **A workstation acknowledges before it sends the result of a refused
+  decision.** Frames on one connection are handled in order, so a phone that
+  has read the refusal never finds the relay still holding the refused
+  decision.
+- **The acknowledgement has no answer, and one for a decision the relay does
+  not hold is not an error.**
+- **Decisions of one workstation are delivered again oldest first**, after
+  the other frames the relay held for it.
+
+What the reference daemon saves before it acknowledges: the session state
+(before it reads the decision), and a grant the decision gave. An event that
+waits for a decision lives in the daemon's memory only, so a daemon that
+stops between the two has lost the event with or without the decision; the
+decision that comes again then no longer opens, is acknowledged, and nothing
+is done with it.
+
 ## Planned
 
 Decided, and deliberately not built in this version. Nothing here is open.
@@ -815,3 +851,4 @@ it is written.
 | The WebSocket address names the workstation | A workstation opens `<relay>/v1/ws?workstation_id=<id>`. The relay reads the name without decoding, refuses an address that does not name exactly one workstation (HTTP 400), uses the name only to place the connection until a `hello` for the same workstation is verified, and refuses a `hello` that names another one (`bad_request`, close code 4001). The path and the query are not in the login signing input, which already holds the identifier | [02-relay.md](02-relay.md#the-websocket-address), `vectors/relay-hello.json` |
 | N-4, D-1. Messages from the workstation are signed | In the direction workstation to phone the payload of every envelope is a 64-byte Ed25519 signature by the workstation's identity key, then the message. The signature covers the label `latch/v1/workstation-message`, both identifiers, the session identifier, the epoch, the envelope's sequence number and the message, so it fits one message in one place. A phone verifies before it parses and before its session changes; on a failure (`message_signature`) it shows nothing, keeps its session as it was and reports a possible attack. Every message type is covered, known or not. The longest message is 65,472 bytes. The details chosen with it are in C-9 | [03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed), [05-phone-api.md](05-phone-api.md#messages-inside-envelopes), `vectors/envelope.json` (`signed_messages`), `vectors/pairing.json` (`envelopes`) |
 | R-6 (part), N-8 (part). Push registration | A registration is one of four forms, told apart by `service`: `apns`, `fcm`, `web_push` (a browser: `endpoint`, `p256dh`, `auth`) and `none`. A member of another form is refused. A relay orders registrations by the timestamp of the signed request and keeps the newest: a request that arrives late is answered 410 `expired` and changes nothing, and the same request again is answered 204. The endpoint of a browser's subscription is an `https` URL of a named host, and a relay does not follow redirects from it. The details chosen with it are in C-10 | [05-phone-api.md](05-phone-api.md#put-v1devicesdevice_idpush-token), `vectors/push-registration.json`, `vectors/phone-request.json` (`put_push_token`) |
+| Decisions are acknowledged (N-12, part) | A relay stores a decision before it answers the phone, and delivers it at once and after every `hello_ack` until `decision.ack`, `event.resolved`, the event's expiry or the device's revocation. A workstation saves first and then acknowledges, and acknowledges a repeat without acting on it twice. What was chosen in building it is C-20 under [To confirm](#to-confirm) | [02-relay.md](02-relay.md#decision-relay-to-workstation), [02-relay.md](02-relay.md#decisionack-workstation-to-relay) |

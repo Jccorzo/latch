@@ -417,6 +417,13 @@ impl Workstation {
         .await
     }
 
+    /// Tells the relay that the workstation is done with a device's decision
+    /// for an event (`decision.ack`).
+    pub async fn ack_decision(&mut self, event_id: &str, device_id: &str) -> Result<(), String> {
+        self.send(&WorkstationFrame::DecisionAck { event_id: event_id.to_owned(), device_id: device_id.to_owned() })
+            .await
+    }
+
     /// Opens a decision envelope from a device.
     pub fn open_decision(&mut self, device_id: &str, ciphertext: &[u8]) -> Result<SignedDecision, String> {
         let device = self.devices.get_mut(device_id).ok_or_else(|| format!("no session with {device_id}"))?;

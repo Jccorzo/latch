@@ -603,6 +603,16 @@ impl Drop for GateGuard<'_> {
     }
 }
 
+/// Why an envelope from a device was not opened.
+enum OpenFailed {
+    /// These bytes will never open: they are not for this session, they were
+    /// opened before, or the device is revoked. Trying again cannot help.
+    ForGood,
+    /// The envelope opens, but the session could not be saved, so nothing
+    /// was done with it. The same bytes can be opened later.
+    NotSaved,
+}
+
 fn error(code: LocalErrorCode, message: impl Into<String>) -> Outcome {
     Outcome::Error { code, message: message.into() }
 }
@@ -746,10 +756,10 @@ impl Engine {
 
     /// Opens an envelope from one device: the session is saved first, then
     /// the plaintext is returned.
-    async fn open_one(&self, device: &Arc<Device>, envelope: &[u8]) -> Option<Vec<u8>> {
+    async fn open_one(&self, device: &Arc<Device>, envelope: &[u8]) -> Result<Vec<u8>, OpenFailed> {
         let mut chain = device.chain.lock().await;
         if device.revoked.load(Ordering::SeqCst) {
-            return None;
+            return Err(OpenFailed::ForGood);
         }
         let mut next = chain.session.clone();
         let plaintext = match next.open(envelope) {
@@ -760,14 +770,14 @@ impl Engine {
                 if calls_for_notice(&e) {
                     self.send_session_broken(id, envelope);
                 }
-                return None;
+                return Err(OpenFailed::ForGood);
             }
         };
         let record = device.record_with(&next);
-        self.save("device", move |store| store.save_device(&record)).await?;
+        self.save("device", move |store| store.save_device(&record)).await.ok_or(OpenFailed::NotSaved)?;
         chain.session = next;
         chain.version += 1;
-        Some(plaintext)
+        Ok(plaintext)
     }
 
     /// Takes back seals whose envelope the relay refused, where nothing else
@@ -2223,16 +2233,58 @@ impl Engine {
         );
     }
 
+    /// A `decision` frame from the relay. The relay delivers a decision
+    /// again after every login until it is acknowledged, so this
+    /// acknowledges every frame the daemon is done with: a decision that was
+    /// applied, one that was refused, one whose envelope will never open
+    /// (which is what a repeat is: its sequence number is used up, so it is
+    /// not acted on twice), and one from a device this daemon does not hold.
+    /// The one frame it does not acknowledge is a decision it could not save
+    /// its session for: that one must come again.
     async fn on_decision(&self, frame_event_id: String, device_id: String, ciphertext: Vec<u8>) {
+        let Some(refused) = self.take_decision(&frame_event_id, &device_id, &ciphertext).await else {
+            return;
+        };
+        // Everything this decision changed is saved by now. When the frame
+        // cannot be sent, the relay delivers the decision again after the
+        // next login, and it is acknowledged then.
+        let _ = self.link.send(&WorkstationFrame::DecisionAck { event_id: frame_event_id, device_id });
+        // The acknowledgement goes first: a phone that reads the refusal and
+        // answers again must find that the relay no longer holds the
+        // decision that was refused.
+        if let Some((device, event_id, reason)) = refused {
+            self.send_refusal(&device, &event_id, reason).await;
+        }
+    }
+
+    /// Opens, checks and applies one decision. Returns `None` when the
+    /// daemon is not done with these bytes and the relay must deliver them
+    /// again. Otherwise it returns the refusal to tell the device, if the
+    /// decision was refused for a reason a phone is told.
+    async fn take_decision(
+        &self,
+        frame_event_id: &str,
+        device_id: &str,
+        ciphertext: &[u8],
+    ) -> Option<Option<(Arc<Device>, String, RefusalReason)>> {
         let ids = [("event_id", json!(frame_event_id)), ("device_id", json!(device_id))];
-        let Some(device) = self.state().devices.get(&device_id).cloned() else {
+        let Some(device) = self.state().devices.get(device_id).cloned() else {
             // The phone thinks it is paired and this workstation holds
             // nothing for it. It is told, so that its user pairs again.
-            self.send_session_broken(&device_id, &ciphertext);
-            return self.log.warn("decision.unknown_device", &ids);
+            self.send_session_broken(device_id, ciphertext);
+            self.log.warn("decision.unknown_device", &ids);
+            return Some(None);
         };
-        let Some(plaintext) = self.open_one(&device, &ciphertext).await else {
-            return self.log.warn("decision.unreadable", &ids);
+        let plaintext = match self.open_one(&device, ciphertext).await {
+            Ok(plaintext) => plaintext,
+            Err(OpenFailed::ForGood) => {
+                self.log.warn("decision.unreadable", &ids);
+                return Some(None);
+            }
+            Err(OpenFailed::NotSaved) => {
+                self.log.warn("decision.not_saved", &ids);
+                return None;
+            }
         };
         let signed = match serde_json::from_slice::<PhoneMessage>(&plaintext) {
             Ok(PhoneMessage::Decision { decision }) => *decision,
@@ -2241,11 +2293,15 @@ impl Engine {
             // nothing else is done with it.
             Ok(PhoneMessage::Unknown(message)) => {
                 let name = display::show_name(message.type_name());
-                return self.log.warn("message.unknown", &[("device_id", json!(device_id)), ("type", json!(name))]);
+                self.log.warn("message.unknown", &[("device_id", json!(device_id)), ("type", json!(name))]);
+                return Some(None);
             }
             // This includes a decision of a kind this version does not
             // know: it is never acted on.
-            Err(_) => return self.log.warn("decision.malformed", &ids),
+            Err(_) => {
+                self.log.warn("decision.malformed", &ids);
+                return Some(None);
+            }
         };
         // The identifier on the frame is the relay's word. The one inside
         // the signed decision is the phone's, and is the one that counts.
@@ -2254,7 +2310,7 @@ impl Engine {
             let mut state = self.state();
             let State { core, waiters, .. } = &mut *state;
             let waiter = waiters.get(&event_id);
-            core.decide(&device_id, &device.record.decision_key, &signed, unix_ms(), |edited| {
+            core.decide(device_id, &device.record.decision_key, &signed, unix_ms(), |edited| {
                 let waiter = waiter?;
                 match waiter.policy.evaluate(edited, &waiter.context) {
                     PolicyDecision::Deny { reason } => Some(reason),
@@ -2263,7 +2319,10 @@ impl Engine {
             })
         };
         match result {
-            Ok(resolution) => self.finish(resolution).await,
+            Ok(resolution) => {
+                self.finish(resolution).await;
+                Some(None)
+            }
             // The event keeps waiting. A later valid decision can answer it.
             Err(refusal) => {
                 self.log.warn(
@@ -2276,9 +2335,7 @@ impl Engine {
                         ("why", json!(refusal.to_string())),
                     ],
                 );
-                if let Some(reason) = refusal.reason() {
-                    self.send_refusal(&device, &event_id, reason).await;
-                }
+                Some(refusal.reason().map(|reason| (device, event_id, reason)))
             }
         }
     }
