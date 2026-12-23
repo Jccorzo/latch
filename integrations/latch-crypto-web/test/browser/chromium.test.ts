@@ -166,9 +166,10 @@ test("chromium: a page and a service worker share one session, under one lock", 
 
 test("chromium: nothing was fetched from another origin, and the policy blocked nothing", () => {
   assert.deepEqual(elsewhere, []);
-  // The one error the page's console has is the relay's 404 for the
-  // decision that the approval step sends a second time, on purpose.
+  // The errors the page's console has are two answers of the relay, both
+  // provoked on purpose: 404 for a subscription made for another key, and
+  // 404 for the decision that the approval step sends a second time.
   const unexpected = consoleErrors.filter((text) => !/^Failed to load resource: the server responded with a status of 404/.test(text));
   assert.deepEqual(unexpected, []);
-  assert.ok(consoleErrors.length <= 1, consoleErrors.join("\n"));
+  assert.ok(consoleErrors.length <= 2, consoleErrors.join("\n"));
 });
