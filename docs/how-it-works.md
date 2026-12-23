@@ -84,7 +84,7 @@ one. A permission:
 - stays in force when you revoke the phone that gave it.
 
 Codex works the same way with other events; see
-[adapters.md](adapters.md#a1-hooks).
+[adapters.md](adapters.md#codex).
 
 ## Pairing
 
