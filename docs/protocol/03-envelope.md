@@ -324,7 +324,18 @@ envelope: `event.accepted` for an `event.send`, `message.accepted` for a
    envelope. It sends exactly the stored bytes again, and does the same after
    an answer that says "later" ([below](#when-the-relay-refuses)). If both
    copies arrive, the receiver refuses the second as a replay, which is
-   harmless.
+   harmless. A phone stops sending a decision again when the user has taken it
+   back:
+
+   **When the user stops an agent, the phone sends no older decision of that
+   session again. When the user answers an event again, the phone sends no
+   older decision of that event again.** In the write that stores the stop or
+   the newer answer, it drops every older one that it keeps, sealed or not.
+   The numbers of the sealed ones stay used, and the phone goes on waiting for
+   their results, because any of them may have arrived.
+
+   Why, and what else follows from it, is in
+   [04-decisions.md](04-decisions.md#when-the-user-takes-an-answer-back).
 4. **The relay took it: commit, then store the session.** After that the
    prepared bytes are no longer needed.
 5. **The relay refuses it for good: drop it.** Which answers say so is in the
@@ -406,7 +417,9 @@ answer the event again, or stop the agent again, with a new message.
 up waiting for an answer, then after twice as long each time, up to one
 minute. When the connection is back, or the app comes to the front, it tries
 at once. It stops at the `expires_at_unix_ms` of the event or of the command:
-the relay drops the message then.
+the relay drops the message then. It stops before that with a decision that
+the user has taken back by a stop or a newer answer (rule 3 of
+[When to commit](#when-to-commit)).
 
 **When a workstation tries again.** After two seconds, then after twice as
 long each time, up to one minute for a frame about an event or a pairing and

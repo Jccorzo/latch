@@ -831,9 +831,20 @@ same bytes go out again, when, and what to tell the user.
 | Answer | Do this |
 |:--|:--|
 | 204 | Done. Delete the pending request, and say "sent" |
-| No answer: a timeout, a broken connection, the app ended | Send `sealed.request` again later, with a new signature from `signRequest`. Do not call `finishDecision` again for the same decision: if both copies arrive, the second is refused as a replay, which is harmless |
+| No answer: a timeout, a broken connection, the app ended | Send `sealed.request` again later, with a new signature from `signRequest`, unless the user has taken the answer back (below). Do not call `finishDecision` again for the same decision: if both copies arrive, the second is refused as a replay, which is harmless |
 | A refusal with `sealedEnvelope` = `sendAgain` | The same |
 | A refusal with `sealedEnvelope` = `giveUp` | The relay does not take the request, now or later. Delete it. Say that the relay did not take the answer. **Do not say that it did not arrive, or that nothing ran** |
+
+**When the user stops an agent, the phone sends no older decision of that
+session again. When the user answers an event again, the phone sends no older
+decision of that event again.** In the write that stores the stop or the newer
+answer, it drops every older one that it keeps, sealed or not. The numbers of
+the sealed ones stay used, and the phone goes on waiting for their results,
+because any of them may have arrived.
+
+The app does this itself, because the library keeps nothing between calls.
+`docs/protocol/04-decisions.md`, "When the user takes an answer back", says
+why.
 
 In each case the app goes on waiting for the result
 ([below](#when-no-result-comes)). A relay can refuse an answer and deliver it
@@ -860,8 +871,8 @@ case .giveUp:
 **A stop is never held up by a decision.** The app may have a decision that
 the relay puts off (`rateLimited`, while the workstation is away) and a stop
 at the same time. Each `finish...` call gives an envelope with a number of its
-own, and the requests are sent independently of each other. Do not queue a
-stop behind a decision.
+own, so the stop is sent at once: do not queue it behind a decision. The older
+decision is dropped in the write that stores the stop, as above.
 
 **Signing.** Sign `signingInput` with ECDSA over P-256 with SHA-256. Give the
 keystore the message itself; it hashes once. If the API you use takes a

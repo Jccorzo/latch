@@ -711,14 +711,17 @@ about an answer; it still takes `event_over` from it. The case that matters:
 > "Approved", and that the denial came too late. Phone B reads `resolved`,
 > `other_device`.
 
-**A second decision does not take back the first.** Until the workstation has
-read the first, a **stop** does: a workstation reads everything the relay
-kept for it before it lets an action run
-([Stopping an agent](#stopping-an-agent-at-any-time)). So when the user
-denies an event whose approval was sent and has no result yet, a phone SHOULD
-say that the approval may count, and offer to stop the agent. When the first
-of the two was refused (no biometric check, for example), it changed nothing,
-and the second decides.
+**A second decision does not take back the first** once the relay has the
+first. A **stop** can, for as long as the workstation has not read the first:
+after a login a workstation reads everything the relay kept for it before it
+lets an action run ([Stopping an agent](#stopping-an-agent-at-any-time)).
+That holds for what the relay already had. What is still on the phone, the
+phone holds back itself
+([below](#when-the-user-takes-an-answer-back)). So when the user denies an
+event whose approval was sent and has no result yet, a phone SHOULD say that
+the approval may count, and offer to stop the agent. When the first of the two
+was refused (no biometric check, for example), it changed nothing, and the
+second decides.
 
 `outcome`, `reason` and `decided_by` are open enumerations. A phone that
 meets a value it does not know says that the event is over or that the
@@ -861,6 +864,34 @@ decision and for a stop:
 again, and answered. But a workstation that went down after it had let the
 action run would then say `too_late` about an approval that counted. Silence is
 the better of the two: a phone that says "not known" says nothing untrue.
+
+### When the user takes an answer back
+
+A phone sends a decision again until the relay has taken it
+([03-envelope.md](03-envelope.md#when-to-commit)). The user may change their
+mind meanwhile:
+
+> The phone has no connection. The user approves, and the request fails. The
+> user thinks again and presses "stop". The connection is back, and the phone
+> sends what is waiting.
+
+If the approval were sent again and got to the workstation first, the action
+would run, and the stop would come after it. Nothing holds two requests of a
+phone in order on their way. So:
+
+**When the user stops an agent, the phone sends no older decision of that
+session again. When the user answers an event again, the phone sends no older
+decision of that event again.** In the write that stores the stop or the newer
+answer, it drops every older one that it keeps, sealed or not. The numbers of
+the sealed ones stay used, and the phone goes on waiting for their results,
+because any of them may have arrived.
+
+- A stop waits for nothing. It is sent at once, also while a decision has no
+  answer yet.
+- A later answer does not take back a stop. The phone sends a stop again until
+  the relay has taken it or its time is over.
+- An answer that the user gives after the stop is not an older one. It is sent
+  as usual.
 
 ### Two checks the caller must make
 

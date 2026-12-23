@@ -971,11 +971,19 @@ The phone has already sealed the envelope when it learns that the request
 failed. A phone that gets no answer MUST send the same envelope again, not
 seal a new one: if both copies reach the workstation, the second is refused
 as a replay, which is harmless. What to do after each kind of refusal is in
-[03-envelope.md](03-envelope.md#when-to-commit): after a try without an answer
-the envelope's number is used, whatever the relay answers later.
+[03-envelope.md](03-envelope.md#when-the-relay-refuses). There is one
+exception, and it matters more than the rule:
 
-A decision that is put off MUST NOT hold up a stop. A phone commits each
-envelope as it seals it, so that the next one can be sealed and sent at once
+**When the user stops an agent, the phone sends no older decision of that
+session again. When the user answers an event again, the phone sends no older
+decision of that event again.** In the write that stores the stop or the newer
+answer, it drops every older one that it keeps, sealed or not. The numbers of
+the sealed ones stay used, and the phone goes on waiting for their results,
+because any of them may have arrived.
+
+([Why](04-decisions.md#when-the-user-takes-an-answer-back).) A decision that is
+put off MUST NOT hold up a stop. A phone commits each envelope as it seals it,
+so that the next one can be sealed and sent at once
 ([03-envelope.md](03-envelope.md#when-to-commit), step 6).
 
 ## `POST /v1/devices/{device_id}/messages`

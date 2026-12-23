@@ -631,10 +631,16 @@ workstation of this version knows commands, and version 1 is a draft.
 
 ### C-22. To confirm: what a stop can and cannot overtake
 
-- **An approval of a phone** never overtakes a stop that the relay took
-  later: the workstation reads everything the relay sends again before it
-  looks at a decision, and looks for a stop once more before it answers a
-  request.
+- **An approval that the relay had** when the workstation logged in never
+  overtakes a stop that the relay took later, before that login: the
+  workstation reads everything the relay sends again before it looks at a
+  decision, and looks for a stop once more before it answers a request.
+- **An approval that is still on the phone** is not held back by the relay or
+  the workstation. The phone does it: after a stop it sends no older decision
+  of that session again
+  ([04-decisions.md](04-decisions.md#when-the-user-takes-an-answer-back)). One
+  that is on its way at that moment cannot be called back, and the phone waits
+  for its result.
 - **An action that policy allows runs without a connection.** A workstation
   that is offline, or that has just started and has not logged in yet, cannot
   know that a stop waits for it. Holding every action back until the relay
