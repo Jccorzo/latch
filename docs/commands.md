@@ -138,6 +138,7 @@ Every command needs `--state DIR`, the directory with the phone's keys.
 |:--|:--|
 | `pair <LINK> [--label TEXT] [--timeout SECONDS] [--replaces DEVICE_ID]` | Answers a pairing link and prints the six-digit code. Defaults: `Test phone`, 300. `--replaces` names the device this phone was in an earlier pairing |
 | `events [--wait SECONDS] [--json]` | Prints waiting requests. `--wait` waits for an unanswered one |
+| `push` | Reads the body of one push message from standard input, handles it as a phone app would, and prints what it brought. No push service is involved |
 | `diff <EVENT_ID>` | Prints a request's diff |
 | `approve <EVENT_ID>` | Approves |
 | `approve <EVENT_ID> --grant NUMBER` | Also accepts a temporary permission that the workstation suggests. `events` lists them with their numbers |

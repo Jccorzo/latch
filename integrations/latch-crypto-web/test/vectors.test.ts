@@ -892,8 +892,10 @@ test("push-body.json: every body is read, and what is not a body is refused", ()
     assert.equal(body.eventId ?? null, example.event_id, example.name);
     assert.equal(body.messageId ?? null, example.message_id, example.name);
     assert.equal(body.deviceId, example.device_id, example.name);
-    assert.equal(body.seq, BigInt(example.seq), example.name);
-    assert.equal(body.expiresAtUnixMs, BigInt(example.expires_at_unix_ms), example.name);
+    // From the body, where they are text: `JSON.parse` rounds the largest
+    // of the numbers beside it.
+    const sent = JSON.parse(example.json) as { s: string; x: string };
+    assert.deepEqual([body.seq, body.expiresAtUnixMs], [BigInt(sent.s), BigInt(sent.x)], example.name);
     assert.equal(body.envelope === undefined ? null : toHex(body.envelope), example.envelope_hex, example.name);
   }
   assert.ok(pushBody.rejections.length >= 10);

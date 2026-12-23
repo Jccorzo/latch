@@ -1509,7 +1509,7 @@ not change that.
 
 ### Size and build settings
 
-The module is 789,645 bytes; 284,489 with `gzip -9`; 228,625 with brotli at
+The module is 829,784 bytes; 300,600 with `gzip -9`; 240,609 with brotli at
 its highest setting. The JavaScript around it is about 29 KB in one bundle,
 before minifying. Serve the module compressed, with the content type
 `application/wasm`.
@@ -1517,7 +1517,8 @@ before minifying. Serve the module compressed, with the content type
 The build uses the workspace's release profile with two settings changed,
 given on cargo's command line by `scripts/build.mjs`. The profiles in
 `Cargo.toml` are not touched, so no native build changes.
-`node scripts/build.mjs --sizes` prints this table again:
+`node scripts/build.mjs --sizes` prints this table again. It was measured
+before the module could read a compressed envelope and a push:
 
 | Setting | Bytes | gzip -9 | brotli | |
 |:--|--:|--:|--:|:--|
@@ -1908,14 +1909,10 @@ Not run:
 - **The Kotlin smoke test since protocol version 1.** `Smoke.kt` and
   `main.swift` were changed for the messages with results, the
   `PresenceRequired` error and the rule that every decision needs an
-  unlocked device. No Kotlin or Swift
-  compiler was available for that change, so neither file has been compiled
-  since. Run `scripts/check-bindings.sh`.
-- **The smoke tests since the push registration became a tagged form.**
-  `Smoke.kt` and `main.swift` now write `PushRegistration.NoPush` and
-  `PushRegistration.noPush`. Neither was compiled, also not since the forms
-  got `appId`, `liveActivity` and `keyId` and the functions about pushes
-  were added.
+  unlocked device, and later for the forms of the push registration and the
+  functions about pushes. No Kotlin compiler was available for these
+  changes. Run `scripts/check-bindings.sh` with `KOTLINC` and `JNA_JAR`. The
+  Swift one is compiled and run on a Mac by the repository's CI.
 - **Any browser but Chromium.** Firefox and Safari have not run the
   package. What this guide says about them is read from compatibility
   tables, and marked so.
@@ -1925,9 +1922,6 @@ Not run:
 - **A cross-origin relay.** The browser tests reach the relay through their
   own origin.
 - **Cloudflare Workers.** Nothing here was built for or run on Workers.
-- **Swift.** No Swift compiler was available. The generated Swift source and
-  `scripts/smoke/swift/main.swift` have not been compiled. Run
-  `scripts/check-bindings.sh` on a Mac to do both.
 - Anything on a phone or a simulator: the Secure Enclave, the Android
   Keystore, the Keychain, a notification extension.
 - `lipo`, `xcodebuild -create-xcframework`, `cargo ndk`.
