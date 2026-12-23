@@ -24,7 +24,7 @@ anything fails.
 | `directory` | `does not exist yet` | Start `latchd`; it creates it |
 | | `is open to other users (mode ...)` | `chmod 700` on it |
 | | `belongs to another user` | Use a directory of your own. `latchd` was perhaps started with `sudo` |
-| `config` | file, line and column | Fix `config.toml`. Until then everything is asked |
+| `config` | file, line and column | Fix `config.toml`. Until then everything is asked, except what a deny rule that can still be read denies |
 | `socket` | `the daemon's socket ...` | Restart `latchd` |
 | `daemon` | `the daemon is not running` | Start it with `latchd` |
 | `protocol` | `latch and latchd do not match` | Build both from the same version and restart `latchd` |
@@ -35,7 +35,13 @@ anything fails.
 | | `the hooks run ..., which does not exist` | `latch` was moved. Run `latch init` again |
 | | `disableAllHooks` | Remove that setting from Claude Code's settings |
 
-It does not check `daemon.toml`, a repository's `.latch.toml`, or Codex.
+It does not check `daemon.toml`, a repository's `.latch.toml`, Codex, or whether a
+pairing is broken. For the last, and for a policy file that could not be read,
+look at `latch status`.
+
+Without a relay in the configuration it also says `not connected to` and asks you
+to check the network. Set `relay` first; `latch status` says `no relay is
+configured`.
 
 ## The logs
 
@@ -58,6 +64,9 @@ Useful events in `latchd.log`:
 | `gate.not_sent` | A person had to decide and the phone was not asked. `why` says the reason |
 | `event.ended` | How a request ended, and who decided |
 | `decision.refused` | An answer from the phone was not accepted. `why` says the reason |
+| `notice.dropped` | A notice, such as the end of a run, was not sent. `why` says the reason |
+| `session.broken` | A phone said that it cannot use its pairing any more |
+| `socket.request_too_large` | A call was too large to judge, and the agent went on without Latch |
 | `policy.config` | A policy file could not be used, or settings of a repository were ignored |
 
 ## The daemon does not start
@@ -72,7 +81,6 @@ Useful events in `latchd.log`:
 | `the relay URL ... cannot be used` | Use `https://`, without a path. `http://` works only for this machine |
 | `it belongs to another user` | See `directory` above |
 | `it is not a valid identity file` | `identity.json` is damaged. The daemon does not replace it by itself. Restore it, or [start over](#starting-over) |
-| `latchd does not run on this platform yet` | Windows is not supported |
 
 ## Messages of latch
 
@@ -86,6 +94,8 @@ Useful events in `latchd.log`:
 | `there was no answer to the question; nothing was changed` | `latch init` needs a terminal, or `--yes` |
 | `this program is named ...` | The binary must be called `latch`. That is how Latch recognises its own hooks |
 | `not valid JSON` | Claude Code's settings file is broken. Latch does not touch it |
+| `Latch is not supported on this platform yet` | `latch` does not run on Windows |
+| `` `auto` has no end, so --for has no meaning with it `` | Use `--for` with `on` or `off` |
 | `` `latch X` is not built yet `` | See [commands.md](commands.md#not-built-yet) |
 
 ## Pairing fails
@@ -97,6 +107,7 @@ Useful events in `latchd.log`:
 | `the relay did not open a pairing slot in time` | Try again |
 | `no phone answered before the pairing link expired` | The link lasts a few minutes. Run `latch pair` again |
 | `the code is not the expected one; no device was paired` | Somebody else may have used the link. Run `latch pair` again, and do not show the code to others |
+| `a device with this identifier is already paired` | The phone used an old key again. A phone must make a new one for every pairing |
 | `the relay and the phone disagree about the device` | The relay reported something else than the phone. Do not use this relay until you know why |
 | `too many devices are paired; revoke one first` | `latch devices revoke` |
 | `too many pairing attempts are open` | Wait for one to expire |
@@ -104,7 +115,16 @@ Useful events in `latchd.log`:
 The link must be in quotes on a command line, because it contains `&`. The
 attempt ends when `latch pair` ends, so leave it open.
 
-If the two codes differ, answer no.
+The code appears only after a phone has answered, never together with the link. If
+the two codes differ, answer no.
+
+**Pairing the same phone again.** If the phone says which device it was before,
+`latch pair` tells you that the new pairing replaces it, and removes the old entry
+when you confirm. If it does not say, both entries stay: remove the old one with
+`latch devices revoke`.
+
+**A phone marked `BROKEN since` a date** told the workstation that it can no longer
+use the keys of this pairing. Pair it again.
 
 ## The hook does nothing
 
@@ -130,7 +150,7 @@ Look for `gate.not_sent` in `latchd.log`.
   before you trust a new folder, and managed settings can forbid them. To
   verify.
 - For Codex, the hook must be added by hand and approved inside Codex. See
-  [adapters.md](adapters.md#a1-hooks).
+  [adapters.md](adapters.md#codex).
 
 To try the hook without an agent, use the command in
 [getting-started.md](getting-started.md#6-send-a-request-without-an-agent).
@@ -150,7 +170,9 @@ See [threat-model.md](threat-model.md#what-failing-open-means).
 | `the relay cannot be reached` | See below |
 | `the relay does not know the paired phone` | The relay lost the pairing. The reference relay forgets everything when it stops. Revoke the phone and pair again |
 | `the relay has not answered an earlier request` | The relay is connected and slow or stuck |
-| `the push quota is used up` | The relay refuses more for now |
+| `the push quota is used up` | The relay refuses more for now. `latch status` shows the quota |
+| `the request is too large to send` | Decide at the workstation |
+| `too many requests are waiting` | Answer some of them first |
 | `the action could not be checked for secrets, so it was not sent` | The scrubber refused the text. Decide at the workstation |
 
 For a relay that cannot be reached, look for `relay.disconnected`. `reason`
@@ -164,10 +186,14 @@ nobody was meant to be asked. See
 
 ## Everything is asked
 
-A policy file cannot be read. `latchd.log` has `policy.config` with
-`locked_down: true`. `latch doctor` finds a mistake in `config.toml`. If it
-finds none, look at `.latch.toml` at the root of the repository. Your deny
-rules do not apply until it is fixed.
+A policy file cannot be read. `latch status` has a line `Config` with the file and
+the place of the mistake, and `latchd.log` has `policy.config` with
+`locked_down: true`. `latch doctor` finds a mistake in `config.toml`, but not in
+`.latch.toml` at the root of the repository.
+
+Deny rules still deny: all of yours when `.latch.toml` is broken, and those that
+can still be read when `config.toml` is. Allow rules and temporary permissions do
+not count until the file is fixed.
 
 `ignored_repository_settings` in the same line is a count of settings in
 `.latch.toml` that would have loosened your policy. That is not an error.
@@ -179,6 +205,8 @@ The agent sees the reason:
 | Text | Meaning |
 |:--|:--|
 | `Blocked by the user's Latch policy: blocked by the deny rule ...` | A deny rule, yours or the repository's |
+| `... blocked by a built-in rule: this touches Latch itself ...` | The agent wanted to read or change Latch's files, run a command such as `latch approve`, stop `latchd`, or write the hook files. No setting allows it. Do it yourself in a terminal |
+| `The user stopped this run from their phone.` | "Stop" was the answer to a loop notice |
 | `this action needs approval, and Latch could not get an answer: ...` | Bypass mode, and the phone could not be asked or did not answer. The end of the text says why |
 | `the user did not answer in time` | `approval_timeout_min` passed, with `default_timeout_action = "deny"` |
 
@@ -186,13 +214,15 @@ The agent sees the reason:
 
 `decision.refused` in `latchd.log` says why. The usual causes:
 
-- High and critical risk needs a biometric confirmation. The test phone needs
-  `--presence biometric`.
+- High and critical risk needs a biometric confirmation, and every answer needs at
+  least an unlocked phone. The test phone needs `--presence biometric` for the
+  first.
+- A temporary permission was not one that the workstation suggested.
 - The request was answered already, or has expired.
 - The workstation's clock is wrong. It decides about the expiry. A clock that
   is more than five minutes off can also make a relay refuse the phone.
 
-If the phone cannot open requests any more, revoke it and pair again.
+If the phone cannot open requests any more, pair it again.
 
 ## Starting over
 
