@@ -9,7 +9,7 @@ fn grouped(number: usize) -> String {
     let digits = number.to_string();
     let mut text = String::new();
     for (index, digit) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             text.push(',');
         }
         text.push(digit);
@@ -20,7 +20,7 @@ fn grouped(number: usize) -> String {
 fn time(ms: u64) -> String {
     let minutes = ms / 60_000;
     assert_eq!(minutes * 60_000, ms);
-    if minutes % 60 == 0 {
+    if minutes.is_multiple_of(60) {
         format!("{} hours", minutes / 60)
     } else {
         format!("{minutes} minutes")
