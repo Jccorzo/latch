@@ -14,7 +14,9 @@ use latch_crypto::CryptoError;
 use latch_proto::decision::{DecisionKind, UserPresence};
 use latch_proto::encoding::b64_decode;
 use latch_proto::event::{BlobRef, Event, EventType, RiskLevel};
+use latch_proto::ids::unix_ms;
 use latch_proto::phone::{DecisionOutcome, EndedBy, EntryType, RefusalReason};
+use latch_proto::push::{PushBody, PushKind, PushSubject};
 use latch_testphone::auto::{self, AutoOptions, Policy, Summary};
 use latch_testphone::{DecideOptions, Error, Item, OpenError, TestPhone};
 
@@ -340,18 +342,123 @@ fn out_of_order_and_duplicate_envelopes() {
     drop(phone);
     let mut phone = TestPhone::open(dir.path()).unwrap();
     wks.relay.enqueue(&device, &events[1].event_id, envelopes[1].clone());
-    let duplicate = wks.relay.enqueue(&device, &events[2].event_id, envelopes[2].clone());
+    wks.relay.enqueue(&device, &events[2].event_id, envelopes[2].clone());
     wks.relay.enqueue(&device, &events[0].event_id, envelopes[0].clone());
 
-    let items = phone.poll().unwrap().items;
-    assert!(matches!(&items[0], Item::Event(e) if **e == events[1]), "{items:?}");
-    assert!(
-        matches!(&items[1], Item::Failed { seq, error: OpenError::Crypto(CryptoError::Replay(_)), .. } if *seq == duplicate),
-        "{items:?}"
-    );
-    assert!(matches!(&items[2], Item::Event(e) if **e == events[0]), "{items:?}");
+    // The duplicate brings nothing: it was opened before.
+    assert_eq!(received(&mut phone), [events[1].event_id.clone(), events[0].event_id.clone()]);
     assert_eq!(phone.pending().len(), 3);
     assert!(phone.poll().unwrap().items.is_empty(), "processed envelopes were asked for again");
+}
+
+/// The body of the push for one entry of the device's queue, as the relay
+/// writes it.
+fn push_body(wks: &Workstation, kind: PushKind, event_id: &str, seq: u64, envelope: Option<&[u8]>) -> PushBody {
+    PushBody::new(kind, PushSubject::Event(event_id), &wks.device_id(), seq, unix_ms() + 60_000, envelope)
+}
+
+/// A push brings an event before the relay's list does. It never moves the
+/// number the phone asks with, so nothing that came before it is lost, and
+/// what it brought is not shown twice.
+#[test]
+fn a_push_never_moves_the_number_the_phone_asks_with() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let device = wks.device_id();
+    let events: Vec<Event> = (0..3).map(|i| approval(&format!("echo {i}"), RiskLevel::Low)).collect();
+    let envelopes: Vec<Vec<u8>> = events.iter().map(|e| wks.seal_event(e)).collect();
+    let mut seqs = Vec::new();
+    for (event, envelope) in events.iter().zip(&envelopes) {
+        seqs.push(wks.relay.enqueue(&device, &event.event_id, envelope.clone()));
+    }
+    let before = phone.last_seq();
+
+    // The last push arrives first, with its envelope.
+    let push = push_body(&wks, PushKind::Alert, &events[2].event_id, seqs[2], Some(&envelopes[2]));
+    let items = phone.receive_push(push.to_json().as_bytes()).unwrap();
+    assert!(matches!(&items[..], [Item::Event(e)] if **e == events[2]), "{items:?}");
+    assert_eq!(phone.last_seq(), before);
+    // The next one came without it: the phone fetches the event.
+    let push = push_body(&wks, PushKind::Alert, &events[1].event_id, seqs[1], None);
+    let items = phone.receive_push(push.to_json().as_bytes()).unwrap();
+    assert!(matches!(&items[..], [Item::Event(e)] if **e == events[1]), "{items:?}");
+    assert_eq!(phone.last_seq(), before);
+    // The same push once more brings nothing.
+    assert!(phone.receive_push(push.to_json().as_bytes()).unwrap().is_empty());
+
+    // The push for the first event never came. The list has it, and the two
+    // the phone knows are not reported again.
+    drop(phone);
+    let mut phone = TestPhone::open(dir.path()).unwrap();
+    assert_eq!(phone.pending().len(), 2);
+    assert_eq!(received(&mut phone), [events[0].event_id.clone()]);
+    assert_eq!((phone.last_seq(), phone.pending().len()), (seqs[2], 3));
+    // A push that comes after the list brings nothing.
+    let push = push_body(&wks, PushKind::Alert, &events[0].event_id, seqs[0], Some(&envelopes[0]));
+    assert!(phone.receive_push(push.to_json().as_bytes()).unwrap().is_empty());
+    assert_eq!(phone.last_seq(), seqs[2]);
+}
+
+#[test]
+fn a_push_of_another_kind_shows_nothing_by_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let device = wks.device_id();
+    let events: Vec<Event> = (0..3).map(|i| approval(&format!("echo {i}"), RiskLevel::Low)).collect();
+    wks.send(&events[0]);
+    assert_eq!(received(&mut phone).len(), 1);
+
+    // `clear` takes the event off the list. It has no envelope here, and
+    // the phone does not go and look for the event.
+    let clear = push_body(&wks, PushKind::Clear, &events[0].event_id, 9, None);
+    let items = phone.receive_push(clear.to_json().as_bytes()).unwrap();
+    assert!(matches!(&items[..], [Item::Resolved(id)] if *id == events[0].event_id), "{items:?}");
+    assert!(phone.pending().is_empty());
+
+    // A kind of a later version: what it brings is opened, and a push that
+    // brings nothing gives nothing to show.
+    let envelope = wks.seal_event(&events[1]);
+    let later = PushKind::Unknown("digest".into());
+    let push = push_body(&wks, later.clone(), &events[1].event_id, 9, Some(&envelope));
+    let items = phone.receive_push(push.to_json().as_bytes()).unwrap();
+    assert!(matches!(&items[..], [Item::Event(e)] if **e == events[1]), "{items:?}");
+    let gone = push_body(&wks, later, "evt_gone", 9, None);
+    assert!(phone.receive_push(gone.to_json().as_bytes()).unwrap().is_empty());
+
+    // About a message with no envelope, or not readable at all: the phone
+    // asks for what waits.
+    wks.send(&events[2]);
+    let about = PushSubject::Message("msg_1");
+    let push = PushBody::new(PushKind::Background, about, &device, 9, unix_ms() + 60_000, None);
+    let items = phone.receive_push(push.to_json().as_bytes()).unwrap();
+    assert!(matches!(&items[..], [Item::Event(e)] if **e == events[2]), "{items:?}");
+    assert!(phone.receive_push(b"{\"aps\":{}}").unwrap().is_empty());
+
+    // Another pairing's push is not for this session.
+    let foreign = PushBody::new(PushKind::Alert, about, "dev_other", 9, unix_ms() + 60_000, None);
+    assert!(matches!(phone.receive_push(foreign.to_json().as_bytes()), Err(Error::OtherDevice(_))));
+}
+
+#[test]
+fn one_poll_takes_everything_the_relay_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    wks.relay.inner().page = 2;
+    let events: Vec<Event> = (0..5).map(|i| approval(&format!("echo {i}"), RiskLevel::Low)).collect();
+    events.iter().for_each(|event| wks.send(event));
+    wks.relay.resolve(&wks.device_id(), &events[4].event_id);
+    let items = phone.poll().unwrap().items;
+    let ids: Vec<&str> =
+        items.iter().filter_map(|i| if let Item::Event(e) = i { Some(&*e.event_id) } else { None }).collect();
+    assert_eq!(ids, events.iter().map(|e| e.event_id.as_str()).collect::<Vec<_>>());
+    // Each answer lists the resolved event; it is reported once.
+    assert_eq!(items.iter().filter(|i| matches!(i, Item::Resolved(_))).count(), 1);
+    assert_eq!(phone.pending().len(), 4);
+
+    // A relay that says "more" and gives nothing does not hold the phone.
+    wks.relay.inner().page = 0;
+    wks.send(&approval("echo last", RiskLevel::Low));
+    assert!(phone.poll().unwrap().items.is_empty());
 }
 
 /// Somebody who holds the session's keys (a copy of this phone's state, for

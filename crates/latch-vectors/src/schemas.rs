@@ -8,7 +8,7 @@ use latch_proto::notice::SessionBrokenNotice;
 use latch_proto::pairing::DeviceDescription;
 use latch_proto::phone::{
     DecisionRequest, DeviceEventsResponse, ErrorBody, MessageRequest, PairCompleteRequest, PhoneMessage,
-    PushRegistration, SessionBrokenRequest, WorkstationMessage,
+    PushRegistration, SessionBrokenRequest, WebPushKey, WorkstationMessage,
 };
 use latch_proto::push::PushBody;
 use latch_proto::relay::{LiveActivityState, RelayFrame, WorkstationFrame};
@@ -31,6 +31,7 @@ pub fn all() -> Vec<(&'static str, Schema)> {
         ("live-activity-state.json", schema_for!(LiveActivityState)),
         ("pair-complete-request.json", schema_for!(PairCompleteRequest)),
         ("push-registration.json", schema_for!(PushRegistration)),
+        ("web-push-key.json", schema_for!(WebPushKey)),
         ("push-body.json", schema_for!(PushBody)),
         ("device-events-response.json", schema_for!(DeviceEventsResponse)),
         ("decision-request.json", schema_for!(DecisionRequest)),

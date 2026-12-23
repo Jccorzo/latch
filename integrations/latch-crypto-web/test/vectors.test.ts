@@ -34,6 +34,7 @@ const notice = vectors("notice.json");
 const blob = vectors("blob.json");
 const identifiers = vectors("identifiers.json");
 const push = vectors("push-registration.json");
+const pushBody = vectors("push-body.json");
 const digests = vectors("action-digest.json");
 const unknown = vectors("unknown-values.json");
 
@@ -822,6 +823,13 @@ function registration(wire: Record<string, unknown>): PushRegistration {
   for (const [name, value] of Object.entries(rest)) {
     fields[camel(name)] = name === "p256dh" || name === "auth" ? bytes(value) : value;
   }
+  // The one member that is an object: its members get their names too.
+  // `updates` is required here, and may be left out on the wire.
+  if (typeof fields.liveActivity === "object" && fields.liveActivity !== null) {
+    const named = (value: object) => Object.fromEntries(Object.entries(value).map(([name, inner]) => [camel(name), inner]));
+    const tokens = { updates: [], ...named(fields.liveActivity) } as { updates: object[] };
+    fields.liveActivity = { ...tokens, updates: tokens.updates.map(named) };
+  }
   const type = { apns: "apns", fcm: "fcm", web_push: "webPush", none: "noPush" }[String(service)];
   // Whatever the wire form says goes to the module as it is, typed or not:
   // the refusals are the module's.
@@ -832,22 +840,22 @@ test("push-registration.json: every registration is written as the vector has it
   let written = 0;
   for (const example of push.registrations) {
     const wire = JSON.parse(example.json) as Record<string, unknown>;
-    // Two examples show what a reader must tolerate from a newer writer
+    // Three examples show what a reader must tolerate from another writer
     // (a field it does not know, a null). This API writes; it has no way
     // to say either.
-    const known = ["service", "token", "live_activity_token", "environment", "endpoint", "p256dh", "auth"];
-    if (Object.entries(wire).some(([name, value]) => !known.includes(name) || value === null)) continue;
+    if (example.json.includes("null") || "added_later" in wire) continue;
     const request = latch.pushTokenRequest(device.device_id, registration(wire));
     assert.equal(request.method, "PUT");
     assert.equal(request.path, `/v1/devices/${device.device_id}/push-token`);
     assert.deepEqual(JSON.parse(text(request.body)), wire, example.name);
     written += 1;
   }
-  assert.equal(written, 6);
+  assert.equal(written, push.registrations.length - 3);
+  assert.ok(written >= 9, `${written} registrations written`);
 });
 
 test("push-registration.json: every refused registration is refused", () => {
-  assert.equal(push.rejections.length, 25);
+  assert.equal(push.rejections.length, 42);
   for (const refused of push.rejections) {
     const wire = JSON.parse(refused.json) as Record<string, unknown>;
     throwsCode(() => latch.pushTokenRequest(device.device_id, registration(wire)), "InvalidArgument", refused.name);
@@ -860,6 +868,7 @@ test("push-registration.json: which endpoints a Web Push registration may name",
     endpoint,
     p256dh: concat(Uint8Array.of(4), new Uint8Array(64).fill(7)),
     auth: new Uint8Array(16).fill(8),
+    keyId: "wpk_1",
   });
   assert.equal(push.endpoints.length, 4);
   for (const endpoint of push.endpoints) {
@@ -870,6 +879,48 @@ test("push-registration.json: which endpoints a Web Push registration may name",
   for (const refused of push.endpoint_rejections) {
     throwsCode(() => latch.pushTokenRequest(device.device_id, withEndpoint(refused.text)), "InvalidArgument", refused.description);
   }
+});
+
+// ---------------------------------------------------------- what a push says
+
+test("push-body.json: every body is read, and what is not a body is refused", () => {
+  const kinds: Record<string, string> = { alert: "alert", background: "background", clear: "clear" };
+  assert.ok(pushBody.bodies.length >= 5);
+  for (const example of pushBody.bodies) {
+    const body = latch.parsePushBody(utf8(example.json));
+    assert.equal(body.kind, example.kind_is_known ? kinds[example.kind] : "unknown", example.name);
+    assert.equal(body.eventId ?? null, example.event_id, example.name);
+    assert.equal(body.messageId ?? null, example.message_id, example.name);
+    assert.equal(body.deviceId, example.device_id, example.name);
+    assert.equal(body.seq, BigInt(example.seq), example.name);
+    assert.equal(body.expiresAtUnixMs, BigInt(example.expires_at_unix_ms), example.name);
+    assert.equal(body.envelope === undefined ? null : toHex(body.envelope), example.envelope_hex, example.name);
+  }
+  assert.ok(pushBody.rejections.length >= 10);
+  for (const refused of pushBody.rejections) {
+    throwsCode(() => latch.parsePushBody(utf8(refused.json)), "InvalidArgument", refused.name);
+  }
+});
+
+test("one event is fetched by its identifier, and the relay's key without signing", () => {
+  const request = latch.eventRequest("dev_1", "evt_1");
+  assert.deepEqual([request.method, request.path, request.body.length], ["GET", "/v1/events/evt_1", 0]);
+  for (const id of ["", "..", "evt/1", "evt?1"]) {
+    throwsCode(() => latch.eventRequest("dev_1", id), "InvalidArgument", id);
+    throwsCode(() => latch.eventRequest(id, "evt_1"), "InvalidArgument", id);
+  }
+  const entry = { seq: 7, event_id: "evt_1", kind: "alert", expires_at_unix_ms: 1800000000000, ciphertext: base64url(Uint8Array.of(1, 2, 3)) };
+  const queued = latch.parseEventResponse(utf8(JSON.stringify(entry)));
+  assert.deepEqual([queued.seq, queued.eventId, queued.kind, toHex(queued.envelope)], [7n, "evt_1", "alert", "010203"]);
+  // The answer to the other request is a list, and not one entry.
+  throwsCode(() => latch.parseEventResponse(utf8(JSON.stringify({ paired: true, events: [entry] }))), "InvalidArgument", "a list");
+  const key = latch.webPushKeyRequest(RELAY);
+  assert.deepEqual([key.method, key.url, key.headers, key.body.length], ["GET", `${RELAY}/v1/push/web-key`, [], 0]);
+  const point = concat(Uint8Array.of(4), new Uint8Array(64).fill(7));
+  const answer = (publicKey: Uint8Array) => utf8(JSON.stringify({ key_id: "wpk_1", public_key: base64url(publicKey) }));
+  const read = latch.parseWebPushKey(answer(point));
+  assert.deepEqual([read.keyId, toHex(read.publicKey)], ["wpk_1", toHex(point)]);
+  throwsCode(() => latch.parseWebPushKey(answer(point.slice(1))), "InvalidArgument", "64 bytes");
 });
 
 // ---------------------------------------------------------- unknown values

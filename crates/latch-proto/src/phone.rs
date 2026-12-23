@@ -20,6 +20,7 @@ use crate::command::{CommandOutcome, CommandRefusal, SignedCommand};
 use crate::decision::SignedDecision;
 use crate::encoding::put_field;
 use crate::event::Event;
+use crate::ids::is_valid_id;
 use crate::notice::SessionBrokenNotice;
 use crate::relay::{DeliveryKind, ErrorCode, RelayDevice};
 use crate::ProtoError;
@@ -139,6 +140,93 @@ pub const PUSH_ENDPOINT_MAX_BYTES: usize = 2048;
 pub const WEB_PUSH_P256DH_LEN: usize = 65;
 /// Length of `auth`, the authentication secret of a push subscription.
 pub const WEB_PUSH_AUTH_LEN: usize = 16;
+/// Longest token of a push service, in bytes. The services do not state a
+/// length; this only bounds what a relay stores.
+pub const PUSH_TOKEN_MAX_BYTES: usize = 4096;
+/// Longest `app_id`, in bytes.
+pub const PUSH_APP_ID_MAX_BYTES: usize = 155;
+/// Most Live Activities a registration may hold update tokens for.
+pub const LIVE_ACTIVITY_UPDATES_MAX: usize = 8;
+
+/// Checks a token of a push service: 1 to [`PUSH_TOKEN_MAX_BYTES`] bytes of
+/// printable ASCII without spaces. A token is opaque in every other way.
+pub fn validate_push_token(token: &str) -> Result<(), ProtoError> {
+    let fits = (1..=PUSH_TOKEN_MAX_BYTES).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic());
+    fits.then_some(()).ok_or(ProtoError::PushRegistration("a token is 1 to 4096 bytes of printable ASCII"))
+}
+
+/// Checks an `app_id`: 1 to [`PUSH_APP_ID_MAX_BYTES`] characters from
+/// `A-Z a-z 0-9 . - _`.
+///
+/// It is the name the push service knows the app by: the bundle identifier
+/// on iOS, the application identifier on Android. A relay puts it in a
+/// header for Apple's service, so nothing else is let through.
+pub fn validate_push_app_id(app_id: &str) -> Result<(), ProtoError> {
+    let fits = (1..=PUSH_APP_ID_MAX_BYTES).contains(&app_id.len())
+        && app_id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'));
+    fits.then_some(()).ok_or(ProtoError::PushRegistration("app_id is 1 to 155 characters from A-Z a-z 0-9 . - _"))
+}
+
+/// The tokens for the Live Activities of an iPhone app: the member
+/// `live_activity` of an `apns` registration.
+///
+/// Like the rest of a registration it is the whole state, not a change to
+/// it: an activity that is over is left out of the next one, and a value
+/// with no token at all is the same as no `live_activity`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LiveActivityTokens {
+    /// The token that starts an activity while the app is not running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_token: Option<String>,
+    /// The activities that are running, each with the token that updates
+    /// it. At most [`LIVE_ACTIVITY_UPDATES_MAX`], and each activity once.
+    #[serde(default, deserialize_with = "null_is_empty", skip_serializing_if = "Vec::is_empty")]
+    pub updates: Vec<LiveActivityUpdate>,
+}
+
+/// One running Live Activity and the token that updates it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct LiveActivityUpdate {
+    /// The identifier the phone gives the activity, which passes
+    /// [`crate::ids::is_valid_id`].
+    pub activity_id: String,
+    /// The token for updates of this activity.
+    pub token: String,
+}
+
+/// Reads a list whose value `null` counts as left out.
+fn null_is_empty<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+impl LiveActivityTokens {
+    /// True when there is no token at all.
+    pub fn is_empty(&self) -> bool {
+        self.start_token.is_none() && self.updates.is_empty()
+    }
+
+    fn check(&self) -> Result<(), ProtoError> {
+        let err = ProtoError::PushRegistration;
+        self.start_token.as_deref().map_or(Ok(()), validate_push_token)?;
+        if self.updates.len() > LIVE_ACTIVITY_UPDATES_MAX {
+            return Err(err("live_activity has more than 8 updates"));
+        }
+        for (index, update) in self.updates.iter().enumerate() {
+            validate_push_token(&update.token)?;
+            if !is_valid_id(&update.activity_id) {
+                return Err(err("activity_id is not a valid identifier"));
+            }
+            if self.updates[..index].iter().any(|earlier| earlier.activity_id == update.activity_id) {
+                return Err(err("live_activity names an activity twice"));
+            }
+        }
+        Ok(())
+    }
+}
 
 /// How the relay reaches a device: one service, with that service's fields
 /// and no others.
@@ -146,13 +234,16 @@ pub const WEB_PUSH_AUTH_LEN: usize = 16;
 /// On the wire it is one JSON object. `service` says which form it is, and
 /// the other members are the fields of that form:
 ///
-/// - `apns`: `token`, `live_activity_token`, `environment`, each optional;
-/// - `fcm`: `token`, optional;
-/// - `web_push`: `endpoint`, `p256dh`, `auth`, all required;
+/// - `apns`: `token`, `app_id`, `live_activity`, `environment`, each
+///   optional;
+/// - `fcm`: `token`, `app_id`, each optional;
+/// - `web_push`: `endpoint`, `p256dh`, `auth`, `key_id`, all required;
 /// - `none`: nothing.
 ///
 /// A field of another service is refused, not ignored, so that a
-/// registration never means two things. Reading one from JSON applies
+/// registration never means two things. `live_activity_token`, which
+/// version 0.1.0-alpha.1 had, is refused too: ignoring it would leave a
+/// phone waiting for updates that never come. Reading one from JSON applies
 /// [`PushRegistration::check`]; a value built in code must be checked by
 /// its maker.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,8 +253,11 @@ pub enum PushRegistration {
     Apns {
         /// The device token, for alerts and background pushes.
         token: Option<String>,
-        /// The token for Live Activity updates.
-        live_activity_token: Option<String>,
+        /// The app the tokens belong to: its bundle identifier. Without
+        /// one, the relay uses the app it is set up for.
+        app_id: Option<String>,
+        /// The tokens for Live Activities. Not written when it holds none.
+        live_activity: LiveActivityTokens,
         /// Which of Apple's two services the tokens belong to.
         environment: Option<PushEnvironment>,
     },
@@ -171,6 +265,9 @@ pub enum PushRegistration {
     Fcm {
         /// The registration token.
         token: Option<String>,
+        /// The app the token belongs to: its application identifier.
+        /// Without one, the relay uses the app it is set up for.
+        app_id: Option<String>,
     },
     /// A browser's push subscription (RFC 8030, RFC 8291).
     WebPush {
@@ -181,6 +278,10 @@ pub enum PushRegistration {
         p256dh: Vec<u8>,
         /// The subscription's `auth` secret: [`WEB_PUSH_AUTH_LEN`] bytes.
         auth: Vec<u8>,
+        /// The [`WebPushKey::key_id`] of the relay key the subscription was
+        /// made with. A push service takes pushes for a subscription only
+        /// from the holder of that key.
+        key_id: String,
     },
     /// No push. The device polls.
     None,
@@ -200,21 +301,117 @@ impl PushRegistration {
     /// Checks the values. The form itself cannot be wrong: the type has no
     /// place for a field of another service.
     ///
+    /// For `apns` and `fcm`: every token passes [`validate_push_token`],
+    /// `app_id` passes [`validate_push_app_id`], and `live_activity` holds
+    /// at most [`LIVE_ACTIVITY_UPDATES_MAX`] activities, each once and with
+    /// a valid identifier.
+    ///
     /// For `web_push`: `endpoint` passes [`validate_push_endpoint`],
-    /// `p256dh` is 65 bytes that start with `0x04`, and `auth` is 16 bytes.
-    /// Whether `p256dh` is a point on the curve is not checked here; the
-    /// relay learns that when it encrypts a push for it.
+    /// `p256dh` is 65 bytes that start with `0x04`, `auth` is 16 bytes and
+    /// `key_id` is a valid identifier. Whether `p256dh` is a point on the
+    /// curve is not checked here; the relay learns that when it encrypts a
+    /// push for it.
     pub fn check(&self) -> Result<(), ProtoError> {
-        if let PushRegistration::WebPush { endpoint, p256dh, auth } = self {
-            validate_push_endpoint(endpoint)?;
-            if p256dh.len() != WEB_PUSH_P256DH_LEN || p256dh[0] != 0x04 {
-                return Err(ProtoError::PushRegistration("p256dh is not a 65-byte uncompressed P-256 point"));
+        let err = ProtoError::PushRegistration;
+        match self {
+            PushRegistration::Apns { token, app_id, live_activity, environment: _ } => {
+                token.as_deref().map_or(Ok(()), validate_push_token)?;
+                app_id.as_deref().map_or(Ok(()), validate_push_app_id)?;
+                live_activity.check()
             }
-            if auth.len() != WEB_PUSH_AUTH_LEN {
-                return Err(ProtoError::PushRegistration("auth is not 16 bytes"));
+            PushRegistration::Fcm { token, app_id } => {
+                token.as_deref().map_or(Ok(()), validate_push_token)?;
+                app_id.as_deref().map_or(Ok(()), validate_push_app_id)
             }
+            PushRegistration::WebPush { endpoint, p256dh, auth, key_id } => {
+                validate_push_endpoint(endpoint)?;
+                if p256dh.len() != WEB_PUSH_P256DH_LEN || p256dh[0] != 0x04 {
+                    return Err(err("p256dh is not a 65-byte uncompressed P-256 point"));
+                }
+                if auth.len() != WEB_PUSH_AUTH_LEN {
+                    return Err(err("auth is not 16 bytes"));
+                }
+                if !is_valid_id(key_id) {
+                    return Err(err("key_id is not a valid identifier"));
+                }
+                Ok(())
+            }
+            PushRegistration::None => Ok(()),
         }
-        Ok(())
+    }
+
+    /// Whether a relay whose current Web Push key is `relay_key_id` can send
+    /// to this registration. Only a `web_push` registration depends on the
+    /// key; `None` is a relay that has none and sends no pushes to
+    /// browsers.
+    ///
+    /// A relay answers 404 `not_found` when this is false, and stores
+    /// nothing. The web app then reads the key again, subscribes with it and
+    /// registers the new subscription.
+    pub fn fits_web_push_key(&self, relay_key_id: Option<&str>) -> bool {
+        match self {
+            PushRegistration::WebPush { key_id, .. } => relay_key_id == Some(key_id),
+            _ => true,
+        }
+    }
+}
+
+/// The key a relay signs its pushes to browsers with (RFC 8292): the answer
+/// to `GET /v1/push/web-key`.
+///
+/// A web app gives `public_key` to the browser as `applicationServerKey`
+/// when it subscribes, and sends `key_id` with the subscription. A relay
+/// that changes its key gives the new one a new `key_id`, so that comparing
+/// the two texts tells a web app that its subscription is of no use any
+/// more.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "WebPushKeyFields")]
+pub struct WebPushKey {
+    /// The relay's name for the key, which passes
+    /// [`crate::ids::is_valid_id`]. Opaque: it says nothing about the key.
+    pub key_id: String,
+    /// The public key: [`WEB_PUSH_P256DH_LEN`] bytes, an uncompressed P-256
+    /// point, base64url without padding.
+    #[serde(with = "crate::encoding::b64")]
+    #[schemars(with = "String")]
+    pub public_key: Vec<u8>,
+}
+
+// A `WebPushKey` on the wire, before it is checked. The text below is the
+// schema's description.
+/// The key a relay signs its pushes to browsers with.
+#[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "WebPushKey")]
+struct WebPushKeyFields {
+    /// The relay's name for the key: a valid identifier, and opaque.
+    key_id: String,
+    /// An uncompressed P-256 point, 65 bytes, base64url without padding.
+    #[serde(with = "crate::encoding::b64")]
+    #[schemars(with = "String")]
+    public_key: Vec<u8>,
+}
+
+impl TryFrom<WebPushKeyFields> for WebPushKey {
+    type Error = ProtoError;
+
+    fn try_from(f: WebPushKeyFields) -> Result<Self, ProtoError> {
+        WebPushKey::new(f.key_id, f.public_key)
+    }
+}
+
+impl WebPushKey {
+    /// Makes one, checked: `key_id` is a valid identifier and `public_key`
+    /// is 65 bytes that start with `0x04`. Whether it is a point on the
+    /// curve is not checked here; the browser does that.
+    pub fn new(key_id: String, public_key: Vec<u8>) -> Result<Self, ProtoError> {
+        let err = ProtoError::WebPushKey;
+        if !is_valid_id(&key_id) {
+            return Err(err("key_id is not a valid identifier"));
+        }
+        if public_key.len() != WEB_PUSH_P256DH_LEN || public_key[0] != 0x04 {
+            return Err(err("public_key is not a 65-byte uncompressed P-256 point"));
+        }
+        Ok(WebPushKey { key_id, public_key })
     }
 }
 
@@ -270,7 +467,12 @@ struct PushFields {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     token: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    live_activity_token: Option<String>,
+    app_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    live_activity: Option<LiveActivityTokens>,
+    /// Read only to be refused.
+    #[serde(default, skip_serializing)]
+    live_activity_token: Option<serde::de::IgnoredAny>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     environment: Option<PushEnvironment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,6 +481,8 @@ struct PushFields {
     p256dh: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auth: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key_id: Option<String>,
 }
 
 impl TryFrom<PushFields> for PushRegistration {
@@ -286,23 +490,28 @@ impl TryFrom<PushFields> for PushRegistration {
 
     fn try_from(f: PushFields) -> Result<Self, ProtoError> {
         let err = ProtoError::PushRegistration;
-        let browser_field = f.endpoint.is_some() || f.p256dh.is_some() || f.auth.is_some();
-        let apple_field = f.live_activity_token.is_some() || f.environment.is_some();
+        if f.live_activity_token.is_some() {
+            return Err(err("live_activity_token is not used any more: see live_activity"));
+        }
+        let browser_field = f.endpoint.is_some() || f.p256dh.is_some() || f.auth.is_some() || f.key_id.is_some();
+        let app_field = f.token.is_some() || f.app_id.is_some();
+        let apple_field = f.live_activity.is_some() || f.environment.is_some();
         let registration = match f.service {
             PushService::Apns if browser_field => {
-                return Err(err("an apns registration takes token, live_activity_token and environment only"))
+                return Err(err("an apns registration takes token, app_id, live_activity and environment only"))
             }
             PushService::Apns => PushRegistration::Apns {
                 token: f.token,
-                live_activity_token: f.live_activity_token,
+                app_id: f.app_id,
+                live_activity: f.live_activity.unwrap_or_default(),
                 environment: f.environment,
             },
             PushService::Fcm if browser_field || apple_field => {
-                return Err(err("an fcm registration takes token only"))
+                return Err(err("an fcm registration takes token and app_id only"))
             }
-            PushService::Fcm => PushRegistration::Fcm { token: f.token },
-            PushService::WebPush if f.token.is_some() || apple_field => {
-                return Err(err("a web_push registration takes endpoint, p256dh and auth only"))
+            PushService::Fcm => PushRegistration::Fcm { token: f.token, app_id: f.app_id },
+            PushService::WebPush if app_field || apple_field => {
+                return Err(err("a web_push registration takes endpoint, p256dh, auth and key_id only"))
             }
             PushService::WebPush => {
                 let key = |text: Option<String>, missing| {
@@ -313,9 +522,10 @@ impl TryFrom<PushFields> for PushRegistration {
                     endpoint: f.endpoint.ok_or(err("a web_push registration needs endpoint"))?,
                     p256dh: key(f.p256dh, "a web_push registration needs p256dh")?,
                     auth: key(f.auth, "a web_push registration needs auth")?,
+                    key_id: f.key_id.ok_or(err("a web_push registration needs key_id"))?,
                 }
             }
-            PushService::None if f.token.is_some() || browser_field || apple_field => {
+            PushService::None if app_field || browser_field || apple_field => {
                 return Err(err("a registration with service none takes no other field"))
             }
             PushService::None => PushRegistration::None,
@@ -330,20 +540,28 @@ impl From<PushRegistration> for PushFields {
         let mut fields = PushFields {
             service: registration.service(),
             token: None,
+            app_id: None,
+            live_activity: None,
             live_activity_token: None,
             environment: None,
             endpoint: None,
             p256dh: None,
             auth: None,
+            key_id: None,
         };
         match registration {
-            PushRegistration::Apns { token, live_activity_token, environment } => {
+            PushRegistration::Apns { token, app_id, live_activity, environment } => {
                 fields.token = token;
-                fields.live_activity_token = live_activity_token;
+                fields.app_id = app_id;
+                fields.live_activity = Some(live_activity).filter(|tokens| !tokens.is_empty());
                 fields.environment = environment;
             }
-            PushRegistration::Fcm { token } => fields.token = token,
-            PushRegistration::WebPush { endpoint, p256dh, auth } => {
+            PushRegistration::Fcm { token, app_id } => {
+                fields.token = token;
+                fields.app_id = app_id;
+            }
+            PushRegistration::WebPush { endpoint, p256dh, auth, key_id } => {
+                fields.key_id = Some(key_id);
                 fields.endpoint = Some(endpoint);
                 fields.p256dh = Some(crate::encoding::b64_encode(&p256dh));
                 fields.auth = Some(crate::encoding::b64_encode(&auth));
@@ -364,12 +582,20 @@ impl From<PushRegistration> for PushFields {
 #[schemars(rename = "PushRegistration")]
 enum PushRegistrationForms {
     Apns {
+        /// 1 to 4096 bytes of printable ASCII.
         token: Option<String>,
-        live_activity_token: Option<String>,
+        /// The app's bundle identifier: 1 to 155 characters from
+        /// `A-Z a-z 0-9 . - _`.
+        app_id: Option<String>,
+        live_activity: Option<LiveActivityTokens>,
         environment: Option<PushEnvironment>,
     },
     Fcm {
+        /// 1 to 4096 bytes of printable ASCII.
         token: Option<String>,
+        /// The app's application identifier: 1 to 155 characters from
+        /// `A-Z a-z 0-9 . - _`.
+        app_id: Option<String>,
     },
     WebPush {
         /// An https URL.
@@ -378,6 +604,8 @@ enum PushRegistrationForms {
         p256dh: String,
         /// 16 bytes, base64url without padding.
         auth: String,
+        /// The `key_id` of the relay key the subscription was made with.
+        key_id: String,
     },
     None,
 }
@@ -474,8 +702,14 @@ impl EntryType {
     }
 }
 
-/// One entry of the events answer: an event waiting for a device, a message
-/// that is not an event, or the word that an event is over.
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
+/// One entry of [`DeviceEventsResponse`]: an event waiting for a device, a
+/// message that is not an event, or the word that an event is over. An
+/// entry with an event is also the whole answer to
+/// `GET /v1/events/{event_id}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct QueuedEvent {
     /// The relay's delivery counter for this device, starting at 1. It is not
@@ -505,9 +739,14 @@ pub struct QueuedEvent {
 /// Response of `GET /v1/devices/{device_id}/events?after={seq}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DeviceEventsResponse {
-    /// One page: the entries with the lowest counters above `after`. Their
-    /// order inside the page is not promised, so a phone sorts by `seq`.
+    /// One page of entries, in rising order of `seq`, from the first after
+    /// `after`.
     pub events: Vec<QueuedEvent>,
+    /// True when the relay holds more than this answer has room for. The
+    /// phone asks again at once, with the last `seq` it was given. False
+    /// when absent.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub more: bool,
     /// False until the workstation accepts the pairing.
     pub paired: bool,
     /// The value the workstation revealed for this device's pairing
@@ -890,6 +1129,7 @@ mod tests {
             "endpoint": "https://push.example.net/wpush/v2/abc-DEF_123",
             "p256dh": crate::encoding::b64_encode(&[&[4u8][..], &[7u8; 64]].concat()),
             "auth": crate::encoding::b64_encode(&[9u8; 16]),
+            "key_id": "wpk_1",
         });
         change(&mut value);
         value
@@ -905,9 +1145,16 @@ mod tests {
         let valid = [
             serde_json::json!({"service": "none"}),
             serde_json::json!({"service": "fcm", "token": "t"}),
+            serde_json::json!({"service": "fcm", "token": "t", "app_id": "com.example.app"}),
             serde_json::json!({"service": "fcm"}),
             serde_json::json!({"service": "apns"}),
-            serde_json::json!({"service": "apns", "token": "t", "live_activity_token": "l", "environment": "sandbox"}),
+            serde_json::json!({"service": "apns", "live_activity": {"start_token": "s"}}),
+            serde_json::json!({
+                "service": "apns", "token": "t", "app_id": "com.example.app", "environment": "sandbox",
+                "live_activity": {"start_token": "s", "updates": [
+                    {"activity_id": "act_1", "token": "u1"}, {"activity_id": "act_2", "token": "u2"}
+                ]}
+            }),
             web_push_json(|_| {}),
         ];
         for value in valid {
@@ -915,7 +1162,8 @@ mod tests {
             assert_eq!(serde_json::to_value(&registration).unwrap(), value);
         }
         // A field of another service is refused, whatever its value.
-        let browser = [("endpoint", "https://push.example.net/x"), ("p256dh", "BA"), ("auth", "AA")];
+        let browser =
+            [("endpoint", "https://push.example.net/x"), ("p256dh", "BA"), ("auth", "AA"), ("key_id", "wpk_1")];
         for service in ["apns", "fcm", "none"] {
             for (field, text) in browser {
                 let mut value = serde_json::json!({"service": service});
@@ -924,22 +1172,134 @@ mod tests {
             }
         }
         for service in ["fcm", "none", "web_push"] {
-            for (field, text) in [("live_activity_token", "l"), ("environment", "production")] {
+            for (field, member) in [
+                ("live_activity", serde_json::json!({"start_token": "s"})),
+                ("live_activity", serde_json::json!({})),
+                ("environment", "production".into()),
+            ] {
                 let mut value =
                     if service == "web_push" { web_push_json(|_| {}) } else { serde_json::json!({"service": service}) };
-                value[field] = text.into();
+                value[field] = member;
                 assert!(read(value.clone()).is_err(), "{value}");
             }
         }
-        assert!(read(serde_json::json!({"service": "none", "token": "t"})).is_err());
-        assert!(read(web_push_json(|v| v["token"] = "t".into())).is_err());
+        for (field, text) in [("token", "t"), ("app_id", "com.example.app")] {
+            let mut value = serde_json::json!({"service": "none"});
+            value[field] = text.into();
+            assert!(read(value).is_err(), "{field}");
+            assert!(read(web_push_json(|v| v[field] = text.into())).is_err(), "{field}");
+        }
         // A service this version does not know cannot be delivered to.
         assert!(read(serde_json::json!({"service": "carrier_pigeon"})).is_err());
         assert!(read(serde_json::json!({"token": "t"})).is_err());
     }
 
     #[test]
-    fn a_browser_registration_needs_all_three_fields_in_their_exact_form() {
+    fn the_live_activity_token_of_the_first_version_is_refused() {
+        for service in ["apns", "fcm", "none"] {
+            assert!(read(serde_json::json!({"service": service, "live_activity_token": "l"})).is_err(), "{service}");
+        }
+        assert!(read(web_push_json(|v| v["live_activity_token"] = "l".into())).is_err());
+        // As everywhere, null counts as left out.
+        assert!(read(serde_json::json!({"service": "apns", "live_activity_token": null})).is_ok());
+    }
+
+    #[test]
+    fn a_registration_without_live_activity_tokens_has_one_form() {
+        let plain = read(serde_json::json!({"service": "apns", "token": "t"})).unwrap();
+        for empty in [
+            serde_json::json!({}),
+            serde_json::json!(null),
+            serde_json::json!({"updates": []}),
+            serde_json::json!({"start_token": null, "updates": null}),
+        ] {
+            let registration = read(serde_json::json!({"service": "apns", "token": "t", "live_activity": empty}));
+            assert_eq!(registration.as_ref(), Ok(&plain), "{empty}");
+        }
+        assert_eq!(serde_json::to_value(&plain).unwrap(), serde_json::json!({"service": "apns", "token": "t"}));
+    }
+
+    #[test]
+    fn tokens_and_app_ids_have_a_length_and_an_alphabet() {
+        let updates = |count: usize| -> serde_json::Value {
+            (0..count).map(|n| serde_json::json!({"activity_id": format!("act_{n}"), "token": "u"})).collect()
+        };
+        let apns = |live: serde_json::Value| read(serde_json::json!({"service": "apns", "live_activity": live}));
+        for good in ["t", "a:b/c+d=", "!~", &"t".repeat(PUSH_TOKEN_MAX_BYTES)] {
+            assert!(read(serde_json::json!({"service": "apns", "token": good})).is_ok(), "{good}");
+            assert!(read(serde_json::json!({"service": "fcm", "token": good})).is_ok(), "{good}");
+            assert!(apns(serde_json::json!({"start_token": good})).is_ok(), "{good}");
+            assert!(apns(serde_json::json!({"updates": [{"activity_id": "act_1", "token": good}]})).is_ok(), "{good}");
+        }
+        for bad in ["", "a b", "a\n", "\u{7f}", "caf\u{e9}", &"t".repeat(PUSH_TOKEN_MAX_BYTES + 1)] {
+            assert!(read(serde_json::json!({"service": "apns", "token": bad})).is_err(), "{bad:?}");
+            assert!(read(serde_json::json!({"service": "fcm", "token": bad})).is_err(), "{bad:?}");
+            assert!(apns(serde_json::json!({"start_token": bad})).is_err(), "{bad:?}");
+            assert!(apns(serde_json::json!({"updates": [{"activity_id": "act_1", "token": bad}]})).is_err(), "{bad:?}");
+        }
+        for service in ["apns", "fcm"] {
+            for good in ["a", "com.example.app", "com.example.my-app_2", &"a".repeat(PUSH_APP_ID_MAX_BYTES)] {
+                assert!(read(serde_json::json!({"service": service, "app_id": good})).is_ok(), "{good}");
+            }
+            for bad in ["", "com.example/app", "a b", "a\r\nx: y", "caf\u{e9}", &"a".repeat(PUSH_APP_ID_MAX_BYTES + 1)]
+            {
+                assert!(read(serde_json::json!({"service": service, "app_id": bad})).is_err(), "{bad:?}");
+            }
+        }
+        assert!(apns(serde_json::json!({"updates": updates(LIVE_ACTIVITY_UPDATES_MAX)})).is_ok());
+        assert!(apns(serde_json::json!({"updates": updates(LIVE_ACTIVITY_UPDATES_MAX + 1)})).is_err());
+        for (name, bad) in [
+            ("no token", serde_json::json!([{"activity_id": "act_1"}])),
+            ("no activity", serde_json::json!([{"token": "u"}])),
+            ("not an identifier", serde_json::json!([{"activity_id": "a/b", "token": "u"}])),
+            ("twice", serde_json::json!([{"activity_id": "a", "token": "u"}, {"activity_id": "a", "token": "v"}])),
+        ] {
+            assert!(apns(serde_json::json!({"updates": bad})).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_browser_registration_is_for_one_key_of_the_relay() {
+        let browser = read(web_push_json(|_| {})).unwrap();
+        assert!(browser.fits_web_push_key(Some("wpk_1")));
+        assert!(!browser.fits_web_push_key(Some("wpk_2")));
+        assert!(!browser.fits_web_push_key(None), "a relay without a key sends browsers nothing");
+        for other in [PushRegistration::None, read(serde_json::json!({"service": "fcm", "token": "t"})).unwrap()] {
+            assert!(other.fits_web_push_key(None) && other.fits_web_push_key(Some("wpk_2")));
+        }
+    }
+
+    #[test]
+    fn a_web_push_key_is_a_name_and_an_uncompressed_point() {
+        let point = [&[4u8][..], &[7u8; 64]].concat();
+        let key = WebPushKey::new("wpk_1".into(), point.clone()).unwrap();
+        let value = serde_json::json!({"key_id": "wpk_1", "public_key": crate::encoding::b64_encode(&point)});
+        assert_eq!(serde_json::to_value(&key).unwrap(), value);
+        assert_eq!(serde_json::from_value::<WebPushKey>(value).unwrap(), key);
+        let read = |id: &str, bytes: &[u8]| {
+            serde_json::from_value::<WebPushKey>(
+                serde_json::json!({"key_id": id, "public_key": crate::encoding::b64_encode(bytes)}),
+            )
+        };
+        assert!(read("", &point).is_err());
+        assert!(read("a b", &point).is_err());
+        assert!(read("wpk_1", &point[..64]).is_err());
+        assert!(read("wpk_1", &[2u8; 33]).is_err());
+        assert!(read("wpk_1", &[7u8; 65]).is_err());
+        assert!(read("wpk_1", &[]).is_err());
+    }
+
+    #[test]
+    fn an_answer_says_when_there_is_more() {
+        let read = |text: &str| serde_json::from_str::<DeviceEventsResponse>(text).unwrap();
+        let last = read(r#"{"events":[],"resolved":[],"paired":true}"#);
+        assert!(!last.more);
+        assert!(serde_json::to_value(&last).unwrap().get("more").is_none(), "false is left out");
+        assert!(read(r#"{"events":[],"resolved":[],"paired":true,"more":true}"#).more);
+    }
+
+    #[test]
+    fn a_browser_registration_needs_all_its_fields_in_their_exact_form() {
         let ok = read(web_push_json(|_| {})).unwrap();
         assert_eq!(ok.service(), PushService::WebPush);
         let PushRegistration::WebPush { p256dh, auth, .. } = &ok else { panic!("{ok:?}") };
@@ -965,6 +1325,13 @@ mod tests {
                     v.as_object_mut().unwrap().remove("auth");
                 }),
             ),
+            (
+                "no key_id",
+                web_push_json(|v| {
+                    v.as_object_mut().unwrap().remove("key_id");
+                }),
+            ),
+            ("key_id that is no identifier", web_push_json(|v| v["key_id"] = "a key".into())),
             ("null auth", web_push_json(|v| v["auth"] = serde_json::Value::Null)),
             ("64-byte key", web_push_json(|v| v["p256dh"] = b64(&[&[4u8][..], &[7u8; 63]].concat()))),
             ("66-byte key", web_push_json(|v| v["p256dh"] = b64(&[&[4u8][..], &[7u8; 65]].concat()))),
@@ -986,6 +1353,7 @@ mod tests {
             endpoint: "http://push.example.net/x".into(),
             p256dh: vec![4; 65],
             auth: vec![0; 16],
+            key_id: "wpk_1".into(),
         };
         assert!(built.check().is_err());
     }
@@ -1042,8 +1410,8 @@ mod tests {
     #[test]
     fn a_late_request_cannot_put_an_old_registration_back() {
         use PushRegistrationOrder::*;
-        let old = PushRegistration::Fcm { token: Some("old".into()) };
-        let new = PushRegistration::Fcm { token: Some("new".into()) };
+        let old = PushRegistration::Fcm { token: Some("old".into()), app_id: None };
+        let new = PushRegistration::Fcm { token: Some("new".into()), app_id: None };
         let none = PushRegistration::None;
         // After pairing the relay holds a registration with timestamp 0:
         // any signed request replaces it.

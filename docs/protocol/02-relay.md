@@ -576,9 +576,9 @@ The types define no reply to either frame other than `error`.
 |:--|:--|:--|
 | `event_id` | yes | The event's identifier. It is also inside the encrypted event; the relay sees this copy |
 | `kind` | yes | How to deliver: `alert` (a visible notification), `background` (a silent push, for example to clear a resolved event) or `live_activity` (a Live Activity update only) |
-| `urgency` | yes | `low`, `normal`, `high` or `critical`. A hint for the relay's choice of push priority. The mapping is relay policy |
+| `urgency` | yes | `low`, `normal`, `high` or `critical`. What the relay sets in the push for it is in [05-phone-api.md](05-phone-api.md#kind-and-urgency) |
 | `expires_at_unix_ms` | yes | When the event stops being useful. The relay is expected not to deliver it after this time |
-| `deliveries` | yes | One entry per device: `device_id` and `ciphertext`, an envelope ([03-envelope.md](03-envelope.md)) in base64url. Each device has its own session, so the same event is encrypted once per device |
+| `deliveries` | yes | One entry per device: `device_id` and `ciphertext`, an envelope ([03-envelope.md](03-envelope.md)) in base64url. Each device has its own session, so the same event is encrypted once per device. An envelope of at most 2631 bytes travels in its push ([05-phone-api.md](05-phone-api.md#size)) |
 | `live_activity` | no | Cleartext state for a Live Activity. See [05-phone-api.md](05-phone-api.md#live-activity-state-is-cleartext) for the strict limits on what it may hold |
 
 The plaintext of each envelope is a `WorkstationMessage`
@@ -736,8 +736,9 @@ What a relay does with it:
 - It removes the event from the list of every device it was delivered to,
   and puts an entry of type `resolved` in its place
   ([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq)),
-  with the device's result when `deliveries` has one. It announces the
-  entry as `background`.
+  with the device's result when `deliveries` has one. The entry has the kind
+  `background`, and the push for it is a `clear`
+  ([05-phone-api.md](05-phone-api.md#the-body)).
 - It forgets the decisions it still holds for the event. `event.resolved`
   **acknowledges them all**.
 - It keeps the entry for 24 hours for a device that does not fetch it
@@ -783,7 +784,7 @@ feature `messages`.
 | `message_id` | yes | Chosen by the workstation, new for every message |
 | `device_id` | yes | The device the envelope is for |
 | `expires_at_unix_ms` | yes | When the relay drops the message. At most 24 hours ahead of the relay's clock (`MAX_MESSAGE_LIFETIME_MS`) |
-| `alert` | no | `true` asks the relay to announce the message with an alert push. Left out, or `false`: no push at all. The device finds the message when it next asks |
+| `alert` | no | `true` asks the relay to announce the message with an alert push, of urgency `high` ([05-phone-api.md](05-phone-api.md#the-body)). Left out, or `false`: no push at all. The device finds the message when it next asks |
 | `ciphertext` | yes | An envelope whose plaintext is a `WorkstationMessage`, base64url |
 
 The relay stores the message for the device, gives it the next `seq` of the

@@ -142,9 +142,9 @@ Before encryption the payload is framed:
 
 | Offset | Size | Field | Value |
 |--:|--:|:--|:--|
-| 0 | 1 | Compression | `0`: none. No other value is defined |
-| 1 | 4 | Payload length | Big-endian |
-| 5 | len | Payload | |
+| 0 | 1 | Compression | `0`: the payload follows as it is. `1`: the payload follows compressed ([below](#compression)). No other value is defined |
+| 1 | 4 | Length | Of what follows: the payload, or its compressed form. Big-endian |
+| 5 | len | Payload, or its compressed form | |
 | 5 + len | pad | Padding | Zero bytes, as few as make the total a multiple of 512 |
 
 <!-- include: examples/envelope/framed-plaintext.txt -->
@@ -161,8 +161,8 @@ offset  length  field           bytes
    512          (end)
 ```
 
-The padding hides the payload's exact length: an observer learns only the
-number of 512-byte blocks.
+The padding hides the exact length: an observer learns only the number of
+512-byte blocks.
 
 | Payload length | Framed length | Envelope length |
 |--:|--:|--:|
@@ -170,6 +170,8 @@ number of 512-byte blocks.
 | 508 to 1019 | 1024 | 1095 |
 | 1020 to 1531 | 1536 | 1607 |
 | 65536 (the largest) | 66048 | 66119 |
+
+(For a compressed payload, the length of the compressed form.)
 
 The largest payload a sender may seal is 65536 bytes. Larger content goes into
 a blob (below).
@@ -187,6 +189,74 @@ The messages are described in
 [05-phone-api.md](05-phone-api.md#messages-inside-envelopes). The examples
 and vectors of this section and the next three show the envelope alone, with
 payloads that are any bytes.
+
+### Compression
+
+With compression byte `1` the bytes after the length are one raw DEFLATE
+stream (RFC 1951): no zlib or gzip header, no checksum. Its output is the
+payload, byte for byte what would follow a compression byte of `0`. For a
+message from the workstation the payload is the signature and then the
+message, so the signature covers the message before it was compressed, and
+nothing about it changes.
+
+A receiver MUST read both values, in both directions. After the envelope
+authenticated, and before anything else is done with the payload:
+
+- the stream MUST end exactly where the length says. A stream that is not
+  sound, ends early, or is followed by more bytes is `envelope: bad
+  compressed payload`;
+- the output MUST be 1 to 65536 bytes. No output at all is `envelope: empty
+  compressed payload` (an empty payload is sent with compression byte `0`),
+  and more is `envelope: compressed payload too large`;
+- **the limit holds while unpacking.** A receiver MUST stop as soon as the
+  output would pass 65536 bytes, and MUST NOT unpack first and look at the
+  size afterwards. A thousand bytes can expand to a megabyte. The reference
+  receiver unpacks into a buffer of 65536 bytes and stops when it is full.
+
+These are failures like any other of `open`: the session does not change.
+
+The compressed form is at most 65536 bytes too, so an envelope is never
+longer than without compression. Which bytes an encoder makes of a payload is
+its own business: a receiver only has to decode, and two senders may give two
+streams. The reference sender puts the 64-byte signature in a stored block at
+the front, because a signature does not compress, and compresses the message
+after it.
+
+`vectors/envelope.json` holds envelopes with a compressed payload that open
+(`compressed`, and one of `signed_messages`), and one for each refusal
+(`rejections`, the names that start with `compressed_`).
+
+### When a workstation compresses
+
+The length of a compressed message depends on what it says and not only on
+how long it is. Where one part of a message is secret and another part can be
+chosen by somebody who sees the lengths, repeating a guess until the length
+drops finds the secret. Padding to 512 bytes makes this much harder and does
+not rule it out. The relay sees the lengths.
+
+Compression is therefore used for one purpose only: to make a message fit in
+its push ([05-phone-api.md](05-phone-api.md#size)). A workstation SHOULD
+seal a message
+
+- as it is, when its envelope is at most 2631 bytes;
+- compressed, when its envelope is longer than that as it is, and at most
+  2631 bytes compressed;
+- as it is otherwise. The phone fetches it either way, so there is nothing to
+  win.
+
+The length of a compressed envelope then says only "between one and five
+blocks, and more than five without compression". Secrets the workstation
+finds are replaced with markers before a message is written
+([07-events.md](07-events.md#what-the-phone-is-shown)). A workstation SHOULD
+let its user turn compression off. In the reference daemon that is the
+setting `compress_events`, which is on unless the user says otherwise. A
+phone's messages are short, and a phone SHOULD NOT compress them.
+
+Why DEFLATE. The other candidate was zstd. On eight real diffs the pure-Rust
+encoder of zstd that was tried gave 15 to 42 percent more bytes than DEFLATE;
+the C library was left out, because the phones and the browser build have no
+C code. The decoder adds 16 KB to the WebAssembly module (5.9 KB with
+brotli). In practice a diff of up to about 3.9 KB travels in its push.
 
 ## Sealing
 
@@ -309,10 +379,14 @@ does these steps in this order. The first failing step decides the error.
 12. Unframe the plaintext:
     - shorter than 5 bytes, or its length is not a multiple of 512:
       `envelope: bad plaintext framing`;
-    - compression byte not `0`: `envelope: unsupported compression`;
-    - payload length greater than the plaintext length minus 5:
+    - compression byte neither `0` nor `1`:
+      `envelope: unsupported compression`;
+    - length greater than the plaintext length minus 5:
       `envelope: bad payload length`;
-    - any padding byte not zero: `envelope: non-zero padding`.
+    - any padding byte not zero: `envelope: non-zero padding`;
+    - with compression byte `1`, unpack ([Compression](#compression)):
+      `envelope: bad compressed payload`, `envelope: empty compressed
+      payload` or `envelope: compressed payload too large`.
 13. Only now change the session: the receiving chain key becomes the chain key
     for `n + 1`, the next expected sequence number becomes `n + 1`, and the
     message keys remembered in step 11 are added to the skipped keys. If
@@ -561,9 +635,8 @@ Choices:
   could use up the numbers of the workstation's own messages and make them
   unreadable.
 
-The 64 bytes come out of what fits in a push. The inline patch limit went
-from 1,024 to 896 bytes for that reason
-([05-phone-api.md](05-phone-api.md#push-payloads)).
+The 64 bytes come out of what fits in a push
+([05-phone-api.md](05-phone-api.md#size)).
 
 ## Sequence numbers, late messages and limits
 

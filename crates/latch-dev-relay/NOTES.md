@@ -47,7 +47,8 @@ must pass it.
 ## Events
 
 - `seq` is per device, starts at 1 and rises by one for each entry of any type stored for that device: an event, a message, an event that is over. The `seq` values of one type can have gaps. **[suite]** checks that the first event has `seq` 1, that `seq` strictly increases, and that events and messages share it.
-- `events?after=N` returns entries with `seq` greater than N, lowest first, at most 50 per response, of all types together; a phone pages by asking again with the highest `seq` it received. `after` defaults to 0. Asking removes the entries of type `message` and `resolved` with a `seq` up to N, and no event. **[suite]**
+- `events?after=N` returns entries with `seq` greater than N, lowest first, at most 50 per response, of all types together, and says `more` when others wait after the last one; a phone pages by asking again with the last `seq` it received. `after` defaults to 0. Asking removes the entries of type `message` and `resolved` with a `seq` up to N, and no event. **[suite]**
+- `GET /v1/events/{event_id}` returns the one entry, for the device that signed. An event that is unknown, resolved, expired or another device's is 404 `not_found` with the same words, and so is the identifier of a message. Reading does not remove anything, and does not change what `events` returns. **[suite]**
 - An event leaves the queue only when it is resolved, when it expires, or when the device is revoked. There is no acknowledgement from the phone.
 - `event.send` is all or nothing: if any named device is not paired with this workstation, nothing is queued and the answer is `error` with `not_found`. **[suite]** checks refusal for unknown, pending, foreign and revoked devices.
 - `event.send` needs 1 to 16 deliveries, each device named once, each ciphertext 1 byte to 96 KiB; otherwise `bad_request` or `too_large`.
@@ -83,7 +84,7 @@ must pass it.
 - One notice from the workstation is kept per device, the newest, and returned in every `events` answer, whatever `after` is, until the device is revoked. **[suite]**
 - A device's notice is forwarded as `session.broken` at once when the workstation is connected. Otherwise the newest one per device is kept, outside the 256 held frames, and sent right after `hello_ack` and after the held frames, in the order of the device identifiers. **[suite]** checks the delivery to a connected workstation.
 - The relay does not look at `session_id` or `sent_at_unix_ms`: it holds no session. A notice older than the one it keeps replaces it all the same.
-- The relay sets no rate limit of its own on notices beyond the limits of every frame and request. The body cap of the phone's request is that of `push-token`, 4 KiB.
+- The relay sets no rate limit of its own on notices beyond the limits of every frame and request. The body cap of the phone's request is that of `push-token`, 64 KiB.
 - A `session.broken.send` that is taken has no answer frame. A refused one gets `error` with the frame's `device_id` as `reference`.
 
 ## Signed phone requests
@@ -94,6 +95,8 @@ must pass it.
 - For `/v1/devices/{device_id}/...` the `Latch-Device` header must equal the path's device; otherwise 401. **[suite]** checks 4xx.
 - The relay does not remember signatures, so a captured request can be replayed until its timestamp is five minutes old. Open question for the specification.
 - `push-token` replaces the whole registration and answers 204, unless the relay holds a registration from a request with a later `Latch-Timestamp`: then it changes nothing and answers 410 `expired`. The same request again is 204. The registration from pairing counts as time 0. **[suite]** checks the order, the four forms and the refused ones. The dev relay stores a registration only to name the push service in its log; tokens, and a browser's endpoint path and keys, are never logged (the endpoint's host is).
+- `GET /v1/push/web-key` is not signed and returns `web_push_key` of the configuration: by default the example key of RFC 8292, section 2.4, under the name `wpk_development`. Nothing here holds the private half, so this relay could not send a browser anything. With no key configured the answer is 404. **[suite]** takes either.
+- A browser's registration whose `key_id` is not the name of that key is 404 `not_found` in `push-token`, before the order rule, and changes nothing; in `pair/complete` it is 400 and the slot stays open. **[suite]**
 - Every refused HTTP request has a JSON body `{"code": <ErrorCode>, "message": <text>}`. The type is `latch_proto::phone::ErrorBody` (`latch_dev_relay::ErrorBody` is the same type, re-exported), and the status for each code is `latch_proto::phone::http_status`: `bad_request` and `unsupported_version` 400, `unauthorized` 401, `not_found` 404, `expired` 410, `too_large` 413, `rate_limited` and `quota_exceeded` 429, `internal` 500. This is now in the specification (`docs/protocol/05-phone-api.md`, "Answers").
 
 ## Blobs
@@ -121,7 +124,7 @@ must pass it.
 ## Size and rate limits
 
 - A WebSocket message over 1 MiB closes the connection; the relay tries to send `error` `too_large` first. **[suite]** sends 4 MiB and accepts an error frame or a closed socket.
-- Body caps: `pair/complete` 16 KiB, `push-token` and `session-broken` 4 KiB, `decision` and `messages` 128 KiB, `GET` requests no body, blob upload exactly the announced size. Larger is 413. **[suite]** sends 4 MiB and accepts any 4xx or a closed connection.
+- Body caps: `pair/complete`, `push-token` and `session-broken` 64 KiB (the largest valid registration is about 42 KB), `decision` and `messages` 128 KiB, `GET` requests no body, blob upload exactly the announced size. Larger is 413. **[suite]** sends 4 MiB and accepts any 4xx or a closed connection.
 - An oversized body is read and thrown away (up to 32 MiB) before the 413 is sent, so the client can read the answer.
 - Each WebSocket may send 100 frames a second with a burst of 200. A frame over the limit is dropped and answered with `error` `rate_limited`; the connection stays open.
 - Each HTTP connection may make 100 requests a second with a burst of 200; over that is 429. The limit is per TCP connection, so it does not slow a client that opens many connections.
@@ -129,4 +132,4 @@ must pass it.
 
 ## Not implemented
 
-- Push delivery (logged instead), accounts, persistence, TLS, metrics.
+- Push delivery (logged instead; for a browser nothing is logged as pushed but alerts), cross-origin headers (a relay that serves a web app from another origin needs them), accounts, persistence, TLS, metrics.

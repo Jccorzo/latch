@@ -3,7 +3,8 @@
 use latch_proto::ids::is_valid_id;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
-    PairCompleteRequest, PushEnvironment as ProtoPushEnvironment, PushRegistration as ProtoPushRegistration,
+    LiveActivityTokens as ProtoLiveActivityTokens, LiveActivityUpdate as ProtoLiveActivityUpdate, PairCompleteRequest,
+    PushEnvironment as ProtoPushEnvironment, PushRegistration as ProtoPushRegistration,
 };
 use latch_proto::relay::RelayDevice;
 use zeroize::Zeroizing;
@@ -113,12 +114,40 @@ pub enum PushEnvironment {
     Production,
 }
 
+/// The tokens for this app's Live Activities.
+///
+/// They are part of the registration, which is sent whole: name every
+/// activity that is running, and leave out one that is over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct LiveActivityTokens {
+    /// The token that starts an activity while the app is not running.
+    pub start_token: Option<String>,
+    /// The running activities, at most 8, each once.
+    pub updates: Vec<LiveActivityUpdate>,
+}
+
+/// One running Live Activity and the token that updates it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct LiveActivityUpdate {
+    /// The activity's identifier: 1 to 64 characters from
+    /// `A-Z a-z 0-9 _ - .`.
+    pub activity_id: String,
+    /// The token for updates of this activity.
+    pub token: String,
+}
+
 /// How the relay reaches this device: one service, with that service's
 /// fields and no others. The relay reads these; they are not secret from
 /// it.
 ///
 /// A registration replaces the one the relay holds, as a whole. To turn
 /// push off, register `NoPush`.
+///
+/// A token is 1 to 4096 characters of printable ASCII. `app_id` is 1 to 155
+/// characters from `A-Z a-z 0-9 . - _`; without it, the relay uses the app
+/// it is set up for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PushRegistration {
@@ -126,8 +155,10 @@ pub enum PushRegistration {
     Apns {
         /// The token for alerts and background pushes.
         token: Option<String>,
-        /// The token for Live Activity updates.
-        live_activity_token: Option<String>,
+        /// The app's bundle identifier.
+        app_id: Option<String>,
+        /// The tokens for Live Activities, when the app has any.
+        live_activity: Option<LiveActivityTokens>,
         /// Which side of the service the tokens are for.
         environment: Option<PushEnvironment>,
     },
@@ -135,6 +166,8 @@ pub enum PushRegistration {
     Fcm {
         /// The registration token.
         token: Option<String>,
+        /// The app's application identifier.
+        app_id: Option<String>,
     },
     /// A browser's push subscription.
     WebPush {
@@ -147,9 +180,22 @@ pub enum PushRegistration {
         /// The subscription's `auth` secret as bytes: 16. In a browser:
         /// `subscription.getKey("auth")`.
         auth: Vec<u8>,
+        /// The `key_id` of the relay key the subscription was made with:
+        /// [`crate::WebPushKey::key_id`].
+        key_id: String,
     },
     /// No push service. The device polls.
     NoPush,
+}
+
+impl LiveActivityTokens {
+    fn into_proto(self) -> ProtoLiveActivityTokens {
+        let update = |u: LiveActivityUpdate| ProtoLiveActivityUpdate { activity_id: u.activity_id, token: u.token };
+        ProtoLiveActivityTokens {
+            start_token: self.start_token,
+            updates: self.updates.into_iter().map(update).collect(),
+        }
+    }
 }
 
 impl PushRegistration {
@@ -158,17 +204,18 @@ impl PushRegistration {
     /// applies.
     pub(crate) fn into_proto(self) -> Result<ProtoPushRegistration, LatchError> {
         let registration = match self {
-            PushRegistration::Apns { token, live_activity_token, environment } => ProtoPushRegistration::Apns {
+            PushRegistration::Apns { token, app_id, live_activity, environment } => ProtoPushRegistration::Apns {
                 token,
-                live_activity_token,
+                app_id,
+                live_activity: live_activity.map(LiveActivityTokens::into_proto).unwrap_or_default(),
                 environment: environment.map(|e| match e {
                     PushEnvironment::Sandbox => ProtoPushEnvironment::Sandbox,
                     PushEnvironment::Production => ProtoPushEnvironment::Production,
                 }),
             },
-            PushRegistration::Fcm { token } => ProtoPushRegistration::Fcm { token },
-            PushRegistration::WebPush { endpoint, p256dh, auth } => {
-                ProtoPushRegistration::WebPush { endpoint, p256dh, auth }
+            PushRegistration::Fcm { token, app_id } => ProtoPushRegistration::Fcm { token, app_id },
+            PushRegistration::WebPush { endpoint, p256dh, auth, key_id } => {
+                ProtoPushRegistration::WebPush { endpoint, p256dh, auth, key_id }
             }
             PushRegistration::NoPush => ProtoPushRegistration::None,
         };

@@ -3,13 +3,11 @@
 //! Every JSON example is a value of a `latch-proto` type, serialised by that
 //! type. An example therefore cannot show a field the type does not have.
 
-use latch_crypto::session::Role;
+use latch_crypto::session::{deflate_for_vectors, deflated_envelope_len, Role};
 use latch_proto::decision::{
     DecisionKind, SignedDecision, MAX_COMMENTS, MAX_COMMENTS_TEXT_BYTES, MAX_COMMENT_TEXT_BYTES, MAX_GRANT_TTL_SECONDS,
 };
-use latch_proto::event::{
-    Capabilities, Event, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary, INLINE_PATCH_MAX_BYTES,
-};
+use latch_proto::event::{Capabilities, Event, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary};
 use latch_proto::local::{
     ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, DeviceSummary, GateMode, GateOutcome, LocalErrorCode,
     Notice, Operation, Outcome, PendingSummary, QuotaStatus, RelayDisconnectReason, Request, Response, Verdict,
@@ -17,8 +15,9 @@ use latch_proto::local::{
 };
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
-    http_status, DecisionRequest, DeviceEventsResponse, EntryType, ErrorBody, MessageRequest, PairCompleteRequest,
-    PhoneMessage, PushEnvironment, PushRegistration, QueuedEvent, SessionBrokenRequest, WorkstationMessage,
+    http_status, DecisionRequest, DeviceEventsResponse, EntryType, ErrorBody, LiveActivityTokens, LiveActivityUpdate,
+    MessageRequest, PairCompleteRequest, PhoneMessage, PushEnvironment, PushRegistration, QueuedEvent,
+    SessionBrokenRequest, WebPushKey, WorkstationMessage, MESSAGE_SIGNATURE_LEN,
 };
 use latch_proto::relay::{
     Delivery, DeliveryKind, ErrorCode, LiveActivityState, LiveActivityStatus, Quota, RelayDevice, RelayFrame, Urgency,
@@ -82,6 +81,19 @@ pub fn message_request_body(pairing: &PairingFile) -> String {
     serde_json::to_string(&request).expect("request serialises")
 }
 
+/// The example registration of an iPhone, with a Live Activity on show.
+fn apns_registration() -> PushRegistration {
+    PushRegistration::Apns {
+        token: Some("00".repeat(32)),
+        app_id: Some("com.example.latch".into()),
+        live_activity: LiveActivityTokens {
+            start_token: Some("11".repeat(32)),
+            updates: vec![LiveActivityUpdate { activity_id: "example-activity-1".into(), token: "22".repeat(32) }],
+        },
+        environment: Some(PushEnvironment::Production),
+    }
+}
+
 /// A table of envelope sizes: for each number of padding blocks, the
 /// largest payload, the envelope length and its base64url length; then the
 /// same for the example messages of the pairing vector.
@@ -90,13 +102,9 @@ pub fn blocks_for(payload_len: usize) -> usize {
     (5 + payload_len).div_ceil(crate::manual::PAD_BLOCK)
 }
 
-/// The length of the message that carries the example approval request with
-/// the largest inline diff.
-pub fn largest_inline_diff_payload_len() -> usize {
-    let event = fixtures::approval_event_with_largest_inline_diff();
-    // The payload is the workstation's signature, then the message.
-    latch_proto::phone::MESSAGE_SIGNATURE_LEN
-        + serde_json::to_vec(&WorkstationMessage::Event { event: Box::new(event) }).expect("an event serialises").len()
+/// The message that carries `event`, as the workstation writes it.
+pub fn event_message(event: Event) -> Vec<u8> {
+    serde_json::to_vec(&WorkstationMessage::Event { event: Box::new(event) }).expect("an event serialises")
 }
 
 fn envelope_sizes(pairing: &PairingFile) -> String {
@@ -132,10 +140,14 @@ fn envelope_sizes(pairing: &PairingFile) -> String {
         assert_eq!(envelope.envelope_hex.len() / 2, envelope_len(blocks_for(payload_len)));
         row(name, payload_len);
     }
-    row(
-        &format!("event (that request with a {INLINE_PATCH_MAX_BYTES}-byte inline diff)"),
-        largest_inline_diff_payload_len(),
-    );
+    let with_diff = event_message(fixtures::approval_event_with_long_inline_diff());
+    // The payload is the workstation's signature, then the message.
+    row("event (that request with a diff of 40 changed lines)", MESSAGE_SIGNATURE_LEN + with_diff.len());
+    // Compressed: the signature in a stored block, whose header is 5 bytes,
+    // then the stream.
+    let stream = 5 + MESSAGE_SIGNATURE_LEN + deflate_for_vectors(&with_diff).len();
+    assert_eq!(envelope_len(blocks_for(stream)), deflated_envelope_len(&with_diff));
+    row("event (the same, compressed)", stream);
     out
 }
 
@@ -190,7 +202,7 @@ fn indent_json(compact: &str) -> String {
 
 /// The examples of the push body: the body, where it sits in each service's
 /// message, what a relay sets by urgency, and how the size limit is derived.
-fn push_examples(out: &mut Out, envelope: &[u8]) {
+fn push_examples(out: &mut Out, envelope: &[u8], refused: &[u8], accepted: &[u8]) {
     use crate::vectors::push_body::{service_case, ServiceCase};
     use latch_proto::push::{self, PushBody, PushKind, PushSubject};
 
@@ -198,10 +210,25 @@ fn push_examples(out: &mut Out, envelope: &[u8]) {
     let event = PushSubject::Event(&event_id);
     let alert = PushBody::new(PushKind::Alert, event, &device_id, 4, fixtures::EXPIRES_AT, Some(envelope));
     assert!(alert.envelope.is_some(), "the example envelope fits in a push");
-    let clear = PushBody::new(PushKind::Clear, event, &device_id, 5, fixtures::EXPIRES_AT, None);
+    // The same three deliveries as in the example of the events answer.
     let message_id = fixtures::message_id();
-    let about_message =
-        PushBody::new(PushKind::Alert, PushSubject::Message(&message_id), &device_id, 6, fixtures::EXPIRES_AT, None);
+    let about_message = PushBody::new(
+        PushKind::Alert,
+        PushSubject::Message(&message_id),
+        &device_id,
+        5,
+        fixtures::DECIDED_AT + 3_600_000,
+        Some(refused),
+    );
+    let clear = PushBody::new(
+        PushKind::Clear,
+        event,
+        &device_id,
+        7,
+        fixtures::DECIDED_AT + RESULT_LIFETIME_MS,
+        Some(accepted),
+    );
+    assert!(about_message.envelope.is_some() && clear.envelope.is_some(), "results fit in a push");
     out.json("phone/push-body.json", &alert);
     out.json("phone/push-body-clear.json", &clear);
     out.json("phone/push-body-message.json", &about_message);
@@ -782,28 +809,16 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     // Phone API.
     out.json(
         "phone/pair-complete-request.json",
-        &PairCompleteRequest {
-            device: relay_device(),
-            handshake,
-            push: Some(PushRegistration::Apns {
-                token: Some("00".repeat(32)),
-                live_activity_token: Some("11".repeat(32)),
-                environment: Some(PushEnvironment::Production),
-            }),
-        },
+        &PairCompleteRequest { device: relay_device(), handshake, push: Some(apns_registration()) },
     );
     out.json(
         "phone/push-registration.json",
-        &PushRegistration::Fcm { token: Some("example-fcm-registration-token".into()) },
-    );
-    out.json(
-        "phone/push-registration-apns.json",
-        &PushRegistration::Apns {
-            token: Some("00".repeat(32)),
-            live_activity_token: Some("11".repeat(32)),
-            environment: Some(PushEnvironment::Production),
+        &PushRegistration::Fcm {
+            token: Some("example-fcm-registration-token".into()),
+            app_id: Some("com.example.latch".into()),
         },
     );
+    out.json("phone/push-registration-apns.json", &apns_registration());
     out.json(
         "phone/push-registration-web-push.json",
         &serde_json::from_value::<PushRegistration>(crate::vectors::push::web_push_example())
@@ -811,18 +826,25 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     );
     out.json("phone/push-registration-none.json", &PushRegistration::None);
     out.json(
+        "phone/web-push-key.json",
+        &WebPushKey::new(fixtures::WEB_PUSH_KEY_ID.into(), fixtures::web_push_public_key())
+            .expect("the example key is valid"),
+    );
+    let queued = QueuedEvent {
+        seq: 4,
+        entry: EntryType::Event,
+        event_id: fixtures::event_id(),
+        message_id: None,
+        kind: DeliveryKind::Alert,
+        expires_at_unix_ms: fixtures::EXPIRES_AT,
+        ciphertext: envelope_bytes(1),
+    };
+    out.json("phone/queued-event.json", &queued);
+    out.json(
         "phone/device-events-response.json",
         &DeviceEventsResponse {
             events: vec![
-                QueuedEvent {
-                    seq: 4,
-                    entry: EntryType::Event,
-                    event_id: fixtures::event_id(),
-                    message_id: None,
-                    kind: DeliveryKind::Alert,
-                    expires_at_unix_ms: fixtures::EXPIRES_AT,
-                    ciphertext: envelope_bytes(1),
-                },
+                queued,
                 QueuedEvent {
                     seq: 5,
                     entry: EntryType::Message,
@@ -842,6 +864,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                     ciphertext: result_envelope("decision_accepted"),
                 },
             ],
+            more: true,
             paired: true,
             pairing_reveal: None,
             session_broken: None,
@@ -851,6 +874,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         "phone/device-events-response-pairing.json",
         &DeviceEventsResponse {
             events: Vec::new(),
+            more: false,
             paired: false,
             pairing_reveal: Some(fixtures::PAIRING_REVEAL.to_vec()),
             session_broken: None,
@@ -860,6 +884,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         "phone/device-events-response-session-broken.json",
         &DeviceEventsResponse {
             events: Vec::new(),
+            more: false,
             paired: true,
             pairing_reveal: None,
             session_broken: Some(from_workstation.notice.clone()),
@@ -884,7 +909,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     }
     out.text("phone/request-headers.txt", headers);
     out.text("phone/envelope-sizes.txt", envelope_sizes(src.pairing));
-    push_examples(&mut out, &envelope_bytes(1));
+    push_examples(&mut out, &envelope_bytes(1), &result_envelope("decision_refused"), &result_envelope("decision_accepted"));
     out.json(
         "phone/error.json",
         &ErrorBody { code: ErrorCode::NotFound, message: "no pending event with this id for this device".into() },

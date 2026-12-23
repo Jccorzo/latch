@@ -374,12 +374,12 @@ another value (`latch-vectors` has a test that says so).
 | `insertions` | yes | Lines added |
 | `deletions` | yes | Lines removed |
 | `paths` | default: empty; left out when empty | The files the diff changes; see [Paths](#paths) |
-| `inline_hunks` | no | The diff itself, when it is at most 896 bytes |
+| `inline_hunks` | no | The diff itself, when it is at most 8192 bytes |
 | `external_blob` | no | A reference to an encrypted blob, when it is larger |
 | `secrets_hidden` | default `0`; left out when `0` | How many secrets were replaced by markers in the patch and its paths |
 | `hidden_by_repository_rules` | default `0`; left out when `0` | How many of those were found by rules that come from the repository itself and not from the workstation's own. Never more than `secrets_hidden` |
 | `nested_repositories` | default: empty; left out when empty | Paths, scrubbed, of repositories inside the working tree whose own changes are **not** in this diff |
-| `patch_omitted` | default `false`; left out when `false` | `true` when there is a patch and the event carries neither `inline_hunks` nor `external_blob` for it: it is over the blob limit, or could not be made safe to send |
+| `patch_omitted` | default `false`; left out when `false` | `true` when there is a patch and the event carries neither `inline_hunks` nor `external_blob` for it: it is too large, or could not be made safe to send, or was left out so that the event travels in its push ([05-phone-api.md](05-phone-api.md#size)) |
 
 #### Paths
 
@@ -426,21 +426,34 @@ SHOULD show each of them when set:
 
 | Constant | Value | Applies to |
 |:--|:--|:--|
-| `INLINE_PATCH_MAX_BYTES` | 896 | `inline_hunks.data`, decoded. A larger patch goes into a blob |
+| `INLINE_PATCH_MAX_BYTES` | 8192 | The patch in `inline_hunks`, as UTF-8 (for `plain`, decoded). A larger patch goes into a blob |
 | `BLOB_MAX_BYTES` | 5,000,000 | A blob as stored: nonce, ciphertext and tag. The largest patch is therefore 4,999,960 bytes. A larger one is not sent, and the summary says `patch_omitted` |
 
 A workstation MUST NOT send more than `INLINE_PATCH_MAX_BYTES` inline. The
-value is chosen so that an approval request with an inline diff still fits in
-a push; the arithmetic is in
-[05-phone-api.md](05-phone-api.md#push-payloads). A phone SHOULD refuse to
-download a blob whose `size` is over `BLOB_MAX_BYTES`.
+value is a ceiling, and not a promise that a patch of that size travels in a
+push: whether an event does is decided by the length of its envelope, after
+compression ([05-phone-api.md](05-phone-api.md#size)). It is chosen so that
+the event stays a message an envelope can carry whatever the patch holds: a
+character can take six bytes in JSON, and 8192 of them leave room for the
+rest of the event in 65,536 bytes. A phone SHOULD refuse to download a blob
+whose `size` is over `BLOB_MAX_BYTES`.
 
-`inline_hunks`:
+`inline_hunks` is one object. `encoding` says which other member holds the
+patch:
 
-| Field | Value |
-|:--|:--|
-| `encoding` | `plain`: a UTF-8 unified diff. No other value is defined. An open enumeration: a phone that does not know the encoding shows the summary without the patch |
-| `data` | The diff bytes, base64url |
+| `encoding` | Other member | Written by |
+|:--|:--|:--|
+| `text` | `text`: a unified diff, as a JSON string | Every workstation. **A workstation sends a phone no other form** |
+| `plain` | `data`: the bytes of a UTF-8 unified diff, base64url | Version 0.1.0-alpha.1, and an adapter that hands its diff to the daemon. A reader still takes it |
+
+A reader refuses an event whose `encoding` is one of these two and whose
+other member is missing or not in its form: it is a broken message. `encoding`
+is an open enumeration: a phone that does not know the encoding keeps the
+object as it is and shows the summary without the patch. When the bytes of a
+`plain` patch are not UTF-8, there is no patch to show either.
+
+`text` replaces `plain` because base64 costs a third of the room, and hides
+the text from compression.
 
 <!-- include: examples/events/diff-review-inline.json -->
 ```json
@@ -469,8 +482,8 @@ download a blob whose `size` is over `BLOB_MAX_BYTES`.
       "src/retry.rs"
     ],
     "inline_hunks": {
-      "encoding": "plain",
-      "data": "LS0tIGEvc3JjL3JldHJ5LnJzCisrKyBiL3NyYy9yZXRyeS5ycwpAQCAtMSwzICsxLDMgQEAKIGZuIHJldHJpZXMoKSAtPiB1MzIgewotICAgIDMKKyAgICA1CiB9Cg"
+      "encoding": "text",
+      "text": "--- a/src/retry.rs\n+++ b/src/retry.rs\n@@ -1,3 +1,3 @@\n fn retries() -> u32 {\n-    3\n+    5\n }\n"
     }
   },
   "capabilities": {

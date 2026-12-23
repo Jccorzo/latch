@@ -77,13 +77,14 @@ function withSessionId(state: Uint8Array, sessionId: string): Uint8Array {
 }
 
 /** A push subscription as a browser gives one, with made-up values. */
-async function subscription(): Promise<latch.PushRegistration> {
+async function subscription(keyId: string): Promise<latch.PushRegistration> {
   const pair = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
   return {
     type: "webPush",
     endpoint: "https://push.example.net/send/0f3a9c",
     p256dh: new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey)),
     auth: crypto.getRandomValues(new Uint8Array(16)),
+    keyId,
   };
 }
 
@@ -177,7 +178,19 @@ async function approval(env: Environment): Promise<Facts> {
   const { deviceId } = phone.pairing;
 
   // A push subscription, registered with a request the auth key signs.
-  await phone.registerPush(await subscription());
+  // It is made for the key the relay names. One made for another key is
+  // refused, and the web app subscribes again.
+  const key = await phone.webPushKey();
+  equal(key.publicKey.length, 65, "the relay's public key, uncompressed");
+  let otherKey: number | string = "accepted";
+  try {
+    await phone.registerPush(await subscription("wpk_of_yesterday"));
+  } catch (error) {
+    if (!(error instanceof RelayRefused)) throw error;
+    otherKey = error.status;
+  }
+  equal(otherKey, 404, "a subscription made for another key");
+  await phone.registerPush(await subscription(key.keyId));
   const relayLog = async () => ((await env.control({ op: "relayLog" })).lines as string[]).join("\n");
   expect(
     (await relayLog()).includes(`device ${deviceId}: push registration service=web_push endpoint host=push.example.net keys=present`),
@@ -193,6 +206,13 @@ async function approval(env: Environment): Promise<Facts> {
   expect(event.summary.acceptedDecisions.includes("approve"), "the event takes an approval");
   expect(!event.summary.biometricDecisions.includes("approve"), "a medium risk needs no biometric check");
   expect((await relayLog()).includes(`would push to ${deviceId} via web_push`), "the relay would have pushed to the browser");
+
+  // The same event by its identifier, as for a push without an envelope.
+  const lastSeq = phone.pairing.lastSeq;
+  const fetched = await phone.fetchEvent(event.summary.eventId);
+  equal(fetched.eventId, event.summary.eventId, "the event fetched by its identifier");
+  equal(fetched.seq, lastSeq, "its number");
+  equal(phone.pairing.lastSeq, lastSeq, "the number to ask with, after fetching one event");
 
   // The user approves. WebCrypto signs; the daemon lets the command run.
   const before = latch.sessionInfo((await phone.store.load())!).generation;

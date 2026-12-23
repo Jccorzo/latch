@@ -3,7 +3,7 @@
 
 use latch_proto::command::{CommandOutcome, CommandRefusal};
 use latch_proto::decision::{DecisionKind, UserPresence};
-use latch_proto::event::{Event, EventType, HunkEncoding, RiskLevel};
+use latch_proto::event::{Event, EventType, InlineHunks, RiskLevel};
 use latch_proto::pairing::{DeviceDescription, DevicePlatform};
 use latch_proto::phone::{
     DecisionOutcome, DeviceEventsResponse, EndedBy, EntryType, ErrorBody, PhoneMessage, QueuedEvent, RefusalReason,
@@ -128,7 +128,9 @@ fn encoded_event() -> Event {
     let mut event = fixtures::diff_event_inline();
     event.event_id = fixtures::id(latch_proto::ids::EVENT_PREFIX, 17);
     let hunks = event.diff_summary.as_mut().and_then(|d| d.inline_hunks.as_mut()).expect("the fixture has a patch");
-    hunks.encoding = HunkEncoding::Unknown(UNKNOWN_ENCODING.into());
+    // As a later version might write it, with a member of its own.
+    let later = serde_json::json!({ "encoding": UNKNOWN_ENCODING, "data": "AAEC" });
+    *hunks = serde_json::from_value::<InlineHunks>(later).expect("an unknown encoding is read");
     event
 }
 
@@ -182,7 +184,8 @@ pub fn generate() -> UnknownFile {
             "hunk_encoding",
             "HunkEncoding, in `event.diff_summary.inline_hunks.encoding`",
             UNKNOWN_ENCODING,
-            "The event is read. A phone shows the diff summary and says that it cannot show the patch.",
+            "The event is read, and the object is kept as it is. A phone shows the diff summary and says that it \
+             cannot show the patch.",
             ReadAs::Event,
             Kept,
             text(&encoded_event()),

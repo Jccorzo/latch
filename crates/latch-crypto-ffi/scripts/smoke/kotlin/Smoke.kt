@@ -9,6 +9,7 @@ import java.security.KeyPair
 import java.security.KeyPairGenerator
 import java.security.Signature
 import java.security.spec.ECGenParameterSpec
+import java.util.Base64
 import latch.crypto.*
 
 fun hex(bytes: ByteArray): String = bytes.joinToString("") { "%02x".format(it) }
@@ -101,8 +102,24 @@ fun main(args: Array<String>) {
     check(paired.message is IncomingMessage.Paired)
     expectError<LatchException.Replay>("opening an envelope twice") { openEnvelope(state, pairedEnvelope) }
 
-    // A high-risk event, approved with a DER signature.
-    val first = openEnvelope(state, unhex(workstation.ask("event HIGH", "envelope")))
+    // A registration with a Live Activity on show, and one the library refuses.
+    val activity = LiveActivityTokens(null, listOf(LiveActivityUpdate("activity-1", "746f6b656e")))
+    val registration =
+        pushTokenRequest(
+            pairing.deviceId, PushRegistration.Apns("74657374", "com.example.latch", activity, PushEnvironment.SANDBOX))
+    check(registration.method == "PUT")
+    expectError<LatchException.InvalidArgument>("a token with a space") {
+        pushTokenRequest(pairing.deviceId, PushRegistration.Fcm("a token", null))
+    }
+
+    // A high-risk event that arrives in a push, approved with a DER signature.
+    val carried =
+        Base64.getUrlEncoder().withoutPadding().encodeToString(unhex(workstation.ask("event HIGH", "envelope")))
+    val text =
+        """{"v":"1","k":"alert","e":"evt_smoke","d":"${pairing.deviceId}","s":"3","x":"1800000000000","c":"$carried"}"""
+    val push = parsePushBody(text.toByteArray())
+    check(push.kind == PushKind.ALERT && push.eventId == "evt_smoke" && push.deviceId == pairing.deviceId)
+    val first = openEnvelope(state, push.envelope!!)
     state = first.newState
     val high = first.message as IncomingMessage.Event
     check(high.summary.riskLevel == RiskLevel.HIGH)

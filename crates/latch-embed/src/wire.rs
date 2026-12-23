@@ -269,7 +269,7 @@ fn base64url(bytes: &[u8]) -> String {
 /// that this copy of its field names cannot drift.
 #[cfg(test)]
 mod tests {
-    use latch_proto::event::{HunkEncoding, LoopKind};
+    use latch_proto::event::{InlineHunks, LoopKind};
     use latch_proto::local as reference;
 
     use super::*;
@@ -344,7 +344,7 @@ mod tests {
         // This crate withdraws by closing the connection, so it sends no key.
         assert_eq!(withdraw_key, None);
         let hunks = diff.unwrap().inline_hunks.unwrap();
-        assert_eq!((hunks.encoding, hunks.data), (HunkEncoding::Plain, "+é\n-b\n".as_bytes().to_vec()));
+        assert_eq!(hunks, InlineHunks::Plain("+é\n-b\n".as_bytes().to_vec()));
     }
 
     #[test]

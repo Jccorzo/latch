@@ -722,7 +722,7 @@ The relay:
    `pair.reject`, forgets it.
 
 The relay learns the device identifier, the device's request key and its push
-tokens from the request body. It does not learn the decision key, the label or
+registration from the request body. It does not learn the decision key, the label or
 the platform, which are inside the encrypted payload. It learns the reveal
 value, which is not secret once the workstation has sent it, and it cannot
 check it: it never sees the link, and so never sees the commitment.
@@ -731,6 +731,10 @@ The relay checks that the `device_id` in the request is the identifier that
 the `auth_key` next to it gives, and refuses the request otherwise
 ([05-phone-api.md](05-phone-api.md)). It also refuses a `device_id` it
 already has: a device identifier belongs to one pairing with one workstation.
+And it refuses a browser's push registration made for another key than the
+relay's present one; the slot stays open, so the web app can subscribe again
+and send the request again
+([05-phone-api.md](05-phone-api.md#a-subscription-made-for-another-key)).
 
 The `device` object the relay forwards in `pair.completed` is **not
 authenticated**: the relay could change it. The authenticated copy of

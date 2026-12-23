@@ -8,8 +8,9 @@ use latch_proto::ids::is_valid_id;
 use latch_proto::pairing::validate_relay_url;
 use latch_proto::phone::{
     request_signing_input as proto_signing_input, DeviceEventsResponse, EntryType as ProtoEntryType, ErrorBody,
-    HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
+    QueuedEvent, WebPushKey as ProtoWebPushKey, HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
 };
+use latch_proto::push::{PushBody as ProtoPushBody, PushKind as ProtoPushKind};
 use latch_proto::relay::{DeliveryKind as ProtoDeliveryKind, ErrorCode};
 
 use crate::error::{guard, LatchError};
@@ -313,6 +314,70 @@ pub fn events_request(device_id: String, after_seq: u64) -> Result<RelayRequest,
     })
 }
 
+/// The request that fetches one event: for a push that came without its
+/// envelope ([`PushBody::envelope`]).
+///
+/// Read the answer with [`parse_event_response`]. A refusal with
+/// `RelayErrorCode::NotFound` means that there is nothing left to show: the
+/// event is over, or was never for this phone. Fetching one event does not
+/// change what [`events_request`] returns, and does not move `after_seq`.
+///
+/// Errors: `InvalidArgument` (an identifier is malformed).
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn event_request(device_id: String, event_id: String) -> Result<RelayRequest, LatchError> {
+    guard(|| {
+        // The path does not name the device. A malformed one would only be
+        // found when the request is signed.
+        path_segment(&device_id).ok_or(LatchError::InvalidArgument("the device identifier is not valid"))?;
+        let id = path_segment(&event_id).ok_or(LatchError::InvalidArgument("the event identifier is not valid"))?;
+        Ok(RelayRequest { method: "GET".into(), path: format!("/v1/events/{id}"), body: Vec::new() })
+    })
+}
+
+/// The request for the key a relay signs its pushes to browsers with. It is
+/// ready to send: it is not signed, and a web app may make it before it is
+/// paired.
+///
+/// Read the answer with [`parse_web_push_key`]. A refusal with
+/// `RelayErrorCode::NotFound` means that this relay sends no pushes to
+/// browsers.
+///
+/// Errors: `InvalidArgument` (the relay URL is malformed).
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn web_push_key_request(relay_url: String) -> Result<HttpRequest, LatchError> {
+    guard(|| {
+        let request = RelayRequest { method: "GET".into(), path: "/v1/push/web-key".into(), body: Vec::new() };
+        http_request(&relay_url, &request, None)
+    })
+}
+
+/// The key a relay signs its pushes to browsers with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct WebPushKey {
+    /// The relay's name for the key. Send it with the subscription
+    /// (`PushRegistration::WebPush`) and keep it: when the relay names
+    /// another one, the subscription is of no use any more, and the web app
+    /// has to subscribe and register again.
+    pub key_id: String,
+    /// The public key, 65 bytes: the `applicationServerKey` of
+    /// `pushManager.subscribe`.
+    pub public_key: Vec<u8>,
+}
+
+/// Reads the body of the relay's answer to [`web_push_key_request`].
+///
+/// Errors: `InvalidArgument` (the body is not the JSON the protocol
+/// defines).
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn parse_web_push_key(body: Vec<u8>) -> Result<WebPushKey, LatchError> {
+    guard(|| {
+        let key: ProtoWebPushKey =
+            serde_json::from_slice(&body).map_err(|_| LatchError::InvalidArgument("the body is not a Web Push key"))?;
+        Ok(WebPushKey { key_id: key.key_id, public_key: key.public_key })
+    })
+}
+
 /// The request that registers this device's way of being woken, or
 /// replaces the one the relay holds.
 ///
@@ -324,10 +389,16 @@ pub fn events_request(device_id: String, after_seq: u64) -> Result<RelayRequest,
 /// when a registration changes, send the new one in a new request and stop
 /// retrying the old one.
 ///
+/// A browser's registration is answered 404 (`RelayErrorCode::NotFound`)
+/// when it was made for another key than the relay's current one. Ask for
+/// the key again ([`web_push_key_request`]), subscribe with it and register
+/// the new subscription.
+///
 /// Errors: `InvalidArgument` (the device identifier is malformed, or the
-/// registration is not valid: for a browser, the endpoint is not an
+/// registration is not valid: a token or `app_id` breaks the rules of
+/// [`PushRegistration`]; or, for a browser, the endpoint is not an
 /// `https://` URL of a named host, `p256dh` is not 65 bytes starting with
-/// `0x04`, or `auth` is not 16 bytes).
+/// `0x04`, `auth` is not 16 bytes, or `key_id` is not an identifier).
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn push_token_request(device_id: String, push: PushRegistration) -> Result<RelayRequest, LatchError> {
     guard(|| {
@@ -402,6 +473,9 @@ pub struct EventsResponse {
     /// are not events, and the word that an event is over. Handle them in
     /// this order.
     pub entries: Vec<QueuedEntry>,
+    /// True when the relay holds more than fits in one answer. Ask again
+    /// at once, with the highest `seq` of `entries`.
+    pub more: bool,
     /// During pairing: the value the workstation revealed, once it has read
     /// this phone's pairing message. Pass it to `pairing_code`, which
     /// checks it and gives the six digits to show. Absent before that.
@@ -422,28 +496,7 @@ pub fn parse_events_response(body: Vec<u8>) -> Result<EventsResponse, LatchError
     guard(|| {
         let response: DeviceEventsResponse = serde_json::from_slice(&body)
             .map_err(|_| LatchError::InvalidArgument("the body is not an events response"))?;
-        let mut entries: Vec<QueuedEntry> = response
-            .events
-            .into_iter()
-            .map(|queued| QueuedEntry {
-                seq: queued.seq,
-                entry_type: match queued.entry {
-                    ProtoEntryType::Event => EntryType::Event,
-                    ProtoEntryType::Message => EntryType::Message,
-                    ProtoEntryType::Resolved => EntryType::Resolved,
-                    ProtoEntryType::Unknown(_) => EntryType::Unknown,
-                },
-                event_id: Some(queued.event_id).filter(|id| !id.is_empty()),
-                message_id: queued.message_id,
-                kind: match queued.kind {
-                    ProtoDeliveryKind::Alert => DeliveryKind::Alert,
-                    ProtoDeliveryKind::Background => DeliveryKind::Background,
-                    ProtoDeliveryKind::LiveActivity => DeliveryKind::LiveActivity,
-                },
-                expires_at_unix_ms: queued.expires_at_unix_ms,
-                envelope: Some(queued.ciphertext).filter(|envelope| !envelope.is_empty()),
-            })
-            .collect();
+        let mut entries: Vec<QueuedEntry> = response.events.into_iter().map(QueuedEntry::from).collect();
         entries.sort_by_key(|e| e.seq);
         let session_broken = match &response.session_broken {
             Some(notice) => Some(serde_json::to_vec(notice).map_err(|_| LatchError::Internal)?),
@@ -452,8 +505,126 @@ pub fn parse_events_response(body: Vec<u8>) -> Result<EventsResponse, LatchError
         Ok(EventsResponse {
             paired: response.paired,
             entries,
+            more: response.more,
             pairing_reveal: response.pairing_reveal,
             session_broken,
+        })
+    })
+}
+
+impl From<QueuedEvent> for QueuedEntry {
+    fn from(queued: QueuedEvent) -> Self {
+        QueuedEntry {
+            seq: queued.seq,
+            entry_type: match queued.entry {
+                ProtoEntryType::Event => EntryType::Event,
+                ProtoEntryType::Message => EntryType::Message,
+                ProtoEntryType::Resolved => EntryType::Resolved,
+                ProtoEntryType::Unknown(_) => EntryType::Unknown,
+            },
+            event_id: Some(queued.event_id).filter(|id| !id.is_empty()),
+            message_id: queued.message_id,
+            kind: match queued.kind {
+                ProtoDeliveryKind::Alert => DeliveryKind::Alert,
+                ProtoDeliveryKind::Background => DeliveryKind::Background,
+                ProtoDeliveryKind::LiveActivity => DeliveryKind::LiveActivity,
+            },
+            expires_at_unix_ms: queued.expires_at_unix_ms,
+            envelope: Some(queued.ciphertext).filter(|envelope| !envelope.is_empty()),
+        }
+    }
+}
+
+/// Reads the body of the relay's answer to [`event_request`].
+///
+/// Do not take `after_seq` from the result: entries with a lower `seq` may
+/// still wait.
+///
+/// Errors: `InvalidArgument` (the body is not the JSON the protocol
+/// defines).
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn parse_event_response(body: Vec<u8>) -> Result<QueuedEntry, LatchError> {
+    guard(|| {
+        let queued: QueuedEvent = serde_json::from_slice(&body)
+            .map_err(|_| LatchError::InvalidArgument("the body is not one queued event"))?;
+        Ok(queued.into())
+    })
+}
+
+/// What a push is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum PushKind {
+    /// Something the user should see.
+    Alert,
+    /// Something for the app: show nothing because of it.
+    Background,
+    /// The event is over: remove its notification.
+    Clear,
+    /// A kind this version does not know. Handle it like `Background`, and
+    /// never show an empty notification for it.
+    Unknown,
+}
+
+/// What a push says, before anything in it is opened.
+///
+/// Only the envelope is authenticated, by opening it. The rest is the
+/// relay's word: use it to find the session and to decide what to fetch,
+/// and take what you show from the opened envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct PushBody {
+    /// What the push is for.
+    pub kind: PushKind,
+    /// The event the push is about. Absent when it is about a message.
+    pub event_id: Option<String>,
+    /// The message the push is about. Absent when it is about an event.
+    pub message_id: Option<String>,
+    /// The device the push is for: it tells the app which pairing's session
+    /// opens the envelope.
+    pub device_id: String,
+    /// The relay's delivery counter for the same delivery. Never use it as
+    /// `after_seq`: deliveries before this one may still wait, and only the
+    /// answer to [`events_request`] moves that number.
+    pub seq: u64,
+    /// When the relay stops holding the delivery. Not authenticated.
+    pub expires_at_unix_ms: u64,
+    /// Pass this to `open_envelope`. Absent when it did not fit in the push:
+    /// fetch the event with [`event_request`], or what waits with
+    /// [`events_request`] when the push is about a message.
+    pub envelope: Option<Vec<u8>>,
+}
+
+/// Reads what a push carries: the members of one JSON object, all of them
+/// strings. Members this version does not know are ignored.
+///
+/// - Apple: the whole payload (`userInfo`), as JSON. The members sit beside
+///   `aps`, which is ignored.
+/// - Firebase: the message's data, as a JSON object.
+/// - A browser: the bytes of the push message (`event.data`).
+///
+/// A push this refuses is not a reason to show anything. The app asks the
+/// relay what waits, with [`events_request`].
+///
+/// Errors: `InvalidArgument` (the body is not one the protocol defines).
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn parse_push_body(body: Vec<u8>) -> Result<PushBody, LatchError> {
+    guard(|| {
+        let body = ProtoPushBody::from_json(&body)
+            .map_err(|_| LatchError::InvalidArgument("the push is not one this version reads"))?;
+        Ok(PushBody {
+            kind: match body.kind {
+                ProtoPushKind::Alert => PushKind::Alert,
+                ProtoPushKind::Background => PushKind::Background,
+                ProtoPushKind::Clear => PushKind::Clear,
+                ProtoPushKind::Unknown(_) => PushKind::Unknown,
+            },
+            event_id: body.event_id,
+            message_id: body.message_id,
+            device_id: body.device_id,
+            seq: body.seq,
+            expires_at_unix_ms: body.expires_at_unix_ms,
+            envelope: body.envelope,
         })
     })
 }
@@ -609,7 +780,8 @@ pub fn parse_error_response(status: u16, body: Vec<u8>) -> Result<RelayRefusal, 
 }
 
 /// Decodes base64url without padding, the form the protocol uses for
-/// ciphertext in JSON. For an envelope that arrives in a push payload.
+/// ciphertext in JSON. An envelope in a push does not need it:
+/// [`parse_push_body`] gives the bytes.
 ///
 /// Errors: `InvalidArgument`.
 #[cfg_attr(feature = "uniffi", uniffi::export)]

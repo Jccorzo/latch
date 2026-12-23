@@ -18,8 +18,9 @@ use latch_proto::event::RiskLevel;
 use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX, EVENT_PREFIX, MESSAGE_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
 use latch_proto::notice::SessionBrokenNotice;
 use latch_proto::phone::{
-    http_status, DecisionOutcome, DeviceEventsResponse, EndedBy, EntryType, MessageRequest, PushEnvironment, PushRegistration, QueuedEvent,
-    RefusalReason, SessionBrokenRequest, WorkstationMessage, MAX_CLOCK_SKEW_MS,
+    http_status, DecisionOutcome, DeviceEventsResponse, EndedBy, EntryType, LiveActivityTokens, LiveActivityUpdate,
+    MessageRequest, PushEnvironment, PushRegistration, QueuedEvent, RefusalReason, SessionBrokenRequest, WebPushKey,
+    WorkstationMessage, LIVE_ACTIVITY_UPDATES_MAX, MAX_CLOCK_SKEW_MS, PUSH_APP_ID_MAX_BYTES, PUSH_TOKEN_MAX_BYTES,
 };
 use latch_proto::relay::{
     Delivery, DeliveryKind, ErrorCode, RelayFrame, WorkstationFrame, FEATURE_COMMANDS, FEATURE_DECISION_ACK,
@@ -40,6 +41,9 @@ const OVERSIZE_BYTES: usize = 4 * 1024 * 1024;
 
 /// Most pushes the quota case is willing to send to reach a limit.
 const MAX_QUOTA_SENDS: u32 = 32;
+
+/// Events the paging case sends, unless the relay takes fewer.
+const PAGING_SENDS: usize = 60;
 
 /// What every case is given.
 #[derive(Clone)]
@@ -145,6 +149,12 @@ pub(crate) const CASES: &[Case] = &[
     ),
     case!("events.delivery_and_order", "Events reach the device unchanged and in order", delivery_and_order),
     case!("events.after_paging", "after={seq} returns only later events", after_paging),
+    case!("events.more", "An answer says when the relay holds more, and following it gives everything", events_more),
+    case!(
+        "events.one_by_id",
+        "One waiting event is fetched by its identifier, by its device only, and stays in the queue",
+        one_by_id
+    ),
     case!("events.resolve", "event.resolved clears the event and an entry says so", resolve),
     case!("events.expiry", "Expired events are dropped", expiry),
     case!(
@@ -218,6 +228,11 @@ pub(crate) const CASES: &[Case] = &[
         "phone.push_registration_forms",
         "A push registration holds the fields of one service, and a browser's are checked",
         push_registration_forms
+    ),
+    case!(
+        "phone.web_push_key",
+        "The relay's Web Push key needs no signature, and a subscription made for another key is refused",
+        web_push_key
     ),
     case!("blob.round_trip", "A blob is uploaded, downloaded and decrypted", blob_round_trip),
     case!("blob.refusals", "Uploads must match the ticket; downloads must be signed", blob_refusals),
@@ -1008,6 +1023,91 @@ async fn after_paging(context: Context) -> CaseResult {
 /// The entries of an events answer that say an event is over.
 fn resolved_in(answer: &DeviceEventsResponse) -> Vec<&QueuedEvent> {
     answer.events.iter().filter(|e| e.entry == EntryType::Resolved).collect()
+}
+
+async fn events_more(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    let mut sent = Vec::new();
+    while sent.len() < PAGING_SENDS {
+        let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+        match workstation.send_event(&phone.device_id, &event).await? {
+            SendOutcome::Accepted(_) => sent.push(event.event_id),
+            // A relay may limit a new workstation. The case works with what
+            // it took.
+            SendOutcome::Refused { code: ErrorCode::QuotaExceeded | ErrorCode::RateLimited, .. } => break,
+            SendOutcome::Refused { code, message } => {
+                return Err(format!("event {} was refused: {code:?} {message}", sent.len() + 1).into());
+            }
+        }
+    }
+    ensure!(!sent.is_empty(), "the relay took no event at all");
+
+    let (mut after, mut answers) = (0, 0);
+    let mut received = Vec::new();
+    loop {
+        let answer = phone.events(after).await?;
+        answers += 1;
+        for entry in &answer.events {
+            ensure!(entry.seq > after, "seq {} follows seq {after}: entries are not in rising order", entry.seq);
+            after = entry.seq;
+            received.push(entry.event_id.clone());
+        }
+        if !answer.more {
+            break;
+        }
+        ensure!(!answer.events.is_empty(), "an answer with no events says that there are more");
+    }
+    ensure!(received == sent, "{} events were sent, and following `more` gave {}", sent.len(), received.len());
+    let nothing = phone.events(after).await?;
+    ensure!(nothing.events.is_empty() && !nothing.more, "after the last event there are more");
+    Ok(format!("{} events in {answers} answer(s), in the order of seq", sent.len()))
+}
+
+async fn one_by_id(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    let (_other_workstation, other) = paired(&context).await?;
+    let first = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    let second = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    workstation.deliver(&phone.device_id, &first).await?;
+    workstation.deliver(&phone.device_id, &second).await?;
+    let path = |event_id: &str| format!("/v1/events/{event_id}");
+
+    // Out of order, as pushes may arrive.
+    let response = phone.signed("GET", &path(&second.event_id), Vec::new()).await?;
+    ensure!(response.status == 200, "a waiting event was not served by its identifier: {}", response.describe());
+    let entry: QueuedEvent = serde_json::from_slice(&response.body)
+        .map_err(|e| format!("the answer is not one queued event: {e}: {}", response.describe()))?;
+    let listed = phone.events(0).await?.events;
+    ensure!(listed.len() == 2, "fetching one event changed the queue: {} events are left", listed.len());
+    ensure!(entry == listed[1], "the event fetched by its identifier is not the one in the queue");
+    let WorkstationMessage::Event { event } = phone.open(&entry.ciphertext)? else {
+        return Err("the envelope does not hold an event".into());
+    };
+    ensure!(event.event_id == second.event_id, "the envelope holds another event");
+    let again = phone.signed("GET", &path(&second.event_id), Vec::new()).await?;
+    ensure!(again.status == 200 && again.body == response.body, "the same request again got another answer");
+
+    // Nobody else gets it.
+    let response = phone.signed_with("GET", &path(&first.event_id), Vec::new(), Tamper::NoHeaders).await?;
+    ensure!(auth_refused(&response), "an event was served without a signature: {}", response.describe());
+    let response = phone.signed_with("GET", &path(&first.event_id), Vec::new(), Tamper::WrongKey).await?;
+    ensure!(auth_refused(&response), "an event was served for a wrong signature: {}", response.describe());
+    let refusals = [
+        ("another device's event", other.signed("GET", &path(&first.event_id), Vec::new()).await?),
+        ("an unknown event", phone.signed("GET", &path(&new_id(EVENT_PREFIX)), Vec::new()).await?),
+        ("a resolved event", {
+            workstation.send(&WorkstationFrame::EventResolved { event_id: first.event_id.clone(), deliveries: Vec::new() }).await?;
+            workstation.frames_until_pong().await?;
+            phone.signed("GET", &path(&first.event_id), Vec::new()).await?
+        }),
+    ];
+    for (what, response) in &refusals {
+        ensure!(response.status == 404, "{what} was not answered with 404: {}", response.describe());
+        ensure!(response.body == refusals[0].1.body, "{what} is told apart from another device's event");
+    }
+    let response = phone.signed("GET", "/v1/events/a%20b", Vec::new()).await?;
+    ensure!(response.status == 400, "a malformed identifier was not refused with 400: {}", response.describe());
+    Ok("served to its own device while it waits; 404 in the same words for everything else".to_owned())
 }
 
 async fn resolve(context: Context) -> CaseResult {
@@ -1976,9 +2076,14 @@ async fn push_token(context: Context) -> CaseResult {
     // Not a real token: built here so that nothing token-shaped is stored in
     // the repository.
     let token: String = std::iter::repeat_n("c0ffee", 10).collect::<Vec<_>>().concat();
+    let update = |n: usize| LiveActivityUpdate { activity_id: format!("activity-{n}"), token: format!("{token}{n}") };
     let registration = PushRegistration::Apns {
         token: Some(token.clone()),
-        live_activity_token: Some(token),
+        app_id: Some("com.example.app".to_owned()),
+        live_activity: LiveActivityTokens {
+            start_token: Some(token.clone()),
+            updates: (0..LIVE_ACTIVITY_UPDATES_MAX).map(update).collect(),
+        },
         environment: Some(PushEnvironment::Sandbox),
     };
     let body = serde_json::to_vec(&registration).expect("registrations serialise");
@@ -2000,18 +2105,85 @@ async fn push_token(context: Context) -> CaseResult {
 /// built here so that nothing token-shaped is stored in the repository.
 fn fcm_body(name: &str) -> Vec<u8> {
     let token = format!("{name}-{}", std::iter::repeat_n("c0ffee", 6).collect::<Vec<_>>().concat());
-    serde_json::to_vec(&PushRegistration::Fcm { token: Some(token) }).expect("registrations serialise")
+    let registration = PushRegistration::Fcm { token: Some(token), app_id: Some("com.example.app".to_owned()) };
+    serde_json::to_vec(&registration).expect("registrations serialise")
+}
+
+/// The relay's Web Push key, asked for without a signature. `None` when the
+/// relay says that it has none.
+async fn relay_web_push_key(context: &Context) -> Result<Option<WebPushKey>, String> {
+    let url = context.relay.with_path("/v1/push/web-key");
+    let response = context.net.request("GET", &url, &[], Vec::new()).await?;
+    match response.status {
+        200 => serde_json::from_slice(&response.body)
+            .map(Some)
+            .map_err(|e| format!("the relay's Web Push key is not readable: {e}: {}", response.describe())),
+        404 => Ok(None),
+        _ => Err(format!("the relay's Web Push key was refused: {}", response.describe())),
+    }
 }
 
 /// A browser's registration as JSON. The key is 65 bytes that start with
 /// `04` and the secret is 16 bytes; neither belongs to a real subscription.
-fn web_push_json() -> serde_json::Value {
+fn web_push_json(key_id: &str) -> serde_json::Value {
     serde_json::json!({
         "service": "web_push",
         "endpoint": "https://push.example.net/wpush/v2/conformance-subscription",
         "p256dh": latch_proto::encoding::b64_encode(&[&[4u8][..], &[0x5a; 64]].concat()),
         "auth": latch_proto::encoding::b64_encode(&[0xa5; 16]),
+        "key_id": key_id,
     })
+}
+
+async fn web_push_key(context: Context) -> CaseResult {
+    let key = relay_web_push_key(&context).await?;
+    ensure!(relay_web_push_key(&context).await? == key, "the relay names two keys, one after the other");
+    let (mut workstation, phone) = paired(&context).await?;
+    let path = format!("/v1/devices/{}/push-token", phone.device_id);
+    let t = unix_ms();
+    let json = |value: &serde_json::Value| serde_json::to_vec(value).expect("JSON serialises");
+    let put = |body: Vec<u8>, timestamp: u64| phone.signed_at("PUT", &path, body, timestamp);
+    // No relay has this key: the name is new.
+    let other = web_push_json(&new_id("wpk_"));
+
+    let response = put(fcm_body("first"), t).await?;
+    ensure!(response.ok(), "a push registration was refused: {}", response.describe());
+    let response = put(json(&other), t + 100).await?;
+    ensure!(
+        response.status == 404,
+        "a subscription made for another key was not refused with 404: {}",
+        response.describe()
+    );
+    // That changed nothing: a registration sent before it, and arriving
+    // after it, is still the newest.
+    let response = put(fcm_body("second"), t + 50).await?;
+    ensure!(response.ok(), "a refused subscription moved the time of the registration: {}", response.describe());
+
+    // The same in a pairing request makes the request invalid. The slot
+    // stays open for a subscription made with the right key.
+    let mut phone = Phone::new(&context.net, &context.relay);
+    let (slot_id, _) = workstation.open_slot().await?;
+    let offer = workstation.offer(&slot_id);
+    let (_, mut request, _) = phone.prepare_answer(&offer.link().to_app_url())?;
+    let registration = |value: serde_json::Value| -> Result<PushRegistration, String> {
+        serde_json::from_value(value).map_err(|e| e.to_string())
+    };
+    request.push = Some(registration(other)?);
+    let response = phone.complete(&slot_id, &request).await?;
+    ensure!(
+        response.status == 400,
+        "a pairing request with a subscription for another key was not refused with 400: {}",
+        response.describe()
+    );
+    let current = key.as_ref().map(|key| web_push_json(&key.key_id));
+    request.push = Some(current.clone().map_or(Ok(PushRegistration::None), registration)?);
+    let response = phone.complete(&slot_id, &request).await?;
+    ensure!(response.ok(), "after a refused subscription the slot cannot be answered: {}", response.describe());
+
+    match key {
+        Some(_) => Ok("the key is served, and a subscription for another one refused with 404".to_owned()),
+        None => Ok("this relay has no key, and refuses every browser's subscription with 404".to_owned()),
+    }
 }
 
 async fn push_registration_order(context: Context) -> CaseResult {
@@ -2068,11 +2240,16 @@ async fn push_registration_forms(context: Context) -> CaseResult {
         phone.signed_at("PUT", &path, serde_json::to_vec(value).expect("JSON serialises"), timestamp)
     };
 
-    let response = put(&web_push_json(), t).await?;
-    ensure!(response.ok(), "a browser's push registration was refused: {}", response.describe());
+    // What a valid browser registration is, for this relay. One without a
+    // key takes none, and a valid registration of another service stands in.
+    let key = relay_web_push_key(&context).await?;
+    let browser = web_push_json(key.as_ref().map_or("wpk_any", |key| &key.key_id));
+    let valid = if key.is_some() { browser.clone() } else { serde_json::json!({"service": "fcm", "token": "t"}) };
+    let response = put(&valid, t).await?;
+    ensure!(response.ok(), "a valid push registration was refused: {}", response.describe());
 
     let web = |change: &dyn Fn(&mut serde_json::Map<String, serde_json::Value>)| {
-        let mut value = web_push_json();
+        let mut value = browser.clone();
         change(value.as_object_mut().expect("an object"));
         value
     };
@@ -2085,6 +2262,37 @@ async fn push_registration_forms(context: Context) -> CaseResult {
     };
     let refused: Vec<(&str, serde_json::Value)> = vec![
         ("no service", serde_json::json!({"token": "t"})),
+        (
+            "the token for Live Activities of the first version",
+            serde_json::json!({"service": "apns", "token": "t", "live_activity_token": "l"}),
+        ),
+        ("an empty token", serde_json::json!({"service": "fcm", "token": ""})),
+        ("a token with a line break", serde_json::json!({"service": "apns", "token": "t\nx"})),
+        (
+            "a token one byte too long",
+            serde_json::json!({"service": "fcm", "token": "t".repeat(PUSH_TOKEN_MAX_BYTES + 1)}),
+        ),
+        ("an app_id with a slash", serde_json::json!({"service": "apns", "token": "t", "app_id": "com.example/app"})),
+        (
+            "an app_id one character too long",
+            serde_json::json!({"service": "fcm", "app_id": "a".repeat(PUSH_APP_ID_MAX_BYTES + 1)}),
+        ),
+        (
+            "one Live Activity too many",
+            serde_json::json!({"service": "apns", "live_activity": {"updates": (0..=LIVE_ACTIVITY_UPDATES_MAX)
+                .map(|n| serde_json::json!({"activity_id": format!("activity-{n}"), "token": "t"}))
+                .collect::<Vec<_>>()}}),
+        ),
+        (
+            "one Live Activity twice",
+            serde_json::json!({"service": "apns", "live_activity": {"updates": [
+                {"activity_id": "a", "token": "t"}, {"activity_id": "a", "token": "u"}
+            ]}}),
+        ),
+        (
+            "fcm with Live Activities",
+            serde_json::json!({"service": "fcm", "token": "t", "live_activity": {"start_token": "s"}}),
+        ),
         ("an unknown service", serde_json::json!({"service": "carrier_pigeon", "token": "t"})),
         (
             "apns with an endpoint",
@@ -2103,6 +2311,18 @@ async fn push_registration_forms(context: Context) -> CaseResult {
             "web_push with a token",
             web(&|v| {
                 v.insert("token".into(), "t".into());
+            }),
+        ),
+        (
+            "web_push with an app_id",
+            web(&|v| {
+                v.insert("app_id".into(), "com.example.app".into());
+            }),
+        ),
+        (
+            "web_push without key_id",
+            web(&|v| {
+                v.remove("key_id");
             }),
         ),
         (
@@ -2179,7 +2399,7 @@ async fn push_registration_forms(context: Context) -> CaseResult {
     }
     // A refused body is not a registration: it did not move the time the
     // relay compares with.
-    let response = put(&web_push_json(), t + 1).await?;
+    let response = put(&valid, t + 1).await?;
     ensure!(
         response.ok(),
         "after refused registrations with later timestamps, a valid one was refused: {}",
@@ -2210,7 +2430,7 @@ async fn push_registration_forms(context: Context) -> CaseResult {
         "a pairing request with an invalid push registration was not refused: {}",
         response.describe()
     );
-    body["push"] = web_push_json();
+    body["push"] = valid;
     let response = context
         .net
         .request(
@@ -2220,7 +2440,7 @@ async fn push_registration_forms(context: Context) -> CaseResult {
             serde_json::to_vec(&body).expect("JSON serialises"),
         )
         .await?;
-    ensure!(response.ok(), "a pairing request with a browser's push registration was refused: {}", response.describe());
+    ensure!(response.ok(), "a pairing request with a valid push registration was refused: {}", response.describe());
     Ok(format!("a browser's registration accepted; {} malformed or mixed registrations refused", refused.len()))
 }
 

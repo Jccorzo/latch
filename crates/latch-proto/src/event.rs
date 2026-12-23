@@ -8,17 +8,19 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::decision::{DecisionKind, PatternGrant, UserPresence, MAX_SUGGESTED_GRANTS};
-use crate::encoding::{put_field, put_opt_field};
+use crate::encoding::{b64_decode, b64_encode, put_field, put_opt_field};
 use crate::json_text::JsonText;
+use crate::ProtoError;
 
 /// Largest patch, in bytes, that travels inside an event as `inline_hunks`.
 ///
-/// The limit is set so that an approval event with an inline diff still fits
-/// in one push payload: 896 bytes of patch are 1195 characters of base64url
-/// in the event's JSON, which, with the 64 bytes of the workstation's
-/// signature, keeps the envelope at five padding blocks or fewer. The arithmetic is in `docs/protocol/05-phone-api.md`. A larger
-/// patch goes into a blob.
-pub const INLINE_PATCH_MAX_BYTES: usize = 896;
+/// This is a ceiling, not a promise that the event travels in its push.
+/// Whether it does depends on the whole event and on how well it
+/// compresses: the workstation finds out by trying, against
+/// [`crate::push::PUSH_PLAINTEXT_MAX_BYTES`] and
+/// [`crate::push::PUSH_ENVELOPE_MAX_BYTES`]. A larger patch goes into a
+/// blob.
+pub const INLINE_PATCH_MAX_BYTES: usize = 8192;
 
 /// Largest blob, in bytes as stored on the relay: nonce, ciphertext and tag.
 /// A patch whose sealed form is larger is not sent at all; the event then
@@ -201,26 +203,147 @@ pub fn action_digest(tool: &str, command: Option<&str>, args_text: Option<&[u8]>
     Sha256::digest(&input).into()
 }
 
-/// How the bytes of an inline patch are to be read. An open enumeration: a
-/// phone that meets an encoding it does not know shows the diff summary
-/// without the patch.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// How an inline patch is written: the member `encoding` of
+/// [`InlineHunks`]. An open enumeration: a phone that meets an encoding it
+/// does not know shows the diff summary without the patch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HunkEncoding {
-    /// UTF-8 unified diff.
+    /// A unified diff as a JSON string, in `text`. What a workstation
+    /// writes.
+    Text,
+    /// A UTF-8 unified diff as base64url, in `data`. What version
+    /// 0.1.0-alpha.1 wrote; readers still take it.
     Plain,
     /// A value this version does not know, kept as it was read.
     #[serde(untagged)]
     Unknown(String),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct InlineHunks {
-    pub encoding: HunkEncoding,
-    /// Hunk bytes, base64url without padding.
-    #[serde(with = "crate::encoding::b64")]
-    #[schemars(with = "String")]
-    pub data: Vec<u8>,
+/// A patch inside an event: `{"encoding": "text", "text": "..."}`.
+///
+/// `encoding` says which other member holds the patch, so each encoding is
+/// a case of its own. One this version does not know is kept as it was
+/// read and never makes the event unreadable.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "JsonObject", into = "JsonObject")]
+pub enum InlineHunks {
+    /// `encoding` is `text`: a unified diff, in `text`.
+    Text(String),
+    /// `encoding` is `plain`: the bytes of a UTF-8 unified diff, base64url
+    /// in `data`.
+    Plain(Vec<u8>),
+    /// Another `encoding`: the whole object.
+    Unknown(UnknownInlineHunks),
+}
+
+type JsonObject = serde_json::Map<String, serde_json::Value>;
+
+/// An inline patch whose `encoding` this version does not know. Only
+/// reading one makes it, so its `encoding` is never a known one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownInlineHunks(JsonObject);
+
+impl UnknownInlineHunks {
+    /// The value of `encoding`, as it was read.
+    pub fn encoding(&self) -> &str {
+        self.0.get("encoding").and_then(serde_json::Value::as_str).unwrap_or_default()
+    }
+
+    /// The whole object, as it was read.
+    pub fn fields(&self) -> &JsonObject {
+        &self.0
+    }
+}
+
+impl InlineHunks {
+    /// The encoding.
+    pub fn encoding(&self) -> HunkEncoding {
+        match self {
+            InlineHunks::Text(_) => HunkEncoding::Text,
+            InlineHunks::Plain(_) => HunkEncoding::Plain,
+            InlineHunks::Unknown(unknown) => HunkEncoding::Unknown(unknown.encoding().to_owned()),
+        }
+    }
+
+    /// The unified diff. `None` when the encoding is not known, and when
+    /// the bytes of a `plain` patch are not UTF-8: the reader then shows the
+    /// summary and says that there is a patch it cannot show.
+    pub fn patch(&self) -> Option<&str> {
+        match self {
+            InlineHunks::Text(text) => Some(text),
+            InlineHunks::Plain(bytes) => std::str::from_utf8(bytes).ok(),
+            InlineHunks::Unknown(_) => None,
+        }
+    }
+}
+
+impl TryFrom<JsonObject> for InlineHunks {
+    type Error = ProtoError;
+
+    fn try_from(object: JsonObject) -> Result<Self, ProtoError> {
+        let member = |name: &str| {
+            object
+                .get(name)
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| ProtoError::Encoding(format!("inline_hunks without `{name}`")))
+        };
+        match member("encoding")? {
+            "text" => Ok(InlineHunks::Text(member("text")?.to_owned())),
+            "plain" => Ok(InlineHunks::Plain(b64_decode(member("data")?)?)),
+            _ => Ok(InlineHunks::Unknown(UnknownInlineHunks(object))),
+        }
+    }
+}
+
+impl From<InlineHunks> for JsonObject {
+    fn from(hunks: InlineHunks) -> Self {
+        let (encoding, name, value) = match hunks {
+            InlineHunks::Text(text) => ("text", "text", text),
+            InlineHunks::Plain(bytes) => ("plain", "data", b64_encode(&bytes)),
+            InlineHunks::Unknown(unknown) => return unknown.0,
+        };
+        JsonObject::from_iter([("encoding".to_owned(), encoding.into()), (name.to_owned(), value.into())])
+    }
+}
+
+// The JSON forms of an `InlineHunks`, for the schema only.
+impl JsonSchema for InlineHunks {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "InlineHunks".into()
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "A patch inside an event. `encoding` says which other member holds the patch.",
+            "oneOf": [
+                {
+                    "description": "A unified diff as a JSON string. What a workstation writes.",
+                    "type": "object",
+                    "required": ["encoding", "text"],
+                    "properties": {
+                        "encoding": { "type": "string", "const": "text" },
+                        "text": { "type": "string" }
+                    }
+                },
+                {
+                    "description": "A UTF-8 unified diff, base64url without padding. Read, not written any more.",
+                    "type": "object",
+                    "required": ["encoding", "data"],
+                    "properties": {
+                        "encoding": { "type": "string", "const": "plain" },
+                        "data": { "type": "string" }
+                    }
+                },
+                {
+                    "description": "An encoding this version does not know. A reader shows the summary without the patch; it never fails on it.",
+                    "type": "object",
+                    "required": ["encoding"],
+                    "properties": { "encoding": { "type": "string", "not": { "enum": ["text", "plain"] } } }
+                }
+            ]
+        })
+    }
 }
 
 /// A diff too large for a push payload, stored encrypted on the relay.
@@ -612,8 +735,45 @@ mod tests {
     }
 
     #[test]
+    fn an_inline_patch_is_text_and_the_older_form_is_still_read() {
+        let read = |value: serde_json::Value| serde_json::from_value::<InlineHunks>(value);
+        let patch = "@@ -1 +1 @@\n-\u{e9}\t\"a\"\n+b\n";
+        let text = serde_json::json!({"encoding": "text", "text": patch});
+        let hunks = read(text.clone()).unwrap();
+        assert_eq!(hunks, InlineHunks::Text(patch.into()));
+        assert_eq!((hunks.encoding(), hunks.patch()), (HunkEncoding::Text, Some(patch)));
+        assert_eq!(serde_json::to_value(&hunks).unwrap(), text);
+
+        let plain = serde_json::json!({"encoding": "plain", "data": b64_encode(patch.as_bytes())});
+        let hunks = read(plain.clone()).unwrap();
+        assert_eq!((hunks.encoding(), hunks.patch()), (HunkEncoding::Plain, Some(patch)));
+        assert_eq!(serde_json::to_value(&hunks).unwrap(), plain);
+        // Bytes that are no text are read, and there is no patch to show.
+        assert_eq!(InlineHunks::Plain(vec![0xff, 0xfe]).patch(), None);
+
+        // An encoding of a later version keeps every member it came with.
+        let later = serde_json::json!({"encoding": "zstd", "data": "KLUv", "dictionary": 7});
+        let hunks = read(later.clone()).unwrap();
+        assert_eq!((hunks.encoding(), hunks.patch()), (HunkEncoding::Unknown("zstd".into()), None));
+        assert_eq!(serde_json::to_value(&hunks).unwrap(), later);
+
+        // A known encoding without its member is a broken message.
+        for broken in [
+            serde_json::json!({"encoding": "text", "data": "KLUv"}),
+            serde_json::json!({"encoding": "text", "text": 7}),
+            serde_json::json!({"encoding": "plain", "text": "x"}),
+            serde_json::json!({"encoding": "plain", "data": "a b"}),
+            serde_json::json!({"text": "x"}),
+            serde_json::json!({"encoding": 5, "text": "x"}),
+            serde_json::json!("text"),
+        ] {
+            assert!(read(broken.clone()).is_err(), "{broken}");
+        }
+    }
+
+    #[test]
     fn the_limits_are_the_documented_ones() {
-        assert_eq!(INLINE_PATCH_MAX_BYTES, 896);
+        assert_eq!(INLINE_PATCH_MAX_BYTES, 8192);
         assert_eq!(BLOB_MAX_BYTES, 5_000_000);
     }
 

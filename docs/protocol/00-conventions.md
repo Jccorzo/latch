@@ -50,8 +50,9 @@ An enumeration is a field whose values are listed in these files, or the
 |:--|:--|:--|
 | Event type | `event.event_type` | Reads the event. It accepts **no decision** ([07-events.md](07-events.md#event-types)). A phone shows a generic notice: an event this version of the app cannot show |
 | Risk level | `event.action.risk_level` | Reads the event. The level is the **strictest case: above `CRITICAL`**, wherever levels are compared or acted on. A decision that lets the action run needs `user_presence` `biometric`; a phone shows the action as the most dangerous kind; a workstation that sorts or filters by level puts it last |
-| Hunk encoding | `diff_summary.inline_hunks.encoding` | Reads the event. A phone shows the diff summary and says that it cannot show the patch. A workstation that is handed such a patch by an adapter does not send it, because it cannot check it for secrets |
+| Hunk encoding | `diff_summary.inline_hunks.encoding` | Reads the event, and keeps the whole object as it is. A phone shows the diff summary and says that it cannot show the patch. A workstation that is handed such a patch by an adapter does not send it, because it cannot check it for secrets |
 | Device platform | `platform` in the device description, and in the local protocol | Pairing goes on. The platform is shown as its text, which MUST be an identifier ([Identifiers](#identifiers)); a description whose unknown platform is not one is refused as `pairing_payload` |
+| Push kind | `k` in the body of a push | A phone opens the envelope if there is one, asks the relay for its deliveries, and shows nothing on the strength of the push alone ([05-phone-api.md](05-phone-api.md#the-body)) |
 | Error code | `code` in an `error` frame and in the body of a refused phone request | The request failed, and nothing is assumed about why. In an `error` frame, the workstation treats what `reference` names as refused, and not as "later". In the body of a refused phone request, the phone goes by the HTTP status of the answer, as when there is no body it can read |
 | Frame from the relay | `type` | The workstation ignores the frame, notes the type in its log and keeps the connection |
 | Frame from a workstation | `type` | The relay does not act on the frame and keeps the connection. It answers with an `error` frame of code `bad_request` and no `reference`, so that the sender learns of it |
@@ -140,6 +141,7 @@ rule of this document.
 | `latch/v1/session-broken` | yes | Signing input of a "session broken" notice ([03-envelope.md](03-envelope.md#a-session-that-is-broken)) |
 | `latch/v1/workstation-message` | yes | Signing input of every message a workstation sends to a phone ([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)) |
 | `latch/v0/blob` | no | Associated data of a blob ([03-envelope.md](03-envelope.md)) |
+| `latch/v1/push-topic` | yes | The hash that gives the `Topic` of a Web Push request ([05-phone-api.md](05-phone-api.md#browsers-web-push)) |
 
 "Zero byte after it: yes" means the label is followed by one byte `0x00`
 before the first field.

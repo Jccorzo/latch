@@ -191,14 +191,29 @@ export class WebPhone {
   /** Fetches the queue and opens what is new. */
   async poll(): Promise<{ handled: Handled[]; response: latch.EventsResponse }> {
     const { deviceId } = this.pairing;
-    const response = latch.parseEventsResponse(await this.sendSigned(latch.eventsRequest(deviceId, this.pairing.lastSeq)));
     const handled: Handled[] = [];
-    for (const queued of response.entries) {
-      // An event that is over may come without a result: nothing to open.
-      if (queued.envelope !== undefined) handled.push(await this.open(queued.envelope, queued.seq));
-      if (queued.seq > this.pairing.lastSeq) this.pairing.lastSeq = queued.seq;
+    for (;;) {
+      const after = this.pairing.lastSeq;
+      const response = latch.parseEventsResponse(await this.sendSigned(latch.eventsRequest(deviceId, after)));
+      for (const queued of response.entries) {
+        // An event that is over may come without a result: nothing to open.
+        if (queued.entryType !== "unknown" && queued.envelope !== undefined) {
+          handled.push(await this.open(queued.envelope, queued.seq));
+        }
+        if (queued.seq > this.pairing.lastSeq) this.pairing.lastSeq = queued.seq;
+      }
+      // The relay holds more than one answer carries.
+      if (!response.more || this.pairing.lastSeq === after) return { handled, response };
     }
-    return { handled, response };
+  }
+
+  /**
+   * Fetches one event by its identifier, as a service worker does for a
+   * push that came without its envelope. `lastSeq` does not move: the
+   * entries before this one may not have come.
+   */
+  async fetchEvent(eventId: string): Promise<latch.QueuedEntry> {
+    return latch.parseEventResponse(await this.sendSigned(latch.eventRequest(this.pairing.deviceId, eventId)));
   }
 
   /**
@@ -283,6 +298,11 @@ export class WebPhone {
   }
 
   // ------------------------------------------------------------------- push
+
+  /** The key the relay signs its pushes with, to subscribe with. */
+  async webPushKey(): Promise<latch.WebPushKey> {
+    return latch.parseWebPushKey(await this.send(latch.webPushKeyRequest(this.pairing.relayUrl)));
+  }
 
   /** Replaces the push registration the relay holds for this device. */
   async registerPush(push: latch.PushRegistration): Promise<void> {

@@ -2,15 +2,18 @@
 
 The phone talks to the relay over HTTPS and receives push notifications. This
 file covers the requests, how they are signed, what travels inside envelopes,
-and the limits on push payloads.
+and what a push carries.
 
-Reference code: `latch_proto::phone`, `latch_proto::relay` (shared types).
+Reference code: `latch_proto::phone`, `latch_proto::push`, `latch_proto::relay`
+(shared types).
 Schemas: `schemas/pair-complete-request.json`, `schemas/push-registration.json`,
+`schemas/web-push-key.json`, `schemas/push-body.json`,
 `schemas/device-events-response.json`, `schemas/decision-request.json`,
 `schemas/message-request.json`,
 `schemas/workstation-message.json`, `schemas/phone-message.json`,
 `schemas/live-activity-state.json`, `schemas/error-body.json`. Vectors:
-`vectors/phone-request.json`, `vectors/push-registration.json`.
+`vectors/phone-request.json`, `vectors/push-registration.json`,
+`vectors/push-body.json`.
 
 ## Endpoints
 
@@ -21,7 +24,9 @@ pairing link (parameter `r`).
 |:--|:--|:--|:--|:--|
 | `POST /v1/pair/{slot_id}/complete` | no | `PairCompleteRequest` | 204, no body | Finish pairing: hand the handshake message to the workstation |
 | `PUT /v1/devices/{device_id}/push-token` | yes | `PushRegistration` | 204, no body | Replace the device's push registration, unless the relay holds a newer one |
+| `GET /v1/push/web-key` | no | none | 200, `WebPushKey` | Learn the key a browser subscribes with |
 | `GET /v1/devices/{device_id}/events?after={seq}` | yes | none | 200, `DeviceEventsResponse` | Fetch events, results and other messages; learn which events are over; learn whether pairing was accepted; receive the workstation's "session broken" notice |
+| `GET /v1/events/{event_id}` | yes | none | 200, one `QueuedEvent` | Fetch the event of a push that came without its envelope |
 | `POST /v1/devices/{device_id}/session-broken` | yes | `SessionBrokenRequest` | 204, no body | Tell the workstation that the phone cannot use the session |
 | `POST /v1/events/{event_id}/decision` | yes | `DecisionRequest` | 204, no body | Return a sealed decision |
 | `POST /v1/devices/{device_id}/messages` | yes | `MessageRequest` | 204, no body | Send a sealed message that answers no event: stop an agent |
@@ -42,7 +47,9 @@ path segment that fails it.
 - A request that changes something (`pair/complete`, `push-token`,
   `decision`, `messages`) answers **204** with no body. There is nothing to parse; the
   status is the answer.
-- `GET .../events` answers **200** with a `DeviceEventsResponse`.
+- `GET .../events` answers **200** with a `DeviceEventsResponse`,
+  `GET /v1/events/{event_id}` with one entry of it, and
+  `GET /v1/push/web-key` with a `WebPushKey`.
 - `GET /v1/blobs/{blob_id}` answers **200** with the stored blob as the
   body, exactly the bytes the workstation uploaded (nonce, ciphertext, tag;
   [03-envelope.md](03-envelope.md#blobs)), and `content-type:
@@ -95,6 +102,8 @@ What each one means for a phone request:
 | **Not authenticated**: a signed request without its three headers, a `Latch-Timestamp` that is not plain digits or is more than five minutes off, a signature that does not verify, a `Latch-Device` that differs from the device in the path | 401 | `unauthorized` |
 | **Not allowed, or revoked**: the device is unknown to the relay, was revoked, or its pairing was rejected | 401 | `unauthorized` |
 | **Unknown**: the slot, event or blob named in the path does not exist for this caller. This includes an event that was resolved, an event that was not delivered to this device, a blob of a workstation the device is not paired with, and a blob that has not been uploaded | 404 | `not_found` |
+| **Another key**: a browser's registration that was made for another key than the relay's present one, or any browser's registration when the relay has no such key ([below](#a-subscription-made-for-another-key)) | 404 | `not_found` |
+| **No key**: the relay sends no pushes to browsers (`GET /v1/push/web-key`) | 404 | `not_found` |
 | **Gone**: the slot was already answered; a message whose `expires_at_unix_ms` is over; or a push registration older than the one the relay holds ([below](#a-late-request-does-not-put-an-old-registration-back)) | 410 | `expired` |
 | **Too large**: the body is over the relay's limit for the request | 413 | `too_large` |
 | **Rate limited**: too many requests; the relay cannot hold another decision for the workstation; the workstation has acknowledged none of the last five decisions of this device for the event, or of the last ten messages; or the device has sent its messages for today | 429 | `rate_limited` |
@@ -279,7 +288,16 @@ the relay.
   "push": {
     "service": "apns",
     "token": "0000000000000000000000000000000000000000000000000000000000000000",
-    "live_activity_token": "1111111111111111111111111111111111111111111111111111111111111111",
+    "app_id": "com.example.latch",
+    "live_activity": {
+      "start_token": "1111111111111111111111111111111111111111111111111111111111111111",
+      "updates": [
+        {
+          "activity_id": "example-activity-1",
+          "token": "2222222222222222222222222222222222222222222222222222222222222222"
+        }
+      ]
+    },
     "environment": "production"
   }
 }
@@ -290,7 +308,7 @@ the relay.
 | `device.device_id` | yes | The device identifier, the same as in the handshake payload: the identifier that `device.auth_key` gives ([00-conventions.md](00-conventions.md#device-identifiers)) |
 | `device.auth_key` | yes | The device's Ed25519 request key, 32 bytes, base64url; the same as in the handshake payload |
 | `handshake` | yes | The Noise handshake message ([01-pairing.md](01-pairing.md)), base64url |
-| `push` | no | A [`PushRegistration`](#pushregistration). It is checked as in the push-token request: one that is not valid makes the whole request 400 `bad_request`. It has no timestamp and counts as registered at time 0, so the device's first signed registration replaces it. Left out, the device has no registration, as with `service: none` |
+| `push` | no | A [`PushRegistration`](#pushregistration). It is checked as in the push-token request: one that is not valid, or that a browser made for another key than the relay's, makes the whole request 400 `bad_request`. It has no timestamp and counts as registered at time 0, so the device's first signed registration replaces it. Left out, the device has no registration, as with `service: none` |
 
 The relay MUST check the two values against each other before it does
 anything else with the request: it computes the device identifier from
@@ -351,6 +369,9 @@ and keeps the newest.
   reads the body. A body that is not a valid `PushRegistration` is 400
   `bad_request`, whatever its timestamp, and changes nothing: neither the
   registration nor the timestamp kept with it.
+- A browser's registration made for another key is 404 `not_found`
+  ([below](#a-subscription-made-for-another-key)), whatever its timestamp,
+  and changes nothing either.
 - Then, with `t` the request's `Latch-Timestamp` and `held` the kept value:
 
 | Case | The relay | Answer |
@@ -412,9 +433,9 @@ and each form has its own members:
 
 | `service` | Members | Meaning |
 |:--|:--|:--|
-| `apns` | `token`, `live_activity_token`, `environment` | Apple Push Notification service |
-| `fcm` | `token` | Firebase Cloud Messaging. The value is whatever identifier the relay's push gateway addresses the app installation by, for example a Firebase installation ID; the workstation and this specification treat it as opaque text |
-| `web_push` | `endpoint`, `p256dh`, `auth` | A browser's push subscription (RFC 8030) |
+| `apns` | `token`, `app_id`, `live_activity`, `environment` | Apple Push Notification service |
+| `fcm` | `token`, `app_id` | Firebase Cloud Messaging. The token is whatever identifier the relay's push gateway addresses the app installation by, for example a Firebase installation ID; the workstation and this specification treat it as opaque text |
+| `web_push` | `endpoint`, `p256dh`, `auth`, `key_id` | A browser's push subscription (RFC 8030) |
 | `none` | none | No push. The device polls |
 
 **A member of another form is refused, not ignored.** An `apns` registration
@@ -423,7 +444,10 @@ registration with a `token`: each is 400 `bad_request`. A registration is
 then exactly one way to reach the device, and a relay never has to choose
 between two. A member this version does not define at all is ignored, as
 everywhere in the protocol, and a member whose value is `null` counts as
-left out. `service` is a closed enumeration
+left out. The one exception is `live_activity_token`, the member of `apns` in
+version 0.1.0-alpha.1 that `live_activity` replaced: it is refused in every
+form, because a device that still sends it would wait for updates that never
+come. `service` is a closed enumeration
 ([00-conventions.md](00-conventions.md#open-enumerations)): a relay cannot
 deliver to a service it does not know, so a registration that names one is
 refused.
@@ -435,7 +459,16 @@ refused.
 {
   "service": "apns",
   "token": "0000000000000000000000000000000000000000000000000000000000000000",
-  "live_activity_token": "1111111111111111111111111111111111111111111111111111111111111111",
+  "app_id": "com.example.latch",
+  "live_activity": {
+    "start_token": "1111111111111111111111111111111111111111111111111111111111111111",
+    "updates": [
+      {
+        "activity_id": "example-activity-1",
+        "token": "2222222222222222222222222222222222222222222222222222222222222222"
+      }
+    ]
+  },
   "environment": "production"
 }
 ```
@@ -443,8 +476,25 @@ refused.
 | Field | Required | Value |
 |:--|:--|:--|
 | `token` | no | The device token for alerts and background pushes |
-| `live_activity_token` | no | The token for Live Activity updates |
+| `app_id` | no | Which of the owner's apps the tokens belong to: the app's bundle identifier. A relay that serves several apps (one for testing and one from the store, for example) needs it to address a push. Left out, it is the app the relay is configured for. A relay that does not serve the app named here keeps the registration, and it reaches nothing |
+| `live_activity` | no | The tokens for Live Activities, below. Left out, or an object with neither member: no Live Activity |
 | `environment` | no | `sandbox` or `production`: which of Apple's two services the tokens belong to |
+
+`live_activity`:
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `start_token` | no | The token that lets the relay start a Live Activity on this device |
+| `updates` | no | The Live Activities on show now, at most **8** (`LIVE_ACTIVITY_UPDATES_MAX`), each with `activity_id` and `token`, both required. `activity_id` is the app's name for the activity, an identifier ([00-conventions.md](00-conventions.md#identifiers)) that occurs once in the list; `token` is the token that updates this activity |
+
+Each Live Activity has an update token of its own, and the system may give it
+a new one while it runs. Because a registration replaces the earlier one as a
+whole, the app sends the full list each time one of them appears, changes or
+ends: an activity that is not in the list is one the relay stops updating.
+To verify: that the identifiers of ActivityKit are identifiers in the sense of
+this specification, and that a push to start and to update an activity needs
+exactly these two kinds of token, is how the design understands Apple's
+documentation; nothing was tried from this repository.
 
 `fcm`:
 
@@ -452,17 +502,28 @@ refused.
 ```json
 {
   "service": "fcm",
-  "token": "example-fcm-registration-token"
+  "token": "example-fcm-registration-token",
+  "app_id": "com.example.latch"
 }
 ```
 
 | Field | Required | Value |
 |:--|:--|:--|
 | `token` | no | The registration token |
+| `app_id` | no | Which app the token belongs to: its application identifier (package name). As for `apns` |
 
 A registration of these two services with no token is valid and reaches
-nothing. What the tokens look like is the service's business; the relay
-passes them on and does not check their form.
+nothing. What the tokens look like is the service's business. A relay checks
+only what it needs to pass them on safely, in a header or in a path:
+
+- a token (`token`, `start_token`, the `token` of an update) is 1 to 4096
+  bytes of printable ASCII without a space (`0x21` to `0x7e`)
+  (`PUSH_TOKEN_MAX_BYTES`);
+- `app_id` is 1 to 155 bytes from `A-Z a-z 0-9 . - _`
+  (`PUSH_APP_ID_MAX_BYTES`).
+
+Anything else is 400 `bad_request`. To verify: that Apple's and Google's
+tokens and application identifiers keep to this was not checked here.
 
 `web_push`:
 
@@ -472,7 +533,8 @@ passes them on and does not check their form.
   "service": "web_push",
   "endpoint": "https://push.example.net/wpush/v2/example-subscription-0123456789",
   "p256dh": "BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8",
-  "auth": "oKGio6SlpqeoqaqrrK2urw"
+  "auth": "oKGio6SlpqeoqaqrrK2urw",
+  "key_id": "wpk_example"
 }
 ```
 
@@ -481,8 +543,9 @@ passes them on and does not check their form.
 | `endpoint` | yes | The subscription's push endpoint: the URL the relay sends to. See the rule below |
 | `p256dh` | yes | The subscription's public key: a P-256 point in uncompressed form, **65 bytes of which the first is `0x04`**, as base64url without padding (87 characters). RFC 8291 names it `p256dh` |
 | `auth` | yes | The subscription's authentication secret: **16 bytes**, as base64url without padding (22 characters). RFC 8291 |
+| `key_id` | yes | The relay's name for the key the subscription was made with, from [`GET /v1/push/web-key`](#get-v1pushweb-key) |
 
-All three are required. A browser gives them as the `endpoint` of its
+All four are required. A browser gives the first three as the `endpoint` of its
 `PushSubscription` and as `getKey("p256dh")` and `getKey("auth")`, which
 are bytes, or through `toJSON()`, whose `keys` are already base64url without
 padding. Padding (`=`), the standard alphabet (`+`, `/`), hex, another
@@ -540,10 +603,8 @@ The endpoint is a capability: whoever knows it can send requests to the
 push service for that subscription, though not readable ones without the
 keys. A relay keeps all three values out of its logs.
 
-What the relay sends to the endpoint (the payload inside the RFC 8291
-encryption, and the application server key a browser needs before it can
-subscribe at all, RFC 8292) is not defined here
-([open-items.md](open-items.md#n-7-the-push-payload)).
+What the relay sends to the endpoint is in
+[Push payloads](#push-payloads).
 
 `p256dh` is checked for its length and first byte only. Whether the 65
 bytes are a point on the curve is found by whoever encrypts to it; a relay
@@ -555,6 +616,64 @@ Reference type: `latch_proto::phone::PushRegistration`, with
 `schemas/push-registration.json`. `vectors/push-registration.json` holds
 registrations a relay MUST read (`registrations`) and ones it MUST refuse
 (`rejections`).
+
+A valid registration can be large: one with eight Live Activities and tokens
+of the greatest length is about 42 KB. A relay that limits the size of a
+body leaves room for it in this request and in the pairing request. The
+reference relay takes 65,536 bytes in both.
+
+#### A subscription made for another key
+
+A browser's subscription belongs to the key it was made with: a push service
+takes a push for it only when the request is signed with that key (RFC 8292).
+A relay that changed its key can therefore do nothing with a subscription
+made for the old one, and a subscription made for another relay is of no use
+either. `key_id` makes this visible at once, and not only when a push fails.
+
+- A relay MUST answer 404 `not_found` to a push-token request whose `key_id`
+  is not the name of its present key, and to every `web_push` registration
+  when it has no such key. The registration it holds, and the timestamp kept
+  with it, stay as they are.
+- In the pairing request, which registers a device and not only a
+  subscription, the same mistake is 400 `bad_request`. The slot stays open.
+- **404 for this request means "subscribe again".** The web app asks for the
+  key, subscribes with it and registers the new subscription. A
+  subscription that exists for the old key has to be given up first
+  (`unsubscribe`); to verify in each browser.
+- A web app SHOULD ask for the key now and then, for example each time it is
+  opened, and compare `key_id` with the one it registered: when it differs,
+  the relay's pushes no longer arrive.
+
+## `GET /v1/push/web-key`
+
+Not signed: a web app may need the key before it is paired, and it is not a
+secret. Returns the public key of the pair the relay signs its requests to
+browsers' push services with (RFC 8292, "VAPID").
+
+<!-- include: examples/phone/web-push-key.json -->
+```json
+{
+  "key_id": "wpk_example",
+  "public_key": "BEKtlx0DfRqyvt_OPxf5fbrRIF6nzHWgT_WC3cpWoL84H9ul5SQtUc52DyfAPhI3nYNy2cHJz5uqsdVYsRfHuQE"
+}
+```
+
+| Field | Value |
+|:--|:--|
+| `key_id` | The relay's name for the key: an identifier ([00-conventions.md](00-conventions.md#identifiers)). A relay that changes its key gives the new one a new name, and never uses a name for two keys |
+| `public_key` | A P-256 point in uncompressed form, 65 bytes of which the first is `0x04`, as base64url without padding (87 characters). It is what `pushManager.subscribe` takes as `applicationServerKey` |
+
+A phone refuses an answer in which either value has another form. Whether the
+65 bytes are a point on the curve is found by the browser.
+
+A relay that sends no pushes to browsers answers 404 `not_found`. The web app
+then works without push: it registers `service: none` and polls.
+
+The answer is the same for everybody, so it can be cached for a short time.
+A relay that changes its key keeps the old one out of this answer from then
+on. It has one present key, not two: a subscription made with the old key is
+answered as above. Reference type: `latch_proto::phone::WebPushKey`. Schema:
+`schemas/web-push-key.json`.
 
 ## `GET /v1/devices/{device_id}/events?after={seq}`
 
@@ -590,13 +709,15 @@ list, under one counter.
       "ciphertext": "AgEAXl5eXl5eXl5eXl5eXl5eXgAAAAAAAAAAAAAAAzIyMjIyMjIyMjIyMjIyMjIAAAAAAAAAA3jRYcG_Z-P4e-XBQERTP7PdZPA6veT-KF0KnDk5eekyY73cr50ttD1glEviaBgO21qK0M66jX3oFoBVUCtXLsltzWayYIJITh3O4fnKZnD4QNjw5qaPPVR_Hn9UcNMvMjzFIWJ0m4fxOZPu7B9Tbf5j_v1UDlIFBtb_f_OkfAIpoNz-V7jJvmp3FAjbJe52AaUBMW4RWeXW2McSEcZIZNDolQrou95192woJYpeLKEFp1Hqa6UJqMpmnFWYZCIpg2mpBDWmUm3cQJh1TzLbFhsNOVKd21kUhgD21qa5aaqW9ev5oPjOXc1pmHrMLD2uAM167wpKoLVY-cruKPW_sy5pMZdulmhVQ-mn1y8jDO0E9vKX-_ApHy-L4V678e38jIOdJZbkhH2q1o3g1Q1043QQzKuPj9A6Mit5a1gOUa3qkex1GqBQOukcho8KI_fg6-8_fr8fQXkbkUibTOKds_WswK82GLWw7ugzXEHyL8aESnCIRJ9NBePPtrEXznUrXyHvkdcBJnThj3ahxDuIHp8GMlLNbQJz0PzQI8Fci5v2Kb3hbe3e8j2pSLdV2A3WOsvddqVnwmAxXyLlxF54ApmR6AzsK_FNniW39xb4bJOlgv1eurHiofxoP2VhMuTA79A737aMefRJQ2zoMSkcUyMfOc6NHMBZfv5WsZWLpbcSjC8kbtBxeyR3MvTBUX0X1Q"
     }
   ],
+  "more": true,
   "paired": true
 }
 ```
 
 | Field | Value |
 |:--|:--|
-| `events` | Entries for the device with a `seq` above `after`, each as below, at most a page of them |
+| `events` | One page of entries for the device with a `seq` above `after`, each as below, in rising order of `seq` |
+| `more` | `true` when the relay holds entries for the device beyond the last one in this answer. Left out otherwise |
 | `paired` | `false` until the workstation accepts the pairing; `true` afterwards |
 | `pairing_reveal` | Absent, or the value the workstation sent in `pair.reveal` for this device's pairing ([02-relay.md](02-relay.md#pairreveal-workstation-to-relay)): 32 bytes, base64url. Present in every answer, whatever `after` is, from the moment the relay has it and at least until the pairing is accepted or rejected. Not authenticated by the relay: the phone checks it against the commitment in its pairing link and stops the pairing if it does not match ([01-pairing.md](01-pairing.md#the-order-of-the-messages)). A phone that is already paired ignores it |
 | `session_broken` | Absent, or the newest "session broken" notice the workstation sent for this device ([below](#session-broken-notices)). The relay repeats it in every answer, whatever `after` is |
@@ -628,20 +749,31 @@ that are not events are gone once the phone has asked past them, so a phone
 MUST save what an entry changed, and the session state that opening its
 envelope moved, before it sends an `after` that covers it.
 
-The answer holds at most one page. When more is waiting, a page holds the
-entries with the **lowest** numbers, whatever their type, so the highest
-`seq` of an answer is always safe to use as the next `after`. The order
-inside a page is not promised: a phone sorts by `seq`. It asks again with the
-new `after` until an answer has no entries. The reference relay puts up to 50
-entries in a page.
-
-A phone MUST NOT move `after` because of anything it learned another way,
-such as an envelope that came inside a push. A push tells of one entry, and
-says nothing about those before it.
+A relay MUST return the entries in rising order of `seq`. The answer is one
+page: when more is waiting than it holds, it holds the entries with the
+**lowest** numbers, whatever their type, and `more` is `true`. An answer with
+`more` MUST NOT leave out an entry that comes before one it returns, so the
+highest `seq` of an answer is always safe to use as the next `after`. How
+many entries a page holds is the relay's choice; with entries waiting it
+holds at least one. The reference relay puts up to 50 in it. After an answer
+with `more` the phone handles the entries and asks again, with the highest
+`seq` it was given, until an answer comes without it. An answer with `more`
+and no entry is a fault of the relay: the phone stops, and asks again later.
 
 There is no list of resolved events besides these entries. An event that
 simply expired, and for which the workstation sent no `event.resolved`,
 disappears without an entry: the phone has its `expires_at_unix_ms`.
+
+**Only this answer moves `after`.** Whatever brought a phone an event before
+(a push, or [`GET /v1/events/{event_id}`](#get-v1eventsevent_id)), the phone
+asks with the highest `seq` of the entries it has handled *from this list*,
+and with nothing else. Pushes arrive out of order, and some never arrive: a
+phone that took the number from a push would never be given what came before
+it. The price is that the list returns an event the phone has opened already.
+Its envelope then fails with `replay`
+([03-envelope.md](03-envelope.md#sequence-numbers-late-messages-and-limits)),
+which the phone takes as "I have this one": it moves `after` past the entry
+and shows nothing. A failure of another kind is handled as always.
 
 This request is also how a phone without push learns that pairing was
 accepted: `paired` turns `true`, and the workstation's first envelope holds a
@@ -661,6 +793,43 @@ While a pairing waits for the user, the answer looks like this:
 No push is sent for `pairing_reveal`. A phone in the middle of pairing asks
 every few hundred milliseconds; the value is normally there within a second
 of the pairing request.
+
+## `GET /v1/events/{event_id}`
+
+Signed. Returns one event the relay holds for the device that signed the
+request. It is for a push that came without its envelope: an app's
+notification extension or a service worker has little time, and fetches the
+one event it needs and not the whole list.
+
+<!-- include: examples/phone/queued-event.json -->
+```json
+{
+  "seq": 4,
+  "event_id": "evt_00000000000000000000000004",
+  "kind": "alert",
+  "expires_at_unix_ms": 1800001800000,
+  "ciphertext": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U"
+}
+```
+
+The body is one entry of `events`, as in
+[the answer above](#get-v1devicesdevice_ideventsafterseq), with the same
+values. The path does not name the device; `Latch-Device` does.
+
+| Case | Answer |
+|:--|:--|
+| The request does not verify | 401 `unauthorized` |
+| `event_id` is not an identifier | 400 `bad_request` |
+| The relay holds the event for this device | 200, the entry |
+| Anything else: no such event, an event of another device, one that was resolved, one that has expired | 404 `not_found`, the same answer for all |
+
+The request changes nothing. The event stays in the list, another request
+gets the same answer, and `after` does not move. After a 404 there is nothing
+to show: the phone removes a notification it may have put up for the event.
+
+This request is for events only. A push about a message (`m`,
+[below](#the-body)) that came without its envelope is a reason to ask for the
+list.
 
 ## Session broken notices
 
@@ -1021,20 +1190,322 @@ So is a `command` of a kind the workstation does not know.
 
 ## Push payloads
 
-The code defines no push payload: there is no type for what the relay puts in
-an APNs or FCM message. That format belongs to the relay and the apps and is
-recorded as open
-([open-items.md](open-items.md#n-7-the-push-payload)). What this
-specification can state are the constraints that follow from the formats it
-does define.
+For each delivery the relay sends at most one push, through the service the
+device registered with. This section defines what the push carries, where it
+sits in the message of each service, what the relay sets next to it, and
+which envelopes fit in it.
 
-**A push carries ciphertext, not content.** An alert push holds the envelope
-and enough cleartext routing data for the app to find the session. The visible
-title and text of an alert MUST be generic until the app's notification
-extension has decrypted the envelope on the device. The relay has nothing else
-to put there.
+**A push carries ciphertext, not content.** It holds the envelope and enough
+cleartext routing data for the app to find the session. The visible title and
+text of an alert MUST be generic until the app has decrypted the envelope on
+the device. The relay has nothing else to put there.
 
-**Size.** Padding makes envelope sizes step in blocks of 512 bytes, and
+Reference code: `latch_proto::push`. Schema: `schemas/push-body.json`.
+Vectors: `vectors/push-body.json`. The reference relay sends no pushes; it
+writes to its log what it would send.
+
+**To verify, for this whole section:** no push was sent from this repository.
+What Apple's, Google's and the browsers' services accept, how they count, and
+what they do with a message are assumptions, taken from their public
+documentation as the design understands it. Only the numbers that name an RFC
+were taken from its text.
+
+### The body
+
+One JSON object. Every member is a string, because a data message of Firebase
+holds strings only:
+
+<!-- include: examples/phone/push-body.json -->
+```json
+{
+  "v": "1",
+  "k": "alert",
+  "e": "evt_00000000000000000000000004",
+  "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "s": "4",
+  "x": "1800001800000",
+  "c": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U"
+}
+```
+
+| Member | Required | Value |
+|:--|:--|:--|
+| `v` | yes | The version of this layout: `1` |
+| `k` | yes | What the push is for: `alert`, `background` or `clear`, below. 1 to 16 bytes |
+| `e` | one of the two | The identifier of the event the push is about |
+| `m` | one of the two | The identifier of the message the push is about, when it is not about an event |
+| `d` | yes | The device identifier the push is for. A phone has one for each pairing, so it names the session |
+| `s` | yes | The relay's delivery counter, the `seq` of the same delivery in the [events answer](#get-v1devicesdevice_ideventsafterseq), as plain decimal digits |
+| `x` | yes | When the delivery expires, Unix time in milliseconds, as plain decimal digits |
+| `c` | no | The envelope, base64url without padding |
+
+Exactly one of `e` and `m` is there. The numbers have the one form of the
+[`Latch-Timestamp`](#request-signing) text. A member this version does not
+define is ignored.
+
+| `k` | Meaning | What the user sees |
+|:--|:--|:--|
+| `alert` | A new event, or a message meant for the user's eyes | A notification |
+| `background` | Something for the app | Nothing |
+| `clear` | The event `e` is over. An envelope, if there is one, says how it ended | The event's notification goes away |
+
+| What the workstation sent | The push to each of its devices |
+|:--|:--|
+| `event.send` of kind `alert` or `background` | The same kind, with `e` and the envelope |
+| `event.resolved` | `clear`, with `e`, and the result for this device as the envelope when `deliveries` has one |
+| `message.send` with `alert: true` | `alert`, with `m` and the envelope |
+| `message.send` without it | None |
+
+`k` is open: a phone reads a kind it does not know, handles the push like
+`background`, and shows nothing on the strength of the push alone.
+
+`c` is there when the envelope is at most **2631 bytes**
+(`PUSH_ENVELOPE_MAX_BYTES`, [Size](#size)) and left out otherwise. A relay
+MUST NOT shorten, split or change an envelope to make it fit.
+
+A push that takes an event away, with the result for this device:
+
+<!-- include: examples/phone/push-body-clear.json -->
+```json
+{
+  "v": "1",
+  "k": "clear",
+  "e": "evt_00000000000000000000000004",
+  "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "s": "5",
+  "x": "1800001800000"
+}
+```
+
+And one about a message, the refusal of a decision whose event still waits:
+
+<!-- include: examples/phone/push-body-message.json -->
+```json
+{
+  "v": "1",
+  "k": "alert",
+  "m": "msg_00000000000000000000000021",
+  "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "s": "6",
+  "x": "1800001800000"
+}
+```
+
+### What a phone does with a push
+
+1. It reads the body. A push whose body it cannot read (another `v`, neither
+   `e` nor `m`, or both, a value of the wrong form) is a reason to ask for
+   the [list](#get-v1devicesdevice_ideventsafterseq), and not an error to
+   show.
+2. `d` selects the pairing. A push for a device identifier the phone does not
+   hold is dropped.
+3. With `c`, it opens the envelope. Without `c`, it fetches: an `e` with
+   [`GET /v1/events/{event_id}`](#get-v1eventsevent_id), an `m` with the
+   list. For a `clear` without an envelope there is nothing to fetch.
+4. Only what came out of the envelope is shown. The members beside `c` are
+   not authenticated: they are the relay's word, good for finding the session
+   and for deciding what to fetch, as an entry of type `resolved` in the
+   events answer is.
+5. **It does not move `after`**
+   ([why](#get-v1devicesdevice_ideventsafterseq)), whatever `s` says.
+
+An envelope that was opened from a push is used up. When the list brings it
+again it fails with `replay`, and so does a second copy of the push. Two
+processes of an app that may open the same envelope share one stored session
+and its lock ([03-envelope.md](03-envelope.md#stored-session-state)).
+
+### Apple (APNs)
+
+The members of the body are custom keys next to `aps`. An alert:
+
+<!-- include: examples/phone/push-apns-alert.txt -->
+```text
+apns-push-type: alert
+apns-priority: 10
+apns-expiration: 1800001800
+apns-collapse-id: evt_00000000000000000000000004
+
+{
+  "aps": {
+    "alert": {
+      "title": "Latch",
+      "body": "Open Latch to see what is new."
+    },
+    "mutable-content": 1,
+    "sound": "default",
+    "interruption-level": "time-sensitive"
+  },
+  "v": "1",
+  "k": "alert",
+  "e": "evt_00000000000000000000000004",
+  "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "s": "4",
+  "x": "1800001800000",
+  "c": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U"
+}
+```
+
+`mutable-content: 1` makes the system run the app's notification service
+extension, which opens the envelope and replaces the generic title and text.
+A push of another kind is silent:
+
+<!-- include: examples/phone/push-apns-clear.txt -->
+```text
+apns-push-type: background
+apns-priority: 5
+apns-expiration: 1800001800
+apns-collapse-id: evt_00000000000000000000000004
+
+{
+  "aps": {
+    "content-available": 1
+  },
+  "v": "1",
+  "k": "clear",
+  "e": "evt_00000000000000000000000004",
+  "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "s": "5",
+  "x": "1800001800000"
+}
+```
+
+- `apns-topic` is the `app_id` of the registration, or the app the relay is
+  configured for.
+- `apns-expiration` is `x` in whole seconds, rounded down.
+- `apns-collapse-id` is the value of `e` or `m`: two pushes about one event
+  take one place on the device.
+- The `aps` object is at most **256 bytes** as compact JSON
+  (`PUSH_APS_MAX_BYTES`). A relay that writes the generic text in another
+  language keeps to it, so that the largest envelope still fits.
+
+### Google (FCM)
+
+A data message without a `notification` part, so that the app's own code runs
+for every push and builds what the user sees. The members of the body are the
+entries of `data`:
+
+<!-- include: examples/phone/push-fcm.txt -->
+```text
+priority: HIGH
+ttl: 1769s
+
+data:
+{
+  "c": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U",
+  "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "e": "evt_00000000000000000000000004",
+  "k": "alert",
+  "s": "4",
+  "v": "1",
+  "x": "1800001800000"
+}
+```
+
+`ttl` is the whole seconds from now to `x`, rounded down, and 0 for a
+delivery that has expired.
+
+### Browsers (Web Push)
+
+The body, as compact JSON in UTF-8, is the plaintext of the RFC 8291
+encryption to the subscription's `p256dh` and `auth`. It is one record
+(`aes128gcm`). The request is signed with the relay's key (RFC 8292):
+
+<!-- include: examples/phone/push-web-push.txt -->
+```text
+TTL: 1769
+Urgency: high
+Topic: 3PZjxBg6BsISOp_FdkE82kjRbrfoj1Mk
+
+the text inside the RFC 8291 encryption:
+{"v":"1","k":"alert","e":"evt_00000000000000000000000004","d":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","s":"4","x":"1800001800000","c":"AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U"}
+```
+
+- `TTL` is computed as FCM's `ttl` is.
+- `Topic` (RFC 8030, section 5.4) makes a push replace an earlier one about
+  the same event that was not delivered yet. It is 32 characters: the first
+  24 bytes, as base64url, of
+
+  ```text
+  SHA-256( "latch/v1/push-topic" || 00 || member || identifier )
+  ```
+
+  where `member` is the one letter `e` or `m` and `identifier` is its value.
+  The identifier itself would not do: it may be longer than a topic may be,
+  and may hold a `.`.
+
+**A relay sends a browser alerts only.** It MUST NOT send a push of kind
+`background` or `clear` to a `web_push` registration. A web app's push
+subscription is made with `userVisibleOnly`, a promise that every push ends
+in a notification; a browser may show one of its own for a push that shows
+none, or take the subscription away (to verify in each browser). A web app
+therefore removes the notifications of events that are over when it next
+polls, for example when it is opened, and not when they end.
+
+### Kind and urgency
+
+The relay takes the kind from the `kind` of the delivery
+([02-relay.md](02-relay.md#eventsend-workstation-to-relay)), and sends a
+`clear` to each device of an event that is resolved. It MAY leave out the
+`clear` for an event it sent no alert for. `urgency` is
+what the workstation gave with the event; an alert for a message
+(`message.send`) has the urgency `high`. It matters for alerts only:
+
+<!-- include: examples/phone/push-settings.txt -->
+```text
+kind        urgency   apns-push-type  apns-priority  interruption-level  sound    FCM priority  Web Push Urgency
+alert       low       alert                       5  passive             -        NORMAL        low
+alert       normal    alert                      10  active              default  HIGH          normal
+alert       high      alert                      10  time-sensitive      default  HIGH          high
+alert       critical  alert                      10  time-sensitive      default  HIGH          high
+background  (any)     background                  5  -                   -        NORMAL        (not sent)
+clear       (any)     background                  5  -                   -        NORMAL        (not sent)
+```
+
+`critical` is not a "critical alert" in Apple's sense, which sounds in
+silent mode and needs a permission from Apple.
+
+### Size
+
+Whether an envelope travels in its push is decided by its length alone, and
+there is one limit for all services: a workstation does not know which
+service carries a device's pushes. Each service has a limit of its own, and
+the smallest decides:
+
+<!-- include: examples/phone/push-limit.txt -->
+```text
+APNs: the assumed limit of a payload, in bytes                         4096
+  less the `aps` object, at most                                        256
+  less its name and the comma after it                                    7
+  less the other members, each at its longest, and the punctuation      235
+  leaves, for the envelope as base64url, in characters                 3598
+FCM: the assumed limit of the keys and values of `data`, in bytes      4096
+  less seven keys and the other values, each at its longest             192
+  leaves, for the envelope                                             3904
+Web Push: the plaintext of one message (RFC 8291, section 4)           3993
+  less the other members, each at its longest, and the punctuation      235
+  leaves, for the envelope                                             3758
+the smallest of the three                                              3598
+
+an envelope is 31 + 24 + 512 n + 16 bytes; the largest n that fits        5
+  that envelope, in bytes                                              2631
+  as base64url without padding, in characters                          3508
+  one block more, in bytes                                             3143
+  as base64url, in characters: too many for each service               4191
+
+the framed plaintext of the largest envelope, in bytes                 2560
+  less the compression marker and the length                              5
+leaves, for the payload                                                2555
+  less the workstation's signature                                       64
+leaves, for the message: PUSH_PLAINTEXT_MAX_BYTES                      2491
+```
+
+So a message of at most **2491 bytes** (`PUSH_PLAINTEXT_MAX_BYTES`), the JSON
+text of a [workstation message](#messages-inside-envelopes) before it is
+signed and sealed, always travels in its push. The limits of APNs and FCM in
+these lines are the assumed ones; the limit of Web Push follows from RFC 8030
+(section 7.2) and RFC 8291 (section 4).
+
+Padding makes the sizes of envelopes step in blocks of 512 bytes, and
 base64url adds a third:
 
 <!-- include: examples/phone/envelope-sizes.txt -->
@@ -1053,58 +1524,38 @@ example message                                            payload bytes  blocks
 paired                                                               173       1                   778
 event (the approval request example)                                1079       3                  2143
 decision (the approve example)                                       615       2                  1460
-event (that request with a 896-byte inline diff)                    2428       5                  3508
+event (that request with a diff of 40 changed lines)                4040       8                  5556
+event (the same, compressed)                                        1305       3                  2143
 ```
 
-To verify: APNs and FCM limit a payload to about 4 kilobytes (4096 bytes for
-APNs, 4000 for an FCM data message, by their public documentation; not
-checked here, and the exact figure for each kind of push on each platform
-has to be confirmed by the relay). With the routing fields and the wrapper,
-an envelope of more than five blocks will not fit. So:
+The last two rows are one message, the example approval request with a diff
+of 40 changed lines: as it is, it has to be fetched, and compressed
+([03-envelope.md](03-envelope.md#compression)) it fits.
 
-- small events can travel in the push itself;
-- for anything larger the push is only a signal, and the phone fetches the
-  envelope with `GET /v1/devices/{device_id}/events`;
-- a diff shown inline in an event has to be small, and anything else goes into
-  a blob. Note that inline hunks are base64 inside JSON inside a base64
-  envelope, so each byte of diff costs about 1.8 bytes of push payload.
+**What a workstation does.** It shapes each event so that it travels in its
+push when it can. The first of these that fits decides:
 
-**The inline diff limit comes from this table.** An event may carry at most
-`INLINE_PATCH_MAX_BYTES` = 896 bytes of patch inline
-([07-events.md](07-events.md#diff_summary)). The arithmetic, for the largest
-envelope that fits in a push:
+1. the event as it is;
+2. the event compressed;
+3. the event without its inline patch, as it is or compressed. The patch is
+   then left out with `patch_omitted`
+   ([07-events.md](07-events.md#diff_summary)), and everything else in the
+   event is unchanged;
+4. otherwise the event stays whole, patch and all, and the phone fetches it.
 
-```text
-five blocks hold a payload of                              2555 bytes
-  the workstation's signature                                64
-  896 bytes of patch as base64url, no padding              1195
-  the diff_summary object around it, with its counts       about 130
-  left for the rest of the message                         about 1165
-    (the approval request example takes                    about 1040)
+Nothing but the patch is left out to make an event fit in a push. The
+reference daemon has a setting that turns the second step off
+(`compress_events`).
+In step 3 the patch gives way, because a push that can be read at once is
+worth more than a patch that arrives later; a phone that shows a diff says
+that there is more to see at the workstation. This order was decided for the
+reference daemon, and a workstation MAY choose another one: a phone handles
+every result the same way.
 
-five blocks as base64url in the push                       3508 characters
-  left under APNs' 4096                                     588
-  left under FCM's 4000                                     492
-    for the routing fields and the wrapper
-```
-
-(The header of an envelope carries the 16-byte session identifier. That is 21
-characters of every push, whatever the envelope holds.)
-
-The last row of the table above is that case, built from the real types: the
-approval request example with an 896-byte patch, signed, is a payload of
-2,428 bytes and takes five blocks. `latch-vectors` has a test that fails if
-it stops fitting. (The limit was 1,024 bytes before messages were signed;
-the signature's 64 bytes took the room.)
-
-This holds for an event of about the example's size. An event with a long
-command or large arguments and a full inline diff can still need a sixth
-block; it is then delivered by the fetch, like any other large event, and
-nothing breaks. The limit makes the common case fit; it is not a promise
-that every event with an inline diff fits.
-
-**A relay MUST NOT alter or truncate an envelope.** An envelope that does not
-fit is not sent in the push.
+**What the services can read.** Apple and Google see the body: identifiers,
+the kind, the times and the length of the envelope, and not what is in it. A
+browser's push service sees the request's headers and the length: the body is
+inside the RFC 8291 encryption. All of them learn when a device is pushed to.
 
 ## Live Activity state is cleartext
 
@@ -1115,7 +1566,11 @@ service can read them. To verify: this is the platform behaviour the design
 assumes; it has not been tested from this repository.
 
 For that reason the state is a separate, deliberately small, cleartext object,
-sent next to the envelope in `event.send` as `live_activity`:
+sent next to the envelope in `event.send` as `live_activity`. It does not
+travel in the [body of a push](#the-body): a relay sends it in pushes of
+their own, to the tokens in `live_activity` of the registration
+([above](#pushregistration)). What such a push looks like is Apple's format
+and is not defined here:
 
 <!-- include: examples/phone/live-activity-state.json -->
 ```json

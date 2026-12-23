@@ -290,7 +290,7 @@ fn secrets_are_hidden_in_the_patch_and_in_paths() {
     assert!(raw.contains(&token));
     let Delivery::Inline(summary) = d.delivery() else { panic!("small") };
     assert_eq!((summary.secrets_hidden, summary.hidden_by_repository_rules), (2, 0));
-    assert_eq!(summary.inline_hunks.unwrap().data, patch.as_bytes());
+    assert_eq!(summary.inline_hunks, Some(latch_proto::event::InlineHunks::Text(patch.to_owned())));
 }
 
 #[test]

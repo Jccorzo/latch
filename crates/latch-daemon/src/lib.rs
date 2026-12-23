@@ -55,6 +55,7 @@ mod engine;
 pub mod log;
 mod pairing;
 pub mod presence;
+pub mod push_fit;
 pub mod record;
 pub mod relay;
 #[cfg(any(unix, windows))]

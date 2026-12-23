@@ -220,6 +220,36 @@ pub fn events_request(device_id: JsValue, after_seq: JsValue) -> Answer {
     answer(ffi::events_request(arg(&device_id, "deviceId")?, arg(&after_seq, "afterSeq")?))
 }
 
+#[wasm_bindgen(js_name = eventRequest)]
+pub fn event_request(device_id: JsValue, event_id: JsValue) -> Answer {
+    start_call();
+    answer(ffi::event_request(arg(&device_id, "deviceId")?, arg(&event_id, "eventId")?))
+}
+
+#[wasm_bindgen(js_name = parseEventResponse)]
+pub fn parse_event_response(body: JsValue) -> Answer {
+    start_call();
+    answer(ffi::parse_event_response(arg(&body, "body")?))
+}
+
+#[wasm_bindgen(js_name = parsePushBody)]
+pub fn parse_push_body(body: JsValue) -> Answer {
+    start_call();
+    answer(ffi::parse_push_body(arg(&body, "body")?))
+}
+
+#[wasm_bindgen(js_name = webPushKeyRequest)]
+pub fn web_push_key_request(relay_url: JsValue) -> Answer {
+    start_call();
+    answer(ffi::web_push_key_request(arg(&relay_url, "relayUrl")?))
+}
+
+#[wasm_bindgen(js_name = parseWebPushKey)]
+pub fn parse_web_push_key(body: JsValue) -> Answer {
+    start_call();
+    answer(ffi::parse_web_push_key(arg(&body, "body")?))
+}
+
 #[wasm_bindgen(js_name = pushTokenRequest)]
 pub fn push_token_request(device_id: JsValue, push: JsValue) -> Answer {
     start_call();

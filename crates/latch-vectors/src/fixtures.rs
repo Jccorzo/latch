@@ -7,8 +7,8 @@ use latch_crypto::decision::SoftwareDecisionKey;
 use latch_crypto::keys::{AgreementKeypair, SigningIdentity};
 use latch_proto::decision::{Decision, DecisionKind, GrantScope, PatternGrant, UserPresence};
 use latch_proto::event::{
-    Action, AgentInfo, Attention, BlobRef, Capabilities, DiffSummary, Event, EventType, HunkEncoding, InlineHunks,
-    Integrity, LoopInfo, LoopKind, RiskLevel, RunSummary, WorkstationRef, INLINE_PATCH_MAX_BYTES,
+    Action, AgentInfo, Attention, BlobRef, Capabilities, DiffSummary, Event, EventType, InlineHunks, Integrity,
+    LoopInfo, LoopKind, RiskLevel, RunSummary, WorkstationRef, INLINE_PATCH_MAX_BYTES,
 };
 use latch_proto::ids::{COMMAND_PREFIX, MESSAGE_PREFIX};
 use latch_proto::json_text::JsonText;
@@ -54,6 +54,11 @@ pub const PHONE_DECISION_SECRET: [u8; 32] = [0x07; 32];
 pub const OTHER_DECISION_SECRET: [u8; 32] = [0x08; 32];
 /// A second Ed25519 secret key, for "wrong key" cases.
 pub const OTHER_SIGNING_SECRET: [u8; 32] = [0x09; 32];
+/// P-256 secret key of the key pair a relay signs its Web Push messages
+/// with.
+pub const WEB_PUSH_SECRET: [u8; 32] = [0x0c; 32];
+/// The relay's name for that key.
+pub const WEB_PUSH_KEY_ID: &str = "wpk_example";
 /// Chain key for the workstation-to-phone direction in the envelope vectors.
 pub const CHAIN_WORKSTATION_TO_PHONE: [u8; 32] = [0x11; 32];
 /// Chain key for the phone-to-workstation direction in the envelope vectors.
@@ -130,6 +135,11 @@ pub fn phone_auth() -> SigningIdentity {
 /// The phone's decision key.
 pub fn decision_key() -> SoftwareDecisionKey {
     SoftwareDecisionKey::from_bytes(&PHONE_DECISION_SECRET).expect("fixed scalar is in range")
+}
+
+/// The public half of the relay's Web Push key: 65 bytes.
+pub fn web_push_public_key() -> Vec<u8> {
+    SoftwareDecisionKey::from_bytes(&WEB_PUSH_SECRET).expect("fixed scalar is in range").public_sec1()
 }
 
 /// A decision key that is not paired.
@@ -272,28 +282,25 @@ pub fn approval_event_with_long_inline_diff() -> Event {
         insertions: 13,
         deletions: 14,
         paths: vec!["src/retry.rs".into()],
-        inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: long_diff(40).into_bytes() }),
+        inline_hunks: Some(InlineHunks::Text(long_diff(40))),
         ..DiffSummary::default()
     });
     event
 }
 
-/// The example approval request with the largest inline diff an event may
-/// carry: [`INLINE_PATCH_MAX_BYTES`] of patch. Used to show that such an
-/// event still fits in a push.
+/// The example approval request with a patch of [`INLINE_PATCH_MAX_BYTES`]
+/// bytes that take the most room in JSON: control characters, six
+/// characters each. Used to show that the largest event is still a message
+/// an envelope can carry.
 pub fn approval_event_with_largest_inline_diff() -> Event {
-    let mut patch = SAMPLE_DIFF.as_bytes().to_vec();
-    while patch.len() < INLINE_PATCH_MAX_BYTES {
-        patch.extend_from_slice(b"+    // one more changed line of the example\n");
-    }
-    patch.truncate(INLINE_PATCH_MAX_BYTES);
+    let patch = "\u{1}".repeat(INLINE_PATCH_MAX_BYTES);
     let mut event = approval_event(RiskLevel::High);
     event.diff_summary = Some(DiffSummary {
         files_changed: 1,
         insertions: 22,
         deletions: 1,
         paths: vec!["src/retry.rs".into()],
-        inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: patch }),
+        inline_hunks: Some(InlineHunks::Text(patch)),
         ..DiffSummary::default()
     });
     event
@@ -313,7 +320,7 @@ pub fn diff_event_inline() -> Event {
             insertions: 1,
             deletions: 1,
             paths: vec!["src/retry.rs".into()],
-            inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: SAMPLE_DIFF.as_bytes().to_vec() }),
+            inline_hunks: Some(InlineHunks::Text(SAMPLE_DIFF.into())),
             external_blob: None,
             hidden_by_repository_rules: 0,
             nested_repositories: Vec::new(),

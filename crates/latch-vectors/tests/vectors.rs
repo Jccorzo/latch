@@ -215,25 +215,30 @@ fn digest_vectors_hold() {
     digest::verify(&committed().digest).unwrap();
 }
 
-/// The inline limit is set so that an approval request with the largest
-/// inline diff still fits in a push: five padding blocks, which are 3,487
-/// characters of base64url, under the 4,000 bytes of the smaller of the two
-/// push services.
+/// The limit of an inline patch does not follow from what a push carries,
+/// but from what an envelope does: whatever characters a patch holds, the
+/// event it is in is a message that can be sealed.
 #[test]
-fn the_largest_inline_diff_fits_in_a_push() {
+fn the_largest_inline_diff_fits_in_an_envelope() {
     use latch_proto::event::INLINE_PATCH_MAX_BYTES;
     let event = fixtures::approval_event_with_largest_inline_diff();
     let hunks = event.diff_summary.as_ref().unwrap().inline_hunks.as_ref().unwrap();
-    assert_eq!(hunks.data.len(), INLINE_PATCH_MAX_BYTES);
-    let payload = latch_vectors::examples::largest_inline_diff_payload_len();
-    let blocks = latch_vectors::examples::blocks_for(payload);
-    assert!(blocks <= 5, "{payload} bytes take {blocks} blocks");
-    let envelope = 31 + 24 + blocks * 512 + 16;
-    let base64url = (envelope * 4).div_ceil(3);
-    // 05-phone-api.md gives the room that is left: 492 characters under
-    // the smaller limit.
-    assert_eq!(base64url, 3508);
-    assert!(base64url + 490 <= 4000, "{base64url} characters leave too little for the rest of the push");
+    assert_eq!(hunks.patch().unwrap().len(), INLINE_PATCH_MAX_BYTES);
+    let message = latch_vectors::examples::event_message(event);
+    assert!(message.len() > 6 * INLINE_PATCH_MAX_BYTES, "the patch takes the most room it can");
+    let payload = latch_proto::phone::MESSAGE_SIGNATURE_LEN + message.len();
+    assert!(payload <= latch_crypto::session::MAX_PAYLOAD, "{payload} bytes");
+}
+
+/// The example 05-phone-api.md and 07-events.md give: a diff of 40 changed
+/// lines makes the event too long for a push, and compressed it fits.
+#[test]
+fn a_diff_of_40_lines_travels_in_a_push_only_compressed() {
+    use latch_crypto::session::{deflated_envelope_len, signed_envelope_len};
+    use latch_proto::push::PUSH_ENVELOPE_MAX_BYTES;
+    let message = latch_vectors::examples::event_message(fixtures::approval_event_with_long_inline_diff());
+    assert!(signed_envelope_len(message.len()) > PUSH_ENVELOPE_MAX_BYTES);
+    assert!(deflated_envelope_len(&message) <= PUSH_ENVELOPE_MAX_BYTES);
 }
 
 /// What a phone is shown is not what the digest covers when the action was

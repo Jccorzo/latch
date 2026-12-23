@@ -34,7 +34,8 @@ use latch_proto::phone::{
     DecisionOutcome, DecisionRequest, DeviceEventsResponse, EndedBy, EntryType, MessageRequest, PairCompleteRequest,
     PhoneMessage, PushRegistration, RefusalReason, SessionBrokenRequest, WorkstationMessage,
 };
-use latch_proto::relay::RelayDevice;
+use latch_proto::push::{PushBody, PushKind};
+use latch_proto::relay::{DeliveryKind, RelayDevice};
 use sha2::{Digest, Sha256};
 
 pub use error::{Error, Result};
@@ -353,49 +354,55 @@ impl TestPhone {
         Signer { device_id: &self.state.device_id, key: &self.auth_key }
     }
 
-    /// Fetches and opens what the relay holds for this phone.
+    /// Fetches and opens what the relay holds for this phone, in as many
+    /// answers as that takes.
     ///
     /// The state is saved after each envelope, so an error part way through
     /// loses nothing: what was opened is in [`TestPhone::pending`], and the
     /// rest is fetched again.
     pub fn poll(&mut self) -> Result<Poll> {
-        let path = format!("/v1/devices/{}/events?after={}", self.state.device_id, self.state.last_seq);
-        let response: DeviceEventsResponse = self.client.get_json(&path, &self.signer())?;
-        // Events, other messages and the word that an event is over share
-        // the relay's counter. `last_seq` moves with each entry, so they are
-        // taken in the relay's order whatever order the response has.
-        let mut entries = response.events;
-        entries.sort_by_key(|e| e.seq);
-
         let mut items = Vec::new();
-        for entry in entries {
-            match entry.entry {
-                EntryType::Event => items.extend(self.receive(entry.seq, entry.event_id, true, &entry.ciphertext)?),
-                EntryType::Message => {
-                    let name = entry.message_id.unwrap_or_default();
-                    items.extend(self.receive(entry.seq, name, false, &entry.ciphertext)?);
-                }
-                EntryType::Resolved => {
-                    // The relay's word that the event is over. The result,
-                    // if one came with it, is the workstation's.
-                    let mut state = self.state.clone();
-                    state.last_seq = state.last_seq.max(entry.seq);
-                    state.pending.retain(|p| p.event.event_id != entry.event_id);
-                    self.commit(state, self.session.clone())?;
-                    items.push(Item::Resolved(entry.event_id.clone()));
-                    if !entry.ciphertext.is_empty() {
-                        items.extend(self.receive(entry.seq, entry.event_id, false, &entry.ciphertext)?);
+        let response = loop {
+            let after = self.state.last_seq;
+            let path = format!("/v1/devices/{}/events?after={after}", self.state.device_id);
+            let mut response: DeviceEventsResponse = self.client.get_json(&path, &self.signer())?;
+            // The protocol promises rising numbers. `last_seq` moves with
+            // each entry, whatever its type, so a relay that breaks the
+            // promise would make the phone skip some.
+            response.events.sort_by_key(|e| e.seq);
+            for entry in std::mem::take(&mut response.events) {
+                match entry.entry {
+                    EntryType::Event | EntryType::Message => items.extend(self.receive(entry, true)?),
+                    EntryType::Resolved => {
+                        // The relay's word that the event is over. The
+                        // result, if one came with it, is the workstation's.
+                        // `last_seq` moves with the last step.
+                        let mut state = self.state.clone();
+                        state.pending.retain(|p| p.event.event_id != entry.event_id);
+                        items.push(Item::Resolved(entry.event_id.clone()));
+                        if entry.ciphertext.is_empty() {
+                            state.last_seq = state.last_seq.max(entry.seq);
+                            self.commit(state, self.session.clone())?;
+                        } else {
+                            self.commit(state, self.session.clone())?;
+                            items.extend(self.receive(entry, true)?);
+                        }
+                    }
+                    // An entry of a type this version does not know is
+                    // skipped, and not asked for again.
+                    EntryType::Unknown(_) => {
+                        let mut state = self.state.clone();
+                        state.last_seq = state.last_seq.max(entry.seq);
+                        self.commit(state, self.session.clone())?;
                     }
                 }
-                // An entry of a type this version does not know is skipped,
-                // and not asked for again.
-                EntryType::Unknown(_) => {
-                    let mut state = self.state.clone();
-                    state.last_seq = state.last_seq.max(entry.seq);
-                    self.commit(state, self.session.clone())?;
-                }
             }
-        }
+            // A relay that says "more" and gives nothing new is not asked
+            // again: the next poll will.
+            if !response.more || self.state.last_seq == after {
+                break response;
+            }
+        };
         // A notice counts only when the workstation's identity key signed it
         // and it names the session this phone holds now. Its one effect is
         // the mark.
@@ -422,17 +429,81 @@ impl TestPhone {
         Ok(Poll { paired: response.paired, items })
     }
 
-    /// Opens one envelope and saves the result before returning it.
-    /// `event_id` is the relay's name for the entry the envelope came in:
-    /// an event, or a message that is not one (`is_event` false). Returns
-    /// nothing for a message this phone has opened before.
-    fn receive(&mut self, seq: u64, event_id: String, is_event: bool, ciphertext: &[u8]) -> Result<Option<Item>> {
+    /// Handles the body of a push, as an app's push handler would, and
+    /// returns what it brought: usually one item, or none when there is
+    /// nothing new in it.
+    ///
+    /// - With an envelope, the envelope is opened. Without one, the event is
+    ///   fetched from the relay by its identifier; when the push is about a
+    ///   message, the phone polls.
+    /// - A push of kind `clear` takes the event off the list. That is the
+    ///   relay's word, like an entry of type `resolved` in its answers.
+    /// - A push of a kind this version does not know is handled the same
+    ///   way. Nothing is shown on the strength of the push alone.
+    /// - A body this version cannot read is a reason to poll.
+    ///
+    /// Nothing here moves [`TestPhone::last_seq`]: a push can overtake
+    /// others, or be the only one that arrives. The next poll therefore gets
+    /// the same envelope again. The session knows that it was opened, and
+    /// the phone drops it.
+    pub fn receive_push(&mut self, body: &[u8]) -> Result<Vec<Item>> {
+        let Ok(push) = PushBody::from_json(body) else {
+            return Ok(self.poll()?.items);
+        };
+        if push.device_id != self.state.device_id {
+            return Err(Error::OtherDevice(push.device_id));
+        }
+        let mut items = Vec::new();
+        if let (PushKind::Clear, Some(event_id)) = (&push.kind, &push.event_id) {
+            let mut state = self.state.clone();
+            state.pending.retain(|p| p.event.event_id != *event_id);
+            self.commit(state, self.session.clone())?;
+            items.push(Item::Resolved(event_id.clone()));
+        }
+        let queued = match (push.envelope, push.event_id) {
+            (Some(ciphertext), event_id) => QueuedEvent {
+                seq: push.seq,
+                // The kind of the entry matters in the list only.
+                entry: EntryType::Event,
+                event_id: event_id.unwrap_or_default(),
+                message_id: push.message_id,
+                kind: DeliveryKind::Alert,
+                expires_at_unix_ms: push.expires_at_unix_ms,
+                ciphertext,
+            },
+            // The event is over: there is nothing to fetch.
+            (None, Some(_)) if push.kind == PushKind::Clear => return Ok(items),
+            (None, Some(event_id)) => {
+                let path = format!("/v1/events/{}", path_segment(&event_id)?);
+                match self.client.get_json(&path, &self.signer()) {
+                    Ok(queued) => queued,
+                    // Over by the time the phone asked.
+                    Err(Error::Relay { status: 404, .. }) => return Ok(items),
+                    Err(e) => return Err(e),
+                }
+            }
+            (None, None) => return Ok(self.poll()?.items),
+        };
+        items.extend(self.receive(queued, false)?);
+        Ok(items)
+    }
+
+    /// Opens one envelope and saves the result before returning it. Returns
+    /// nothing for an envelope the session has opened before: a push and
+    /// the relay's list both bring it. `listed` says that it comes from the
+    /// list, which is the only thing that moves `last_seq`.
+    fn receive(&mut self, queued: QueuedEvent, listed: bool) -> Result<Option<Item>> {
+        let QueuedEvent { seq, event_id, message_id, ciphertext, .. } = queued;
+        // The relay's name for what the envelope came in.
+        let event_id = message_id.unwrap_or(event_id);
         let mut session = self.session.clone();
         let mut state = self.state.clone();
-        // An envelope that fails now fails every time, so it is not asked for
-        // again.
-        state.last_seq = state.last_seq.max(seq);
-        let item = match open_message(&mut session, ciphertext, &state.workstation_identity_key) {
+        if listed {
+            // An envelope that fails now fails every time, so it is not
+            // asked for again.
+            state.last_seq = state.last_seq.max(seq);
+        }
+        let item = match open_message(&mut session, &ciphertext, &state.workstation_identity_key) {
             Ok(WorkstationMessage::Paired { workstation_id, workstation_label }) => {
                 state.paired = true;
                 Item::Paired { workstation_id, workstation_label }
@@ -468,9 +539,7 @@ impl TestPhone {
                 Item::UnknownMessage { message_type: message.type_name().to_owned() }
             }
             Err(OpenError::Crypto(CryptoError::MessageSignature)) => Item::Forged { seq, event_id },
-            // A relay may hand out a message that is not an event a second
-            // time. It was opened then; there is nothing more in it.
-            Err(OpenError::Crypto(CryptoError::Replay(_))) if !is_event => {
+            Err(OpenError::Crypto(CryptoError::Replay(_))) => {
                 self.commit(state, self.session.clone())?;
                 return Ok(None);
             }
@@ -481,7 +550,7 @@ impl TestPhone {
                 let mut notice_sent = false;
                 if let OpenError::Crypto(e) = &error {
                     if calls_for_notice(e) && notice_allowed(state.last_notice_unix_ms, now) {
-                        if let Ok(header) = EnvelopeHeader::parse(ciphertext) {
+                        if let Ok(header) = EnvelopeHeader::parse(&ciphertext) {
                             notice_sent = self.send_session_broken(header.session_id, now).is_ok();
                         }
                         if notice_sent {

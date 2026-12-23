@@ -70,7 +70,11 @@ fn pair_receive_and_approve() {
     let auth_key = keys.auth_key.clone();
     let push = PushRegistration::Apns {
         token: Some("push-token".into()),
-        live_activity_token: None,
+        app_id: Some("com.example.app".into()),
+        live_activity: Some(LiveActivityTokens {
+            start_token: Some("start-token".into()),
+            updates: vec![LiveActivityUpdate { activity_id: "act_1".into(), token: "update-token".into() }],
+        }),
         environment: Some(PushEnvironment::Sandbox),
     };
     let response = respond_to_pairing(link_text, keys, keystore.public_sec1(), device_info(), Some(push)).unwrap();
@@ -97,7 +101,14 @@ fn pair_receive_and_approve() {
         complete.push,
         Some(ProtoPushRegistration::Apns {
             token: Some("push-token".into()),
-            live_activity_token: None,
+            app_id: Some("com.example.app".into()),
+            live_activity: latch_proto::phone::LiveActivityTokens {
+                start_token: Some("start-token".into()),
+                updates: vec![latch_proto::phone::LiveActivityUpdate {
+                    activity_id: "act_1".into(),
+                    token: "update-token".into(),
+                }],
+            },
             environment: Some(latch_proto::phone::PushEnvironment::Sandbox),
         })
     );
@@ -110,6 +121,7 @@ fn pair_receive_and_approve() {
     let answer = |reveal: Option<Vec<u8>>| {
         let body = serde_json::to_vec(&latch_proto::phone::DeviceEventsResponse {
             events: Vec::new(),
+            more: false,
             paired: false,
             pairing_reveal: reveal,
             session_broken: None,
@@ -746,6 +758,88 @@ fn a_compressed_envelope_is_opened_by_the_same_call() {
     assert!(phone.open(&workstation.seal_text_compressed(&message)).is_ok());
 }
 
+/// What a push says is read before anything in it is opened, and the event
+/// a push leaves out is fetched by its identifier.
+#[test]
+fn a_push_is_read_and_its_event_fetched() {
+    use latch_proto::push::{PushBody as Body, PushKind as Kind, PushSubject};
+    let (mut workstation, mut phone) = pair();
+    let event = workstation.event(ProtoRiskLevel::Low);
+    let envelope = workstation.seal_event(&event);
+    let id = event.event_id.as_str();
+    let device = phone.device_id.clone();
+    let body = |kind: Kind, about: PushSubject<'_>, envelope: Option<&[u8]>| {
+        parse_push_body(Body::new(kind, about, &device, 7, 1_800_000_000_000, envelope).to_json().into_bytes()).unwrap()
+    };
+
+    let alert = body(Kind::Alert, PushSubject::Event(id), Some(&envelope));
+    assert_eq!(
+        alert,
+        PushBody {
+            kind: PushKind::Alert,
+            event_id: Some(id.to_owned()),
+            message_id: None,
+            device_id: device.clone(),
+            seq: 7,
+            expires_at_unix_ms: 1_800_000_000_000,
+            envelope: Some(envelope.clone()),
+        }
+    );
+    let (summary, _) = phone.open_event(&alert.envelope.unwrap());
+    assert_eq!(summary.event_id, event.event_id);
+    // The relay's list brings the same envelope again. The session knows it.
+    assert_eq!(phone.open(&envelope).err(), Some(LatchError::Replay));
+
+    let clear = body(Kind::Clear, PushSubject::Event(id), None);
+    assert_eq!((clear.kind, clear.event_id.as_deref(), clear.envelope), (PushKind::Clear, Some(id), None));
+    let message = body(Kind::Background, PushSubject::Message("msg_1"), None);
+    assert_eq!(
+        (message.kind, message.event_id, message.message_id.as_deref()),
+        (PushKind::Background, None, Some("msg_1"))
+    );
+    let later = body(Kind::Unknown("digest".into()), PushSubject::Event(id), None);
+    assert_eq!(later.kind, PushKind::Unknown);
+
+    // Without an envelope, the event is fetched.
+    let request = event_request(device.clone(), id.to_owned()).unwrap();
+    assert_eq!((request.method.as_str(), request.body.len()), ("GET", 0));
+    assert_eq!(request.path, format!("/v1/events/{id}"));
+    let queued = QueuedEvent {
+        seq: 7,
+        event_id: id.to_owned(),
+        kind: ProtoDeliveryKind::Alert,
+        expires_at_unix_ms: 1_800_000_000_000,
+        ciphertext: envelope.clone(),
+    };
+    let fetched = parse_event_response(serde_json::to_vec(&queued).unwrap()).unwrap();
+    assert_eq!((fetched.seq, fetched.event_id.as_str(), fetched.kind), (7, id, DeliveryKind::Alert));
+    assert_eq!(fetched.envelope, envelope);
+}
+
+/// The key a browser subscribes with comes from the relay, before pairing
+/// and unsigned.
+#[test]
+fn the_relays_web_push_key_is_asked_for_without_signing() {
+    let request = web_push_key_request("https://relay.example/base/".into()).unwrap();
+    assert_eq!((request.method.as_str(), request.url.as_str()), ("GET", "https://relay.example/base/v1/push/web-key"));
+    assert!(request.headers.is_empty() && request.body.is_empty());
+    assert!(web_push_key_request("relay.example".into()).is_err());
+
+    let point = [&[4u8][..], &[0x5a; 64]].concat();
+    let answer = |key_id: &str, key: &[u8]| {
+        serde_json::to_vec(&serde_json::json!({ "key_id": key_id, "public_key": b64_encode(key) })).unwrap()
+    };
+    let key = parse_web_push_key(answer("wpk_1", &point)).unwrap();
+    assert_eq!(key, WebPushKey { key_id: "wpk_1".into(), public_key: point.clone() });
+    for (name, body) in [
+        ("a short key", answer("wpk_1", &point[..64])),
+        ("a compressed key", answer("wpk_1", &[2; 33])),
+        ("a name with a slash", answer("wpk/1", &point)),
+    ] {
+        assert!(matches!(parse_web_push_key(body), Err(LatchError::InvalidArgument(_))), "{name}");
+    }
+}
+
 #[test]
 fn the_events_response_is_read_and_ordered() {
     let (mut workstation, mut phone) = pair();
@@ -790,12 +884,14 @@ fn the_events_response_is_read_and_ordered() {
             },
             entry(5, ProtoEntryType::Unknown("later".into()), ProtoDeliveryKind::Background, b"later"),
         ],
+        more: true,
         pairing_reveal: None,
         paired: true,
         session_broken: None,
     };
     let parsed = parse_events_response(serde_json::to_vec(&response).unwrap()).unwrap();
     assert!(parsed.paired);
+    assert!(parsed.more);
     let entries = &parsed.entries;
     assert_eq!(entries.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5]);
     assert_eq!(
@@ -825,13 +921,13 @@ fn the_events_response_is_read_and_ordered() {
     assert_eq!(decode_base64url(b64_encode(&event_envelope)).unwrap(), event_envelope);
 
     // The push token request carries the registration the protocol defines.
-    let push = PushRegistration::Fcm { token: Some("fcm-token".into()) };
+    let push = PushRegistration::Fcm { token: Some("fcm-token".into()), app_id: None };
     let request = push_token_request(phone.device_id.clone(), push).unwrap();
     assert_eq!(request.method, "PUT");
     assert_eq!(request.path, format!("/v1/devices/{}/push-token", phone.device_id));
     assert_eq!(request.body, br#"{"service":"fcm","token":"fcm-token"}"#);
     let registration: ProtoPushRegistration = serde_json::from_slice(&request.body).unwrap();
-    assert_eq!(registration, ProtoPushRegistration::Fcm { token: Some("fcm-token".into()) });
+    assert_eq!(registration, ProtoPushRegistration::Fcm { token: Some("fcm-token".into()), app_id: None });
     let request = push_token_request(phone.device_id.clone(), PushRegistration::NoPush).unwrap();
     assert_eq!(request.body, br#"{"service":"none"}"#);
 
@@ -842,6 +938,7 @@ fn the_events_response_is_read_and_ordered() {
         endpoint: endpoint.into(),
         p256dh: p256dh.to_vec(),
         auth: auth.to_vec(),
+        key_id: "wpk_1".into(),
     };
     let endpoint = "https://push.example.net/wpush/v2/abc";
     let request = push_token_request(phone.device_id.clone(), web(endpoint, &p256dh, &auth)).unwrap();
@@ -853,10 +950,20 @@ fn the_events_response_is_read_and_ordered() {
             "endpoint": endpoint,
             "p256dh": b64_encode(&p256dh),
             "auth": b64_encode(&auth),
+            "key_id": "wpk_1",
         })
     );
     // What the relay would refuse is refused here, by the same check.
+    let activities = |count: usize| {
+        let update = |n: usize| LiveActivityUpdate { activity_id: format!("act_{n}"), token: "t".into() };
+        let live_activity = LiveActivityTokens { start_token: None, updates: (0..count).map(update).collect() };
+        PushRegistration::Apns { token: None, app_id: None, live_activity: Some(live_activity), environment: None }
+    };
+    assert!(push_token_request(phone.device_id.clone(), activities(8)).is_ok());
     let refused = [
+        ("nine activities", activities(9)),
+        ("an empty token", PushRegistration::Fcm { token: Some(String::new()), app_id: None }),
+        ("an odd app_id", PushRegistration::Fcm { token: None, app_id: Some("a b".into()) }),
         ("http", web("http://push.example.net/x", &p256dh, &auth)),
         ("an address", web("https://10.0.0.1/x", &p256dh, &auth)),
         ("a port", web("https://push.example.net:8443/x", &p256dh, &auth)),
@@ -896,6 +1003,7 @@ fn a_request_key_that_signs_outside_the_library_is_enough() {
         endpoint: "https://push.example.net/wpush/v2/abc".into(),
         p256dh: p256dh.clone(),
         auth: auth.clone(),
+        key_id: "wpk_1".into(),
     };
     let respond = |auth_public: Vec<u8>, push: Option<PushRegistration>| {
         respond_to_pairing_with_public_auth_key(
@@ -913,7 +1021,12 @@ fn a_request_key_that_signs_outside_the_library_is_enough() {
     assert_eq!(complete.device.auth_key, browser_key.public());
     assert_eq!(
         complete.push,
-        Some(ProtoPushRegistration::WebPush { endpoint: "https://push.example.net/wpush/v2/abc".into(), p256dh, auth })
+        Some(ProtoPushRegistration::WebPush {
+            endpoint: "https://push.example.net/wpush/v2/abc".into(),
+            p256dh,
+            auth,
+            key_id: "wpk_1".into(),
+        })
     );
     let accepted = offer.accept(&complete.handshake).unwrap();
     assert_eq!(accepted.device.platform, DevicePlatform::Web);
@@ -931,6 +1044,7 @@ fn a_request_key_that_signs_outside_the_library_is_enough() {
         endpoint: "http://push.example.net/x".into(),
         p256dh: vec![4; 65],
         auth: vec![0; 16],
+        key_id: "wpk_1".into(),
     };
     assert!(matches!(respond(auth_public.clone(), Some(bad_push)), Err(LatchError::InvalidArgument(_))));
 
@@ -1370,6 +1484,7 @@ fn a_notice_counts_only_when_this_pairings_workstation_signed_it_for_this_sessio
     // It arrives in the relay's answer, and is read from there.
     let response = DeviceEventsResponse {
         events: vec![],
+        more: false,
         paired: true,
         pairing_reveal: None,
         session_broken: Some(good.clone()),
