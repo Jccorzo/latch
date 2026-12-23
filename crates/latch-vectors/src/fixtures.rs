@@ -10,6 +10,7 @@ use latch_proto::event::{
     Action, AgentInfo, Attention, BlobRef, Capabilities, DiffSummary, Event, EventType, HunkEncoding, InlineHunks,
     Integrity, LoopInfo, LoopKind, RiskLevel, RunSummary, WorkstationRef, INLINE_PATCH_MAX_BYTES,
 };
+use latch_proto::json_text::JsonText;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform};
 use latch_proto::SCHEMA_VERSION;
 
@@ -38,6 +39,8 @@ pub const IDENTITY_SECRET: [u8; 32] = [0x01; 32];
 pub const PAIRING_PRIVATE: [u8; 32] = [0x02; 32];
 /// The pairing secret, used as the Noise pre-shared key.
 pub const PAIRING_SECRET: [u8; 32] = [0x03; 32];
+/// The value the example pairing link commits to.
+pub const PAIRING_REVEAL: [u8; 32] = [0x0b; 32];
 /// X25519 private key of the phone's long-term agreement key.
 pub const PHONE_AGREEMENT_PRIVATE: [u8; 32] = [0x04; 32];
 /// X25519 private key of the phone's handshake ephemeral.
@@ -54,6 +57,10 @@ pub const OTHER_SIGNING_SECRET: [u8; 32] = [0x09; 32];
 pub const CHAIN_WORKSTATION_TO_PHONE: [u8; 32] = [0x11; 32];
 /// Chain key for the phone-to-workstation direction in the envelope vectors.
 pub const CHAIN_PHONE_TO_WORKSTATION: [u8; 32] = [0x22; 32];
+/// Session identifier in the envelope vectors.
+pub const SESSION_ID: [u8; 16] = [0x5e; 16];
+/// A second session identifier, for "another session" cases.
+pub const OTHER_SESSION_ID: [u8; 16] = [0x5d; 16];
 
 /// An identifier in the shape `latch_proto::ids` produces: a prefix and 26
 /// Crockford base32 characters. The characters here are all zero except the
@@ -67,14 +74,16 @@ pub fn workstation_id() -> String {
     id(latch_proto::ids::WORKSTATION_PREFIX, 1)
 }
 
-/// The phone in every example.
+/// The phone in every example: the identifier its request-signing key
+/// gives.
 pub fn device_id() -> String {
-    id(latch_proto::ids::DEVICE_PREFIX, 2)
+    latch_proto::ids::device_id_for_key(&phone_auth().public())
 }
 
-/// A second phone, for "wrong device" cases.
+/// A second phone, for "wrong device" cases: the identifier of
+/// [`OTHER_SIGNING_SECRET`]'s public key.
 pub fn other_device_id() -> String {
-    id(latch_proto::ids::DEVICE_PREFIX, 9)
+    latch_proto::ids::device_id_for_key(&SigningIdentity::from_bytes(&OTHER_SIGNING_SECRET).public())
 }
 
 /// The pairing slot in every example.
@@ -120,12 +129,13 @@ pub fn phone_agreement() -> AgreementKeypair {
 /// What the phone says about itself during pairing.
 pub fn device_description() -> DeviceDescription {
     DeviceDescription {
-        device_id: device_id(),
-        label: DEVICE_LABEL.into(),
-        platform: DevicePlatform::Test,
-        decision_key: decision_key().public_sec1(),
-        auth_key: phone_auth().public().to_vec(),
         app_version: Some("0.0.1".into()),
+        ..DeviceDescription::new(
+            DEVICE_LABEL,
+            DevicePlatform::Test,
+            decision_key().public_sec1(),
+            &phone_auth().public(),
+        )
     }
 }
 
@@ -159,7 +169,7 @@ pub fn action(risk_level: RiskLevel) -> Action {
     Action {
         tool: "bash".into(),
         command: Some("pnpm prisma migrate deploy".into()),
-        args: Some(serde_json::json!({"background": false, "timeout": 60})),
+        args: Some(JsonText::new(r#"{"background":false,"timeout":60}"#).expect("the fixture is JSON text")),
         cwd: Some("/src/billing-service".into()),
         risk_level: risk_level.clone(),
         risk_reasons: match risk_level {
@@ -199,6 +209,7 @@ pub fn approval_event(risk_level: RiskLevel) -> Event {
         loop_info: None,
         run_summary: None,
         resolves_event_id: None,
+        suggested_grants: vec![pattern_grant()],
         capabilities: all_capabilities(),
         attention: None,
         redacted: false,
@@ -223,6 +234,7 @@ pub fn approval_event_with_largest_inline_diff() -> Event {
         files_changed: 1,
         insertions: 22,
         deletions: 1,
+        paths: vec!["src/retry.rs".into()],
         inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: patch }),
         ..DiffSummary::default()
     });
@@ -242,6 +254,7 @@ pub fn diff_event_inline() -> Event {
             files_changed: 1,
             insertions: 1,
             deletions: 1,
+            paths: vec!["src/retry.rs".into()],
             inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: SAMPLE_DIFF.as_bytes().to_vec() }),
             external_blob: None,
             hidden_by_repository_rules: 0,
@@ -252,12 +265,29 @@ pub fn diff_event_inline() -> Event {
         loop_info: None,
         run_summary: None,
         resolves_event_id: None,
+        suggested_grants: Vec::new(),
         capabilities: all_capabilities(),
         integrity: integrity(None, Some([0x2c; 32])),
         attention: None,
         redacted: false,
     }
 }
+
+/// The files the diff of [`diff_event_blob`] changes.
+pub const BLOB_DIFF_PATHS: [&str; 12] = [
+    "Cargo.lock",
+    "Cargo.toml",
+    "docs/caf\u{e9} menu.md",
+    "migrations/0007_orders.sql",
+    "src/db/mod.rs",
+    "src/db/orders.rs",
+    "src/db/pool.rs",
+    "src/http/orders.rs",
+    "src/http/router.rs",
+    "src/lib.rs",
+    "src/retry.rs",
+    "tests/orders.rs",
+];
 
 /// A `DIFF_REVIEW` whose diff is stored as a blob. The key and hash are the
 /// ones of the blob vector.
@@ -268,6 +298,7 @@ pub fn diff_event_blob(key: [u8; 32], ciphertext_sha256: [u8; 32], size: u64) ->
         files_changed: 12,
         insertions: 480,
         deletions: 95,
+        paths: BLOB_DIFF_PATHS.iter().map(|path| (*path).to_owned()).collect(),
         inline_hunks: None,
         external_blob: Some(BlobRef { blob_id: blob_id(), key: key.to_vec(), ciphertext_sha256, size }),
         secrets_hidden: 2,
@@ -296,6 +327,7 @@ pub fn loop_event() -> Event {
         }),
         run_summary: None,
         resolves_event_id: None,
+        suggested_grants: Vec::new(),
         capabilities: all_capabilities(),
         integrity: integrity(None, None),
         attention: None,
@@ -318,6 +350,7 @@ pub fn attention_event() -> Event {
         run_summary: None,
         attention: Some(Attention { message: "Waiting for your answer: which branch should I rebase onto?".into() }),
         resolves_event_id: None,
+        suggested_grants: Vec::new(),
         capabilities: Capabilities::default(),
         integrity: integrity(None, None),
         redacted: false,
@@ -368,6 +401,10 @@ pub fn approval_event_redacted() -> Event {
         action: Some(shown),
         // Arguments built from a marker would not be the real ones.
         capabilities: Capabilities { can_edit_args: false, ..all_capabilities() },
+        // No grant either: a pattern made from the command would show the
+        // secret, and one made from the marker would be a rule for text the
+        // user was not shown.
+        suggested_grants: Vec::new(),
         redacted: true,
         ..approval_event(RiskLevel::Medium)
     }
@@ -406,6 +443,7 @@ pub fn run_complete_event() -> Event {
             duration_ms: Some(184_000),
         }),
         resolves_event_id: None,
+        suggested_grants: Vec::new(),
         capabilities: Capabilities::default(),
         integrity: integrity(None, None),
         attention: None,
@@ -426,6 +464,7 @@ pub fn event_resolved_event() -> Event {
         loop_info: None,
         run_summary: None,
         resolves_event_id: Some(event_id()),
+        suggested_grants: Vec::new(),
         capabilities: Capabilities::default(),
         integrity: integrity(None, None),
         attention: None,
@@ -444,6 +483,7 @@ pub fn decision(event: &Event, kind: DecisionKind, presence: UserPresence) -> De
         steer_text: None,
         pattern_grant: None,
         edited_args: None,
+        comments: Vec::new(),
         action_sha256: event.integrity.action_sha256,
         pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
         decided_at_unix_ms: DECIDED_AT,
@@ -452,9 +492,11 @@ pub fn decision(event: &Event, kind: DecisionKind, presence: UserPresence) -> De
     }
 }
 
-/// The pattern grant used in the `APPROVE_PATTERN` example.
+/// The grant the example approval request suggests, and the one the
+/// `APPROVE_PATTERN` example takes: the command itself, for fifteen
+/// minutes, in the working tree.
 pub fn pattern_grant() -> PatternGrant {
-    PatternGrant { pattern: "pnpm prisma migrate *".into(), ttl_seconds: 900, scope: GrantScope::Session }
+    PatternGrant { pattern: "pnpm prisma migrate deploy".into(), ttl_seconds: 900, scope: GrantScope::Worktree }
 }
 
 /// `count` bytes that start at `first` and count up, wrapping at 256.
@@ -472,10 +514,17 @@ mod tests {
 
     #[test]
     fn identifiers_have_the_documented_shape() {
-        for value in [workstation_id(), device_id(), slot_id(), event_id(), blob_id()] {
+        for value in [workstation_id(), slot_id(), event_id(), blob_id()] {
             let (_, tail) = value.split_once('_').expect("prefix");
             assert_eq!(tail.len(), 26, "{value}");
             assert!(tail.bytes().all(|b| b"0123456789ABCDEFGHJKMNPQRSTVWXYZ".contains(&b)), "{value}");
         }
+        // Device identifiers come from a key: 40 lowercase hex characters.
+        for value in [device_id(), other_device_id()] {
+            let tail = value.strip_prefix("dev_").expect("prefix");
+            assert_eq!(tail.len(), 40, "{value}");
+            assert!(tail.bytes().all(|b| b"0123456789abcdef".contains(&b)), "{value}");
+        }
+        assert_ne!(device_id(), other_device_id());
     }
 }

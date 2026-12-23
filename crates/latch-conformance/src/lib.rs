@@ -176,7 +176,7 @@ pub async fn run_with(base_url: &str, options: &Options) -> Report {
         }
     };
     // If the relay cannot be reached at all, say so once.
-    match actors::open_socket(&net, &relay).await {
+    match actors::open_socket(&net, &relay, &latch_proto::ids::new_id("wks_")).await {
         Ok((socket, _)) => socket.close().await,
         Err(e) => {
             report.cases.push(setup_failed(e));

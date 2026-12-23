@@ -23,6 +23,21 @@
       ],
       "description": "Why the relay refused something. Used in the `error` frame and in the\nbody of a refused phone request ([`crate::phone::ErrorBody`]).\n\nAn open enumeration: a code this version does not know is read as\n[`ErrorCode::Unknown`]. The request failed, and nothing is assumed about\nwhy: a workstation treats what an `error` frame names as refused, and a\nphone goes by the HTTP status of the answer."
     },
+    "NoticeSender": {
+      "description": "Which side of a pairing sent a notice. A closed enumeration: a notice\nwith any other value is refused.",
+      "oneOf": [
+        {
+          "const": "workstation",
+          "description": "Signed with the workstation's identity key.",
+          "type": "string"
+        },
+        {
+          "const": "phone",
+          "description": "Signed with the phone's request key (`auth_key`).",
+          "type": "string"
+        }
+      ]
+    },
     "Quota": {
       "properties": {
         "period_ends_unix_ms": {
@@ -68,6 +83,46 @@
       ],
       "type": "object"
     },
+    "SessionBrokenNotice": {
+      "description": "\"I received an envelope of this session and cannot use it.\"",
+      "properties": {
+        "device_id": {
+          "description": "The device of the pairing.",
+          "type": "string"
+        },
+        "sender": {
+          "$ref": "#/$defs/NoticeSender",
+          "description": "Who sends the notice and signed it."
+        },
+        "sent_at_unix_ms": {
+          "description": "The sender's clock when it signed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "description": "The session identifier in the header of the envelope the sender could\nnot use: 16 bytes, as 32 lowercase hex characters.",
+          "type": "string"
+        },
+        "signature": {
+          "description": "Ed25519 signature over [`SessionBrokenNotice::signing_input`], 64\nbytes, base64url.",
+          "type": "string"
+        },
+        "workstation_id": {
+          "description": "The workstation of the pairing.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workstation_id",
+        "device_id",
+        "sender",
+        "session_id",
+        "sent_at_unix_ms",
+        "signature"
+      ],
+      "type": "object"
+    },
     "UnknownRelayFrame": {
       "description": "An object whose `type` this version does not know. A reader keeps or ignores it; it never fails on it.",
       "properties": {
@@ -83,6 +138,7 @@
               "blob.ticket",
               "quota.update",
               "device.revoked",
+              "session.broken",
               "error",
               "pong"
             ]
@@ -338,6 +394,27 @@
       "required": [
         "type",
         "device_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A device says that it cannot use the session the workstation's\nenvelopes name.",
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/$defs/SessionBrokenNotice"
+        },
+        "type": {
+          "const": "session.broken",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "device_id",
+        "notice"
       ],
       "type": "object"
     },

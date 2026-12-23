@@ -5,16 +5,19 @@
 //! bytes to sign; the app signs them in the keystore; [`finish_decision`]
 //! checks the signature and only then seals the envelope.
 
+use crate::signature::{p256_signature_der_to_raw, p256_signature_raw_to_der};
 use latch_crypto::decision::{check, check_unsigned, DecisionError};
 use latch_crypto::keys::random_bytes;
 use latch_proto::decision::{
-    Decision, DecisionSignature, GrantScope as ProtoGrantScope, PatternGrant as ProtoPatternGrant, SignatureAlg,
-    SignedDecision, UserPresence as ProtoUserPresence, MAX_GRANT_TTL_SECONDS,
+    Decision, DecisionSignature, DiffSide as ProtoDiffSide, GrantScope as ProtoGrantScope,
+    LineComment as ProtoLineComment, PatternGrant as ProtoPatternGrant, SignatureAlg, SignedDecision,
+    UserPresence as ProtoUserPresence, MAX_COMMENTS, MAX_COMMENTS_TEXT_BYTES, MAX_COMMENT_TEXT_BYTES,
+    MAX_GRANT_TTL_SECONDS,
 };
 use latch_proto::event::Event;
 use latch_proto::ids::unix_ms;
+use latch_proto::json_text::JsonText;
 use latch_proto::phone::{DecisionRequest, PhoneMessage};
-use p256::ecdsa::{DerSignature, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{guard, LatchError};
@@ -50,22 +53,95 @@ pub enum UserPresence {
 pub enum GrantScope {
     /// The agent session that raised the event.
     Session,
-    /// Every session in the same repository.
+    /// Every working tree of the same repository.
     Repository,
+    /// The one working tree the action ran in.
+    Worktree,
 }
 
-/// A temporary rule made by `ApprovePattern`.
+impl GrantScope {
+    pub(crate) fn into_proto(self) -> ProtoGrantScope {
+        match self {
+            GrantScope::Session => ProtoGrantScope::Session,
+            GrantScope::Repository => ProtoGrantScope::Repository,
+            GrantScope::Worktree => ProtoGrantScope::Worktree,
+        }
+    }
+
+    pub(crate) fn from_proto(scope: ProtoGrantScope) -> Self {
+        match scope {
+            ProtoGrantScope::Session => GrantScope::Session,
+            ProtoGrantScope::Repository => GrantScope::Repository,
+            ProtoGrantScope::Worktree => GrantScope::Worktree,
+        }
+    }
+}
+
+/// A temporary rule: matching commands run without asking for a while.
+///
+/// The workstation proposes grants; the app does not build one. Take a
+/// value from `EventSummary.suggested_grants` and pass it back unchanged
+/// in `DecisionOptions.pattern_grant`. A grant with any part changed is
+/// refused with `InvalidGrant`.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PatternGrant {
-    /// Command pattern, in the syntax of the workstation's allow rules. Not
-    /// blank.
+    /// Command pattern, in the syntax of the workstation's allow rules.
+    /// Show it to the user as it is.
     pub pattern: String,
     /// How long the rule lasts, in seconds: from 1 to
-    /// [`max_grant_ttl_seconds`]. The workstation does not shorten a longer
-    /// one; it refuses the decision.
+    /// [`max_grant_ttl_seconds`], and 900 or less unless the workstation's
+    /// owner configured more. Show it to the user.
     pub ttl_seconds: u32,
     /// How far the rule reaches.
     pub scope: GrantScope,
+}
+
+/// Which side of a diff a line number counts in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DiffSide {
+    /// The file before the change: a removed line, or context counted in
+    /// the old file.
+    Old,
+    /// The file after the change: an added line, or context counted in the
+    /// new file.
+    New,
+}
+
+/// Words for the agent about one line of the event's diff.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LineComment {
+    /// One of `EventSummary.comment_paths`, exactly as given there.
+    pub path: String,
+    /// The side `line` counts in.
+    pub side: DiffSide,
+    /// The line in the file on that side. The first line is 1.
+    pub line: u32,
+    /// The comment: not blank, at most `CommentLimits.max_text_bytes`
+    /// bytes of UTF-8, and no control characters but tab and line ends.
+    pub text: String,
+}
+
+/// The limits on the line comments of one decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct CommentLimits {
+    /// Most comments in one decision.
+    pub max_comments: u32,
+    /// Longest text of one comment, in bytes of UTF-8.
+    pub max_text_bytes: u32,
+    /// Most text in all comments of one decision together, in bytes of
+    /// UTF-8.
+    pub max_total_text_bytes: u32,
+}
+
+/// The limits on line comments. Check them while the user types;
+/// `prepare_decision` refuses a decision that is over one.
+#[uniffi::export]
+pub fn comment_limits() -> CommentLimits {
+    CommentLimits {
+        max_comments: MAX_COMMENTS as u32,
+        max_text_bytes: MAX_COMMENT_TEXT_BYTES as u32,
+        max_total_text_bytes: MAX_COMMENTS_TEXT_BYTES as u32,
+    }
 }
 
 /// The parts of a decision besides its kind.
@@ -73,6 +149,7 @@ pub struct PatternGrant {
 /// Each of the three optional fields belongs to the kinds named on it. A
 /// kind needs the field it takes, and every other kind must leave it out: a
 /// field that is present on the wrong kind is refused, even an empty text.
+/// `comments` may be given or left empty on the kinds that take it.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct DecisionOptions {
     /// What the app checked before this decision.
@@ -80,17 +157,30 @@ pub struct DecisionOptions {
     /// Text for the agent, not blank. For `Steer` and `RequestChanges` only.
     #[uniffi(default = None)]
     pub steer_text: Option<String>,
-    /// For `ApprovePattern` only.
+    /// For `ApprovePattern` only: one of `EventSummary.suggested_grants`,
+    /// unchanged.
     #[uniffi(default = None)]
     pub pattern_grant: Option<PatternGrant>,
     /// Replacement tool arguments as JSON text: any JSON value except
     /// `null`, which counts as left out. For `EditArgs` only.
+    ///
+    /// The decision carries exactly this text and the signature covers its
+    /// bytes, so write it once and pass it as it is. Text that is not JSON,
+    /// that has the same key twice in one object, or that is nested deeper
+    /// than 64 levels is refused with `InvalidArgument`.
     #[uniffi(default = None)]
     pub edited_args_json: Option<String>,
+    /// Comments on lines of the event's diff, for the agent. For `Steer`
+    /// and `RequestChanges` only, next to `steer_text`, which is still
+    /// needed. Empty for none. Each must name one of
+    /// `EventSummary.comment_paths`; see [`comment_limits`].
+    #[uniffi(default = [])]
+    pub comments: Vec<LineComment>,
 }
 
-/// The longest lifetime of a pattern grant, in seconds: eight hours. Do not
-/// offer the user more.
+/// The longest lifetime a pattern grant can have, in seconds: eight hours.
+/// A workstation suggests less: the lifetime to show is the one in the
+/// suggested grant.
 #[uniffi::export]
 pub fn max_grant_ttl_seconds() -> u32 {
     MAX_GRANT_TTL_SECONDS
@@ -161,6 +251,7 @@ fn refusal(error: DecisionError) -> LatchError {
         DecisionError::Incomplete => LatchError::DecisionIncomplete,
         DecisionError::UnexpectedField => LatchError::DecisionUnexpectedField,
         DecisionError::InvalidGrant => LatchError::InvalidGrant,
+        DecisionError::InvalidComments => LatchError::InvalidComments,
     }
 }
 
@@ -177,7 +268,8 @@ fn refusal(error: DecisionError) -> LatchError {
 /// Errors: `InvalidState`, `InvalidArgument` (the event or the edited
 /// arguments are not valid JSON), `WrongSession` (the event is from another
 /// workstation), `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`,
-/// `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`.
+/// `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`,
+/// `InvalidComments`.
 #[uniffi::export]
 pub fn prepare_decision(
     state: Vec<u8>,
@@ -196,12 +288,14 @@ pub fn prepare_decision(
         }
         let edited_args = match options.edited_args_json {
             None => None,
-            // In the decision's JSON a `null` is the same as no field at all.
+            // The text is kept as the app wrote it: the decision carries it
+            // and the signature covers its bytes. The value `null` is not
+            // arguments and counts as left out.
             Some(text) => Some(
-                serde_json::from_str::<serde_json::Value>(&text)
-                    .map_err(|_| LatchError::InvalidArgument("the edited arguments are not JSON"))?,
+                JsonText::new(text)
+                    .map_err(|_| LatchError::InvalidArgument("the edited arguments are not JSON text"))?,
             )
-            .filter(|value| !value.is_null()),
+            .filter(|text| !text.is_null()),
         };
         let decision = Decision {
             event_id: event.event_id.clone(),
@@ -212,12 +306,22 @@ pub fn prepare_decision(
             pattern_grant: options.pattern_grant.map(|grant| ProtoPatternGrant {
                 pattern: grant.pattern,
                 ttl_seconds: grant.ttl_seconds,
-                scope: match grant.scope {
-                    GrantScope::Session => ProtoGrantScope::Session,
-                    GrantScope::Repository => ProtoGrantScope::Repository,
-                },
+                scope: grant.scope.into_proto(),
             }),
             edited_args,
+            comments: options
+                .comments
+                .into_iter()
+                .map(|comment| ProtoLineComment {
+                    path: comment.path,
+                    side: match comment.side {
+                        DiffSide::Old => ProtoDiffSide::Old,
+                        DiffSide::New => ProtoDiffSide::New,
+                    },
+                    line: comment.line,
+                    text: comment.text,
+                })
+                .collect(),
             action_sha256: event.integrity.action_sha256,
             pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
             decided_at_unix_ms: unix_ms(),
@@ -240,13 +344,12 @@ pub fn prepare_decision(
 /// Reads a signature in the stated encoding and returns it as DER, the form
 /// the protocol carries.
 fn signature_to_der(signature: &[u8], encoding: SignatureEncoding) -> Result<Vec<u8>, LatchError> {
-    let der = match encoding {
-        SignatureEncoding::Der => DerSignature::from_bytes(signature).map_err(|_| LatchError::InvalidSignature)?,
-        // `from_slice` takes exactly 64 bytes and refuses a zero or
-        // out-of-range integer.
-        SignatureEncoding::Raw => Signature::from_slice(signature).map_err(|_| LatchError::InvalidSignature)?.to_der(),
-    };
-    Ok(der.as_bytes().to_vec())
+    match encoding {
+        // Through the raw form and back: what comes out is the one DER
+        // encoding, and anything else was refused on the way.
+        SignatureEncoding::Der => p256_signature_raw_to_der(&p256_signature_der_to_raw(signature)?),
+        SignatureEncoding::Raw => p256_signature_raw_to_der(signature),
+    }
 }
 
 /// Checks the signature on a prepared decision and seals it.

@@ -11,12 +11,16 @@ use std::path::PathBuf;
 use uniffi::{GenerateOptions, TargetLanguage};
 
 /// Every exported function, as Swift and Kotlin spell it.
-const FUNCTIONS: [&str; 17] = [
+const FUNCTIONS: [&str; 26] = [
     "versions",
     "createDeviceKeys",
     "parsePairingLink",
     "respondToPairing",
+    "respondToPairingWithPublicAuthKey",
+    "pairingCode",
     "signRequest",
+    "requestSigningInput",
+    "finishRequest",
     "eventsRequest",
     "pushTokenRequest",
     "parseEventsResponse",
@@ -26,30 +30,40 @@ const FUNCTIONS: [&str; 17] = [
     "eventSummary",
     "prepareDecision",
     "maxGrantTtlSeconds",
+    "commentLimits",
     "finishDecision",
     "openBlob",
     "sessionInfo",
+    "checkSessionBroken",
+    "sessionBrokenRequest",
+    "prepareSessionBroken",
+    "finishSessionBroken",
 ];
 
 /// Every case of `LatchError`.
-const ERRORS: [&str; 21] = [
+const ERRORS: [&str; 26] = [
     "InvalidPairingLink",
     "InvalidKey",
     "InvalidState",
     "InvalidArgument",
     "PairingFailed",
+    "PairingRevealMismatch",
     "MalformedEnvelope",
     "WrongSession",
     "AuthenticationFailed",
     "Replay",
     "TooOld",
     "TooFarAhead",
+    "UnknownSession",
+    "NoticeIgnored",
     "TooLarge",
     "EventExpired",
+    "ForgedMessage",
     "DecisionNotAccepted",
     "DecisionIncomplete",
     "DecisionUnexpectedField",
     "InvalidGrant",
+    "InvalidComments",
     "PresenceRequired",
     "InvalidSignature",
     "BlobMismatch",

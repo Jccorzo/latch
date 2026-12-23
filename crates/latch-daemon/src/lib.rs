@@ -56,6 +56,7 @@ mod server;
 #[cfg(windows)]
 mod server_windows;
 pub mod store;
+pub mod suggest;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

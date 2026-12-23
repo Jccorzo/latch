@@ -14,6 +14,7 @@ use latch_embed::{
 };
 use latch_proto::decision::DecisionKind;
 use latch_proto::event::EventType;
+use latch_proto::json_text::JsonText;
 use latch_testphone::DecideOptions;
 use serde_json::json;
 
@@ -110,7 +111,7 @@ async fn edited_arguments_reach_the_embedder_that_asked_for_them() {
     let approval = latch.request_approval(install(&agent("ses_1", "one")).args(args).accept_edited_args());
     let event = phone.next_event().await;
     let edited = json!({"command": "npm install --dry-run", "dry_run": true});
-    let options = DecideOptions { edited_args: Some(edited.clone()), ..Default::default() };
+    let options = DecideOptions { edited_args: Some(JsonText::from_value(&edited).unwrap()), ..Default::default() };
     phone.decide(&event, DecisionKind::EditArgs, options).await.unwrap();
     assert_eq!(approval.await.verdict, Verdict::AllowEdited { args: edited });
     world.stop().await;

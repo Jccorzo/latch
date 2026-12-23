@@ -30,14 +30,16 @@ mod decision;
 mod error;
 mod keys;
 mod message;
+mod notice;
 mod pairing;
 mod relay;
+mod signature;
 mod state;
 
 pub use blob::open_blob;
 pub use decision::{
-    finish_decision, max_grant_ttl_seconds, prepare_decision, DecisionOptions, GrantScope, PatternGrant,
-    PreparedDecision, SealedDecision, SignatureEncoding, UserPresence,
+    comment_limits, finish_decision, max_grant_ttl_seconds, prepare_decision, CommentLimits, DecisionOptions, DiffSide,
+    GrantScope, LineComment, PatternGrant, PreparedDecision, SealedDecision, SignatureEncoding, UserPresence,
 };
 pub use error::LatchError;
 pub use keys::{create_device_keys, DeviceKeys};
@@ -45,15 +47,19 @@ pub use message::{
     event_summary, open_envelope, BlobSummary, DecisionKind, EventSummary, EventType, IncomingMessage, OpenedEnvelope,
     RefusalReason, RiskLevel,
 };
+pub use notice::{
+    check_session_broken, finish_session_broken, prepare_session_broken, session_broken_request, SessionBroken,
+};
 pub use pairing::{
-    parse_pairing_link, respond_to_pairing, DeviceInfo, PairingLinkInfo, PairingResponse, Platform, PushEnvironment,
-    PushRegistration, PushService,
+    pairing_code, parse_pairing_link, respond_to_pairing, respond_to_pairing_with_public_auth_key, DeviceInfo,
+    PairingLinkInfo, PairingResponse, Platform, PushEnvironment, PushRegistration,
 };
 pub use relay::{
-    decode_base64url, events_request, parse_error_response, parse_events_response, push_token_request, sign_request,
-    DeliveryKind, EventsResponse, HttpHeader, HttpRequest, QueuedEnvelope, RelayErrorCode, RelayRefusal, RelayRequest,
-    SealedEnvelopeRule,
+    decode_base64url, events_request, finish_request, parse_error_response, parse_events_response, push_token_request,
+    request_signing_input, sign_request, DeliveryKind, EventsResponse, HttpHeader, HttpRequest, QueuedEnvelope,
+    RelayErrorCode, RelayRefusal, RelayRequest, SealedEnvelopeRule,
 };
+pub use signature::{p256_signature_der_to_raw, p256_signature_raw_to_der, P256_RAW_SIGNATURE_LEN};
 pub use state::{session_info, SessionInfo};
 
 /// Version of this binding: the version of this crate. See

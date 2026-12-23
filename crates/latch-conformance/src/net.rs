@@ -269,21 +269,36 @@ impl Net {
         result
     }
 
-    /// Opens the workstation WebSocket at `<relay>/v1/ws`.
-    pub async fn websocket(&self, relay: &Url) -> Result<Socket, String> {
-        let url = relay.with_path("/v1/ws");
+    /// Opens the workstation WebSocket at
+    /// `<relay>/v1/ws?workstation_id=<id>`.
+    pub async fn websocket(&self, relay: &Url, workstation_id: &str) -> Result<Socket, String> {
+        let path = latch_proto::relay::websocket_path(workstation_id).map_err(|e| e.to_string())?;
+        match self.websocket_at(relay, &path).await? {
+            Ok(socket) => Ok(socket),
+            Err(status) => Err(format!("the relay answered the WebSocket request with status {status}")),
+        }
+    }
+
+    /// Asks for a WebSocket at any path and query. The inner `Err` is the
+    /// HTTP status of a relay that answered the request and opened no
+    /// WebSocket.
+    pub async fn websocket_at(&self, relay: &Url, path_and_query: &str) -> Result<Result<Socket, u16>, String> {
+        let url = relay.with_path(path_and_query);
         let stream = self.connect(&url).await?;
         // The Host header tungstenite sends is the authority of this URI.
-        let uri = format!("{}://{}/v1/ws", if url.tls { "wss" } else { "ws" }, url.authority());
+        let uri = format!("{}://{}{}", if url.tls { "wss" } else { "ws" }, url.authority(), url.path_and_query);
         // Generous read limits: the suite must be able to read whatever a
         // relay answers.
         let config = WebSocketConfig::default();
         let handshake = tokio_tungstenite::client_async_with_config(uri, stream, Some(config));
-        let (stream, _response) = tokio::time::timeout(self.timeout, handshake)
+        let opened = tokio::time::timeout(self.timeout, handshake)
             .await
-            .map_err(|_| "timed out in the WebSocket handshake".to_owned())?
-            .map_err(|e| format!("WebSocket handshake failed: {e}"))?;
-        Ok(Socket { stream, timeout: self.timeout })
+            .map_err(|_| "timed out in the WebSocket handshake".to_owned())?;
+        match opened {
+            Ok((stream, _response)) => Ok(Ok(Socket { stream, timeout: self.timeout, close_code: None })),
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => Ok(Err(response.status().as_u16())),
+            Err(e) => Err(format!("WebSocket handshake failed: {e}")),
+        }
     }
 }
 
@@ -291,6 +306,8 @@ impl Net {
 pub struct Socket {
     stream: WebSocketStream<Stream>,
     timeout: Duration,
+    /// The close code of the relay's close message, once one was read.
+    close_code: Option<u16>,
 }
 
 impl Socket {
@@ -319,7 +336,11 @@ impl Socket {
                 .await
                 .map_err(|_| format!("no frame from the relay in {wait:?}"))?;
             match message {
-                None | Some(Ok(Message::Close(_))) => return Ok(Received::Closed),
+                Some(Ok(Message::Close(frame))) => {
+                    self.close_code = frame.map(|frame| u16::from(frame.code));
+                    return Ok(Received::Closed);
+                }
+                None => return Ok(Received::Closed),
                 // A reset or a protocol error after the relay refused
                 // something is, for the suite's purposes, a closed socket.
                 Some(Err(_)) => return Ok(Received::Closed),
@@ -333,6 +354,12 @@ impl Socket {
                 Some(Ok(_)) => {}
             }
         }
+    }
+
+    /// The close code the relay closed with, when [`Socket::recv`] has read
+    /// its close message and the message carried one.
+    pub fn close_code(&self) -> Option<u16> {
+        self.close_code
     }
 
     /// Closes the socket and waits briefly for the relay to notice.

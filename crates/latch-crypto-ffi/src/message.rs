@@ -12,6 +12,7 @@ use latch_proto::event::{Event, EventType as ProtoEventType, RiskLevel as ProtoR
 use latch_proto::phone::{RefusalReason as ProtoRefusalReason, WorkstationMessage};
 use zeroize::Zeroizing;
 
+use crate::decision::{GrantScope, PatternGrant};
 use crate::error::{guard, LatchError};
 use crate::relay::{path_segment, RelayRequest};
 use crate::state::PhoneState;
@@ -169,6 +170,21 @@ pub struct EventSummary {
     pub resolves_event_id: Option<String>,
     /// The event's diff, when it is too large to travel inside the event.
     pub blob: Option<BlobSummary>,
+    /// The grants the user may give with `ApprovePattern`, narrowest
+    /// first. Pass the chosen one back unchanged in
+    /// `DecisionOptions.pattern_grant`. Empty when the workstation offers
+    /// none; `accepted_decisions` then has no `ApprovePattern`, and the app
+    /// shows no "allow similar" button.
+    pub suggested_grants: Vec<PatternGrant>,
+    /// Those of `accepted_decisions` that may carry line comments. Empty
+    /// when the event has no path to comment on.
+    pub comment_decisions: Vec<DecisionKind>,
+    /// The files of the event's diff that a line comment may name, each
+    /// exactly as `LineComment.path` must give it. Empty when the event
+    /// has no diff or lists no paths: offer no line comments then. To let
+    /// the user comment on a file of the patch, match the file's header to
+    /// one of these; a file that matches none takes no comments.
+    pub comment_paths: Vec<String>,
 }
 
 /// Builds the summary, or says why this library will not handle the event.
@@ -194,7 +210,26 @@ pub(crate) fn summarize(event: &Event) -> Result<EventSummary, &'static str> {
         .filter(|kind| event.requires_biometric(**kind))
         .map(|kind| DecisionKind::from_proto(*kind))
         .collect();
+    // Exactly the paths the decision check accepts.
+    let comment_paths: Vec<String> = event.comment_paths().into_iter().map(str::to_owned).collect();
+    let comment_decisions: Vec<DecisionKind> = accepted
+        .iter()
+        .filter(|kind| kind.takes_comments() && !comment_paths.is_empty())
+        .map(|kind| DecisionKind::from_proto(*kind))
+        .collect();
+    let suggested_grants = event
+        .grant_suggestions()
+        .into_iter()
+        .map(|grant| PatternGrant {
+            pattern: grant.pattern.clone(),
+            ttl_seconds: grant.ttl_seconds,
+            scope: GrantScope::from_proto(grant.scope),
+        })
+        .collect();
     Ok(EventSummary {
+        suggested_grants,
+        comment_decisions,
+        comment_paths,
         event_id: event.event_id.clone(),
         event_type: match event.event_type {
             ProtoEventType::ApprovalRequest => EventType::ApprovalRequest,
@@ -263,8 +298,12 @@ pub enum RefusalReason {
     Incomplete,
     /// The decision carries a field its kind does not take.
     UnexpectedField,
-    /// The pattern grant is not within the limits.
+    /// The pattern grant is not one the event suggested, or is outside
+    /// the limits.
     InvalidGrant,
+    /// A line comment is not about the event's diff, or the comments are
+    /// over a limit.
+    InvalidComments,
 }
 
 impl RefusalReason {
@@ -280,6 +319,7 @@ impl RefusalReason {
             ProtoRefusalReason::Incomplete => RefusalReason::Incomplete,
             ProtoRefusalReason::UnexpectedField => RefusalReason::UnexpectedField,
             ProtoRefusalReason::InvalidGrant => RefusalReason::InvalidGrant,
+            ProtoRefusalReason::InvalidComments => RefusalReason::InvalidComments,
         }
     }
 }
@@ -366,18 +406,32 @@ fn read_message(plaintext: &[u8], workstation_id: &str) -> IncomingMessage {
 
 /// Opens one envelope from the workstation.
 ///
+/// Every message from the workstation is signed by the workstation's
+/// identity key, the one in the pairing link. This call verifies that
+/// signature before it reads the message and before the session moves, so a
+/// message it returns is one the workstation sent, for this place in this
+/// session. `ForgedMessage` means the envelope decrypted and the signature
+/// is missing or wrong: show nothing from it and report a possible attack.
+///
 /// On success the session has moved: store `new_state` before doing
 /// anything with the message. On an error the session has not moved: keep
 /// the state you have. An envelope that fails will fail every time, so do
 /// not ask the relay for it again.
 ///
+/// Two errors mean that this phone cannot use the session the envelope
+/// names: `UnknownSession` and `TooFarAhead`. For those, pass the same
+/// envelope to [`crate::session_broken_request`], which says whether to tell
+/// the workstation.
+///
 /// Errors: `InvalidState`, `MalformedEnvelope`, `WrongSession`,
-/// `AuthenticationFailed`, `Replay`, `TooFarAhead`, `TooLarge`.
+/// `UnknownSession`, `AuthenticationFailed`, `ForgedMessage`, `Replay`,
+/// `TooOld`, `TooFarAhead`, `TooLarge`.
 #[uniffi::export]
 pub fn open_envelope(state: Vec<u8>, envelope: Vec<u8>) -> Result<OpenedEnvelope, LatchError> {
     guard(|| {
         let mut state = PhoneState::from_bytes(state)?;
-        let plaintext = Zeroizing::new(state.session.open(&envelope)?);
+        let identity_key = state.workstation_identity_key;
+        let plaintext = Zeroizing::new(state.session.open_signed(&envelope, &identity_key)?);
         state.advance();
         let message = read_message(&plaintext, state.session.workstation_id());
         Ok(OpenedEnvelope { new_state: state.to_bytes(), message })

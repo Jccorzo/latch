@@ -83,7 +83,8 @@ pub struct Limits {
     pub max_frame_bytes: usize,
     /// Largest body of `POST /v1/pair/{slot_id}/complete`.
     pub max_pair_body_bytes: usize,
-    /// Largest body of `PUT /v1/devices/{device_id}/push-token`.
+    /// Largest body of `PUT /v1/devices/{device_id}/push-token` and of
+    /// `POST /v1/devices/{device_id}/session-broken`.
     pub max_push_body_bytes: usize,
     /// Largest body of `POST /v1/events/{event_id}/decision`.
     pub max_decision_body_bytes: usize,
@@ -316,7 +317,9 @@ fn ws_url(base_url: &str) -> String {
 }
 
 impl RelayHandle {
-    /// The workstation WebSocket URL: `ws://<address>:<port>/v1/ws`.
+    /// The workstation WebSocket URL without its query:
+    /// `ws://<address>:<port>/v1/ws`. A workstation opens it with
+    /// `?workstation_id=<id>` added (`latch_proto::relay::websocket_path`).
     pub fn ws_url(&self) -> String {
         ws_url(&self.base_url)
     }
@@ -357,7 +360,9 @@ pub struct BackgroundRelay {
 }
 
 impl BackgroundRelay {
-    /// The workstation WebSocket URL: `ws://<address>:<port>/v1/ws`.
+    /// The workstation WebSocket URL without its query:
+    /// `ws://<address>:<port>/v1/ws`. A workstation opens it with
+    /// `?workstation_id=<id>` added (`latch_proto::relay::websocket_path`).
     pub fn ws_url(&self) -> String {
         ws_url(&self.base_url)
     }

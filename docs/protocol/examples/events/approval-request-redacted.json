@@ -30,7 +30,7 @@
     "can_cancel": true
   },
   "integrity": {
-    "action_sha256": "3601c2f100deccbfc306ecaf95b02a73e4a12d1f5c474a185c1dea4f4a52bd05",
+    "action_sha256": "867a3fb17b2fce2e060590bba5e82200571c26481990e32d10b03c6fb3de87fb",
     "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
     "issued_at_unix_ms": 1800000000000,
     "expires_at_unix_ms": 1800001800000

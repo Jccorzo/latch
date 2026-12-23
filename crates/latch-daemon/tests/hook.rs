@@ -54,7 +54,7 @@ async fn a_pre_tool_use_hook_prints_what_the_phone_decided() {
     assert_eq!(action.tool, "Bash");
     assert_eq!(action.command.as_deref(), Some("npm run db:migrate -- --env production"));
     assert_eq!(action.cwd.as_deref(), Some("/home/dev/src/orders-api"));
-    assert_eq!(action.args.as_ref().unwrap()["description"], "Apply pending database migrations");
+    assert_eq!(action.args.as_ref().unwrap().to_value()["description"], "Apply pending database migrations");
     // A migration against production: an approval needs the biometric check.
     assert!(action.risk_level >= RiskLevel::High, "{:?}", action.risk_level);
     let agent = event.agent.as_ref().unwrap();

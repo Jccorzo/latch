@@ -78,6 +78,21 @@
       ],
       "type": "string"
     },
+    "NoticeSender": {
+      "description": "Which side of a pairing sent a notice. A closed enumeration: a notice\nwith any other value is refused.",
+      "oneOf": [
+        {
+          "const": "workstation",
+          "description": "Signed with the workstation's identity key.",
+          "type": "string"
+        },
+        {
+          "const": "phone",
+          "description": "Signed with the phone's request key (`auth_key`).",
+          "type": "string"
+        }
+      ]
+    },
     "RelayDevice": {
       "description": "A paired device as the relay knows it.",
       "properties": {
@@ -95,6 +110,46 @@
       ],
       "type": "object"
     },
+    "SessionBrokenNotice": {
+      "description": "\"I received an envelope of this session and cannot use it.\"",
+      "properties": {
+        "device_id": {
+          "description": "The device of the pairing.",
+          "type": "string"
+        },
+        "sender": {
+          "$ref": "#/$defs/NoticeSender",
+          "description": "Who sends the notice and signed it."
+        },
+        "sent_at_unix_ms": {
+          "description": "The sender's clock when it signed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "description": "The session identifier in the header of the envelope the sender could\nnot use: 16 bytes, as 32 lowercase hex characters.",
+          "type": "string"
+        },
+        "signature": {
+          "description": "Ed25519 signature over [`SessionBrokenNotice::signing_input`], 64\nbytes, base64url.",
+          "type": "string"
+        },
+        "workstation_id": {
+          "description": "The workstation of the pairing.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workstation_id",
+        "device_id",
+        "sender",
+        "session_id",
+        "sent_at_unix_ms",
+        "signature"
+      ],
+      "type": "object"
+    },
     "UnknownWorkstationFrame": {
       "description": "An object whose `type` this version does not know. A reader keeps or ignores it; it never fails on it.",
       "properties": {
@@ -105,10 +160,12 @@
               "pair.init",
               "pair.accept",
               "pair.reject",
+              "pair.reveal",
               "event.send",
               "event.resolved",
               "blob.request",
               "device.revoke",
+              "session.broken.send",
               "ping"
             ]
           },
@@ -224,6 +281,28 @@
       "type": "object"
     },
     {
+      "description": "Hands the relay the value the pairing link committed to, for the\nphone that answered the slot. Sent once, right after the workstation\nhas read that phone's handshake and found it sound, and never\nbefore (`docs/protocol/01-pairing.md`, \"The six-digit code\").",
+      "properties": {
+        "slot_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "pair.reveal",
+          "type": "string"
+        },
+        "value": {
+          "description": "32 bytes, base64url.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "slot_id",
+        "value"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "deliveries": {
           "items": {
@@ -327,6 +406,27 @@
       "required": [
         "type",
         "device_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Tells a device that the workstation cannot use the session the\ndevice's envelopes name. The relay keeps the newest notice for the\ndevice and hands it out with the device's events.",
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "notice": {
+          "$ref": "#/$defs/SessionBrokenNotice"
+        },
+        "type": {
+          "const": "session.broken.send",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "device_id",
+        "notice"
       ],
       "type": "object"
     },

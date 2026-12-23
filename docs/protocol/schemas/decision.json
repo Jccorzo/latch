@@ -31,18 +31,76 @@
         }
       ]
     },
+    "DiffSide": {
+      "description": "Which side of a diff a line number counts in. A closed enumeration: a\ndecision with any other value is not read.",
+      "oneOf": [
+        {
+          "const": "old",
+          "description": "The file before the change.",
+          "type": "string"
+        },
+        {
+          "const": "new",
+          "description": "The file after the change.",
+          "type": "string"
+        }
+      ]
+    },
     "GrantScope": {
-      "enum": [
-        "session",
-        "repository"
+      "description": "How far a pattern grant reaches. In a decision this is a closed\nenumeration: a decision whose grant has another scope is not read. In an\nevent's `suggested_grants`, a suggestion with a scope this version does\nnot know is left out when the event is read.",
+      "oneOf": [
+        {
+          "const": "session",
+          "description": "The agent session the approved action belongs to.",
+          "type": "string"
+        },
+        {
+          "const": "repository",
+          "description": "Every working tree of the repository the approved action ran in.",
+          "type": "string"
+        },
+        {
+          "const": "worktree",
+          "description": "The one working tree the approved action ran in.",
+          "type": "string"
+        }
+      ]
+    },
+    "LineComment": {
+      "description": "Words for the agent about one line of the event's diff.",
+      "properties": {
+        "line": {
+          "description": "The line in the file on that side. The first line is 1.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "path": {
+          "description": "One of the paths in the event's `diff_summary.paths`, exactly.",
+          "type": "string"
+        },
+        "side": {
+          "$ref": "#/$defs/DiffSide",
+          "description": "The side `line` counts in."
+        },
+        "text": {
+          "description": "The comment. Not blank, at most [`MAX_COMMENT_TEXT_BYTES`].",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "side",
+        "line",
+        "text"
       ],
-      "type": "string"
+      "type": "object"
     },
     "PatternGrant": {
-      "description": "A temporary rule created by `APPROVE_PATTERN`.",
+      "description": "A temporary rule. The workstation suggests grants in an event\n(`suggested_grants`), and an `APPROVE_PATTERN` decision carries one of\nthem back, unchanged.",
       "properties": {
         "pattern": {
-          "description": "Command pattern, in the syntax of `.latch.toml` allow rules. Not\nblank.",
+          "description": "Command pattern, in the syntax of `.latch.toml` allow rules. Not\nblank, at most [`MAX_GRANT_PATTERN_BYTES`], no control characters.",
           "type": "string"
         },
         "scope": {
@@ -94,6 +152,13 @@
         "null"
       ]
     },
+    "comments": {
+      "description": "Comments on lines of the event's diff, for the agent. Allowed on\n`STEER` and `REQUEST_CHANGES`, where they are optional, and refused\non every other kind. Absent, `null` and an empty list are the same.",
+      "items": {
+        "$ref": "#/$defs/LineComment"
+      },
+      "type": "array"
+    },
     "decided_at_unix_ms": {
       "format": "uint64",
       "minimum": 0,
@@ -106,7 +171,11 @@
       "type": "string"
     },
     "edited_args": {
-      "description": "Replacement tool arguments. Required for `EDIT_ARGS`, and refused on\nevery other kind."
+      "description": "Replacement tool arguments: JSON, carried as text in a JSON string.\nThe signature covers the bytes of the text. Required for\n`EDIT_ARGS`, and refused on every other kind.",
+      "type": [
+        "string",
+        "null"
+      ]
     },
     "event_id": {
       "type": "string"

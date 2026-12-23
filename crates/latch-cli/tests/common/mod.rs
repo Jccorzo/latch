@@ -287,6 +287,7 @@ mod daemon {
             label: "Test phone".into(),
             platform: DevicePlatform::Ios,
             paired_at_unix_ms: 1_799_913_600_000,
+            broken_since_unix_ms: None,
         }
     }
 

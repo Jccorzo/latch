@@ -12,16 +12,18 @@ files when the code defines it, and is then listed under
 - [Part 2: where the code differs from the design notes](#part-2-where-the-code-differs-from-the-design-notes) (D)
 - [Part 3: gaps found in the reference crates](#part-3-gaps-found-in-the-reference-crates) (G)
 - [Part 4: review](#part-4-review) (R)
+- [To confirm](#to-confirm): choices made while building a decided change,
+  which the owner of the protocol has not yet confirmed
 - [Planned](#planned): decided, and not built in this version
 - [Settled](#settled): items from the parts above that have been decided
 
 The finding that most needs a decision before anyone builds further:
 
-1. [N-4](#n-4-events-are-not-signed-by-the-workstation) with
-   [R-9](#r-9-no-recovery-after-a-key-is-copied): events are authenticated
-   only by a symmetric key that the phone must be able to read while locked,
-   and a session cannot heal after its keys were copied (re-keying is
-   [planned](#planned), not built).
+1. [R-9](#r-9-no-recovery-after-a-key-is-copied): a session cannot heal
+   after its keys were copied (re-keying is [planned](#planned), not
+   built). Whoever copied them reads every later message. They can no longer
+   write one: messages from the workstation are signed by its identity key
+   (see [Settled](#settled)).
 
 ---
 
@@ -55,25 +57,6 @@ after decompression and what the decompressed limit is, and how compression
 interacts with padding. Compressing text that mixes secrets with content an
 attacker can influence leaks through length; padding to 512 bytes reduces
 that leak and does not remove it.
-
-### N-4. Events are not signed by the workstation
-
-The workstation's Ed25519 identity key signs the relay login and is bound
-into the pairing prologue. It signs nothing else. The phone receives it in the
-link and then has no use for it.
-
-Events are authenticated by the session only: an envelope that opens came
-from someone who holds the chain key. Both ends hold both chain keys. So:
-
-- an event carries no proof of origin that a third party could check;
-- whoever copies the phone's stored session can produce envelopes that the
-  phone accepts as events from the workstation. With control of the relay as
-  well, they can show the user a request that differs from the one actually
-  pending, while keeping the real `event_id` and hashes. The user's approval
-  would then bind to the real pending action, not to what was displayed.
-
-A signature by the identity key over each event would close this, at the cost
-of 64 bytes and a signing input to define.
 
 ### N-5. The approval gate for agents that run in the cloud
 
@@ -112,6 +95,15 @@ for an envelope that does not fit.
 [05-phone-api.md](05-phone-api.md#push-payloads) states only the constraints
 that follow from the envelope format.
 
+The same is open for a browser (`service: web_push`): what the relay puts
+inside the RFC 8291 encryption, which headers of RFC 8030 it sets (`TTL`,
+`Urgency`, `Topic`), and how a web app learns the relay's application server
+key (RFC 8292), which a browser needs before it can subscribe at all. The
+registration itself is defined
+([05-phone-api.md](05-phone-api.md#pushregistration)); so is what a relay
+must not do with an endpoint. A list of the hosts browsers use as push
+services is not part of this specification.
+
 ### N-8. Phone requests that are not defined
 
 Settled since the first draft: the answers and status codes of every phone
@@ -123,8 +115,6 @@ request, the error body, the push-token request and the blob download (see
 - how a phone learns it was revoked, and how a phone removes itself. A revoked
   device gets 401 `unauthorized`, the same answer as a bad signature or a
   wrong clock, so the answer alone does not tell it;
-- any request a phone would need to pair with a second workstation while
-  keeping one device identifier (G-6);
 - the size limits of the request bodies. The reference relay has numbers
   (N-12); the specification has none;
 - whether a phone request should ever be answered `quota_exceeded`. The
@@ -178,16 +168,11 @@ as resolved; it can equally just not deliver it).
 
 ### N-14. Pattern grants
 
-`pattern_grant.pattern` is "in the syntax of the workstation's allow rules".
-That syntax is not in the crates this specification covers. Also not defined:
-what `session` and `repository` scope mean exactly, and whether an action of
-any risk level may be granted. See R-4.
-
-The longest lifetime is settled: eight hours, and a blank pattern is refused
-(see [Settled](#settled)). The policy crate has its own constant for the same
-eight hours and shortens a longer request instead of refusing it; it should
-use `latch_proto::decision::MAX_GRANT_TTL_SECONDS`, and it never sees a
-longer request from a decision that passed the check.
+Settled: grants come from the workstation, and a decision carries one of the
+event's suggestions unchanged (see [Settled](#settled)). The pattern syntax
+stays the workstation's own on purpose: a phone shows a pattern and never
+reads it. What is left is under
+[To confirm](#c-6-to-confirm-the-numbers-and-scopes-of-pattern-grants).
 
 ### N-15. The pre-image tree hash
 
@@ -250,7 +235,7 @@ holding the notes is not misled.
 
 | # | Topic | Design notes | Code |
 |:--|:--|:--|:--|
-| D-1 | Workstation identity key | Signs events, so that the phone knows their origin | Signs the relay login only. Events are not signed (N-4) |
+| D-1 | Workstation identity key | Signs events, so that the phone knows their origin | Signs the relay login, "session broken" notices and every message to a phone, not only events (see the Settled table) |
 | D-2 | Workstation agreement key | A long-term X25519 key in the keychain | None. The workstation's only X25519 key is the single-use pairing key |
 | D-3 | Pairing secret | 128 bits | 256 bits (32 bytes) |
 | D-4 | Contents of the QR code | Slot, the workstation's public keys, secret, relay host | Version, relay base URL, slot, workstation identifier, label, pairing public key, secret, identity public key, optional referrer |
@@ -275,7 +260,7 @@ holding the notes is not misled.
 | D-23 | Slot lifetime | Five minutes | Whatever `pair.slot.expires_at_unix_ms` says (N-12) |
 | D-24 | Event lifetime | Thirty minutes | Whatever the workstation writes in `expires_at_unix_ms` |
 | D-25 | Push payload | A custom object with named fields | No type (N-7) |
-| D-26 | Inline diff budget | 3 kilobytes of hunks fit in a push | They do not. The limit is 1,024 bytes (`INLINE_PATCH_MAX_BYTES`); see the Settled table |
+| D-26 | Inline diff budget | 3 kilobytes of hunks fit in a push | They do not. The limit is 896 bytes (`INLINE_PATCH_MAX_BYTES`); see the Settled table |
 
 ---
 
@@ -286,21 +271,20 @@ was observed and what change is suggested. G-1, G-3, G-4 and G-7 have since
 been fixed in the crates and are listed under [Settled](#settled); what is
 left of G-5 is below.
 
-### G-2. `canonical_json` depends on build features of `serde_json`
+### G-2. The JSON text check depends on build features of `serde_json`
 
-`canonical_json` writes numbers through `serde_json`. If any crate in the same
-build enables `serde_json`'s `arbitrary_precision` feature, numbers keep their
-original text (`1e2` stays `1e2`, `2.50` stays `2.50`) and every action digest
-and decision signing input that contains such a number changes. Cargo unifies
-features across a workspace, so a dependency added elsewhere can do this
-without touching `latch-proto`. `float_roundtrip` can change how some
-fractions are read.
+`latch_proto::json_text::check` reads a text with `serde_json`. If any crate
+in the same build enables `serde_json`'s `arbitrary_precision` feature,
+numbers are handed to the check in another form: a number too large for a
+double (`1e400`) would be accepted, and a number would count as one level of
+nesting. Cargo unifies features across a workspace, so a dependency added
+elsewhere can do this without touching `latch-proto`. The cases
+`number_too_large` and `deepest` in `vectors/action-digest.json` fail if that
+happens, which is the only guard. Hashes and signatures are not affected:
+they cover the text, whatever a parser makes of it.
 
-The case `numbers_with_a_fraction_or_exponent` in
-`vectors/action-digest.json` fails if that happens, which is the only guard.
-
-*Suggested:* have `canonical_json` format numbers itself, or refuse numbers
-that are not 64-bit integers. See R-3.
+*Suggested:* a scanner for JSON text written for this purpose, with no
+dependency on a parser's features.
 
 ### G-3. `verify_signature` accepts a compressed decision key
 
@@ -327,19 +311,6 @@ The link parser is strict about the relay URL and the identifiers now (see
 control characters in both, and cap the whole link at 2048 bytes. Until then a
 phone app SHOULD cut the label for display and MUST NOT show control or
 text-direction characters from it.
-
-### G-6. A queued event does not name its workstation
-
-`QueuedEvent` has `seq`, `event_id`, `kind`, `expires_at_unix_ms` and
-`ciphertext`. The envelope names no workstation either. A phone paired with
-two workstations under one device identifier cannot tell which session an
-entry belongs to, except by trying each. Trying is safe (a failed `open`
-changes nothing) and wasteful.
-
-A phone can avoid this by choosing a new device identifier for each pairing,
-which the protocol allows and nothing requires.
-
-*Suggested:* add `workstation_id` to `QueuedEvent`. The relay knows it.
 
 ### G-8. `schema_version` is written and never read
 
@@ -373,6 +344,13 @@ The user sees a code on both screens and answers yes or no on the
 workstation (`pair.confirm` carries a boolean). Someone who is not paying
 attention answers yes.
 
+One part of this item is settled: an attacker who saw the QR code and
+controls the relay can no longer search for a handshake that gives the same
+code as the user's phone, because the code now depends on a value the
+workstation reveals only after the handshake is fixed
+([01-pairing.md](01-pairing.md#what-this-defends-against)). What follows is
+what remains.
+
 What the code protects against: the pairing secret already limits the
 handshake to people who saw the QR code. The code tells the user *which* of
 those people's phones completed it. If an onlooker photographs the QR code and
@@ -390,54 +368,23 @@ Questions:
 - Six digits from 32 bits by `mod 1000000` has a bias of under one part in
   four thousand; it does not matter here.
 
-### R-2. The relay's copy of the device is not authenticated
-
-`pair.completed.device` and `pair.accept.device` are cleartext. The same two
-values are inside the authenticated handshake payload. The types do not link
-them. A relay could tell the workstation one `device_id` while the payload
-holds another; the session's associated data uses the payload's value and
-routing uses the relay's.
-
-The request key only protects the phone's access to the relay, and a hostile
-relay can ignore it anyway, so the damage is limited to confusion. Still:
-
-- the workstation should build `pair.accept.device` only from the payload;
-- `pair.completed.device` could be removed, or defined as a hint;
-- the workstation must refuse a `device_id` that is already paired. The
-  identifier is chosen by the phone, and a second phone that claims an
-  existing identifier must not replace the first one's keys.
-
-### R-3. Canonical JSON depends on float formatting
-
-Signing a JSON value needs one byte form. The form chosen is "whatever
-`serde_json` prints", which for integers, strings and structure is easy to
-match and for other numbers is not: it depends on a shortest-round-trip
-algorithm, on the exponent style (`1e+21`), and on build features (G-2).
-Duplicate keys are resolved silently.
-
-Only two fields use it: an action's `args` and a decision's `edited_args`. The
-first is hashed and checked by the workstation alone. The second is produced
-by the phone and verified by the workstation, so that is where two
-implementations must agree, unless the phone uses the published bindings.
-
-Questions: restrict signed JSON to integers, strings, booleans, null, arrays
-and objects, and refuse the rest? Or sign the exact bytes of `edited_args` as
-sent, and carry them as a string?
-
 ### R-4. What the decision check leaves open
 
 - **Steering needs no biometrics.** `STEER` and `REQUEST_CHANGES` put text
-  from the phone into an agent's context. That text is an instruction. They
+  from the phone into an agent's context, line comments included. That text
+  is an instruction. They
   are accepted with `user_presence: device_unlocked` at any risk level,
   because only `REVERT` and the kinds that "let the action run" need
   biometrics.
-- **Pattern grants outlive the check.** `APPROVE_PATTERN` on a high-risk event
-  needs biometrics once and creates a rule that then approves matching actions
-  with no one present, for up to eight hours. The lifetime is bounded now; the
-  pattern's reach is not examined (N-14).
+- **Pattern grants outlive the check.** Settled as far as the protocol goes:
+  a grant is one the workstation suggested, lasts 900 seconds unless the
+  workstation's owner configured more, and never covers more risk than the
+  event it came from (see [Settled](#settled)). It is still a rule that
+  approves later commands with no one present; that is what a grant is.
 - **`decided_at_unix_ms` and `nonce` do nothing.** One is never compared; the
-  other is only measured. Single use comes from the event being answered once
-  and from the envelope's sequence number. Either give them a job (refuse a
+  other is only measured. Single use comes from the envelope's sequence
+  number and from what a workstation does today: it takes one accepted
+  decision for an event. Either give them a job (refuse a
   decision dated before the event was issued; remember nonces) or remove them.
 - **`EDIT_ARGS`** binds the new arguments by signature and the old action by
   hash. The user saw the old action and typed new arguments; nothing binds
@@ -472,10 +419,13 @@ to say more.
 
 A phone request is signed over method, path, time, device and body hash. There
 is no nonce and no counter, so the same request is valid again until its
-timestamp is five minutes old. The three defined requests are harmless to
-repeat (a poll, and a decision envelope the workstation will refuse the second
-time). A future request that changes state, such as replacing a push token,
-would not be.
+timestamp is five minutes old. Repeating one is harmless for each request
+defined so far: a poll and a blob download change nothing; a decision
+envelope and a "session broken" notice are refused or ignored the second
+time by the workstation; and a push registration is ordered by its
+timestamp, so that an old one sent again cannot replace a newer one (see
+[Settled](#settled)). A future request that changes state would need its
+own rule.
 
 The host is not signed either, unlike the workstation login. A request signed
 for one relay is valid at any relay that knows the same device and key.
@@ -515,9 +465,13 @@ notification extension while the phone is locked, so it cannot sit behind a
 biometric check.
 
 A copied session does not let an attacker forge a decision (that needs the
-decision key). It lets them read every later event, and with relay access
-show false events (N-4) and send envelopes the workstation accepts as coming
-from the phone (which then fail the decision signature).
+decision key), and it does not let them show false events: every message
+from the workstation is signed by its identity key, and a phone reports one
+that is not
+([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)).
+It lets them read every later event, and with relay access send envelopes
+the workstation accepts as coming from the phone (which then fail the
+decision signature).
 
 Re-keying with fresh key agreement would bound this. It is decided that this
 version has none ([Planned](#planned)); the only recovery is to revoke the
@@ -559,8 +513,8 @@ signed state would not help, because no app code runs to verify it.
   who can alter the QR code can replace all of it, so binding more would not
   stop that attacker; binding the relay URL and version would still make the
   handshake fail on accidental mismatch and costs nothing.
-- The identity key is bound and then never used by the phone (N-4). Binding it
-  only pays off once the phone verifies something with it.
+- The identity key is bound, and the phone verifies every message of the
+  session and every "session broken" notice with it.
 - The handshake is one message. The phone gets no cryptographic confirmation
   that the workstation completed it until the `paired` envelope arrives.
 - Past sessions stay safe after a later theft of the phone's long-term
@@ -568,20 +522,109 @@ signed state would not help, because no app code runs to verify it.
   key and the phone its ephemeral key. That is why an offer is single use
   (see [Settled](#settled)).
 
-### R-14. Device identifiers are chosen by phones
-
-`device_id` comes from the phone, inside the handshake payload. Nothing makes
-it unique. The workstation must refuse one it already knows (R-2), and the
-relay must scope identifiers to an account or refuse duplicates; otherwise one
-phone's registration could displace another's push tokens. Should the
-workstation or the relay assign the identifier instead?
-
 ### R-15. The relay decides who is revoked on its side
 
 `device.revoked` and the `devices` list in `hello_ack` come from the relay.
 They can only reduce delivery, never add trust, as long as the workstation
 treats its own device list as the one that counts. The specification says so
 in [02-relay.md](02-relay.md); the daemon has to be written that way.
+
+---
+
+## To confirm
+
+Each item here is a choice that had to be made to build a change that was
+decided. The conservative option was taken and is what the code, the text and
+the vectors say. The owner of the protocol confirms it or changes it.
+
+### C-1. To confirm: `too_far_ahead` as a reason for a "session broken" notice
+
+A party sends a notice for two failures: `unknown_session` and
+`too_far_ahead` ([03-envelope.md](03-envelope.md#when-a-notice-is-sent)).
+The second can be provoked by the relay, which can write an envelope header
+with a real session identifier and a sequence number far ahead; the receiver
+then signs a genuine notice and the other side marks a working pairing as
+broken. The cost is one more pairing, and only the relay can do it, which can
+already stop every message. Without `too_far_ahead`, a session whose
+receiver fell more than 65,536 envelopes behind would fail with nobody told.
+Chosen: keep it. The other choice is to send notices for `unknown_session`
+only.
+
+### C-2. To confirm: the rate limit for notices
+
+At most one notice for a device in 10 minutes
+(`SESSION_BROKEN_MIN_INTERVAL_MS` = 600,000), and a workstation remembers at
+most 256 devices it holds no pairing with. Both numbers were chosen here.
+
+### C-3. To confirm: the envelope version and the room left in a push
+
+The session identifier is 16 bytes in every envelope header. The envelope
+version byte went from 1 to 2 (the header layout changed; `PROTOCOL_VERSION`
+stays 1). The largest envelope that fits in a push, five blocks, grew from
+3,487 to 3,508 base64url characters, which leaves 492 characters under FCM's
+4,000 for the routing fields and the wrapper, where it left 513
+([05-phone-api.md](05-phone-api.md#push-payloads)). A shorter identifier
+would give some of that back; 16 bytes was chosen so that two sessions never
+share one by chance.
+
+### C-4. To confirm: what counts as JSON text
+
+Three choices were made for the text of `args` and `edited_args`
+([00-conventions.md](00-conventions.md#json-text)):
+
+- Any JSON value is allowed, not only an object. Tool arguments are objects
+  in every harness seen so far; a rule that says so would be stricter, and
+  would refuse a harness that passes something else.
+- Nesting is limited to 64 levels.
+- A number too large for an IEEE 754 double is refused, because the parser
+  the reference crates use cannot read it. Every other number is accepted as
+  text, also when a parser would read it inexactly (an integer of 30
+  digits). The stricter choice is to refuse every number that a double does
+  not hold exactly; it was not taken because it would refuse `0.1`.
+
+### C-5. To confirm: line comments need `steer_text` as well
+
+A `STEER` or `REQUEST_CHANGES` with line comments still needs a non-blank
+`steer_text` ([04-decisions.md](04-decisions.md#line-comments)). It is the
+stricter choice: the rule "these two kinds always carry text" stays as it
+was, and no decision that was complete before is read differently. The other
+choice is to accept comments in place of the text, so that a reviewer who
+has said everything on the lines need not write a sentence above them. Two
+more numbers were chosen with it and can move: at most 32 comments, and 2048
+bytes of text in each (8192 in all).
+
+### C-6. To confirm: the numbers and scopes of pattern grants
+
+The decision was that grants come only from the workstation, with a lifetime
+of 1 to 900 seconds unless the workstation's configuration raises the cap,
+and a new scope `worktree`. These details were chosen with it:
+
+- **Limits.** A pattern is at most 256 bytes and has no control characters;
+  an event's first eight suggestions count. Both numbers can move.
+- **Where the 900 seconds is enforced.** `check` cannot know a workstation's
+  configuration, so it enforces two things: the grant is one the event
+  suggested, and it is within the absolute limit of 28800 seconds. The cap
+  of 900 is a rule for what a workstation suggests, and the reference
+  workstation keeps it in one place (`grant_ttl_seconds` in `daemon.toml`,
+  default 900, `0` for no grants). A phone therefore sees a longer lifetime
+  only from a workstation whose owner asked for it.
+- **A shorter lifetime is refused too.** A phone cannot shorten a suggested
+  lifetime; it takes the suggestion as it is. This follows from "byte for
+  byte" and keeps one rule. If phones should be able to shorten, the
+  workstation can list several lifetimes; nothing else needs to change.
+- **High-risk events.** The contract lets an event of risk `HIGH` suggest a
+  grant (never `CRITICAL`), and the grant then covers actions up to `HIGH`.
+  The reference workstation is stricter: no grant covers more than
+  `MEDIUM`, so it suggests nothing for a high-risk command. Whether the
+  contract itself should forbid suggestions on `HIGH` events is the open
+  part; today it does not.
+- **`repository` and `worktree`.** `worktree` is the working tree the action
+  ran in; `repository` is every working tree of the same repository. The
+  reference workstation suggests only `worktree` and `session`, and when it
+  holds a `repository` grant it applies it to the same directory as a
+  `worktree` grant, because it does not yet find a repository's other
+  working trees. A workstation that suggests `repository` must apply it as
+  defined.
 
 ---
 
@@ -602,6 +645,132 @@ cryptography. It needs: a key agreement key on the workstation that outlives
 pairing (today its only X25519 key is used once, D-2), a rule for what
 happens to skipped keys of an earlier epoch, and a new protocol version.
 
+### C-7. To confirm: how the reveal value travels, and for how long
+
+The decision was that the workstation commits to a random value in the
+pairing link and reveals it after the phone's pairing message, "inside the
+handshake's protected reply or immediately after it". These details were
+chosen with it:
+
+- **A frame, not a reply.** The handshake is one message from the phone and
+  has no reply. The value therefore travels immediately after it, in a new
+  frame, `pair.reveal`, and reaches the phone as `pairing_reveal` in the
+  answer to its events request. It is sent in clear through the relay. That
+  is enough: the value is public once the handshake is fixed, and the phone
+  checks it against the link. This is the one new frame this change needed.
+- **How long the relay returns it.** At least until the pairing is accepted
+  or rejected; after that a relay may drop it or keep returning it. The
+  reference relay keeps it for as long as the device exists.
+- **No push.** The phone polls for the value. How often, and for how long
+  before it gives up, is the phone's choice; the reference test phone asks
+  every 50 milliseconds for up to 30 seconds.
+- **A phone that restarts in the middle** has lost the code key and shows no
+  code. The user can still confirm on the workstation, and the pairing then
+  completes; the alternative, storing the code key, was not chosen.
+
+### C-8. To confirm: the details of the WebSocket address
+
+The decision was `/v1/ws?workstation_id=<id>`, a `hello` that must name the
+same identifier, and a specified error and close code for a mismatch. These
+details were chosen with it:
+
+- **The error and the close code.** `error` with code `bad_request`, then
+  close code 4001. No new error code was added, so that a workstation of
+  this version reads the answer; 4001 is the first number of the range the
+  WebSocket standard leaves to applications after 4000. Both can change
+  before a release.
+- **Before the signature.** The comparison is made before the signature is
+  verified, and gives the same answer either way.
+- **A missing or malformed name** is refused with HTTP 400 before the
+  WebSocket exists, not with a close code.
+- **Other parameters are ignored**, so that one can be added later. A
+  workstation sends none.
+- **Nothing is decoded.** The value is the identifier as written; a
+  percent-escaped spelling of a valid identifier is refused.
+- **Limits on sockets without a verified `hello`** are a SHOULD without
+  numbers, like the rest of relay policy (N-12).
+
+### C-9. To confirm: the details of signed messages
+
+The decision was: events are signed by the workstation's identity key, with
+a 64-byte Ed25519 signature inside the encrypted payload, over a labelled
+input that binds the event to the session and the sequence number; every
+message that leads the user to act is covered; the phone verifies before it
+shows anything and reports a failure as a possible attack. These details
+were chosen with it
+([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)):
+
+- **Every message is signed, with no exception by type**, including
+  `paired`, `decision_refused`, notices that take no decision, and types a
+  phone does not know. The narrower reading (approval events only) would
+  leave a type to downgrade to.
+- **The signed fields.** The label `latch/v1/workstation-message`, then
+  `workstation_id`, `device_id`, the session identifier, the epoch, the
+  sequence number and the message. The two identifiers and the epoch are
+  more than was asked for; they cost nothing on the wire.
+- **The signature covers the message text, not the ciphertext.**
+- **A failed check leaves the session unchanged**, so the number is not used
+  up. The other choice (count the number as used) would let a forger make
+  the workstation's own message for that number unreadable.
+- **What the phone does after it reports.** It drops the envelope and keeps
+  working. It does not revoke the pairing by itself and sends no "session
+  broken" notice. Whether an app should stop using the pairing after the
+  first forged message is left to the app.
+- **The relay's `resolved` list and `paired` flag are not signed.** They are
+  the relay's statements. Covering `resolved` would need a signed message
+  from the workstation in its place (the `EVENT_RESOLVED` event is one, and
+  is signed); see N-13.
+- **The inline patch limit is now 896 bytes** (`INLINE_PATCH_MAX_BYTES`, was
+  1,024), so that the example approval request with a full inline diff still
+  takes five blocks with the signature in it. Keeping 1,024 and letting that
+  case go to six blocks, which is delivered by the fetch and not in the
+  push, was the other choice.
+
+### C-10. To confirm: the details of push registration
+
+The decision was: a new service `web_push` whose registration carries
+`endpoint`, `p256dh` and `auth` in place of a token; a tagged form, so that
+the fields of two services cannot be mixed; and a replacement that is safe
+against a late retry, by a counter or a timestamp in the signed request.
+These details were chosen with it
+([05-phone-api.md](05-phone-api.md#put-v1devicesdevice_idpush-token)):
+
+- **The timestamp, and the one already in the request.** The order is by
+  `Latch-Timestamp`, which every signed request has and the signature
+  covers. Nothing was added to the body and no signing input changed. A
+  counter was the other choice; it needs state on the device that every
+  process which can register must share, and it breaks after a restore
+  from a backup.
+- **410 `expired` for an older registration**, an existing code, in place
+  of a new one. A phone that does not know the rule reads 410 as "do not
+  send this again", which is right.
+- **The same timestamp.** The same registration under the same timestamp is
+  the same request again and is answered 204; another registration under
+  the same timestamp is refused. Two different registrations made in the
+  same millisecond are therefore not both taken; the device sends the one
+  it wants again, a millisecond later.
+- **A clock that was ahead.** A device that registered with a clock up to
+  five minutes ahead is refused until its clock passes that time. The other
+  choice, comparing with the relay's time of arrival, would not order two
+  requests that swap places on the way.
+- **The registration in the pairing request counts as time 0.** It is not
+  signed and has no timestamp. Any signed registration replaces it.
+- **A member of another service is refused**, not ignored. A member that no
+  version defines is still ignored.
+- **The endpoint rule**: `https` only, a DNS name of two labels or more, no
+  address, no port at all, no user name, no fragment, at most 2048 bytes.
+  No port is stricter than the browsers' push services need today (to
+  verify: that none of them uses a port was not checked). A list of allowed
+  hosts is left to the relay.
+- **`p256dh` is checked for length and first byte, not for being on the
+  curve.** `latch-proto` has no elliptic-curve code, and a relay finds a
+  bad point when it encrypts.
+- **`apns` and `fcm` keep optional tokens**, as before: a registration of
+  those services with no token is valid and reaches nothing. Making `token`
+  required would be the stricter choice.
+- **A missing `push` in the pairing request** still means "no
+  registration".
+
 ---
 
 ## Settled
@@ -620,7 +789,8 @@ it is written.
 | N-8 (part). Answers and errors of phone requests | Successful writes answer 204 with no body. A refused request carries `ErrorBody` (`code`, `message`) and a fixed status per code: 400, 401, 404, 410, 413, 429, 500. There is no 403: revoked and unknown devices get 401. The push-token request and the blob download are defined; the download answers the raw bytes as `application/octet-stream`, with no redirect | [05-phone-api.md](05-phone-api.md#answers) |
 | N-10. The form of `relay_host` | The host of the URL the workstation dials, in lower case, with `:port` only when the URL names a port that is not the default of its scheme. The relay uses its configured public URL, or the `Host` header it received, by the same rule | [02-relay.md](02-relay.md#the-relay-host) |
 | N-11. Text of `Latch-Timestamp` | Plain decimal digits: no sign, no leading zero, no white space, at most 2^64 - 1. A relay refuses any other form with 401 | [05-phone-api.md](05-phone-api.md#request-signing) |
-| N-14 (part). Pattern grant limits | A grant lasts 1 to 28800 seconds (eight hours) and its pattern is not blank; otherwise the decision is refused with `invalid_grant`. The workstation does not shorten a grant | [04-decisions.md](04-decisions.md#pattern_grant) |
+| N-14. Pattern grants come from the workstation | An event lists the grants its workstation will give (`suggested_grants`). An `APPROVE_PATTERN` decision carries one of them, byte for byte in the signed encoding; any other grant is refused with `invalid_grant`, and an event without suggestions does not accept the kind. A grant lasts 1 to 28800 seconds, 900 at most unless the workstation's configuration says more; its pattern is not blank, at most 256 bytes, without control characters; its scope is `session`, `worktree` or `repository`. A phone neither builds nor changes a grant | [04-decisions.md](04-decisions.md#pattern_grant), [07-events.md](07-events.md#suggested_grants) |
+| R-4 (part). What a grant covers | A grant never lets an action of more risk than the event it came from run, and never one of risk `CRITICAL` or above. An event of risk `CRITICAL` or above suggests none. The workstation keeps the risk with the grant | [04-decisions.md](04-decisions.md#pattern_grant) |
 | R-4 (part). Extra fields in a decision | Each of `steer_text`, `pattern_grant` and `edited_args` is required or refused for each kind; none is optional. A decision with a field its kind does not use is refused with `unexpected_field` | [04-decisions.md](04-decisions.md#fields-by-kind) |
 | R-7. Unknown values | Event types, risk levels, hunk encodings, device platforms, error codes, the frame types in both directions and the message types in both directions are open: a receiver keeps a value it does not know, writes it back unchanged, and never fails on it. An unknown risk level counts as above `CRITICAL`; an event of an unknown type accepts no decision; an unknown frame or message is ignored; an unknown error code means "refused, reason not known". The decision kind stays closed. `web` is a device platform. What is left is the new R-7 above | [00-conventions.md](00-conventions.md#open-enumerations) |
 | N-1. Re-keying | Decided, not built: no re-keying in this version. Forward secrecy comes from the hash ratchet; recovery after a key compromise needs a new pairing; `epoch` is reserved and must be 0. An asymmetric ratchet is listed under [Planned](#planned) | [03-envelope.md](03-envelope.md#epoch) |
@@ -628,13 +798,21 @@ it is written.
 | R-8. Sealing without committing | `Session::prepare_seal` builds an envelope without changing the session; `Session::commit_seal` advances the chain and refuses an envelope that is not the next one (`not_next`). A sender commits only after the relay took the message and sends the same bytes again until then. `seal` is prepare and commit together | [03-envelope.md](03-envelope.md#when-to-commit) |
 | What presence each decision needs | One function, `latch_proto::event::required_presence(event, kind)`: at least `device_unlocked` for every decision, `biometric` for `REVERT` and for a kind that lets an action of risk `HIGH` or above run (no risk level counts as `HIGH`, an unknown level as above `CRITICAL`); an acknowledgement needs `device_unlocked` only. One decision key per device signs every decision; that presence is the app's own claim stays a known limit, R-5 above | [04-decisions.md](04-decisions.md#user_presence) |
 | R-4 (part). Acknowledging a notice | The `APPROVE` of an acknowledge-only event never needs `biometric`, whatever the risk (`Event::requires_biometric`) | [07-events.md](07-events.md#events-that-cannot-be-blocked) |
-| R-4 (part). `edited_args: null` | Refused by the check: `incomplete` on `EDIT_ARGS`, `unexpected_field` elsewhere. It does not survive a round trip through JSON | [04-decisions.md](04-decisions.md#fields-by-kind) |
+| R-4 (part). `edited_args` that is null | Refused by the check when the text of `edited_args` is the value `null`: `incomplete` on `EDIT_ARGS`, `unexpected_field` elsewhere | [04-decisions.md](04-decisions.md#fields-by-kind) |
+| R-14, R-2, G-6. Device identifiers | A device identifier is derived from the device's `auth_key` (`dev_` and 40 hex characters of a labelled SHA-256), and a phone makes a new key for every pairing. The workstation, the relay and the phone each check an identifier against its key wherever they learn both; a mismatch is refused (`device_id` at pairing, `bad_request` at the relay). A relay refuses an identifier it already has, so a device's queue belongs to one workstation. The workstation refuses a pairing whose relay copy differs from the payload. `replaces_device_id` lets a phone that pairs again have its earlier entry removed, after the user confirms | [00-conventions.md](00-conventions.md#device-identifiers), [01-pairing.md](01-pairing.md#pairing-again) |
 | A check without the signature | `decision::check_unsigned(event, decision, device_id, now)` runs every rule but the signature; `check` is built on it, and the phone binding uses it before asking for a signature | [04-decisions.md](04-decisions.md#the-check-without-the-signature) |
 | The phone learns that its decision was refused | `WorkstationMessage::DecisionRefused { event_id, reason }`, with `reason` one of the ten check names. No `resolved` message was added: the relay's `resolved` list and `EVENT_RESOLVED` already say that an event is over (N-13) | [04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused) |
 | Identifiers (was "nothing checks their shape") | One rule for every identifier: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, not `.` or `..`. Exported as `latch_proto::ids::is_valid_id` and applied by the link parser, the workstation, the reference relay and the test phone | [00-conventions.md](00-conventions.md#identifiers) |
-| R-11. Inline diffs barely fit in a push | The inline limit is set from the arithmetic: `INLINE_PATCH_MAX_BYTES` = 1,024, so the example approval request with a full inline diff takes five blocks (3,487 characters in a push). The platform limits themselves are still marked "To verify" | [05-phone-api.md](05-phone-api.md#push-payloads) |
+| R-11. Inline diffs barely fit in a push | The inline limit is set from the arithmetic: `INLINE_PATCH_MAX_BYTES` = 896 (it was 1,024 until messages carried a 64-byte signature), so the example approval request with a full inline diff takes five blocks (3,508 characters in a push, since the header carries a session identifier). The platform limits themselves are still marked "To verify" | [05-phone-api.md](05-phone-api.md#push-payloads) |
 | N-6 (part). Blob size | `BLOB_MAX_BYTES` = 5,000,000, and `BlobRef.size` is the stored size (nonce, ciphertext, tag). Upload, lifetime and associated data are still open in N-6 | [07-events.md](07-events.md#diff_summary) |
 | What the phone is shown | `Event.redacted` and `Action.redacted` say that the phone sees a scrubbed form. `integrity.action_sha256` covers the real action, and a phone never compares it with what it displays | [07-events.md](07-events.md#what-the-phone-is-shown) |
 | Diff summary additions | `secrets_hidden`, `hidden_by_repository_rules`, `nested_repositories` and `patch_omitted`, all optional | [07-events.md](07-events.md#diff_summary) |
 | A notice for "the agent needs you" | `EventType::ATTENTION` with an `attention { message }` object; it accepts no decision. `agent` gains optional `agent_id` and `agent_type` for sub-agents | [07-events.md](07-events.md#attention) |
+| A session identifier, and a signed notice when a session is broken | Every session has a 16-byte identifier derived at pairing (`latch/v1/session-id`). It is in the header of every envelope and authenticated with it, so a receiver that holds no such session knows at once (`unknown_session`), without trying a key. A party that cannot use the session an envelope names (`unknown_session`, `too_far_ahead`, or a workstation that holds no pairing with the device) says so in a notice signed with its long-lived key (`latch/v1/session-broken`), at most once per device in 10 minutes. A notice that verifies has one effect: the pairing is marked as broken and the user is told to pair again. What is left is under [To confirm](#to-confirm), C-1 to C-3 | [03-envelope.md](03-envelope.md#session-identifier), [03-envelope.md](03-envelope.md#a-session-that-is-broken) |
+| Line comments in a decision | A `STEER` or a `REQUEST_CHANGES` may carry `comments`, each a path, a side (`old` or `new`), a line and a text, inside the signing input. A path must be one of the event's `diff_summary.paths`, a new list of at most 100 paths. Limits: 32 comments, 2048 bytes of text each, 8192 in all. `check` and `check_unsigned` enforce it (`invalid_comments`; `unexpected_field` on another kind). The workstation hands the agent one text in a fixed form. C-5 under [To confirm](#to-confirm) is what is left | [04-decisions.md](04-decisions.md#line-comments), [07-events.md](07-events.md#paths) |
+| R-3, G-2. JSON is signed as text | There is no canonical JSON any more. `args` and `edited_args` are JSON strings that hold JSON text, and the action digest and the decision signature cover the bytes of that text (labels `latch/v1/action`, `latch/v1/decision`). A receiver keeps the text and parses it only after verifying. Text that is not one JSON value, that has the same key twice in an object, that nests deeper than 64 or that holds a number too large for a double is refused when the message is read. `canonical_json` is gone from the crates. What is left is the new G-2 above and C-4 under [To confirm](#to-confirm) | [00-conventions.md](00-conventions.md#json-text) |
 | Local protocol version 1 | `away` takes `duration_ms` and the daemon ends the mode; `withdraw` takes back an event; `gate` has `mode` (`decide` or `observe_only`) and its answer has `stop_run` and the causes `cannot_block`, `no_device` and `withdrawn`; `notify` takes `capabilities`, so that a loop notice can be answered with `KILL`, `PAUSE` or `STEER`; `status` reports why and since when the relay is down, why the user counts as away and until when, the quota and a configuration problem; `pair.code` carries the platform; `pair.confirm` with `accept: false` answers `ok`; a refused pairing has the error `pairing_refused` | [06-local.md](06-local.md) |
+| R-1 (part). The six-digit code cannot be searched for | The pairing link (now version 1) carries a commitment, `c`, to a random value of the workstation. The workstation reveals the value (`pair.reveal`) only after it has read the phone's one handshake; the code is a hash of the handshake's code key and that value; the phone checks the value against the commitment before it shows a code and stops the pairing on a mismatch (`reveal_mismatch`). Labels `latch/v1/pair`, `latch/v1/sas`, `latch/v1/pair-commit`, `latch/v1/pair-code`. The user's comparison of the codes is still required | [01-pairing.md](01-pairing.md#the-six-digit-code), [02-relay.md](02-relay.md#pairreveal-workstation-to-relay), `vectors/pairing.json` |
+| The WebSocket address names the workstation | A workstation opens `<relay>/v1/ws?workstation_id=<id>`. The relay reads the name without decoding, refuses an address that does not name exactly one workstation (HTTP 400), uses the name only to place the connection until a `hello` for the same workstation is verified, and refuses a `hello` that names another one (`bad_request`, close code 4001). The path and the query are not in the login signing input, which already holds the identifier | [02-relay.md](02-relay.md#the-websocket-address), `vectors/relay-hello.json` |
+| N-4, D-1. Messages from the workstation are signed | In the direction workstation to phone the payload of every envelope is a 64-byte Ed25519 signature by the workstation's identity key, then the message. The signature covers the label `latch/v1/workstation-message`, both identifiers, the session identifier, the epoch, the envelope's sequence number and the message, so it fits one message in one place. A phone verifies before it parses and before its session changes; on a failure (`message_signature`) it shows nothing, keeps its session as it was and reports a possible attack. Every message type is covered, known or not. The longest message is 65,472 bytes. The details chosen with it are in C-9 | [03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed), [05-phone-api.md](05-phone-api.md#messages-inside-envelopes), `vectors/envelope.json` (`signed_messages`), `vectors/pairing.json` (`envelopes`) |
+| R-6 (part), N-8 (part). Push registration | A registration is one of four forms, told apart by `service`: `apns`, `fcm`, `web_push` (a browser: `endpoint`, `p256dh`, `auth`) and `none`. A member of another form is refused. A relay orders registrations by the timestamp of the signed request and keeps the newest: a request that arrives late is answered 410 `expired` and changes nothing, and the same request again is answered 204. The endpoint of a browser's subscription is an `https` URL of a named host, and a relay does not follow redirects from it. The details chosen with it are in C-10 | [05-phone-api.md](05-phone-api.md#put-v1devicesdevice_idpush-token), `vectors/push-registration.json`, `vectors/phone-request.json` (`put_push_token`) |

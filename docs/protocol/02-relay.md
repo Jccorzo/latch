@@ -8,8 +8,10 @@ Reference code: `latch_proto::relay`. Schemas: `schemas/workstation-frame.json`,
 
 ## Transport
 
-- The WebSocket endpoint is `<relay>/v1/ws`, where `<relay>` is the relay's
-  base URL with `https` read as `wss` (and `http` as `ws`, for development).
+- The WebSocket address is `<relay>/v1/ws?workstation_id=<id>`, where
+  `<relay>` is the relay's base URL with `https` read as `wss` (and `http` as
+  `ws`, for development) and `<id>` is the workstation's identifier. See
+  [The WebSocket address](#the-websocket-address).
 - Each WebSocket **text** message is one JSON object, called a frame. Its
   `type` field says which frame it is. The position of `type` in the object
   does not matter.
@@ -22,6 +24,100 @@ The code defines the frames and one signing input. It does not define
 subprotocol names, binary messages, a size limit for a frame, keep-alive
 timing, or what happens to frames sent before the login completes. Those are
 listed in [open-items.md](open-items.md#n-12-relay-policy-with-no-numbers).
+
+## The WebSocket address
+
+```text
+/v1/ws?workstation_id=wks_00000000000000000000000001
+```
+
+The address names the workstation, so that a relay can decide where a
+connection is handled before any frame arrives: a relay that keeps one unit
+of state per workstation has to choose it while it answers the request that
+opens the WebSocket.
+
+**Writing it.** The workstation writes its identifier as it is. An identifier
+([00-conventions.md](00-conventions.md#identifiers)) has no character that
+needs escaping in a query. The workstation sends no other parameter.
+
+**Reading it.** The relay reads the query, which is the text after the first
+`?`, as it arrived and **without decoding anything**:
+
+1. Split it at every `&` into pairs. Split a pair at its first `=` into a
+   name and a value; a pair without `=` is a name with an empty value.
+2. Exactly one pair MUST have the name `workstation_id`. The name is compared
+   as written, letter case included.
+3. Its value, as written, MUST be an identifier: 1 to 64 characters from
+   `A-Z a-z 0-9 _ - .`, and not `.` or `..`. `%` and `+` are not such
+   characters, so an escaped value is refused and not decoded.
+4. Pairs with any other name are ignored.
+
+A request whose address fails these rules is refused with HTTP status 400
+and the body of a refused phone request, code `bad_request`
+([05-phone-api.md](05-phone-api.md#errors)). The relay opens no WebSocket for
+it.
+
+<!-- include: examples/relay/websocket-addresses.txt -->
+```text
+path and query                                                          workstation
+/v1/ws?workstation_id=wks_00000000000000000000000001                    wks_00000000000000000000000001
+/v1/ws?workstation_id=wks_A-b.9                                         wks_A-b.9
+/v1/ws?workstation_id=wks_00000000000000000000000001&trace=1            wks_00000000000000000000000001
+/v1/ws?trace=1&workstation_id=wks_1                                     wks_1
+/v1/ws?Workstation_ID=wks_2&workstation_id=wks_1&workstation_id2=wks_3  wks_1
+/v1/ws?workstation_id=wks_1&                                            wks_1
+/v1/ws                                                                  refused: No query.
+/v1/ws?                                                                 refused: An empty query.
+/v1/ws?trace=1                                                          refused: No workstation_id.
+/v1/ws?workstation_id                                                   refused: The name without a value.
+/v1/ws?workstation_id=                                                  refused: An empty value.
+/v1/ws?Workstation_Id=wks_1                                             refused: The name in another letter case.
+/v1/ws?workstation_id=wks_1&workstation_id=wks_1                        refused: Given twice with the same value.
+/v1/ws?workstation_id=wks_1&workstation_id=wks_2                        refused: Given twice with two values.
+/v1/ws?workstation_id=wks%5F1                                           refused: A percent escape. Nothing is decoded.
+/v1/ws?workstation_id=wks+1                                             refused: A plus sign.
+/v1/ws?workstation_id=wks/1                                             refused: A slash.
+/v1/ws?workstation_id=.                                                 refused: A single dot.
+/v1/ws?workstation_id=..                                                refused: Two dots.
+/v1/ws?workstation_id=wks_1=x                                           refused: A second equals sign.
+/v1/ws?workstation_id=wks_1;x=1                                         refused: A semicolon is not a separator.
+/v1/ws?workstation_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...            refused: 65 characters.
+/v1/ws?workstation%5Fid=wks_1                                           refused: An escaped name is another name.
+```
+
+**What it is worth.** The name in the address is a claim: nobody has shown a
+key yet. Until a `hello` for the same workstation has been verified, a relay
+MUST NOT do anything with it but decide where the connection is handled. In
+particular, opening a WebSocket at a workstation's address, with or without a
+`hello`, MUST NOT close, replace or otherwise disturb a connection of that
+workstation that is logged in, and MUST NOT cause anything to be sent that is
+meant for that workstation. A relay SHOULD limit how many connections without
+a verified `hello` it keeps for one name, and how many names one network
+address may open, since anyone can write this address.
+
+**The address and the login.** The path and the query are **not** part of
+[the login signing input](#the-login-signing-input). They do not need to be:
+the signing input holds the workstation identifier itself, and the relay
+compares the two. After the `challenge`, the `workstation_id` of `hello` MUST
+equal the one in the address, byte for byte. If it does not, the relay:
+
+1. answers with an `error` frame, code `bad_request`;
+2. closes the WebSocket with close code **4001**;
+3. does this whether or not the signature of the `hello` verifies, and before
+   it looks at the signature, so that the answer says nothing about which
+   workstations exist or which keys they have.
+
+The same `hello` would be accepted at the address of the workstation it
+names. A workstation that gets this answer has a fault of its own to report:
+it does not happen to a client that writes the address from the identifier
+it signs with. Close code 4001 is the only close code this protocol defines.
+
+Reference code: `latch_proto::relay::websocket_path` writes the path and
+query, and `workstation_id_from_query` reads it; `CLOSE_WORKSTATION_MISMATCH`
+is the close code. `vectors/relay-hello.json` has addresses that name a
+workstation (`websocket_addresses`), addresses a relay refuses
+(`websocket_address_rejections`), and pairs of an address and a `hello` that
+do not agree (`websocket_hello_mismatches`).
 
 ## Login
 
@@ -72,7 +168,7 @@ The first frame on every connection.
 | Field | Required | Value |
 |:--|:--|:--|
 | `protocol_version` | yes | The version the workstation speaks. It should be one the relay listed |
-| `workstation_id` | yes | The workstation's identifier |
+| `workstation_id` | yes | The workstation's identifier. It MUST be the one in [the WebSocket address](#the-websocket-address) |
 | `identity_key` | yes | The workstation's Ed25519 public key, 32 bytes, base64url |
 | `signature` | yes | Ed25519 signature, 64 bytes, base64url, over the signing input below |
 | `client` | no | Name and version of the client software. Informational |
@@ -118,6 +214,10 @@ a login captured by one relay cannot be replayed to another.
    scheme, append `:` and the port in decimal without leading zeros. The
    default is 443 for `https` and `wss`, and 80 for `http` and `ws`.
 3. Nothing else is part of it: not the scheme, not the path, not a query.
+   The `workstation_id` in the query of the WebSocket address is therefore
+   not signed as part of the address. It is signed as the third field of the
+   signing input, and the relay checks that the two are equal
+   ([The WebSocket address](#the-websocket-address)).
 
 The relay's base URL and the WebSocket URL made from it give the same text,
 so it does not matter which one a workstation starts from.
@@ -177,6 +277,15 @@ The signing input does not include `protocol_version`, `identity_key` or
 
 ### What the relay checks
 
+In this order:
+
+1. `protocol_version` is one the relay accepts, or the answer is `error`,
+   code `unsupported_version`.
+2. `workstation_id` equals the one in the WebSocket address, or the answer
+   is `error`, code `bad_request`, and close code 4001
+   ([The WebSocket address](#the-websocket-address)).
+3. The signature verifies, or the answer is `error`, code `unauthorized`.
+
 The relay rebuilds the signing input from the nonce it sent, its own host name
 and the `workstation_id` in the frame, and verifies `signature` with
 `identity_key`. Verification is strict Ed25519: a key that is not 32 bytes is
@@ -193,7 +302,8 @@ identity key is replaced, is not defined by the code
 ([open-items.md](open-items.md#n-16-accounts-first-login-and-key-rotation)).
 
 `vectors/relay-hello.json` holds one login and seven that MUST be refused,
-and the list of relay URLs with the `relay_host` of each.
+the list of relay URLs with the `relay_host` of each, and the WebSocket
+addresses of [The WebSocket address](#the-websocket-address).
 
 ### `hello_ack` (relay to workstation)
 
@@ -214,7 +324,7 @@ and the list of relay URLs with the `relay_host` of each.
   "server_time_unix_ms": 1800000000000,
   "devices": [
     {
-      "device_id": "dev_00000000000000000000000002",
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
       "auth_key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc"
     }
   ]
@@ -276,10 +386,10 @@ A phone answered the slot.
   "type": "pair.completed",
   "slot_id": "slot_00000000000000000000000003",
   "device": {
-    "device_id": "dev_00000000000000000000000002",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
     "auth_key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc"
   },
-  "handshake": "UKYUCbHd0DJemxa3AOcZ6XcsBwALG9d4bpB8ZT0gSV3Q8bLKnS01daW9NOo7ugykUfjuPsMXjycg7WTSfhwt7QXxQVXIqCSysIa5kI5hmEFdinjqDvL4SvA5-OVqD22MMEccU9uZZVJ2WLflZ2Tu1ORzIVunFlm6MqScgJx5tkG7bq3umxD35ErMcu57We9FlLS-EGk7U6GRY09drMJGE_Dqjn_44OtAXKcMbj_Gf0futJl7fAKvmRT6UNewYDJonOmgRb6_-T0dbaVqOQakBdIT5fh3J54nYGjDQzIGELYiyI1yWiLHTUw6zsQ57yVcd7QqakLn7PdCD13toUItkrKWa3mfV5gEjmlOEWuXJxICe6kV3iUiIBFi7-uGrLKmN7uX2iXGfLdO5EAG_EEwKosSXZcxRyfbSNIQpw6mELRkoMBhkPbKLTprMl14WgZaceG0GWP-ZzUbbh0rcsDladkbbSHxCmbAd9JQUxU"
+  "handshake": "UKYUCbHd0DJemxa3AOcZ6XcsBwALG9d4bpB8ZT0gSV3Q8bLKnS01daW9NOo7ugykUfjuPsMXjycg7WTSfhwt7awrLGn87d3r8h3Dg9Js2tZdinjqDvL4SvA5-OVqD22MMEcUUoqRZQN-X7PjZTe40bUmJ1ivQFC4NveYitpgp0y_PP_niUvhhE2HJOIpXeFJlPqwCDsDV6aDLE1Y4ZYBRbm7ijG1tulKTaNdPXLcRV__75djOiWOxD7GRua6bwJm_ev1Vpjl6DArQYp7KC7eWsQ6uaNvSZgYV27kcUcZKKJvjZozaybPClluw4864jp2ZPYncFKB_oN3Y2zkvmINw6ShTm-8dbUyp3ZwJj3fZhYHS4Yl7CkZdWANpKjAq5iqaZ6U-Rq8I-YW6nsV8n9UB7U7KJctfiLwVOAOhgqpMJMlyNdTx56lSBR8FFp4dwYZdva5GXX-NmtbH1psfbZtE2sK3tJrAll0FCh1k1AOQm-8P_WdO94QbgTHkw"
 }
 ```
 
@@ -288,6 +398,50 @@ A phone answered the slot.
 | `slot_id` | The slot |
 | `device` | The device as the phone described it to the relay, in clear: `device_id` and `auth_key`. Not authenticated; see [01-pairing.md](01-pairing.md#the-relays-part) |
 | `handshake` | The Noise handshake message, base64url |
+
+### `pair.reveal` (workstation to relay)
+
+Sent once, after the workstation has read the handshake of `pair.completed`
+and found it sound. It carries the value that the pairing link committed to
+([01-pairing.md](01-pairing.md#the-six-digit-code)). The phone needs it
+before it can show a code.
+
+<!-- include: examples/relay/pair.reveal.json -->
+```json
+{
+  "type": "pair.reveal",
+  "slot_id": "slot_00000000000000000000000003",
+  "value": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws"
+}
+```
+
+| Field | Value |
+|:--|:--|
+| `slot_id` | The slot |
+| `value` | The reveal value: exactly 32 bytes, base64url |
+
+The relay keeps `value` for the device that answered the slot, and returns it
+to that device, byte for byte, as `pairing_reveal` in every answer to
+`GET /v1/devices/{device_id}/events`
+([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq)). It
+MUST do so at least until the pairing is accepted or rejected. It MAY keep
+returning it afterwards; the reference relay does. It gives the value to no
+other device.
+
+| Case | Answer |
+|:--|:--|
+| The slot does not exist, is past its time, was accepted or rejected, or belongs to another workstation | `error`, code `not_found` |
+| No phone has answered the slot | `error`, code `bad_request` |
+| `value` is not exactly 32 bytes | `error`, code `bad_request` |
+| The same value was already sent for the slot | Nothing: the frame changes nothing, so a workstation that is not sure its frame arrived may send it again |
+| Another value was already sent for the slot | `error`, code `bad_request`. The first value stays |
+
+The frame has no reply other than `error`.
+
+The relay cannot check the value: it never sees the pairing link, and so
+does not know the commitment. A relay that hands the phone another value, or
+none, stops the pairing and gains nothing: the phone checks the value against
+its link before it shows a code.
 
 ### `pair.accept` and `pair.reject` (workstation to relay)
 
@@ -299,7 +453,7 @@ Sent after the user compared the codes.
   "type": "pair.accept",
   "slot_id": "slot_00000000000000000000000003",
   "device": {
-    "device_id": "dev_00000000000000000000000002",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
     "auth_key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc"
   }
 }
@@ -317,6 +471,15 @@ On `pair.accept` the relay registers `device` for the workstation: from then
 on it delivers events to that device. `pair.reject` ends the attempt; the
 relay is expected to forget the device.
 
+The `device` in `pair.accept` MUST be the one that answered the slot, with
+the same `device_id` and the same `auth_key`, and its `device_id` MUST be the
+identifier that its `auth_key` gives
+([00-conventions.md](00-conventions.md#device-identifiers)). The relay
+answers anything else with `error`, code `bad_request`, and registers
+nothing. A device belongs to the one workstation that accepted it: a relay
+MUST NOT let a second workstation send to, revoke or receive decisions from
+that device identifier.
+
 The types define no reply to either frame other than `error`.
 
 ## Event frames
@@ -333,8 +496,8 @@ The types define no reply to either frame other than `error`.
   "expires_at_unix_ms": 1800001800000,
   "deliveries": [
     {
-      "device_id": "dev_00000000000000000000000002",
-      "ciphertext": "AQEAAAAAAAAAAAAAAAABcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHqLyIYclUeCD3XWkqI8ECERTwnTFWa5lODqoOo4ZNaHyYl4sqzkBasePMsy_piSfxoa3iyO5W8LLf82jus5qf5O_4gWU5oGvGI2D-7HhA9ja1N3v61bNlg9b6mL8gZwbspguFUXmwkMa_hAz8nX7N1ApfaHSQZjgtOJtXLlrUswCUCtzBGAVfYvkP8UZHZuLNZ1XsjB7oj1c54HtTZc2DhQ9N-xvPpW7mBV2dSBqe69seEmsbrjK2dzhxiYeRpjCc8I0n7IS7osexe8SwVu0YGopwdpY3bxZDMH5U8IFBEw3hLLtdgZufpywzTQJAVV1edNQGq3pbZGuH5U3i14bLjK3pwSdhdtlAmAxdK_dQWvoA9UR_x5yFHSkSgmYHRpgY6jPUfGyLjAfcA5CTk12P-7TLsalXajTUT9fArbgS8o4QbtO2rpLufDu7dv74sdq36O2kyWw6Fx0EdxFM719pLe0Cfta7GQF6ixVhiAZpCAnoVhmT0bvAZk6dP53QugTstBg37erLPAySQgtITSS7cWC2x9Q1J0ixUaJjmUfk6E4Q7ASwA2NAbydubWYb0mgT-v-SXki4PqkbbBmh95IZ14U7S0byMuTa6svj4Xt_sF2dMl-JmKVOISsYowvtDhriY4NmXd_7Q2YQgXKbhk7PSlSSUd5iKpApds2EQFOrfxeTWNWgmd2WY8TIRfB2GvwZHJnXMxVBen5thV6mnF5s8MizWkdZFpUhR9pZJNcOzSZSWOrOQobrxjbveC2yMUmS86GS-q0drmKe6GCFRX4dVhqzm4L4BkxrGnBQvTTryRLkWdyACwUxPT5yCYBQV61brAPP_Dmwjf3Pqi3fZtJNHVR60_PtwfmnuzNAc6V6YJ8ANFAOHaGfZ_iAaShNYzPVbzayND-kcyledKBQc6WhClskW57mu1dY5nZrk5lwWa1QT4bUXNk0051vLxkoLtOV_Kg7ypOr5fhYluJHDd1uGiyB_pW2E7h6wvCtZwLgzVqeJst0rmC5yoz-xKHn04rqXBNN7dewnTY0ZcoapybbDKIXv97rBDW99FXHU-pPR_R8GaqSahC_4OFC7yhu3ZnJm_c2xCoEGEnrLMdyc5Y-0tsGIfWcY5-r_42mDgXQqpPzHjPFf4-45B7a2Q5sTU5U8B_0vZlSU7mRQuzKy9dQXRGuhan2KMuB4W3j8kkNkRbk56L1It2G7bdoA7omutoI6mU7Gev7VLQxhVdJBdHJyjcYdhJHSmk2UWjF-asLs_i53Yscbsx7gJQMVCki6UnmRs6hNbjeTiLU2Tk7MliNNShboRT_wfY6NTro9Ia9fCYQu-tswr8R7hFP4ZbU1l5wLAs7RH_HDRCHWSSBxzMtODNaEVX-KGJo6lgH79wP0zY"
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "ciphertext": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U"
     }
   ],
   "live_activity": {
@@ -388,8 +551,8 @@ A phone answered an event.
 {
   "type": "decision",
   "event_id": "evt_00000000000000000000000004",
-  "device_id": "dev_00000000000000000000000002",
-  "ciphertext": "AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanmMP22k1fiJgMKRDJ46apUEgo4eiilrmbdzfniJbsXHrsQKOwXvqOh7sNqgmujibOuyi_ef5DhMlk4c3zuWp_9pEPxDfKR16_eBg2F6NKS9foZNViE14XFoobHQ9svqjVvVqfY43hrt63fh8N3aVE5oWfu6TDE18u3OcsQtMtP7fuL_qwVGXmkfRIAuUQj2L0bl140WCtrq353OPwS6KNP7uuLWU0jaNj02xfOcxg_cAS-ki_vCYMhkkjYv50jlOfr-bFPNMRR-E-sdckVaAQeVrqwbjsTClYmaUERYNW1D52cVnn4R1--FppUuObeddLHdJ-EnLnwLvV-BkW_VIoyXpX9p8ED1SpRMKvSMspVtAQbf_E7Zl_Jmolff5fk9T8-oqQL9UXM8bQHYP1IIykInoMN6oBJkOzQVI0XkZ609wV1aOiy8WvLyhrZeLwupOzasC49vavx2DnxLRcBAXBKSgb2wsVJvUibPxlrMfBKn18hO32hHzbn-y9LFGsdNsE8wNzvadgiY48X_zxlrNUOv5kBnXYV-VSChTHqjeJ7T10u7tpLYVKo9i361QqfpRQRHdvakjjSB8SG-Zio5j2ZSi5LUB7O3WASMQ3_V45dCoauG0xbOg3IZhTfnWwbjwbpVg7XUbyS-7jzXLTubGuDC2-9ElYhbcs0mV44E2W-1NC_t7v0KBBVQj4N4ILhuQrqbhqiw8uze5YEGc6nQERUvb5wldDntLbFVuQ45NcbNL363E9ZA4kgAgcEEfo8CpO6efkP5S1EHILRF1KrocCDy1ayQGj_Qct7MfevBF03Qo6UeVmBMEYXLYWstEMMZBcpwDbS19bhz6wIwMm7VZL344qXkFT80dlW6VjGQPrOxE66k-zW4EkmKeMgh7Y112lv-L9mCpXwaOz7mfTqjTMssM-w-3haWfWwUtFhkZ1aG-p2-sTHlh0W6G9rGQdauftlzj_AxMeQ68MJTQz9ZCEkiYfn3BkfR1yPGf8jZ2FT18nAZtySKXBRjzxw5wB7YvexvDw5QJXGe_qoBeLPxYq9zgdOtGMBbzUqEUdE0piRHWPMbThJ-A_Fi-SAUUksA1hPwufmUOJom_dcuEOZQfD0mbmSg2dv12FO-cATm_4vgTq87Gui7C8DZLpIjeHvTzM1NoIjZILtu1qn6rUlUTg4CwlMSJ6r2qfIJayze0yGLH66xECqGHBWPXm2szLgnDChxJ13Yimn6WkTqte09GuArlRksrPzQgyhQGgC1YbJrtMcsBWEtb90Aj0TVk_KlkmrSrYwNqXKVCuJ_DBDUVdL_p8cos7fVTgDH0B09JlsEAm6cxn_3BxMH1ey501HnvF12cKFH9aMFFrABX3tGnoW8eN7FgQ-BlBh4aZb1fppBo"
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "ciphertext": "AgEBUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAJCRkpOUlZaXmJmam5ydnp-goaKjpKWmp4nRqbZzFFYgY-Nv6ld3-NgwbDBNM2D42laMKNnZFqOoXPQyRXnbB7FGMZ56UPHmZHQfOp362ZHCuVROq-D3YEpa7UaOg3A3vKTFI-boDnvKufluRI_neOcUWIM-P-YqKd91m6NG_aC6VCH64ldYdVxnp_7OupBP2L-fBhdq47h_zNecFGE52xYFWmPbJ_qlKrEhicW2ufzViLhy96F1hbonTHTAXDWt_1HdJLTZsvrnCK-Ku6yMG_VQwRQoB1IDVLk0HggNu8LldtpRddnm41KFcKJb_v4Jxj6T6nSp-NEzD7W44xzZkoyiWGkHJyI_t3lYgnYU6z4QLJG3tfEhNADbcsoky8QL5B4mWWNKUyHmDFXuqestjpWRmf1u1m22RUsCPCUM3j2oi1PeX8qRZCn5QfTwNuhhJ2qOCOvwkrXgMYpSSAarto_sZdmrwCOJrhijHNnBxGl0TOTfuwuhCj76CzmxHI7-1hEsHlJv8mqcphywt17-x7qBP5bIUFh7hztsW_xIMuqMoBiLO3upsQxjNwTCWEQTIWO6WX33MredBmh9MJ8M1QXqbFTQSXXLX2EGGiMO80a4UmeoJNhECwHgtnYo8hAlZAxmr2c5dXUJa06xOierGXOoErYdAUcG3fFegI61BB89nmWTPsRsydBVJTzkfo9QXCc0c9FrCnINeHSptysaQUCMatp_pUV2BdJdwCdg59iRLm7NS2NaGbexFNSHuMUzo_GRwg2p4GpCm39fAA2XKpqXAVFpQETB2k8nMpufOtguIvqfPvjPwAXIOhGVEShw0CxXPUmw93V84bgjSFufDZa6uZa2xbDTayxzjJmQLsl3ZDgvUf_I5VzJPGu8yjZIGFoyz6f48eyxSYUeRk-yRDGxu35xIZpWBe2xxLh53BNaKgsYsTQiBdetlIcdZ1D-DsYxQKJVxDIxS5sc5m9PriNmHPmq6SuML4Q_fc9qVhXh2DkCmibe1xtkkYQ6bg8rgI7sgwu8zEDNIQ8sFFO9JrF17wM5dri97qeB0YfnHiaoqENny_WYyiQarfxrbMvtkoNrreR7EISfn97sP2H5693BlgMs5AkX92Vn1PWiqJ4XuSSqQsXCw90NXn-1mQ5bGnX-EivdQgqOm5UZ8plFyFDXUBTKdBISELxJ81f3lHS2tjOxbd7L9zG3fDa_L-k9mWCL776_YuTmn8b2ybIlhBZW1DRvttsit_LQgS3D-8Ms6cwGgOMpzG5h5n56ulxzZ_neCjg3mlwTrvNqEbHM5Y51xIx_hIY9OQZNf-lSwx-DvbPiKGWmiv26ClLGJ9Z_DCXmb3xPpKy4tSXFHSXnAOG30iQe2KML2j6spki4-MfPS9JP3NGQdIQT_POKMDs4TLhCAPgE53EU"
 }
 ```
 
@@ -466,13 +629,15 @@ itself (method, headers, how it is authorised) is not defined yet
 ```json
 {
   "type": "device.revoke",
-  "device_id": "dev_00000000000000000000000002"
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8"
 }
 ```
 
 Tells the relay to stop serving the device. The code does not list what the
-relay deletes; a relay SHOULD delete the device's push tokens, its queued
-events and its request key. The workstation also deletes its own session and
+relay deletes; a relay SHOULD delete the device's push registration, its queued
+events and its request key. A workstation also sends it for the earlier
+device when a phone has paired again and named that device in
+`replaces_device_id` ([01-pairing.md](01-pairing.md#pairing-again)). The workstation also deletes its own session and
 keys for the device. That local step is what makes revocation effective,
 because the workstation is the one that verifies decisions.
 
@@ -482,7 +647,7 @@ because the workstation is the one that verifies decisions.
 ```json
 {
   "type": "device.revoked",
-  "device_id": "dev_00000000000000000000000002"
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8"
 }
 ```
 
@@ -491,6 +656,93 @@ frame is only the answer to `device.revoke` or may also arrive unprompted (for
 example when the account owner disables a device elsewhere). A workstation
 SHOULD accept it at any time and stop sending to that device. The relay cannot
 make the workstation trust or distrust a decision key.
+
+## Session notices
+
+A workstation and a phone tell each other, through the relay, when one of
+them cannot use the session the other writes to. The notice, when one is
+sent and what it does are in
+[03-envelope.md](03-envelope.md#a-session-that-is-broken). This section says
+what the relay does with one. The relay can read a notice: it holds no
+secret.
+
+### `session.broken.send` (workstation to relay)
+
+<!-- include: examples/relay/session.broken.send.json -->
+```json
+{
+  "type": "session.broken.send",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "notice": {
+    "workstation_id": "wks_00000000000000000000000001",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+    "sender": "workstation",
+    "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+    "sent_at_unix_ms": 1800000000000,
+    "signature": "2WIft6VMEIf4cy_n3d0PetVMkZgusiEA_9W9_8az2lYXPwTmJpkHseKPxEAFXE3KX_euJrYwrgB-G3ef2HSTAg"
+  }
+}
+```
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `device_id` | yes | The device the notice is for |
+| `notice` | yes | The notice ([03-envelope.md](03-envelope.md#the-notice)) |
+
+The relay checks, in this order, and answers a refusal with an `error` frame
+whose `reference` is the `device_id` of the frame:
+
+| Check | Code |
+|:--|:--|
+| `device_id` is a device paired with the logged-in workstation | `not_found` |
+| `notice.workstation_id` is the logged-in workstation and `notice.device_id` is the frame's `device_id` | `bad_request` |
+| `notice.sender` is `workstation` | `bad_request` |
+| `notice.signature` verifies under the workstation's identity key (the key of its login) over the notice's signing input | `bad_request` |
+
+A notice that passes is kept for the device. **The relay keeps one notice for
+each device, the newest, and gives it to the phone in every answer to
+`GET /v1/devices/{device_id}/events`** until the device is revoked
+([05-phone-api.md](05-phone-api.md#session-broken-notices)). There is no
+frame that answers a notice the relay took. A relay MAY also send the phone a
+push so that it fetches; this version defines no push for it.
+
+A device that is waiting for `pair.accept` is not yet paired, and a notice
+for it is `not_found`.
+
+### `session.broken` (relay to workstation)
+
+<!-- include: examples/relay/session.broken.json -->
+```json
+{
+  "type": "session.broken",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "notice": {
+    "workstation_id": "wks_00000000000000000000000001",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+    "sender": "phone",
+    "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+    "sent_at_unix_ms": 1800000000000,
+    "signature": "5BZgXtY8p8BRS7OwdnbJlTEzU0ePDQhxxUPyq5DTiu-dKUeSAgoaE8wgf8dZM8YlzXs0DGrPF4Xdojan8t9tAA"
+  }
+}
+```
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `device_id` | yes | The device that sent the notice |
+| `notice` | yes | The notice, as the phone sent it |
+
+Sent when a phone posts a notice
+([05-phone-api.md](05-phone-api.md#session-broken-notices)): at once when the
+workstation is connected, and otherwise right after the `hello_ack` of its
+next login. For each device the relay keeps only the newest notice that waits
+for the workstation, and forgets it once it was sent.
+
+The relay has checked that the device is paired with this workstation and
+that the notice is signed by the device's request key. **The workstation
+checks everything again** before it believes the notice
+([03-envelope.md](03-envelope.md#when-a-notice-counts)): a relay can forward
+a notice, and it cannot write one.
 
 ## Quotas
 
@@ -558,9 +810,10 @@ relay policy
 | `too_large` | A frame, an envelope or a blob is over the relay's limit |
 | `internal` | The relay failed |
 
-The code defines these names and nothing more: no frame is bound to a
-particular code, and no code says whether the connection stays open. The
-meanings above follow the names. The same codes are used in the body of a
+Where a section of this document names the code for a case, a relay uses
+that code. Elsewhere the code defines these names and nothing more: no frame
+is bound to a particular code, and no code says whether the connection stays
+open. The meanings above follow the names. The same codes are used in the body of a
 refused phone request, where each has a fixed HTTP status
 ([05-phone-api.md](05-phone-api.md#errors)).
 
@@ -603,6 +856,7 @@ say what `t` means, whether the relay echoes it, or how often to ping.
 | `pair.init` | workstation | Ask for a pairing slot |
 | `pair.slot` | relay | The slot |
 | `pair.completed` | relay | A phone answered the slot |
+| `pair.reveal` | workstation | The value the pairing link committed to, for the phone that answered |
 | `pair.accept` | workstation | Register the device |
 | `pair.reject` | workstation | Drop the pairing attempt |
 | `event.send` | workstation | Deliver an encrypted event |
@@ -613,6 +867,8 @@ say what `t` means, whether the relay echoes it, or how often to ping.
 | `blob.ticket` | relay | Where to upload it |
 | `device.revoke` | workstation | Drop a device |
 | `device.revoked` | relay | A device was dropped |
+| `session.broken.send` | workstation | A signed notice for a device: the workstation cannot use its session |
+| `session.broken` | relay | A device's signed notice: the phone cannot use its session |
 | `quota.update` | relay | New quota or features |
 | `error` | relay | A frame was refused |
 | `ping` | workstation | Keep-alive |

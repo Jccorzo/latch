@@ -114,10 +114,10 @@ call.
 | `agent` | yes | Who is asking; the same object as in an event ([07-events.md](07-events.md#agent)) |
 | `action.tool` | yes | Tool name |
 | `action.command` | no | The command line, when the tool runs one |
-| `action.args` | no | Structured tool arguments, any JSON |
+| `action.args` | no | Structured tool arguments, any JSON value. The daemon writes them as text once; that text is what the action digest covers and, when nothing had to be hidden, what the phone is sent ([07-events.md](07-events.md#the-action-digest)) |
 | `action.cwd` | no | Working directory |
 | `capabilities` | yes | What the adapter can carry out ([07-events.md](07-events.md#capabilities)). An adapter that waits for the verdict before it lets the action run MUST send `can_block: true`; with `false`, the phone can only acknowledge the action ([07-events.md](07-events.md#events-that-cannot-be-blocked)) |
-| `diff` | no | A diff summary to show with the request ([07-events.md](07-events.md#diff_summary)) |
+| `diff` | no | A diff summary to show with the request ([07-events.md](07-events.md#diff_summary)). Its `paths` are the files the phone may comment on; the daemon leaves out a path it cannot list and may list fewer |
 | `max_wait_ms` | no | The longest the caller can wait. The daemon answers `ask` before this passes, so the harness never hangs |
 | `mode` | no | `decide` (the default, and the value when the field is left out) or `observe_only`. See [Observe-only requests](#observe-only-requests) |
 
@@ -146,8 +146,8 @@ decided, or when the wait ends:
 |:--|:--|:--|
 | `outcome.verdict` | yes | `allow`: let the action run. `deny`: do not run it; `reason` is shown to the agent. `ask`: Latch has no decision; the harness uses its own prompt |
 | `outcome.decided_by` | yes | See below |
-| `outcome.reason` | no | Denial reason or steering text, for the agent |
-| `outcome.edited_args` | no | Replacement arguments, when the phone edited them |
+| `outcome.reason` | no | Denial reason or steering text, for the agent. When the phone's decision carried line comments, they follow the text in the fixed form of [04-decisions.md](04-decisions.md#what-the-agent-is-told); an adapter passes the whole text on unchanged |
+| `outcome.edited_args` | no | Replacement arguments, when the phone edited them: a JSON value. The phone signed these arguments as text ([00-conventions.md](00-conventions.md#json-text)); the daemon verified the signature over that text and parsed it once to give the value here. They are never the JSON value `null` |
 | `outcome.event_id` | no | The event raised for this request, if one was |
 | `outcome.stop_run` | default `false`; left out when `false` | `true` when the user asked for the whole run to stop, not only this action. Only with `deny`. See [Stopping a run](#stopping-a-run) |
 
@@ -319,7 +319,7 @@ An adapter therefore claims a capability here only if it acts on
 
 <!-- include: examples/local/response-status.json -->
 ```json
-{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":true,"away_mode":"on","away":true,"away_reason":"manual_on","away_until_unix_ms":1800007200000,"quota":{"used":42,"limit":1000,"resets_at_unix_ms":1800086400000},"devices":[{"device_id":"dev_00000000000000000000000002","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}],"pending":[{"event_id":"evt_00000000000000000000000004","harness":"example-harness","tool":"bash","command":"pnpm prisma migrate deploy","risk_level":"HIGH","expires_at_unix_ms":1800001800000,"repository":"billing-service","cwd":"/src/billing-service"}]}}
+{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":true,"away_mode":"on","away":true,"away_reason":"manual_on","away_until_unix_ms":1800007200000,"quota":{"used":42,"limit":1000,"resets_at_unix_ms":1800086400000},"devices":[{"device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}],"pending":[{"event_id":"evt_00000000000000000000000004","harness":"example-harness","tool":"bash","command":"pnpm prisma migrate deploy","risk_level":"HIGH","expires_at_unix_ms":1800001800000,"repository":"billing-service","cwd":"/src/billing-service"}]}}
 ```
 
 | Field | Value |
@@ -336,7 +336,7 @@ An adapter therefore claims a capability here only if it acts on
 | `away_until_unix_ms` | When a mode of `on` or `off` ends and the mode is `auto` again. Absent in mode `auto` |
 | `quota` | The push quota as the relay last reported it: `used`, `limit` (absent when there is none) and `resets_at_unix_ms`. Absent until the relay has reported one |
 | `config_problem` | What is wrong with a policy file, in words for the user. While it lasts the daemon asks about every action. Absent when the files are fine |
-| `devices` | Paired devices: `device_id`, `label`, `platform`, `paired_at_unix_ms` |
+| `devices` | Paired devices: `device_id`, `label`, `platform`, `paired_at_unix_ms`, and `broken_since_unix_ms` for a pairing that is marked as broken (see [Devices](#devices)) |
 | `pending` | Events that a `gate` request is waiting on: `event_id`, `harness`, `tool`, `command` (optional), `risk_level`, `expires_at_unix_ms`, `repository` (optional: the agent's `repo_name`) and `cwd` (optional: the action's working directory). `command` and `cwd` are in the form shown to the phone, with secrets replaced |
 
 | `relay_disconnect_reason` | Meaning |
@@ -359,7 +359,7 @@ A status with trouble in it:
 
 <!-- include: examples/local/response-status-trouble.json -->
 ```json
-{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":false,"relay_disconnect_reason":"unreachable","relay_disconnected_since_unix_ms":1799999940000,"away_mode":"auto","away":false,"away_reason":"active","config_problem":"config.toml, line 3, column 1: unknown key `ask_treshold`. Until this is fixed, every action is asked about","devices":[],"pending":[]}}
+{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":false,"relay_disconnect_reason":"unreachable","relay_disconnected_since_unix_ms":1799999940000,"away_mode":"auto","away":false,"away_reason":"active","config_problem":"config.toml, line 3, column 1: unknown key `ask_treshold`. Until this is fixed, every action is asked about","devices":[{"device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000,"broken_since_unix_ms":1799996400000}],"pending":[]}}
 ```
 
 ## `away`
@@ -424,7 +424,7 @@ command line.
 
 <!-- include: examples/local/response-pair-started.json -->
 ```json
-{"id":"9","result":"pair.started","slot_id":"slot_00000000000000000000000003","app_url":"latch://pair?v=0&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w","expires_at_unix_ms":1800000300000}
+{"id":"9","result":"pair.started","slot_id":"slot_00000000000000000000000003","app_url":"latch://pair?v=1&r=https%3A%2F%2Frelay.example&s=slot_00000000000000000000000003&w=wks_00000000000000000000000001&n=Test+laptop+%26+caf%C3%A9&k=zo060cy2M-x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk&p=AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM&i=iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w&c=Szu4Nr5IJGn78AJoceTi1kC1UKQHo1reSKnZUW-Lwhg","expires_at_unix_ms":1800000300000}
 ```
 
 `referrer`, when given, becomes the link's `ref` parameter. `app_url` is the
@@ -439,7 +439,7 @@ link in its `latch://` form. The caller shows it as a QR code.
 
 <!-- include: examples/local/response-pair-code.json -->
 ```json
-{"id":"10","result":"pair.code","slot_id":"slot_00000000000000000000000003","code":"386062","device_label":"Test phone","platform":"ios"}
+{"id":"10","result":"pair.code","slot_id":"slot_00000000000000000000000003","code":"824441","device_label":"Test phone","platform":"ios"}
 ```
 
 The caller shows `code`, `device_label` and `platform` and asks the user
@@ -447,6 +447,13 @@ whether the phone shows the same code. `device_label` and `platform` (`ios`,
 `android`, `web`, `test`, or a text this version does not know) come from the
 decrypted handshake payload and are the phone's own words: show the label as untrusted text, and do not treat the
 platform as proven.
+
+`pair.code` has one more field when the phone said that it replaces a device
+that is paired with this workstation
+([01-pairing.md](01-pairing.md#pairing-again)): `replaces`, the summary of
+that device (`device_id`, `label`, `platform`, `paired_at_unix_ms`). The
+caller SHOULD tell the user that confirming will remove it. The field is
+absent when the phone named no device, or one this workstation does not have.
 
 `pair.confirm` reports the user's answer:
 
@@ -457,11 +464,13 @@ platform as proven.
 
 <!-- include: examples/local/response-pair-done.json -->
 ```json
-{"id":"11","result":"pair.done","device":{"device_id":"dev_00000000000000000000000002","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}}
+{"id":"11","result":"pair.done","device":{"device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}}
 ```
 
 With `accept: true` the daemon stores the device, sends `pair.accept` to the
-relay and answers `pair.done`.
+relay and answers `pair.done`. When the new device replaced an earlier one,
+the daemon has removed that device as `devices.revoke` does, and `pair.done`
+names it in `replaced_device_id`.
 
 With `accept: false` the daemon drops the pairing, tells the relay
 (`pair.reject`), stores nothing and answers **`ok`**. The slot is gone: a
@@ -498,13 +507,29 @@ enforced by the types.
 
 <!-- include: examples/local/response-devices.json -->
 ```json
-{"id":"12","result":"devices","devices":[{"device_id":"dev_00000000000000000000000002","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}]}
+{"id":"12","result":"devices","devices":[{"device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}]}
 ```
 
 <!-- include: examples/local/request-devices-revoke.json -->
 ```json
-{"id":"13","op":"devices.revoke","device_id":"dev_00000000000000000000000002"}
+{"id":"13","op":"devices.revoke","device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8"}
 ```
+
+Each entry of `devices`, here and in `status`:
+
+| Field | Value |
+|:--|:--|
+| `device_id`, `label`, `platform` | From the device's description at pairing |
+| `paired_at_unix_ms` | When the user confirmed the pairing |
+| `broken_since_unix_ms` | Absent for a pairing that works. Present when the phone said, in a notice the daemon verified, that it cannot use this pairing's session ([03-envelope.md](03-envelope.md#a-session-that-is-broken)): the time the daemon received that notice |
+
+**A pairing that is marked as broken has to be made again.** The mark changes
+nothing else: the daemon keeps the device's keys and session, still sends it
+events, and still takes a decision from it that verifies. A client shows the
+mark and tells the user to pair the phone again (`latch pair`); `latch
+devices` and `latch status` do. The mark goes away with the entry: when the
+phone pairs again and the user confirms that it replaces this device, or when
+the user revokes it.
 
 `devices.revoke` removes the device's keys and session from the workstation
 and tells the relay (`device.revoke`). The answer is `ok` or the error

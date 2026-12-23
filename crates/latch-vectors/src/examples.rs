@@ -4,8 +4,12 @@
 //! type. An example therefore cannot show a field the type does not have.
 
 use latch_crypto::session::Role;
-use latch_proto::decision::{DecisionKind, SignedDecision, MAX_GRANT_TTL_SECONDS};
-use latch_proto::event::{Capabilities, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary, INLINE_PATCH_MAX_BYTES};
+use latch_proto::decision::{
+    DecisionKind, SignedDecision, MAX_COMMENTS, MAX_COMMENTS_TEXT_BYTES, MAX_COMMENT_TEXT_BYTES, MAX_GRANT_TTL_SECONDS,
+};
+use latch_proto::event::{
+    Capabilities, Event, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary, INLINE_PATCH_MAX_BYTES,
+};
 use latch_proto::local::{
     ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, DeviceSummary, GateMode, GateOutcome, LocalErrorCode,
     Notice, Operation, Outcome, PendingSummary, QuotaStatus, RelayDisconnectReason, Request, Response, Verdict,
@@ -14,7 +18,7 @@ use latch_proto::local::{
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
     http_status, DecisionRequest, DeviceEventsResponse, ErrorBody, PairCompleteRequest, PhoneMessage, PushEnvironment,
-    PushRegistration, PushService, QueuedEvent, WorkstationMessage,
+    PushRegistration, QueuedEvent, SessionBrokenRequest, WorkstationMessage,
 };
 use latch_proto::relay::{
     Delivery, DeliveryKind, ErrorCode, LiveActivityState, LiveActivityStatus, Quota, RelayDevice, RelayFrame, Urgency,
@@ -30,6 +34,7 @@ use crate::vectors::blob;
 use crate::vectors::decision::DecisionFile;
 use crate::vectors::digest::DigestFile;
 use crate::vectors::envelope::{self, EnvelopeFile};
+use crate::vectors::notice::NoticeFile;
 use crate::vectors::pairing::PairingFile;
 use crate::vectors::signing::{PhoneRequestFile, RelayHelloFile};
 
@@ -48,6 +53,8 @@ pub struct Sources<'a> {
     pub relay_hello: &'a RelayHelloFile,
     /// `vectors/phone-request.json`.
     pub phone_request: &'a PhoneRequestFile,
+    /// `vectors/notice.json`.
+    pub notice: &'a NoticeFile,
 }
 
 /// The body of the example `POST /v1/events/{event_id}/decision`: the phone's
@@ -71,12 +78,14 @@ pub fn blocks_for(payload_len: usize) -> usize {
 /// the largest inline diff.
 pub fn largest_inline_diff_payload_len() -> usize {
     let event = fixtures::approval_event_with_largest_inline_diff();
-    serde_json::to_vec(&WorkstationMessage::Event { event: Box::new(event) }).expect("an event serialises").len()
+    // The payload is the workstation's signature, then the message.
+    latch_proto::phone::MESSAGE_SIGNATURE_LEN
+        + serde_json::to_vec(&WorkstationMessage::Event { event: Box::new(event) }).expect("an event serialises").len()
 }
 
 fn envelope_sizes(pairing: &PairingFile) -> String {
     let base64_len = |bytes: usize| (bytes * 4).div_ceil(3);
-    let envelope_len = |blocks: usize| 15 + 24 + blocks * crate::manual::PAD_BLOCK + 16;
+    let envelope_len = |blocks: usize| 31 + 24 + blocks * crate::manual::PAD_BLOCK + 16;
     let mut out = String::from("blocks  largest payload  envelope bytes  base64url characters\n");
     for blocks in 1..=8 {
         let envelope = envelope_len(blocks);
@@ -98,8 +107,9 @@ fn envelope_sizes(pairing: &PairingFile) -> String {
     };
     let names = ["paired", "event (the approval request example)", "decision (the approve example)"];
     for (name, envelope) in names.iter().zip(&pairing.vectors[0].expected.envelopes) {
-        assert_eq!(envelope.envelope_hex.len() / 2, envelope_len(blocks_for(envelope.payload.len())));
-        row(name, envelope.payload.len());
+        let payload_len = envelope.payload_hex.len() / 2;
+        assert_eq!(envelope.envelope_hex.len() / 2, envelope_len(blocks_for(payload_len)));
+        row(name, payload_len);
     }
     row(
         &format!("event (that request with a {INLINE_PATCH_MAX_BYTES}-byte inline diff)"),
@@ -117,17 +127,22 @@ fn wire_name<T: Serialize>(value: &T) -> String {
 /// `decision::check` uses.
 fn decision_fields() -> String {
     let cell = |taken: bool| if taken { "required" } else { "refused" };
-    let mut out = String::from("decision         steer_text  pattern_grant  edited_args\n");
+    let mut out = String::from("decision         steer_text  pattern_grant  edited_args  comments\n");
     for kind in DecisionKind::ALL {
         out.push_str(&format!(
-            "{:<15}  {:<10}  {:<13}  {}\n",
+            "{:<15}  {:<10}  {:<13}  {:<11}  {}\n",
             kind.as_wire(),
             cell(kind.takes_steer_text()),
             cell(kind.takes_pattern_grant()),
-            cell(kind.takes_edited_args())
+            cell(kind.takes_edited_args()),
+            if kind.takes_comments() { "allowed" } else { "refused" }
         ));
     }
     out.push_str(&format!("\nlongest pattern grant: {MAX_GRANT_TTL_SECONDS} seconds\n"));
+    out.push_str(&format!(
+        "most comments: {MAX_COMMENTS}; longest comment text: {MAX_COMMENT_TEXT_BYTES} bytes; most comment text in \
+         all: {MAX_COMMENTS_TEXT_BYTES} bytes\n"
+    ));
     out
 }
 
@@ -144,7 +159,10 @@ fn accepted_decisions() -> String {
         EventType::Unknown(name) => fixtures::unknown_event(&name),
     };
     let none = Capabilities::default();
-    let rows: [(EventType, &str, Capabilities); 13] = [
+    // Two rows change the event and not its capabilities.
+    const NO_GRANT: &str = "all; no suggested grant";
+    const CRITICAL: &str = "all; risk CRITICAL";
+    let rows: [(EventType, &str, Capabilities); 15] = [
         (EventType::ApprovalRequest, "none", none),
         (
             EventType::ApprovalRequest,
@@ -154,6 +172,8 @@ fn accepted_decisions() -> String {
         (EventType::ApprovalRequest, "can_block", Capabilities { can_block: true, ..none }),
         (EventType::ApprovalRequest, "can_block, can_steer", Capabilities { can_block: true, can_steer: true, ..none }),
         (EventType::ApprovalRequest, "all", fixtures::all_capabilities()),
+        (EventType::ApprovalRequest, NO_GRANT, fixtures::all_capabilities()),
+        (EventType::ApprovalRequest, CRITICAL, fixtures::all_capabilities()),
         (EventType::DiffReview, "none", none),
         (EventType::LoopDetected, "none", none),
         (EventType::LoopDetected, "can_steer", Capabilities { can_steer: true, ..none }),
@@ -163,14 +183,20 @@ fn accepted_decisions() -> String {
         (EventType::Attention, "all", fixtures::all_capabilities()),
         (EventType::Unknown("(any unknown type)".into()), "all", fixtures::all_capabilities()),
     ];
-    let mut out = String::from("event type        capabilities          accepted decisions\n");
+    let mut out = String::from("event type        capabilities             accepted decisions\n");
     for (event_type, label, capabilities) in rows {
         let mut event = event_of(event_type.clone());
         assert_eq!(event.event_type, event_type);
         event.capabilities = capabilities;
+        if label == NO_GRANT {
+            event.suggested_grants.clear();
+        }
+        if label == CRITICAL {
+            event = Event { capabilities, ..fixtures::approval_event(RiskLevel::Critical) };
+        }
         let kinds: Vec<&str> = event.accepted_decisions().iter().map(|kind| kind.as_wire()).collect();
         let kinds = if kinds.is_empty() { "(none)".to_owned() } else { kinds.join(", ") };
-        out.push_str(&format!("{:<16}  {label:<20}  {kinds}\n", wire_name(&event_type)));
+        out.push_str(&format!("{:<16}  {label:<23}  {kinds}\n", wire_name(&event_type)));
     }
     out
 }
@@ -190,6 +216,40 @@ fn signing_hosts(hello: &RelayHelloFile) -> String {
     let mut out = format!("{:<width$}  relay_host\n", "URL");
     for host in &hello.signing_hosts {
         out.push_str(&format!("{:<width$}  {}\n", host.url, host.relay_host));
+    }
+    out
+}
+
+/// WebSocket addresses and the workstation each names, then the ones that
+/// name none, from the vector file.
+fn websocket_addresses(hello: &RelayHelloFile) -> String {
+    let width = hello
+        .websocket_addresses
+        .iter()
+        .map(|a| a.path_and_query.len())
+        .chain(hello.websocket_address_rejections.iter().map(|r| r.text.len().min(60)))
+        .max()
+        .unwrap_or(0);
+    let mut out = format!(
+        "{:<width$}  workstation
+",
+        "path and query"
+    );
+    for address in &hello.websocket_addresses {
+        out.push_str(&format!(
+            "{:<width$}  {}
+",
+            address.path_and_query, address.workstation_id
+        ));
+    }
+    for refused in &hello.websocket_address_rejections {
+        let text: String =
+            if refused.text.len() > 60 { format!("{}...", &refused.text[..57]) } else { refused.text.clone() };
+        out.push_str(&format!(
+            "{text:<width$}  refused: {}
+",
+            refused.description
+        ));
     }
     out
 }
@@ -237,6 +297,7 @@ fn device_summary() -> DeviceSummary {
         label: fixtures::DEVICE_LABEL.into(),
         platform: DevicePlatform::Ios,
         paired_at_unix_ms: fixtures::ISSUED_AT - 86_400_000,
+        broken_since_unix_ms: None,
     }
 }
 
@@ -275,6 +336,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     let hello = &src.relay_hello.vectors[0];
     out.table("relay/hello-signing-input.txt", &hello.signing_input_parts);
     out.text("relay/signing-hosts.txt", signing_hosts(src.relay_hello));
+    out.text("relay/websocket-addresses.txt", websocket_addresses(src.relay_hello));
     out.json("relay/challenge.json", &hello.challenge);
     out.json("relay/hello.json", &hello.hello);
     out.json("relay/pair.init.json", &WorkstationFrame::PairInit { request_id: "req_1".into() });
@@ -283,6 +345,12 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         &WorkstationFrame::PairAccept { slot_id: fixtures::slot_id(), device: relay_device() },
     );
     out.json("relay/pair.reject.json", &WorkstationFrame::PairReject { slot_id: fixtures::slot_id() });
+    out.json(
+        "relay/pair.reveal.json",
+        &WorkstationFrame::PairReveal { slot_id: fixtures::slot_id(), value: fixtures::PAIRING_REVEAL.to_vec() },
+    );
+    out.table("pairing/commitment-input.txt", &pairing.expected.commitment_parts);
+    out.table("pairing/code-input.txt", &pairing.expected.code_parts);
     out.json(
         "relay/event.send.json",
         &WorkstationFrame::EventSend {
@@ -318,6 +386,16 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         },
     );
     out.json("relay/device.revoke.json", &WorkstationFrame::DeviceRevoke { device_id: fixtures::device_id() });
+    let from_workstation =
+        src.notice.vectors.iter().find(|v| v.name == "from_workstation").expect("notice vector exists");
+    let from_phone = src.notice.vectors.iter().find(|v| v.name == "from_phone").expect("notice vector exists");
+    out.json(
+        "relay/session.broken.send.json",
+        &WorkstationFrame::SessionBrokenSend {
+            device_id: fixtures::device_id(),
+            notice: from_workstation.notice.clone(),
+        },
+    );
     out.json("relay/ping.json", &WorkstationFrame::Ping { t: fixtures::ISSUED_AT });
 
     // Relay frames sent by the relay.
@@ -379,6 +457,10 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     );
     out.json("relay/device.revoked.json", &RelayFrame::DeviceRevoked { device_id: fixtures::device_id() });
     out.json(
+        "relay/session.broken.json",
+        &RelayFrame::SessionBroken { device_id: fixtures::device_id(), notice: from_phone.notice.clone() },
+    );
+    out.json(
         "relay/error.json",
         &RelayFrame::Error {
             code: ErrorCode::QuotaExceeded,
@@ -396,8 +478,8 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         layout = layout.raw(&part.field, &unhex(&part.hex).expect("vector hex"));
     }
     let layout = layout
-        .raw("nonce", &sealed[15..39])
-        .raw("ciphertext", &sealed[39..sealed.len() - 16])
+        .raw("nonce", &sealed[31..55])
+        .raw("ciphertext", &sealed[55..sealed.len() - 16])
         .raw("tag", &sealed[sealed.len() - 16..]);
     out.table("envelope/layout.txt", &layout.into_vec());
     out.table("envelope/associated-data.txt", &seal.associated_data_parts);
@@ -412,16 +494,26 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             .raw("zero padding", &framed[5 + payload_len..])
             .into_vec(),
     );
+    // What a workstation puts into an envelope: the signature, then the
+    // message.
+    let signed = &src.envelope.signed_messages.messages[0];
+    out.table("envelope/message-signing-input.txt", &signed.signing_input_parts);
+    let signed_payload = unhex(&signed.payload_hex).expect("vector hex");
+    out.table(
+        "envelope/signed-payload.txt",
+        &Parts::new().raw("signature", &signed_payload[..64]).raw("message", &signed_payload[64..]).into_vec(),
+    );
     // A stored session, after the receiver took message 2 before 0 and 1.
     let mut phone = envelope::session(
         Role::Phone,
         &fixtures::workstation_id(),
         &fixtures::device_id(),
+        &fixtures::SESSION_ID,
         &fixtures::CHAIN_WORKSTATION_TO_PHONE,
         &fixtures::CHAIN_PHONE_TO_WORKSTATION,
     );
-    phone.open(&unhex(&src.envelope.seal[2].envelope_hex).expect("vector hex")).expect("vector envelope opens");
-    phone.open(&unhex(&src.envelope.seal[0].envelope_hex).expect("vector hex")).expect("vector envelope opens");
+    phone.open_payload(&unhex(&src.envelope.seal[2].envelope_hex).expect("vector hex")).expect("vector envelope opens");
+    phone.open_payload(&unhex(&src.envelope.seal[0].envelope_hex).expect("vector hex")).expect("vector envelope opens");
     let state: serde_json::Value = serde_json::from_slice(&phone.to_bytes()).expect("state is JSON");
     out.text("envelope/session-state.json", sorted_pretty(&state));
 
@@ -458,8 +550,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         &PairCompleteRequest {
             device: relay_device(),
             handshake,
-            push: Some(PushRegistration {
-                service: PushService::Apns,
+            push: Some(PushRegistration::Apns {
                 token: Some("00".repeat(32)),
                 live_activity_token: Some("11".repeat(32)),
                 environment: Some(PushEnvironment::Production),
@@ -468,13 +559,22 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     );
     out.json(
         "phone/push-registration.json",
-        &PushRegistration {
-            service: PushService::Fcm,
-            token: Some("example-fcm-registration-token".into()),
-            live_activity_token: None,
-            environment: None,
+        &PushRegistration::Fcm { token: Some("example-fcm-registration-token".into()) },
+    );
+    out.json(
+        "phone/push-registration-apns.json",
+        &PushRegistration::Apns {
+            token: Some("00".repeat(32)),
+            live_activity_token: Some("11".repeat(32)),
+            environment: Some(PushEnvironment::Production),
         },
     );
+    out.json(
+        "phone/push-registration-web-push.json",
+        &serde_json::from_value::<PushRegistration>(crate::vectors::push::web_push_example())
+            .expect("the example registration is valid"),
+    );
+    out.json("phone/push-registration-none.json", &PushRegistration::None);
     out.json(
         "phone/device-events-response.json",
         &DeviceEventsResponse {
@@ -487,8 +587,32 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             }],
             resolved: vec![fixtures::id(latch_proto::ids::EVENT_PREFIX, 12)],
             paired: true,
+            pairing_reveal: None,
+            session_broken: None,
         },
     );
+    out.json(
+        "phone/device-events-response-pairing.json",
+        &DeviceEventsResponse {
+            events: Vec::new(),
+            resolved: Vec::new(),
+            paired: false,
+            pairing_reveal: Some(fixtures::PAIRING_REVEAL.to_vec()),
+            session_broken: None,
+        },
+    );
+    out.json(
+        "phone/device-events-response-session-broken.json",
+        &DeviceEventsResponse {
+            events: Vec::new(),
+            resolved: Vec::new(),
+            paired: true,
+            pairing_reveal: None,
+            session_broken: Some(from_workstation.notice.clone()),
+        },
+    );
+    out.json("phone/session-broken-request.json", &SessionBrokenRequest { notice: from_phone.notice.clone() });
+    out.table("envelope/session-broken-signing-input.txt", &from_workstation.signing_input_parts);
     out.json(
         "phone/decision-request.json",
         &serde_json::from_str::<DecisionRequest>(&decision_request_body(src.pairing)).expect("body parses"),
@@ -509,11 +633,11 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     out.text("phone/error-statuses.txt", error_statuses());
     out.json(
         "phone/workstation-message-paired.json",
-        &serde_json::from_str::<WorkstationMessage>(&envelopes[0].payload).expect("vector payload parses"),
+        &serde_json::from_str::<WorkstationMessage>(&envelopes[0].message).expect("vector payload parses"),
     );
     out.json(
         "phone/workstation-message-event.json",
-        &serde_json::from_str::<WorkstationMessage>(&envelopes[1].payload).expect("vector payload parses"),
+        &serde_json::from_str::<WorkstationMessage>(&envelopes[1].message).expect("vector payload parses"),
     );
     out.json(
         "phone/workstation-message-decision-refused.json",
@@ -524,7 +648,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     );
     out.json(
         "phone/phone-message-decision.json",
-        &serde_json::from_str::<PhoneMessage>(&envelopes[2].payload).expect("vector payload parses"),
+        &serde_json::from_str::<PhoneMessage>(&envelopes[2].message).expect("vector payload parses"),
     );
 
     // Local socket protocol: one line per message.
@@ -533,7 +657,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     let action_input = ActionInput {
         tool: action.tool.clone(),
         command: action.command.clone(),
-        args: action.args.clone(),
+        args: action.args.as_ref().map(latch_proto::json_text::JsonText::to_value),
         cwd: action.cwd.clone(),
     };
     out.line(
@@ -778,7 +902,10 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                          action is asked about"
                             .into(),
                     ),
-                    devices: Vec::new(),
+                    devices: vec![DeviceSummary {
+                        broken_since_unix_ms: Some(fixtures::ISSUED_AT - 3_600_000),
+                        ..device_summary()
+                    }],
                     pending: Vec::new(),
                 }),
             },
@@ -804,10 +931,14 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 code: pairing.expected.code.clone(),
                 device_label: fixtures::DEVICE_LABEL.into(),
                 platform: DevicePlatform::Ios,
+                replaces: None,
             },
         ),
     );
-    out.line("local/response-pair-done.json", &response("11", Outcome::PairDone { device: device_summary() }));
+    out.line(
+        "local/response-pair-done.json",
+        &response("11", Outcome::PairDone { device: device_summary(), replaced_device_id: None }),
+    );
     out.line("local/response-devices.json", &response("12", Outcome::Devices { devices: vec![device_summary()] }));
     out.line(
         "local/response-error.json",

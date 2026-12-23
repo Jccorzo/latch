@@ -227,6 +227,15 @@
     },
     "DeviceSummary": {
       "properties": {
+        "broken_since_unix_ms": {
+          "description": "Set when the device said, in a signed notice, that it can no longer\nuse this pairing's session: the time the workstation learned it. The\nuser has to pair the device again.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "device_id": {
           "type": "string"
         },
@@ -560,6 +569,17 @@
           "$ref": "#/$defs/DevicePlatform",
           "description": "What kind of device answered, as the device says."
         },
+        "replaces": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DeviceSummary"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The paired device that this pairing will remove when it is\nconfirmed: the phone said it replaces it. Absent when the phone\nnamed none, or one that is not paired here."
+        },
         "result": {
           "const": "pair.code",
           "type": "string"
@@ -581,6 +601,13 @@
       "properties": {
         "device": {
           "$ref": "#/$defs/DeviceSummary"
+        },
+        "replaced_device_id": {
+          "description": "The device that was removed because the new one replaces it.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "result": {
           "const": "pair.done",

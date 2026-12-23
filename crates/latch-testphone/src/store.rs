@@ -14,7 +14,7 @@ use crate::{Error, Result};
 const STATE_FILE: &str = "phone.json";
 const TEMP_FILE: &str = "phone.json.tmp";
 const LOCK_FILE: &str = "lock";
-const STATE_VERSION: u32 = 2;
+const STATE_VERSION: u32 = 3;
 
 /// An event the phone has decrypted and that is not resolved or expired yet.
 ///
@@ -54,6 +54,13 @@ pub(crate) struct State {
     /// True once the workstation's `Paired` message was opened.
     pub paired: bool,
     pub pending: Vec<PendingEvent>,
+    /// Set when the workstation said, in a signed notice, that it cannot use
+    /// this pairing's session: the time the phone learned it.
+    #[serde(default)]
+    pub broken_since_unix_ms: Option<u64>,
+    /// When this phone last sent a "session broken" notice.
+    #[serde(default)]
+    pub last_notice_unix_ms: Option<u64>,
 }
 
 impl State {
@@ -81,6 +88,8 @@ impl State {
             last_seq: 0,
             paired: false,
             pending: Vec::new(),
+            broken_since_unix_ms: None,
+            last_notice_unix_ms: None,
         }
     }
 }
@@ -175,6 +184,19 @@ impl Store {
             return Err(Error::BadState(format!("unsupported version {}", state.version)));
         }
         Ok(state)
+    }
+
+    /// Deletes the state file: the keys and the session of a pairing that
+    /// was abandoned. A missing file is not an error.
+    pub fn discard(&self) -> Result<()> {
+        for name in [STATE_FILE, TEMP_FILE] {
+            let path = self.dir.join(name);
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(io(&path)(e)),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     /// Replaces the state file. After a crash the file holds either the old

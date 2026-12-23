@@ -168,13 +168,22 @@ pub fn resolve(ui: &Ui, event_id: Option<String>, allow: bool, reason: Option<St
 }
 
 fn device_line(device: &DeviceSummary) -> String {
-    let paired = format_utc(device.paired_at_unix_ms);
+    let day = |unix_ms: u64| {
+        let text = format_utc(unix_ms);
+        text.split('T').next().unwrap_or(&text).to_owned()
+    };
+    // The device said that it can no longer read what this workstation
+    // sends. Only a new pairing mends that.
+    let broken = match device.broken_since_unix_ms {
+        Some(since) => format!("  BROKEN since {}: pair this phone again with `latch pair`", day(since)),
+        None => String::new(),
+    };
     format!(
-        "{}  {}  {}  paired {}",
+        "{}  {}  {}  paired {}{broken}",
         safe(&device.device_id),
         safe_short(&device.label, 80),
         wire_name(&device.platform),
-        paired.split('T').next().unwrap_or(&paired)
+        day(device.paired_at_unix_ms)
     )
 }
 

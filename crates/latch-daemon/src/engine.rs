@@ -45,11 +45,12 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use latch_crypto::session::Session;
+use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowed, sign_session_broken};
+use latch_crypto::session::{EnvelopeHeader, Role, Session};
 use latch_policy::{Config as PolicyConfig, Context, General, GrantStore, Policy, PolicyDecision};
 use latch_proto::decision::PatternGrant;
 use latch_proto::event::{
@@ -61,6 +62,7 @@ use latch_proto::local::{
     ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, GateMode, GateOutcome, LocalErrorCode, Notice,
     Operation, Outcome, QuotaStatus, Verdict, LOCAL_PROTOCOL_VERSION,
 };
+use latch_proto::notice::SessionBrokenNotice;
 use latch_proto::phone::{PhoneMessage, RefusalReason, WorkstationMessage};
 use latch_proto::relay::{Delivery, DeliveryKind, ErrorCode, Quota, RelayFrame, Urgency, WorkstationFrame};
 use latch_scrub::Options as ScrubOptions;
@@ -78,6 +80,7 @@ use crate::pairing::Slot;
 use crate::presence::{AwayState, Presence, Whereabouts};
 use crate::relay::{Link, LinkEvent, SendError, Welcome, MAX_FRAME_BYTES};
 use crate::store::{DaemonState, DeviceRecord, GrantRecord, Identity, Store, StoreError};
+use crate::suggest::suggest_grants;
 
 /// Most devices one workstation pairs with. The relay takes at most this
 /// many deliveries in one `event.send`.
@@ -93,6 +96,10 @@ const NOTICE_LIFETIME_MS: u64 = 30 * 60 * 1000;
 const QUOTA_PAUSE_MS: u64 = 60 * 1000;
 /// Most `event.resolved` frames kept for sending again.
 const MAX_RESOLVED_KEPT: usize = 1024;
+/// Most devices whose last "session broken" notice is remembered. While
+/// the table is full of entries younger than ten minutes, no notice is sent
+/// about a device that is not in it.
+const MAX_NOTICE_TIMES: usize = 256;
 /// Longest time one frame gets before the connection is started over.
 const MAX_ACCEPT_PATIENCE: Duration = Duration::from_secs(300);
 /// First wait before a frame the relay answered "later" is sent again.
@@ -109,6 +116,10 @@ pub(crate) struct Device {
     /// Set when the device is revoked, so that a task that still holds it
     /// does not write its file again.
     pub(crate) revoked: AtomicBool,
+    /// When the device said that its session is broken, in milliseconds
+    /// since 1970; 0 while it has not. Starts from the record and is written
+    /// back with it.
+    broken_since: AtomicU64,
 }
 
 /// A session and a counter that changes with every use of it.
@@ -120,10 +131,31 @@ pub(crate) struct Chain {
 impl Device {
     pub(crate) fn new(record: DeviceRecord, session: Session) -> Arc<Device> {
         Arc::new(Device {
+            broken_since: AtomicU64::new(record.broken_since_unix_ms.unwrap_or(0)),
             record,
             chain: tokio::sync::Mutex::new(Chain { session, version: 0 }),
             revoked: AtomicBool::new(false),
         })
+    }
+
+    /// When the device said that its session is broken, if it did.
+    pub(crate) fn broken_since(&self) -> Option<u64> {
+        Some(self.broken_since.load(Ordering::SeqCst)).filter(|at| *at != 0)
+    }
+
+    /// The record to store: the description, the broken mark as it is now,
+    /// and `session`.
+    fn record_with(&self, session: &Session) -> DeviceRecord {
+        let mut record = self.record.with_session(session);
+        record.broken_since_unix_ms = self.broken_since();
+        record
+    }
+
+    /// What the local protocol shows about the device.
+    pub(crate) fn summary(&self) -> latch_proto::local::DeviceSummary {
+        let mut summary = self.record.summary();
+        summary.broken_since_unix_ms = self.broken_since();
+        summary
     }
 }
 
@@ -231,6 +263,9 @@ pub(crate) struct State {
     /// The repository policy file of the last request whose policy files
     /// could not be read. `status` reads it again to say what is wrong.
     troubled_repo_file: Option<PathBuf>,
+    /// When a "session broken" notice was last sent about a device, by
+    /// device identifier. Bounded by [`MAX_NOTICE_TIMES`].
+    notice_times: HashMap<String, u64>,
 }
 
 impl State {
@@ -249,7 +284,7 @@ impl State {
             let context = grant_context(&record);
             // A grant that was stored once is valid; one that no longer
             // parses, or that has run out, is dropped.
-            if let Ok(active) = grants.add(&record.grant, &context) {
+            if let Ok(active) = grants.add_from(&record.grant, &context, &record.origin_risk) {
                 if active.is_live(now_unix_ms) {
                     kept.push(record);
                 }
@@ -273,6 +308,7 @@ impl State {
             slot_requests: HashMap::new(),
             directives: HashMap::new(),
             troubled_repo_file: None,
+            notice_times: HashMap::new(),
         }
     }
 
@@ -365,6 +401,8 @@ struct Prepared {
     context: Context,
     general: General,
     shown: Result<Shown, display::ShowError>,
+    /// The pattern grants to suggest, when the request asks the phone.
+    suggested: Vec<PatternGrant>,
     diff: Option<DiffSummary>,
     /// The repository's settings that were not applied, and whether the
     /// policy files could not be read.
@@ -509,8 +547,10 @@ impl Engine {
         }
     }
 
-    /// Seals `plaintext` for one device: the session is saved first, then
-    /// the envelope is returned.
+    /// Signs `plaintext` with the workstation's identity key and seals it
+    /// for one device: the session is saved first, then the envelope is
+    /// returned. Everything the daemon sends to a phone goes through here,
+    /// so nothing leaves unsigned.
     async fn seal_one(&self, device: &Arc<Device>, plaintext: &[u8]) -> Option<(Vec<u8>, Rollback)> {
         let mut chain = device.chain.lock().await;
         if device.revoked.load(Ordering::SeqCst) {
@@ -518,7 +558,7 @@ impl Engine {
         }
         let before = chain.session.clone();
         let mut next = before.clone();
-        let envelope = match next.seal(plaintext) {
+        let envelope = match next.seal_signed(plaintext, &|input| self.identity.key.sign(input)) {
             Ok(envelope) => envelope,
             Err(e) => {
                 let id = &device.record.device_id;
@@ -526,7 +566,7 @@ impl Engine {
                 return None;
             }
         };
-        let record = device.record.with_session(&next);
+        let record = device.record_with(&next);
         self.save("device", move |store| store.save_device(&record)).await?;
         chain.session = next;
         chain.version += 1;
@@ -546,10 +586,13 @@ impl Engine {
             Err(e) => {
                 let id = &device.record.device_id;
                 self.log.warn("open.failed", &[("device_id", json!(id)), ("error", json!(e.to_string()))]);
+                if calls_for_notice(&e) {
+                    self.send_session_broken(id, envelope);
+                }
                 return None;
             }
         };
-        let record = device.record.with_session(&next);
+        let record = device.record_with(&next);
         self.save("device", move |store| store.save_device(&record)).await?;
         chain.session = next;
         chain.version += 1;
@@ -571,7 +614,7 @@ impl Engine {
             if chain.version != item.version || item.device.revoked.load(Ordering::SeqCst) {
                 continue;
             }
-            let record = item.device.record.with_session(&item.before);
+            let record = item.device.record_with(&item.before);
             if self.save("device", move |store| store.save_device(&record)).await.is_some() {
                 chain.session = item.before.clone();
                 chain.version += 1;
@@ -695,8 +738,8 @@ impl Engine {
             if let Some(directive) = directive {
                 state.keep_directive(directive, now);
             }
-            if let Some((grant, context)) = grant {
-                match self.add_grant(&mut state, &grant, context, now) {
+            if let Some((grant, context, origin_risk)) = grant {
+                match self.add_grant(&mut state, &grant, context, origin_risk, now) {
                     Ok(records) => changed = Some(records),
                     Err(e) => bad_grant = Some(e),
                 }
@@ -738,10 +781,11 @@ impl Engine {
         state: &mut State,
         grant: &PatternGrant,
         context: Context,
+        origin_risk: RiskLevel,
         now: u64,
     ) -> Result<Vec<GrantRecord>, String> {
         let context = Context { now_unix_ms: now, ..context };
-        state.grants.add(grant, &context).map_err(|e| e.to_string())?;
+        state.grants.add_from(grant, &context, &origin_risk).map_err(|e| e.to_string())?;
         let max_ttl_ms = u64::from(latch_policy::MAX_TTL_SECONDS) * 1000;
         state.grant_records.retain(|r| {
             let ttl_ms = (u64::from(r.grant.ttl_seconds) * 1000).min(max_ttl_ms);
@@ -753,6 +797,7 @@ impl Engine {
             session_id: context.session_id,
             repository_root: context.repository_root,
             created_at_unix_ms: now,
+            origin_risk,
         });
         Ok(state.grant_records.clone())
     }
@@ -839,7 +884,7 @@ impl Engine {
     }
 
     fn device_summaries(&self) -> Vec<latch_proto::local::DeviceSummary> {
-        let mut devices: Vec<_> = self.state().devices.values().map(|d| d.record.summary()).collect();
+        let mut devices: Vec<_> = self.state().devices.values().map(|d| d.summary()).collect();
         devices.sort_by(|a, b| (a.paired_at_unix_ms, &a.device_id).cmp(&(b.paired_at_unix_ms, &b.device_id)));
         devices
     }
@@ -920,7 +965,7 @@ impl Engine {
         Outcome::Ok
     }
 
-    async fn revoke(&self, device_id: &str) -> Outcome {
+    pub(crate) async fn revoke(&self, device_id: &str) -> Outcome {
         let now = unix_ms();
         let (device, ended, saved) = {
             let mut state = self.state();
@@ -968,6 +1013,7 @@ impl Engine {
         let home = self.settings.home.clone();
         let scrub = self.scrub.clone();
         let grants = self.state().grants.clone();
+        let grant_ttl_seconds = self.settings.grant_ttl_seconds;
         let (agent, action, diff) = (agent.clone(), action.clone(), diff.cloned());
         let task = tokio::task::spawn_blocking(move || {
             let start = action.cwd.as_deref().or(agent.worktree.as_deref()).map(Path::new);
@@ -1005,6 +1051,12 @@ impl Engine {
                     redactions: 0,
                 }),
             };
+            let suggested = match (&decision, &shown) {
+                (PolicyDecision::Ask { risk_level, .. }, Ok(shown)) => {
+                    suggest_grants(&policy, &action, &context, risk_level, !shown.altered, grant_ttl_seconds)
+                }
+                _ => Vec::new(),
+            };
             let diff = diff.as_ref().map(|d| display::show_diff(d, options));
             Prepared {
                 decision,
@@ -1012,6 +1064,7 @@ impl Engine {
                 context,
                 general,
                 shown,
+                suggested,
                 diff,
                 ignored_settings,
                 locked_down,
@@ -1189,6 +1242,8 @@ impl Engine {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
+            // A notice takes no grant: nothing waits for the answer.
+            suggested_grants: if notice_only { Vec::new() } else { prepared.suggested },
             // Arguments edited on the phone would be built from what the
             // phone was shown. When that is not the real action, editing is
             // not offered.
@@ -1413,6 +1468,7 @@ impl Engine {
             loop_info,
             run_summary,
             resolves_event_id: None,
+            suggested_grants: Vec::new(),
             capabilities: notice_capabilities,
             integrity: Integrity {
                 action_sha256: None,
@@ -1656,6 +1712,7 @@ impl Engine {
                     state.quota_refused_until_unix_ms = 0;
                 }
                 RelayFrame::DeviceRevoked { device_id } => self.on_device_revoked(device_id).await,
+                RelayFrame::SessionBroken { device_id, notice } => self.on_session_broken(device_id, notice).await,
                 // Not asked for by this version, or only part of the login.
                 RelayFrame::BlobTicket { .. }
                 | RelayFrame::Challenge { .. }
@@ -1746,6 +1803,9 @@ impl Engine {
     async fn on_decision(&self, frame_event_id: String, device_id: String, ciphertext: Vec<u8>) {
         let ids = [("event_id", json!(frame_event_id)), ("device_id", json!(device_id))];
         let Some(device) = self.state().devices.get(&device_id).cloned() else {
+            // The phone thinks it is paired and this workstation holds
+            // nothing for it. It is told, so that its user pairs again.
+            self.send_session_broken(&device_id, &ciphertext);
             return self.log.warn("decision.unknown_device", &ids);
         };
         let Some(plaintext) = self.open_one(&device, &ciphertext).await else {
@@ -1905,6 +1965,84 @@ impl Engine {
         }
     }
 
+    /// Tells a device, with a signed notice, that this workstation cannot
+    /// use the session `envelope` names. At most one notice per device in
+    /// ten minutes, so that envelopes somebody made up cannot be turned into
+    /// a stream of signatures.
+    fn send_session_broken(&self, device_id: &str, envelope: &[u8]) {
+        // Only an envelope that is well formed and comes from the phone's
+        // side names a session.
+        let Ok(header) = EnvelopeHeader::parse(envelope) else { return };
+        if header.direction != 1 || !latch_proto::ids::is_valid_id(device_id) {
+            return;
+        }
+        let now = unix_ms();
+        {
+            let mut state = self.state();
+            if !notice_allowed(state.notice_times.get(device_id).copied(), now) {
+                return;
+            }
+            if state.notice_times.len() >= MAX_NOTICE_TIMES {
+                // Entries old enough to allow a notice again say nothing.
+                state.notice_times.retain(|_, sent| !notice_allowed(Some(*sent), now));
+            }
+            if state.notice_times.len() >= MAX_NOTICE_TIMES {
+                return;
+            }
+            state.notice_times.insert(device_id.to_owned(), now);
+        }
+        let notice = sign_session_broken(
+            &self.identity.key,
+            Role::Workstation,
+            &self.identity.workstation_id,
+            device_id,
+            header.session_id,
+            now,
+        );
+        let session_id: String = header.session_id.iter().map(|b| format!("{b:02x}")).collect();
+        self.log.warn("session.broken.sent", &[("device_id", json!(device_id)), ("session_id", json!(session_id))]);
+        // Best effort: when the frame cannot be sent, the next unusable
+        // envelope after ten minutes causes another.
+        let _ = self.link.send(&WorkstationFrame::SessionBrokenSend { device_id: device_id.to_owned(), notice });
+    }
+
+    /// A device says that it cannot use its session. When the notice is
+    /// genuine and about the session held now, the pairing is marked as
+    /// broken, and nothing else happens: no key is deleted, nothing is
+    /// revoked, no event ends. A notice that does not verify is ignored.
+    async fn on_session_broken(&self, device_id: String, notice: SessionBrokenNotice) {
+        let ids = [("device_id", json!(device_id))];
+        let Some(device) = self.state().devices.get(&device_id).cloned() else {
+            return self.log.warn("session.broken.ignored", &[ids[0].clone(), ("why", json!("no such device"))]);
+        };
+        let chain = device.chain.lock().await;
+        if device.revoked.load(Ordering::SeqCst) {
+            return;
+        }
+        // The device named by the relay's frame and the one in the signed
+        // notice must be the same: the check compares the notice with the
+        // session of the device the frame named.
+        if let Err(e) = check_session_broken(&notice, &chain.session, &device.record.auth_key) {
+            return self.log.warn("session.broken.ignored", &[ids[0].clone(), ("why", json!(e.to_string()))]);
+        }
+        let now = unix_ms();
+        if device.broken_since.compare_exchange(0, now.max(1), Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            // Marked before. A second notice changes nothing.
+            return;
+        }
+        let record = device.record_with(&chain.session);
+        self.save("device", move |store| store.save_device(&record)).await;
+        drop(chain);
+        self.log.warn(
+            "session.broken",
+            &[
+                ids[0].clone(),
+                ("sent_at_unix_ms", json!(notice.sent_at_unix_ms)),
+                ("label", json!(device.record.label)),
+            ],
+        );
+    }
+
     async fn on_device_revoked(&self, device_id: String) {
         let now = unix_ms();
         let (was_ours, saved) = {
@@ -2003,6 +2141,7 @@ mod tests {
             session_id: "s1".into(),
             repository_root: None,
             created_at_unix_ms: created,
+            origin_risk: RiskLevel::Low,
         };
         let records = vec![record("npm test", 2_000, 60), record("cargo test", 1_000, 1), record("", 1_500, 60)];
         let state = State::new(Vec::new(), &DaemonState::default(), records, 10_000);
@@ -2016,6 +2155,8 @@ mod tests {
         };
         let live: Vec<_> = state.grants.active(&context).map(|g| g.pattern().as_str().to_owned()).collect();
         assert_eq!(live, ["npm test"]);
+        // The risk it was given for comes back with it.
+        assert_eq!(state.grants.active(&context).next().unwrap().max_risk(), &RiskLevel::Low);
         let other_session = Context { session_id: "s2".into(), ..context };
         assert_eq!(state.grants.active(&other_session).count(), 0);
     }

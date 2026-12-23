@@ -1,13 +1,14 @@
-offset  length  field            bytes
-     0       1  version          01
-     1       1  suite            01
-     2       1  direction        00
-     3       4  epoch            00 00 00 00
-     7       8  sequence number  00 00 00 00 00 00 00 00
-    15      24  nonce            30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30
-                                 00 00 00 00 00 00 00 00
-    39     512  ciphertext       fa 99 1f 84 55 90 c2 38 6b b5 79 c9 19 b6 a2 39
-                                 90 24 59 c0 e4 bc ab 82 2d 4c 12 bc 9c b7 6d da
-                                 ... 480 more bytes
-   551      16  tag              59 ef dd d0 fe e3 d4 b3 aa 58 f7 39 ce af 54 4f
-   567          (end)
+offset  length  field               bytes
+     0       1  version             02
+     1       1  suite               01
+     2       1  direction           00
+     3      16  session identifier  5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e
+    19       4  epoch               00 00 00 00
+    23       8  sequence number     00 00 00 00 00 00 00 00
+    31      24  nonce               30 30 30 30 30 30 30 30 30 30 30 30 30 30 30 30
+                                    00 00 00 00 00 00 00 00
+    55     512  ciphertext          fa 99 1f 84 55 90 c2 38 6b b5 79 c9 19 b6 a2 39
+                                    90 24 59 c0 e4 bc ab 82 2d 4c 12 bc 9c b7 6d da
+                                    ... 480 more bytes
+   567      16  tag                 68 c6 1c 8b 49 03 65 7e 15 12 a8 e4 a6 d3 87 e3
+   583          (end)

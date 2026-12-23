@@ -41,6 +41,9 @@ fs4 = "1.1"
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
 
 [dev-dependencies]
+# The tests play a phone with a decision key in process memory. The daemon
+# itself never holds one.
+latch-crypto = { workspace = true, features = ["software-signer"] }
 latch-dev-relay = { path = "../latch-dev-relay" }
 latch-testphone = { path = "../latch-testphone" }
 latch-adapters = { path = "../latch-adapters" }

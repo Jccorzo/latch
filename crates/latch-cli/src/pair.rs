@@ -46,17 +46,32 @@ pub fn pair_on(ui: &Ui, daemon: &mut Daemon, json: bool, accept_code: Option<Str
 
     let wait = until(expires_at).min(MAX_WAIT) + MARGIN;
     let expired = || Failure::new("expired", "the pairing link expired").hint("Run `latch pair` again.");
-    let (code, label, platform) = match daemon.call(Operation::PairWait { slot_id: slot_id.clone() }, wait) {
-        Ok(Outcome::PairCode { code, device_label, platform, .. }) => (code, device_label, wire_name(&platform)),
+    let (code, label, platform, replaces) = match daemon.call(Operation::PairWait { slot_id: slot_id.clone() }, wait) {
+        Ok(Outcome::PairCode { code, device_label, platform, replaces, .. }) => {
+            (code, device_label, wire_name(&platform), replaces)
+        }
         Ok(_) => return Err(unexpected("the wait for a phone")),
         Err(failure) if failure.code == "expired" || failure.code == "daemon_timeout" => return Err(expired()),
         Err(failure) => return Err(failure),
     };
     if json {
-        ui.json(&json!({ "event": "code", "code": code, "device_label": label, "platform": platform }));
+        let mut line = json!({ "event": "code", "code": code, "device_label": label, "platform": platform });
+        if let Some(earlier) = &replaces {
+            line["replaces_device_id"] = json!(earlier.device_id);
+        }
+        ui.json(&line);
     } else {
         ui.line("");
         ui.line(format!("A phone answered. It calls itself \"{}\" (platform: {platform}).", safe_short(&label, 80)));
+        if let Some(earlier) = &replaces {
+            // The phone says it was paired here before. Confirming removes
+            // that earlier device.
+            ui.line(format!(
+                "It says it replaces \"{}\" ({}). If you confirm, that device is removed.",
+                safe_short(&earlier.label, 80),
+                safe_short(&earlier.device_id, 64)
+            ));
+        }
         ui.line(format!("Code: {}", ui.paint(Tone::Strong, &spaced(&code))));
     }
 
@@ -83,8 +98,8 @@ pub fn pair_on(ui: &Ui, daemon: &mut Daemon, json: bool, accept_code: Option<Str
     }
 
     match daemon.call(Operation::PairConfirm { slot_id, accept: true }, RELAY_WAIT) {
-        Ok(Outcome::PairDone { device }) => {
-            done(ui, json, &device);
+        Ok(Outcome::PairDone { device, replaced_device_id }) => {
+            done(ui, json, &device, replaced_device_id.as_deref());
             Ok(())
         }
         Ok(_) => Err(unexpected("the end of a pairing")),
@@ -96,9 +111,13 @@ pub fn pair_on(ui: &Ui, daemon: &mut Daemon, json: bool, accept_code: Option<Str
     }
 }
 
-fn done(ui: &Ui, json: bool, device: &DeviceSummary) {
+fn done(ui: &Ui, json: bool, device: &DeviceSummary, replaced: Option<&str>) {
     if json {
-        ui.json(&json!({ "event": "paired", "device": device }));
+        let mut line = json!({ "event": "paired", "device": device });
+        if let Some(replaced) = replaced {
+            line["replaced_device_id"] = json!(replaced);
+        }
+        ui.json(&line);
     } else {
         ui.line(format!(
             "{} \"{}\" ({}), {}.",
@@ -107,6 +126,9 @@ fn done(ui: &Ui, json: bool, device: &DeviceSummary) {
             wire_name(&device.platform),
             safe(&device.device_id)
         ));
+        if let Some(replaced) = replaced {
+            ui.line(format!("The earlier device {} was removed.", safe_short(replaced, 64)));
+        }
     }
 }
 

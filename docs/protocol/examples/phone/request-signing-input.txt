@@ -9,9 +9,10 @@ offset  length  field                        bytes
                                              30 30 30 30 30 30 30 30 34 2f 64 65 63 69 73 69
                                              6f 6e
     86       8  timestamp_unix_ms            00 00 01 a3 18 5c cd 00
-    94       4  device_id: length            00 00 00 1e
-    98      30  device_id                    64 65 76 5f 30 30 30 30 30 30 30 30 30 30 30 30
-                                             30 30 30 30 30 30 30 30 30 30 30 30 30 32
-   128      32  sha256(body)                 b5 1c 01 39 f7 66 c8 1b dd 0a cd de e3 7e 2a 6c
-                                             6f ed 35 af bf a5 da 0b 92 51 78 15 a7 92 11 da
-   160          (end)
+    94       4  device_id: length            00 00 00 2c
+    98      44  device_id                    64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
+                                             66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
+                                             33 61 65 30 37 65 30 61 34 34 62 38
+   142      32  sha256(body)                 95 41 99 c8 ea 1e 56 74 75 31 8d a3 18 72 ed b3
+                                             e6 c8 d3 d8 e1 59 52 39 7c d9 ca 44 7f c1 a1 a5
+   174          (end)

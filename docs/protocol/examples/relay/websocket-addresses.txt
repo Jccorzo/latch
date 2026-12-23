@@ -1,0 +1,24 @@
+path and query                                                          workstation
+/v1/ws?workstation_id=wks_00000000000000000000000001                    wks_00000000000000000000000001
+/v1/ws?workstation_id=wks_A-b.9                                         wks_A-b.9
+/v1/ws?workstation_id=wks_00000000000000000000000001&trace=1            wks_00000000000000000000000001
+/v1/ws?trace=1&workstation_id=wks_1                                     wks_1
+/v1/ws?Workstation_ID=wks_2&workstation_id=wks_1&workstation_id2=wks_3  wks_1
+/v1/ws?workstation_id=wks_1&                                            wks_1
+/v1/ws                                                                  refused: No query.
+/v1/ws?                                                                 refused: An empty query.
+/v1/ws?trace=1                                                          refused: No workstation_id.
+/v1/ws?workstation_id                                                   refused: The name without a value.
+/v1/ws?workstation_id=                                                  refused: An empty value.
+/v1/ws?Workstation_Id=wks_1                                             refused: The name in another letter case.
+/v1/ws?workstation_id=wks_1&workstation_id=wks_1                        refused: Given twice with the same value.
+/v1/ws?workstation_id=wks_1&workstation_id=wks_2                        refused: Given twice with two values.
+/v1/ws?workstation_id=wks%5F1                                           refused: A percent escape. Nothing is decoded.
+/v1/ws?workstation_id=wks+1                                             refused: A plus sign.
+/v1/ws?workstation_id=wks/1                                             refused: A slash.
+/v1/ws?workstation_id=.                                                 refused: A single dot.
+/v1/ws?workstation_id=..                                                refused: Two dots.
+/v1/ws?workstation_id=wks_1=x                                           refused: A second equals sign.
+/v1/ws?workstation_id=wks_1;x=1                                         refused: A semicolon is not a separator.
+/v1/ws?workstation_id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa...            refused: 65 characters.
+/v1/ws?workstation%5Fid=wks_1                                           refused: An escaped name is another name.

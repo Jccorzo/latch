@@ -15,18 +15,21 @@ mod http;
 mod store;
 
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use latch_crypto::decision::SoftwareDecisionKey;
 use latch_crypto::keys::{random_bytes, AgreementKeypair, SigningIdentity};
-use latch_crypto::session::Session;
+use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowed, sign_session_broken};
+use latch_crypto::session::{EnvelopeHeader, Role, Session};
 use latch_crypto::CryptoError;
-use latch_proto::decision::{Decision, DecisionKind, PatternGrant, SignedDecision, UserPresence};
+use latch_proto::decision::{Decision, DecisionKind, LineComment, PatternGrant, SignedDecision, UserPresence};
 use latch_proto::event::{BlobRef, Event, EventType};
-use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX};
+use latch_proto::ids::unix_ms;
+use latch_proto::json_text::JsonText;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
-    DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushRegistration, PushService,
-    QueuedEvent, RefusalReason, WorkstationMessage,
+    DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushRegistration, QueuedEvent,
+    RefusalReason, SessionBrokenRequest, WorkstationMessage,
 };
 use latch_proto::relay::RelayDevice;
 use sha2::{Digest, Sha256};
@@ -67,7 +70,23 @@ pub enum Item {
     /// the session moved on; nothing else is done with it.
     UnknownMessage { message_type: String },
     /// An envelope that did not open. The session is unchanged by it.
-    Failed { seq: u64, event_id: String, error: OpenError },
+    /// `notice_sent` says whether the phone told the workstation that it
+    /// cannot use the session the envelope names.
+    Failed { seq: u64, event_id: String, error: OpenError, notice_sent: bool },
+    /// An envelope that decrypted with this session's keys and holds
+    /// something the workstation's identity key did not sign for this
+    /// place. The workstation did not send it: somebody who has the
+    /// session's keys did. Nothing of it was read or kept, and the session
+    /// is unchanged. A real app tells the user that the pairing may have
+    /// been taken over, and that pairing again gives new keys.
+    Forged { seq: u64, event_id: String },
+    /// The workstation says, in a notice that verified, that it cannot use
+    /// this pairing's session. The pairing is marked as broken; the user has
+    /// to pair again.
+    SessionBroken { sent_at_unix_ms: u64 },
+    /// The relay handed out a "session broken" notice that does not count.
+    /// It is ignored.
+    NoticeIgnored { why: CryptoError },
 }
 
 /// Result of [`TestPhone::poll`].
@@ -85,7 +104,12 @@ pub struct DecideOptions {
     pub presence: UserPresence,
     pub steer_text: Option<String>,
     pub pattern_grant: Option<PatternGrant>,
-    pub edited_args: Option<serde_json::Value>,
+    /// The replacement arguments as JSON text. The decision carries and
+    /// signs exactly this text.
+    pub edited_args: Option<JsonText>,
+    /// Comments on lines of the event's diff, for `STEER` and
+    /// `REQUEST_CHANGES`.
+    pub comments: Vec<LineComment>,
 }
 
 impl Default for DecideOptions {
@@ -95,6 +119,7 @@ impl Default for DecideOptions {
             steer_text: None,
             pattern_grant: None,
             edited_args: None,
+            comments: Vec::new(),
         }
     }
 }
@@ -112,14 +137,55 @@ pub struct TestPhone {
     client: RelayClient,
 }
 
+/// How long [`TestPhone::pair`] waits for the workstation's revealed value.
+pub const REVEAL_WAIT: Duration = Duration::from_secs(30);
+
+/// How often the phone asks the relay for the revealed value.
+const REVEAL_POLL: Duration = Duration::from_millis(50);
+
 impl TestPhone {
     /// Answers a pairing link and returns the phone with the six-digit code to
     /// show. The pairing is complete once the workstation accepts it, which
     /// [`TestPhone::poll`] reports.
     ///
+    /// There is no code until the workstation has revealed the value its
+    /// link committed to. This waits for that value for up to
+    /// [`REVEAL_WAIT`] and checks it against the link. If the value is not
+    /// the committed one, the error is [`Error::RevealMismatch`]; if none
+    /// comes, [`Error::NoReveal`]. Either way no code exists and what this
+    /// attempt saved is deleted.
+    ///
     /// `state_dir` must be missing, empty, or hold a phone whose pairing was
     /// never accepted.
     pub fn pair(link_text: &str, state_dir: &Path, label: &str) -> Result<(Self, String)> {
+        Self::pair_with(link_text, state_dir, label, None, REVEAL_WAIT)
+    }
+
+    /// As [`TestPhone::pair`], waiting for the revealed value for `wait`.
+    pub fn pair_within(link_text: &str, state_dir: &Path, label: &str, wait: Duration) -> Result<(Self, String)> {
+        Self::pair_with(link_text, state_dir, label, None, wait)
+    }
+
+    /// As [`TestPhone::pair`], for a phone that was paired with this
+    /// workstation before under `replaces_device_id`. The new pairing has new
+    /// keys and a new device identifier; the workstation removes the earlier
+    /// device once its user has confirmed this one.
+    pub fn pair_again(
+        link_text: &str,
+        state_dir: &Path,
+        label: &str,
+        replaces_device_id: &str,
+    ) -> Result<(Self, String)> {
+        Self::pair_with(link_text, state_dir, label, Some(replaces_device_id), REVEAL_WAIT)
+    }
+
+    fn pair_with(
+        link_text: &str,
+        state_dir: &Path,
+        label: &str,
+        replaces: Option<&str>,
+        reveal_wait: Duration,
+    ) -> Result<(Self, String)> {
         let link = PairingLink::parse(link_text.trim())?;
         let path = format!("/v1/pair/{}/complete", path_segment(&link.slot_id)?);
         let store = Store::create(state_dir)?;
@@ -127,20 +193,19 @@ impl TestPhone {
         let agreement = AgreementKeypair::generate();
         let auth_key = SigningIdentity::generate();
         let decision_key = SoftwareDecisionKey::generate();
+        // New keys for every pairing. The device identifier is the one the
+        // request key gives.
         let device = DeviceDescription {
-            device_id: new_id(DEVICE_PREFIX),
-            label: label.to_owned(),
-            platform: DevicePlatform::Test,
-            decision_key: decision_key.public_sec1(),
-            auth_key: auth_key.public().to_vec(),
             app_version: Some(env!("CARGO_PKG_VERSION").to_owned()),
+            replaces_device_id: replaces.map(str::to_owned),
+            ..DeviceDescription::new(label, DevicePlatform::Test, decision_key.public_sec1(), &auth_key.public())
         };
-        let response = latch_crypto::pairing::respond(&link, &device, &agreement.private)?;
+        let response = latch_crypto::pairing::respond(&link, &device, agreement.private())?;
         let state = State::new(
             &link,
             device.device_id.clone(),
             device.label,
-            &agreement.private,
+            agreement.private(),
             &auth_key.to_bytes(),
             &decision_key,
             response.session.to_bytes(),
@@ -153,16 +218,44 @@ impl TestPhone {
         let request = PairCompleteRequest {
             device: RelayDevice { device_id: device.device_id, auth_key: device.auth_key },
             handshake: response.handshake,
-            push: Some(PushRegistration {
-                service: PushService::None,
-                token: None,
-                live_activity_token: None,
-                environment: None,
-            }),
+            push: Some(PushRegistration::None),
         };
         client.post_json(&path, &request, None)?;
         let phone = TestPhone { store, state, session: response.session, auth_key, decision_key, client };
-        Ok((phone, response.code))
+        // No code yet. The workstation reveals its value once it has read
+        // the handshake; the code needs that value, and the value must be
+        // the one the link committed to.
+        let code = phone.wait_for_reveal(reveal_wait).and_then(|value| Ok(response.pending_code.reveal(&value)?));
+        match code {
+            Ok(code) => Ok((phone, code)),
+            Err(e) => {
+                // The pairing is over. Nothing of it is kept.
+                phone.store.discard()?;
+                Err(match e {
+                    Error::Crypto(CryptoError::RevealMismatch) => Error::RevealMismatch,
+                    other => other,
+                })
+            }
+        }
+    }
+
+    /// Asks the relay for the value the workstation revealed, until it is
+    /// there or `wait` is over. Nothing the relay holds is consumed.
+    fn wait_for_reveal(&self, wait: Duration) -> Result<Vec<u8>> {
+        let deadline = Instant::now() + wait;
+        let path = format!("/v1/devices/{}/events?after={}", self.state.device_id, self.state.last_seq);
+        loop {
+            match self.client.get_json::<DeviceEventsResponse>(&path, &self.signer()) {
+                Ok(DeviceEventsResponse { pairing_reveal: Some(value), .. }) => return Ok(value),
+                Ok(_) => {}
+                Err(e) if e.is_temporary() => {}
+                Err(e) => return Err(e),
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::NoReveal);
+            }
+            std::thread::sleep(REVEAL_POLL);
+        }
     }
 
     /// Loads the phone saved in `state_dir`.
@@ -181,6 +274,17 @@ impl TestPhone {
 
     pub fn device_id(&self) -> &str {
         &self.state.device_id
+    }
+
+    /// The identifier of this pairing's session.
+    pub fn session_id(&self) -> [u8; 16] {
+        self.session.session_id()
+    }
+
+    /// When the workstation said that this pairing's session is broken, if
+    /// it did.
+    pub fn broken_since(&self) -> Option<u64> {
+        self.state.broken_since_unix_ms
     }
 
     pub fn workstation_id(&self) -> &str {
@@ -242,6 +346,22 @@ impl TestPhone {
         for queued in response.events {
             items.push(self.receive(queued)?);
         }
+        // A notice counts only when the workstation's identity key signed it
+        // and it names the session this phone holds now. Its one effect is
+        // the mark.
+        if let Some(notice) = &response.session_broken {
+            match check_session_broken(notice, &self.session, &self.state.workstation_identity_key) {
+                Ok(()) => {
+                    if self.state.broken_since_unix_ms.is_none() {
+                        let mut state = self.state.clone();
+                        state.broken_since_unix_ms = Some(unix_ms());
+                        self.commit(state, self.session.clone())?;
+                    }
+                    items.push(Item::SessionBroken { sent_at_unix_ms: notice.sent_at_unix_ms });
+                }
+                Err(why) => items.push(Item::NoticeIgnored { why }),
+            }
+        }
 
         let now = unix_ms();
         let mut state = self.state.clone();
@@ -262,7 +382,7 @@ impl TestPhone {
         // An envelope that fails now fails every time, so it is not asked for
         // again.
         state.last_seq = state.last_seq.max(queued.seq);
-        let item = match open_message(&mut session, &queued.ciphertext) {
+        let item = match open_message(&mut session, &queued.ciphertext, &state.workstation_identity_key) {
             Ok(WorkstationMessage::Paired { workstation_id, workstation_label }) => {
                 state.paired = true;
                 Item::Paired { workstation_id, workstation_label }
@@ -288,10 +408,53 @@ impl TestPhone {
             Ok(WorkstationMessage::Unknown(message)) => {
                 Item::UnknownMessage { message_type: message.type_name().to_owned() }
             }
-            Err(error) => Item::Failed { seq: queued.seq, event_id: queued.event_id, error },
+            Err(OpenError::Crypto(CryptoError::MessageSignature)) => {
+                Item::Forged { seq: queued.seq, event_id: queued.event_id }
+            }
+            Err(error) => {
+                // The two failures that mean "this session cannot be used"
+                // are answered with a notice, at most once in ten minutes.
+                let now = unix_ms();
+                let mut notice_sent = false;
+                if let OpenError::Crypto(e) = &error {
+                    if calls_for_notice(e) && notice_allowed(state.last_notice_unix_ms, now) {
+                        if let Ok(header) = EnvelopeHeader::parse(&queued.ciphertext) {
+                            notice_sent = self.send_session_broken(header.session_id, now).is_ok();
+                        }
+                        if notice_sent {
+                            state.last_notice_unix_ms = Some(now);
+                        }
+                    }
+                }
+                Item::Failed { seq: queued.seq, event_id: queued.event_id, error, notice_sent }
+            }
         };
         self.commit(state, session)?;
         Ok(item)
+    }
+
+    /// Signs a "session broken" notice about `session_id` with the request
+    /// key and posts it for the workstation. [`TestPhone::poll`] does this
+    /// by itself, within the limit of one notice in ten minutes; calling it
+    /// directly is for tests.
+    pub fn send_session_broken(&self, session_id: [u8; 16], now_unix_ms: u64) -> Result<()> {
+        let notice = sign_session_broken(
+            &self.auth_key,
+            Role::Phone,
+            &self.state.workstation_id,
+            &self.state.device_id,
+            session_id,
+            now_unix_ms,
+        );
+        let path = format!("/v1/devices/{}/session-broken", path_segment(&self.state.device_id)?);
+        self.client.post_json(&path, &SessionBrokenRequest { notice }, Some(&self.signer()))
+    }
+
+    /// Sends `envelope` as it is where a decision for `event_id` goes. For
+    /// tests of what a workstation does with an envelope it cannot use.
+    pub fn send_envelope(&self, event_id: &str, envelope: Vec<u8>) -> Result<()> {
+        let path = format!("/v1/events/{}/decision", path_segment(event_id)?);
+        self.client.post_json(&path, &DecisionRequest { ciphertext: envelope }, Some(&self.signer()))
     }
 
     /// Seals `plaintext` and sends it where a decision for `event_id` goes.
@@ -322,6 +485,7 @@ impl TestPhone {
             steer_text: options.steer_text,
             pattern_grant: options.pattern_grant,
             edited_args: options.edited_args,
+            comments: options.comments,
             action_sha256: event.integrity.action_sha256,
             pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
             decided_at_unix_ms: unix_ms(),
@@ -353,7 +517,15 @@ impl TestPhone {
     }
 }
 
-fn open_message(session: &mut Session, envelope: &[u8]) -> std::result::Result<WorkstationMessage, OpenError> {
-    let plaintext = session.open(envelope)?;
+/// Opens an envelope from the workstation. The signature of the
+/// workstation's identity key (the one from the pairing link) is verified
+/// before the message is parsed, and before the session moves.
+fn open_message(
+    session: &mut Session,
+    envelope: &[u8],
+    identity_key: &[u8],
+) -> std::result::Result<WorkstationMessage, OpenError> {
+    let identity_key: [u8; 32] = identity_key.try_into().map_err(|_| CryptoError::MessageSignature)?;
+    let plaintext = session.open_signed(envelope, &identity_key)?;
     serde_json::from_slice(&plaintext).map_err(|e| OpenError::Message(e.to_string()))
 }

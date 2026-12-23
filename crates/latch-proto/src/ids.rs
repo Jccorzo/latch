@@ -4,11 +4,19 @@
 //! of Unix milliseconds followed by 80 random bits, so they sort by creation
 //! time. They are opaque to the relay.
 //!
+//! A device identifier is the exception: it is not generated, it is derived
+//! from the device's request-signing key ([`device_id_for_key`]), so that an
+//! identifier and a key can always be checked against each other.
+//!
 //! Identifiers that arrive from somewhere else (a pairing link, a relay frame,
 //! a URL path) are not required to have that shape. They only have to pass
 //! [`is_valid_id`], which is the one rule every part of the system applies.
 
 use std::time::{SystemTime, UNIX_EPOCH};
+
+use sha2::{Digest, Sha256};
+
+use crate::encoding::put_field;
 
 const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 
@@ -35,6 +43,38 @@ pub fn is_valid_id(id: &str) -> bool {
         && id != "."
         && id != ".."
         && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
+/// Label of the hash that gives a device identifier.
+pub const DEVICE_ID_LABEL: &[u8] = b"latch/v1/device-id\0";
+/// How many bytes of that hash a device identifier keeps (160 bits).
+pub const DEVICE_ID_HASH_BYTES: usize = 20;
+
+/// The device identifier that belongs to a request-signing key (`auth_key`).
+///
+/// It is `dev_` followed by 40 lowercase hexadecimal characters: the first 20
+/// bytes of `SHA-256("latch/v1/device-id\0" || field(auth_key))`. A phone
+/// makes a new `auth_key` for every pairing, so it has one identifier for each
+/// workstation it is paired with.
+pub fn device_id_for_key(auth_key: &[u8; 32]) -> String {
+    let mut input = Vec::with_capacity(DEVICE_ID_LABEL.len() + 4 + auth_key.len());
+    input.extend_from_slice(DEVICE_ID_LABEL);
+    put_field(&mut input, auth_key);
+    let hash = Sha256::digest(&input);
+    format!("{DEVICE_PREFIX}{}", hex::encode(&hash[..DEVICE_ID_HASH_BYTES]))
+}
+
+/// Whether `device_id` is exactly the identifier that `auth_key` gives.
+///
+/// Everything that learns an identifier together with its key calls this: the
+/// workstation when it opens a pairing message, a relay when a device
+/// registers, and a phone when it builds its own description. A key that is
+/// not 32 bytes long matches nothing.
+pub fn device_id_matches_key(device_id: &str, auth_key: &[u8]) -> bool {
+    match <&[u8; 32]>::try_from(auth_key) {
+        Ok(key) => device_id_for_key(key) == device_id,
+        Err(_) => false,
+    }
 }
 
 pub fn unix_ms() -> u64 {
@@ -103,6 +143,24 @@ mod tests {
         for bad in ["", ".", "..", "a/b", "a b", "a?b", "a#b", "a%2fb", "a\u{e9}", "a\n", "a:b", "a@b", &too_long] {
             assert!(!is_valid_id(bad), "{bad:?} was accepted");
         }
+    }
+
+    #[test]
+    fn a_device_identifier_comes_from_its_key_and_nothing_else() {
+        let id = device_id_for_key(&[0x06; 32]);
+        assert_eq!(id.len(), 4 + 40);
+        assert!(id.starts_with(DEVICE_PREFIX) && is_valid_id(&id));
+        assert!(id[4..].bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        assert_eq!(id, device_id_for_key(&[0x06; 32]));
+        assert!(device_id_matches_key(&id, &[0x06; 32]));
+        // Another key, a chosen name, another spelling, a key of another length.
+        assert!(!device_id_matches_key(&id, &[0x07; 32]));
+        assert!(!device_id_matches_key("dev_1", &[0x06; 32]));
+        assert!(!device_id_matches_key(&id.to_uppercase(), &[0x06; 32]));
+        assert!(!device_id_matches_key(&id[..id.len() - 1], &[0x06; 32]));
+        assert!(!device_id_matches_key(&id, &[0x06; 31]));
+        assert!(!device_id_matches_key(&id, &[0x06; 33]));
+        assert!(!device_id_matches_key(&new_id(DEVICE_PREFIX), &[0x06; 32]));
     }
 
     #[test]

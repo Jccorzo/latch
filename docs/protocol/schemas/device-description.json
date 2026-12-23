@@ -45,6 +45,7 @@
       "type": "string"
     },
     "device_id": {
+      "description": "The identifier that `auth_key` gives\n([`crate::ids::device_id_for_key`]). A description whose identifier is\nanything else is refused.",
       "type": "string"
     },
     "label": {
@@ -52,6 +53,13 @@
     },
     "platform": {
       "$ref": "#/$defs/DevicePlatform"
+    },
+    "replaces_device_id": {
+      "description": "The identifier this phone had in an earlier pairing with the same\nworkstation, when it pairs again. The workstation removes that\nearlier device once the user has confirmed the new pairing.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

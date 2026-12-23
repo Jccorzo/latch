@@ -17,3 +17,5 @@ hex.workspace = true
 getrandom.workspace = true
 schemars.workspace = true
 form_urlencoded.workspace = true
+# A pairing link holds a secret; it is wiped when the link is dropped.
+zeroize.workspace = true

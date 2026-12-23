@@ -88,7 +88,7 @@ async fn a_prompt_reaches_the_phone_and_its_answer_reaches_the_program() {
         assert_eq!(event.event_type, EventType::ApprovalRequest);
         let action = event.action.as_ref().unwrap();
         assert_eq!(action.risk_reasons, ["unknown_tool"]);
-        assert!(action.args.as_ref().unwrap()["screen"].as_str().unwrap().contains("Create new file?"));
+        assert!(action.args.as_ref().unwrap().to_value()["screen"].as_str().unwrap().contains("Create new file?"));
         phone.decide(&event, DecisionKind::Approve, DecideOptions::default()).unwrap();
         user.waits_for("first=<y>");
         let event = next_event(&mut phone);

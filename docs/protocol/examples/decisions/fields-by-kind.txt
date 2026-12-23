@@ -1,13 +1,14 @@
-decision         steer_text  pattern_grant  edited_args
-APPROVE          refused     refused        refused
-APPROVE_PATTERN  refused     required       refused
-DENY             refused     refused        refused
-STEER            required    refused        refused
-EDIT_ARGS        refused     refused        required
-REQUEST_CHANGES  required    refused        refused
-REVERT           refused     refused        refused
-PAUSE            refused     refused        refused
-KILL             refused     refused        refused
-CONTINUE         refused     refused        refused
+decision         steer_text  pattern_grant  edited_args  comments
+APPROVE          refused     refused        refused      refused
+APPROVE_PATTERN  refused     required       refused      refused
+DENY             refused     refused        refused      refused
+STEER            required    refused        refused      allowed
+EDIT_ARGS        refused     refused        required     refused
+REQUEST_CHANGES  required    refused        refused      allowed
+REVERT           refused     refused        refused      refused
+PAUSE            refused     refused        refused      refused
+KILL             refused     refused        refused      refused
+CONTINUE         refused     refused        refused      refused
 
 longest pattern grant: 28800 seconds
+most comments: 32; longest comment text: 2048 bytes; most comment text in all: 8192 bytes

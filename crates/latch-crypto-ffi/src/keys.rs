@@ -26,8 +26,10 @@ const P256_SPKI_PREFIX: [u8; 26] = [
 /// The two secret keys this library makes for a phone.
 ///
 /// **Store both in the Keychain or Keystore-wrapped storage, for this device
-/// only, and keep them out of backups.** Use one set of keys for one
-/// pairing.
+/// only, and keep them out of backups.** Make a new set for every pairing,
+/// also when pairing again with the same workstation, and never use one set
+/// for two pairings: the device identifier is derived from the auth key, and
+/// the relay refuses an identifier it already has.
 #[derive(uniffi::Record)]
 pub struct DeviceKeys {
     /// Ed25519 secret key, 32 bytes. Signs this phone's requests to the
@@ -47,7 +49,7 @@ pub fn create_device_keys() -> Result<DeviceKeys, LatchError> {
         let auth = SigningIdentity::generate();
         let agreement = AgreementKeypair::generate();
         let auth_key = Zeroizing::new(auth.to_bytes());
-        Ok(DeviceKeys { auth_key: auth_key.to_vec(), agreement_key: agreement.private.to_vec() })
+        Ok(DeviceKeys { auth_key: auth_key.to_vec(), agreement_key: agreement.private().to_vec() })
     })
 }
 
@@ -60,6 +62,24 @@ pub(crate) fn secret32(bytes: &[u8]) -> Result<Zeroizing<[u8; 32]>, LatchError> 
 /// Reads the auth key.
 pub(crate) fn auth_identity(bytes: &[u8]) -> Result<SigningIdentity, LatchError> {
     Ok(SigningIdentity::from_bytes(&*secret32(bytes)?))
+}
+
+/// Reads the public half of an auth key: 32 bytes that are a usable Ed25519
+/// public key. The check is `latch_crypto::keys::validate_auth_key`, the
+/// one the workstation applies at pairing.
+pub(crate) fn auth_public_key(bytes: &[u8]) -> Result<[u8; 32], LatchError> {
+    let key: [u8; 32] = bytes.try_into().map_err(|_| LatchError::InvalidKey)?;
+    latch_crypto::keys::validate_auth_key(&key).map_err(|_| LatchError::InvalidKey)?;
+    Ok(key)
+}
+
+/// Checks an Ed25519 signature that was made outside this library, and
+/// returns it as 64 bytes. Verification is strict, as on the relay and the
+/// workstation (`latch_crypto::keys::verify_signature`).
+pub(crate) fn verified_signature(public: &[u8; 32], input: &[u8], signature: &[u8]) -> Result<[u8; 64], LatchError> {
+    let signature: [u8; 64] = signature.try_into().map_err(|_| LatchError::InvalidSignature)?;
+    latch_crypto::keys::verify_signature(public, input, &signature).map_err(|_| LatchError::InvalidSignature)?;
+    Ok(signature)
 }
 
 /// Reads a decision public key and returns it as 65 bytes.

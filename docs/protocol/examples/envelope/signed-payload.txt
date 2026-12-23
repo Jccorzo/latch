@@ -1,0 +1,9 @@
+offset  length  field      bytes
+     0      64  signature  8b 0e 2d 88 15 ee cf 1a 55 3b 22 cc 1f 12 3a 9c
+                           05 4a 29 04 97 5e 53 13 6b 7b fd 94 56 b2 4e ea
+                           d8 1f 48 9b 00 2e 8c 22 73 90 98 39 ee 16 0e f7
+                           78 4c ac f1 73 a6 66 2e 92 8f 75 bd 12 e8 df 06
+    64     109  message    7b 22 74 79 70 65 22 3a 22 70 61 69 72 65 64 22
+                           2c 22 77 6f 72 6b 73 74 61 74 69 6f 6e 5f 69 64
+                           ... 77 more bytes
+   173          (end)

@@ -1,13 +1,12 @@
 //! Pairing: from a scanned link to a session.
 
-use latch_proto::ids::{new_id, DEVICE_PREFIX};
+use latch_proto::ids::is_valid_id;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
     PairCompleteRequest, PushEnvironment as ProtoPushEnvironment, PushRegistration as ProtoPushRegistration,
-    PushService as ProtoPushService,
 };
 use latch_proto::relay::RelayDevice;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 use crate::error::{guard, LatchError};
 use crate::keys::{auth_identity, secret32, DeviceKeys};
@@ -39,8 +38,8 @@ pub struct PairingLinkInfo {
 /// Parses a link. `PairingLink::parse` applies every rule of the protocol
 /// to it: the relay URL, the two identifiers, the three keys. Nothing is
 /// added or forgiven here, white space around the text included, so that
-/// this library and the workstation agree on what a link is. The caller
-/// wipes the secret when done.
+/// this library and the workstation agree on what a link is. The link
+/// wipes its secret when it is dropped.
 fn parse_link(text: &str) -> Result<PairingLink, LatchError> {
     PairingLink::parse(text).map_err(|_| LatchError::InvalidPairingLink)
 }
@@ -57,15 +56,16 @@ fn parse_link(text: &str) -> Result<PairingLink, LatchError> {
 pub fn parse_pairing_link(link: String) -> Result<PairingLinkInfo, LatchError> {
     guard(|| {
         let text = Zeroizing::new(link);
-        let mut link = parse_link(&text)?;
-        link.pairing_secret.zeroize();
+        // The link wipes its secret when it is dropped, at the end of this
+        // call.
+        let link = parse_link(&text)?;
         Ok(PairingLinkInfo {
-            relay_url: link.relay,
-            slot_id: link.slot_id,
-            workstation_id: link.workstation_id,
-            workstation_label: link.workstation_label,
+            relay_url: link.relay.clone(),
+            slot_id: link.slot_id.clone(),
+            workstation_id: link.workstation_id.clone(),
+            workstation_label: link.workstation_label.clone(),
             workstation_identity_key: link.identity_key.to_vec(),
-            referrer: link.referrer,
+            referrer: link.referrer.clone(),
         })
     })
 }
@@ -77,6 +77,8 @@ pub enum Platform {
     Ios,
     /// Android.
     Android,
+    /// A browser.
+    Web,
 }
 
 /// What the phone tells the workstation about itself. It travels encrypted
@@ -90,20 +92,15 @@ pub struct DeviceInfo {
     /// The app's version, for the workstation's device list.
     #[uniffi(default = None)]
     pub app_version: Option<String>,
+    /// When this phone pairs again with a workstation it was paired with
+    /// before: the `device_id` it had in that earlier pairing, if the app
+    /// still knows it. The workstation removes the earlier device once its
+    /// user has confirmed the new pairing. Leave it out for a first pairing.
+    #[uniffi(default = None)]
+    pub replaces_device_id: Option<String>,
 }
 
-/// Which service delivers pushes to this phone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
-pub enum PushService {
-    /// Apple Push Notification service.
-    Apns,
-    /// Firebase Cloud Messaging.
-    Fcm,
-    /// No push service. The phone polls.
-    NoPush,
-}
-
-/// Which side of the push service the token belongs to.
+/// Which side of Apple's push service a token belongs to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum PushEnvironment {
     /// The development side.
@@ -112,38 +109,66 @@ pub enum PushEnvironment {
     Production,
 }
 
-/// The phone's push tokens. The relay reads these; they are not secret from
+/// How the relay reaches this device: one service, with that service's
+/// fields and no others. The relay reads these; they are not secret from
 /// it.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct PushRegistration {
-    /// The service the tokens belong to.
-    pub service: PushService,
-    /// The token for alerts and background pushes.
-    #[uniffi(default = None)]
-    pub token: Option<String>,
-    /// The token for Live Activity updates.
-    #[uniffi(default = None)]
-    pub live_activity_token: Option<String>,
-    /// Which side of the service the tokens are for.
-    #[uniffi(default = None)]
-    pub environment: Option<PushEnvironment>,
+///
+/// A registration replaces the one the relay holds, as a whole. To turn
+/// push off, register `NoPush`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PushRegistration {
+    /// Apple Push Notification service.
+    Apns {
+        /// The token for alerts and background pushes.
+        token: Option<String>,
+        /// The token for Live Activity updates.
+        live_activity_token: Option<String>,
+        /// Which side of the service the tokens are for.
+        environment: Option<PushEnvironment>,
+    },
+    /// Firebase Cloud Messaging.
+    Fcm {
+        /// The registration token.
+        token: Option<String>,
+    },
+    /// A browser's push subscription.
+    WebPush {
+        /// The subscription's `endpoint`: an `https://` URL of a named
+        /// host, with no port, user name or fragment, at most 2048 bytes.
+        endpoint: String,
+        /// The subscription's `p256dh` key as bytes: 65, starting with
+        /// `0x04`. In a browser: `subscription.getKey("p256dh")`.
+        p256dh: Vec<u8>,
+        /// The subscription's `auth` secret as bytes: 16. In a browser:
+        /// `subscription.getKey("auth")`.
+        auth: Vec<u8>,
+    },
+    /// No push service. The device polls.
+    NoPush,
 }
 
 impl PushRegistration {
-    pub(crate) fn into_proto(self) -> ProtoPushRegistration {
-        ProtoPushRegistration {
-            service: match self.service {
-                PushService::Apns => ProtoPushService::Apns,
-                PushService::Fcm => ProtoPushService::Fcm,
-                PushService::NoPush => ProtoPushService::None,
+    /// Converts and checks the registration with the protocol's one rule,
+    /// `latch_proto::phone::PushRegistration::check`, the same the relay
+    /// applies.
+    pub(crate) fn into_proto(self) -> Result<ProtoPushRegistration, LatchError> {
+        let registration = match self {
+            PushRegistration::Apns { token, live_activity_token, environment } => ProtoPushRegistration::Apns {
+                token,
+                live_activity_token,
+                environment: environment.map(|e| match e {
+                    PushEnvironment::Sandbox => ProtoPushEnvironment::Sandbox,
+                    PushEnvironment::Production => ProtoPushEnvironment::Production,
+                }),
             },
-            token: self.token,
-            live_activity_token: self.live_activity_token,
-            environment: self.environment.map(|e| match e {
-                PushEnvironment::Sandbox => ProtoPushEnvironment::Sandbox,
-                PushEnvironment::Production => ProtoPushEnvironment::Production,
-            }),
-        }
+            PushRegistration::Fcm { token } => ProtoPushRegistration::Fcm { token },
+            PushRegistration::WebPush { endpoint, p256dh, auth } => {
+                ProtoPushRegistration::WebPush { endpoint, p256dh, auth }
+            }
+            PushRegistration::NoPush => ProtoPushRegistration::None,
+        };
+        registration.check().map_err(|_| LatchError::InvalidArgument("the push registration is not valid"))?;
+        Ok(registration)
     }
 }
 
@@ -158,9 +183,12 @@ pub struct PairingResponse {
     pub workstation_label: String,
     /// Base URL of the relay, for [`crate::sign_request`].
     pub relay_url: String,
-    /// Six digits. Show them; the user checks that the workstation shows the
-    /// same ones and confirms there.
-    pub code: String,
+    /// What becomes the six-digit code. There is no code yet: the
+    /// workstation first reveals the value its link committed to, which the
+    /// relay hands over as `EventsResponse.pairing_reveal`. Give both to
+    /// [`pairing_code`]. Keep these bytes in memory only, for this one
+    /// pairing attempt.
+    pub pending_code: Vec<u8>,
     /// The first session state. **Store it, with the keys, before sending
     /// `request`.**
     pub state: Vec<u8>,
@@ -182,10 +210,14 @@ pub struct PairingResponse {
 ///   `getEncoded()` returns).
 /// - `push`: the phone's push tokens, when it has them already.
 ///
-/// Nothing is sent. The pairing is complete once the workstation's user
-/// confirms the code; the phone learns that from a `Paired` message.
+/// Nothing is sent. After sending `request`, ask the relay for events
+/// until `EventsResponse.pairing_reveal` is there, and pass it to
+/// [`pairing_code`] to get the six digits to show. The pairing is complete
+/// once the workstation's user confirms the code; the phone learns that
+/// from a `Paired` message.
 ///
-/// Errors: `InvalidPairingLink`, `InvalidKey`, `PairingFailed`.
+/// Errors: `InvalidPairingLink`, `InvalidKey`, `PairingFailed`,
+/// `InvalidArgument` (the push registration is not valid).
 #[uniffi::export]
 pub fn respond_to_pairing(
     link: String,
@@ -195,34 +227,85 @@ pub fn respond_to_pairing(
     push: Option<PushRegistration>,
 ) -> Result<PairingResponse, LatchError> {
     guard(|| {
-        let text = Zeroizing::new(link);
         let auth_key = Zeroizing::new(keys.auth_key);
         let agreement_key = Zeroizing::new(keys.agreement_key);
+        let auth_public_key = auth_identity(&auth_key)?.public();
+        respond(link, &agreement_key, &auth_public_key, decision_public_key, device, push)
+    })
+}
 
-        let auth = auth_identity(&auth_key)?;
-        let agreement = secret32(&agreement_key)?;
+/// Answers a pairing link for a device whose auth key this library never
+/// holds: a browser, where the key is made so that page code cannot read
+/// it.
+///
+/// As [`respond_to_pairing`], with two differences:
+///
+/// - `auth_public_key`: the public half of the device's Ed25519 request
+///   key, 32 bytes (in a browser, `crypto.subtle.exportKey("raw", ...)` of
+///   the public key). The private half stays where it is. Requests are then
+///   signed with [`crate::request_signing_input`] and
+///   [`crate::finish_request`].
+/// - `agreement_key`: the X25519 secret key for the handshake, 32 bytes,
+///   made for this pairing. This one the library needs: it is used inside
+///   the handshake. It is used once, for this call.
+///
+/// Errors: `InvalidPairingLink`, `InvalidKey` (a key has the wrong length,
+/// or the auth public key is not a usable Ed25519 key), `PairingFailed`,
+/// `InvalidArgument`.
+#[uniffi::export]
+pub fn respond_to_pairing_with_public_auth_key(
+    link: String,
+    agreement_key: Vec<u8>,
+    auth_public_key: Vec<u8>,
+    decision_public_key: Vec<u8>,
+    device: DeviceInfo,
+    push: Option<PushRegistration>,
+) -> Result<PairingResponse, LatchError> {
+    guard(|| {
+        let agreement_key = Zeroizing::new(agreement_key);
+        respond(link, &agreement_key, &auth_public_key, decision_public_key, device, push)
+    })
+}
+
+/// The one implementation of the phone's answer. It never sees the auth
+/// key's private half.
+fn respond(
+    link: String,
+    agreement_key: &[u8],
+    auth_public_key: &[u8],
+    decision_public_key: Vec<u8>,
+    device: DeviceInfo,
+    push: Option<PushRegistration>,
+) -> Result<PairingResponse, LatchError> {
+    {
+        let text = Zeroizing::new(link);
+        let auth_public = crate::keys::auth_public_key(auth_public_key)?;
+        let agreement = secret32(agreement_key)?;
         let decision_key = crate::keys::decision_public_key(&decision_public_key)?;
-        let mut link = parse_link(&text)?;
+        let push = push.map(PushRegistration::into_proto).transpose()?;
+        let link = parse_link(&text)?;
 
-        let description = DeviceDescription {
-            device_id: new_id(DEVICE_PREFIX),
-            label: device.label,
-            platform: match device.platform {
-                Platform::Ios => DevicePlatform::Ios,
-                Platform::Android => DevicePlatform::Android,
-            },
-            decision_key: decision_key.clone(),
-            auth_key: auth.public().to_vec(),
-            app_version: device.app_version,
+        if device.replaces_device_id.as_deref().is_some_and(|id| !is_valid_id(id)) {
+            return Err(LatchError::InvalidArgument("replaces_device_id"));
+        }
+        let platform = match device.platform {
+            Platform::Ios => DevicePlatform::Ios,
+            Platform::Android => DevicePlatform::Android,
+            Platform::Web => DevicePlatform::Web,
         };
-        let response = latch_crypto::pairing::respond(&link, &description, &agreement);
-        link.pairing_secret.zeroize();
-        let response = response?;
+        // The device identifier is the one the request key gives. Nothing
+        // here lets the app choose it.
+        let description = DeviceDescription {
+            app_version: device.app_version,
+            replaces_device_id: device.replaces_device_id,
+            ..DeviceDescription::new(&device.label, platform, decision_key.clone(), &auth_public)
+        };
+        let response = latch_crypto::pairing::respond(&link, &description, &agreement)?;
 
         let complete = PairCompleteRequest {
             device: RelayDevice { device_id: description.device_id.clone(), auth_key: description.auth_key },
             handshake: response.handshake.clone(),
-            push: push.map(PushRegistration::into_proto),
+            push,
         };
         let request = RelayRequest {
             method: "POST".into(),
@@ -231,13 +314,40 @@ pub fn respond_to_pairing(
         };
         Ok(PairingResponse {
             request: http_request(&link.relay, &request, None)?,
-            state: PhoneState::new(response.session, decision_key).to_bytes(),
+            state: PhoneState::new(response.session, decision_key, link.identity_key).to_bytes(),
             device_id: description.device_id,
-            workstation_id: link.workstation_id,
-            workstation_label: link.workstation_label,
-            relay_url: link.relay,
-            code: response.code,
+            workstation_id: link.workstation_id.clone(),
+            workstation_label: link.workstation_label.clone(),
+            relay_url: link.relay.clone(),
+            pending_code: response.pending_code.to_bytes().to_vec(),
             handshake: response.handshake,
         })
+    }
+}
+
+/// Checks the value the workstation revealed and gives the six-digit code.
+///
+/// - `pending_code`: `PairingResponse.pending_code` of this attempt.
+/// - `pairing_reveal`: `EventsResponse.pairing_reveal`.
+///
+/// The code is the only thing an app shows the user during pairing, and
+/// this is the only function that makes one: it cannot be shown before the
+/// value has been checked against the commitment in the pairing link. The
+/// user compares the code with the one on the workstation and confirms
+/// there.
+///
+/// Errors: `PairingRevealMismatch` when the value is not the one the link
+/// committed to. The pairing is then over: show no code, delete the state
+/// and the keys of this attempt, and tell the user that the pairing was
+/// stopped because somebody may be interfering with it. Do not try another
+/// value. `InvalidArgument` when `pending_code` is not what
+/// [`respond_to_pairing`] returned.
+#[uniffi::export]
+pub fn pairing_code(pending_code: Vec<u8>, pairing_reveal: Vec<u8>) -> Result<String, LatchError> {
+    guard(|| {
+        let bytes = Zeroizing::new(pending_code);
+        let pending = latch_crypto::pairing::PendingCode::from_bytes(&bytes)
+            .map_err(|_| LatchError::InvalidArgument("pending_code"))?;
+        Ok(pending.reveal(&pairing_reveal)?)
     })
 }

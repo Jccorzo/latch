@@ -7,17 +7,18 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::decision::{DecisionKind, UserPresence};
-use crate::encoding::{canonical_json, put_field, put_opt_field};
+use crate::decision::{DecisionKind, PatternGrant, UserPresence, MAX_SUGGESTED_GRANTS};
+use crate::encoding::{put_field, put_opt_field};
+use crate::json_text::JsonText;
 
 /// Largest patch, in bytes, that travels inside an event as `inline_hunks`.
 ///
 /// The limit is set so that an approval event with an inline diff still fits
-/// in one push payload: 1024 bytes of patch are 1366 characters of base64url
-/// in the event's JSON, which keeps the envelope at five padding blocks or
-/// fewer. The arithmetic is in `docs/protocol/05-phone-api.md`. A larger
+/// in one push payload: 896 bytes of patch are 1195 characters of base64url
+/// in the event's JSON, which, with the 64 bytes of the workstation's
+/// signature, keeps the envelope at five padding blocks or fewer. The arithmetic is in `docs/protocol/05-phone-api.md`. A larger
 /// patch goes into a blob.
-pub const INLINE_PATCH_MAX_BYTES: usize = 1024;
+pub const INLINE_PATCH_MAX_BYTES: usize = 896;
 
 /// Largest blob, in bytes as stored on the relay: nonce, ciphertext and tag.
 /// A patch whose sealed form is larger is not sent at all; the event then
@@ -141,9 +142,12 @@ pub struct Action {
     pub tool: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<String>,
-    /// Structured tool arguments, when the harness provides them.
+    /// Structured tool arguments, when the harness provides them: JSON,
+    /// carried as text in a JSON string. The digest covers the bytes of the
+    /// text, so a receiver keeps the text and never writes it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub args: Option<serde_json::Value>,
+    #[schemars(with = "Option<String>")]
+    pub args: Option<JsonText>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
     pub risk_level: RiskLevel,
@@ -166,20 +170,38 @@ fn is_zero(value: &u32) -> bool {
     *value == 0
 }
 
+/// The label that starts the input of [`Action::digest`].
+pub const ACTION_DIGEST_LABEL: &[u8] = b"latch/v1/action\0";
+
 impl Action {
     /// SHA-256 over the parts of the action that will be executed: tool,
     /// command, arguments and working directory. Risk fields are excluded,
-    /// because they describe the action and do not change what runs.
+    /// because they describe the action and do not change what runs. The
+    /// arguments go in as the bytes of their text, exactly as carried.
     pub fn digest(&self) -> [u8; 32] {
-        let mut input = Vec::new();
-        input.extend_from_slice(b"latch/v0/action\0");
-        put_field(&mut input, self.tool.as_bytes());
-        put_opt_field(&mut input, self.command.as_deref().map(str::as_bytes));
-        let args = self.args.as_ref().map(canonical_json);
-        put_opt_field(&mut input, args.as_deref());
-        put_opt_field(&mut input, self.cwd.as_deref().map(str::as_bytes));
-        Sha256::digest(&input).into()
+        action_digest(
+            &self.tool,
+            self.command.as_deref(),
+            self.args.as_ref().map(JsonText::as_bytes),
+            self.cwd.as_deref(),
+        )
     }
+}
+
+/// The action digest from its parts. `args_text` is the text of the
+/// arguments as UTF-8, taken as bytes: this function does not look inside.
+///
+/// A workstation uses it for the action that will run, whose arguments it
+/// wrote as text itself. Everyone else has an [`Action`] and calls
+/// [`Action::digest`].
+pub fn action_digest(tool: &str, command: Option<&str>, args_text: Option<&[u8]>, cwd: Option<&str>) -> [u8; 32] {
+    let mut input = Vec::new();
+    input.extend_from_slice(ACTION_DIGEST_LABEL);
+    put_field(&mut input, tool.as_bytes());
+    put_opt_field(&mut input, command.map(str::as_bytes));
+    put_opt_field(&mut input, args_text);
+    put_opt_field(&mut input, cwd.map(str::as_bytes));
+    Sha256::digest(&input).into()
 }
 
 /// How the bytes of an inline patch are to be read. An open enumeration: a
@@ -224,11 +246,32 @@ pub struct BlobRef {
     pub size: u64,
 }
 
+/// Most paths a diff summary lists.
+pub const DIFF_PATHS_MAX: usize = 100;
+
+/// Longest path a diff summary lists, in bytes of UTF-8.
+pub const DIFF_PATH_MAX_BYTES: usize = 512;
+
+/// True when `path` may be listed in [`DiffSummary::paths`]: not empty, at
+/// most [`DIFF_PATH_MAX_BYTES`] long and free of control characters, so
+/// that it always fits on one line.
+pub fn is_listable_path(path: &str) -> bool {
+    !path.is_empty() && path.len() <= DIFF_PATH_MAX_BYTES && !path.chars().any(char::is_control)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
 pub struct DiffSummary {
     pub files_changed: u32,
     pub insertions: u32,
     pub deletions: u32,
+    /// The files the diff changes, by the path each has after the change
+    /// (before it, for a deleted file), as the phone is shown them: with
+    /// secrets replaced. At most [`DIFF_PATHS_MAX`] entries, each one that
+    /// [`is_listable_path`] accepts; a diff with more files lists the first
+    /// ones in the order of the patch, and `files_changed` says how many
+    /// there are. A decision's line comments may name only these paths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_hunks: Option<InlineHunks>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -349,12 +392,27 @@ pub struct Event {
     pub resolves_event_id: Option<String>,
     #[serde(default)]
     pub capabilities: Capabilities,
+    /// The pattern grants the workstation will accept in an
+    /// `APPROVE_PATTERN` decision for this event: each a complete grant
+    /// with its pattern, scope and lifetime. The decision must carry one of
+    /// them unchanged. Empty, the event does not accept `APPROVE_PATTERN`.
+    /// Use [`Event::grant_suggestions`], which applies the rules. A
+    /// suggestion that cannot be read (its scope is one this version does
+    /// not know, for example) is left out when the event is read.
+    #[serde(default, deserialize_with = "readable_grants", skip_serializing_if = "Vec::is_empty")]
+    pub suggested_grants: Vec<PatternGrant>,
     pub integrity: Integrity,
     /// True when the phone sees a scrubbed form of this event: somewhere in
     /// it the workstation replaced a secret with a marker, cut long text, or
     /// left a part out. For the action alone see [`Action::redacted`].
     #[serde(default, skip_serializing_if = "is_false")]
     pub redacted: bool,
+}
+
+/// Reads a list of grants and keeps those it can read.
+fn readable_grants<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<PatternGrant>, D::Error> {
+    let entries = Option::<Vec<serde_json::Value>>::deserialize(deserializer)?.unwrap_or_default();
+    Ok(entries.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).collect())
 }
 
 /// The least `user_presence` a decision of `kind` on `event` must carry.
@@ -409,6 +467,38 @@ impl Event {
         required_presence(self, kind) == UserPresence::Biometric
     }
 
+    /// The pattern grants an `APPROVE_PATTERN` decision for this event may
+    /// carry: those of the first [`MAX_SUGGESTED_GRANTS`] entries of
+    /// `suggested_grants` that are within the limits of
+    /// [`PatternGrant::is_within_limits`]. Empty when the event is not an
+    /// approval request that can be held back, has no action, shows its
+    /// action in a changed form (`action.redacted`), or its action's risk
+    /// is `CRITICAL` or above: no grant comes from such an event, whatever
+    /// it lists. The decision check and a phone's interface both use this
+    /// list.
+    pub fn grant_suggestions(&self) -> Vec<&PatternGrant> {
+        let grantable = self.event_type == EventType::ApprovalRequest
+            && self.capabilities.can_block
+            && self.action.as_ref().is_some_and(|action| !action.redacted && action.risk_level < RiskLevel::Critical);
+        if !grantable {
+            return Vec::new();
+        }
+        self.suggested_grants.iter().take(MAX_SUGGESTED_GRANTS).filter(|grant| grant.is_within_limits()).collect()
+    }
+
+    /// The paths a decision's line comments may name: the first
+    /// [`DIFF_PATHS_MAX`] of `diff_summary.paths` that
+    /// [`is_listable_path`] accepts. Empty for an event without a diff.
+    /// The decision check and a phone's interface both use this list.
+    pub fn comment_paths(&self) -> Vec<&str> {
+        self.diff_summary
+            .iter()
+            .flat_map(|diff| diff.paths.iter().take(DIFF_PATHS_MAX))
+            .map(String::as_str)
+            .filter(|path| is_listable_path(path))
+            .collect()
+    }
+
     /// Decisions the workstation will accept for this event: the list for the
     /// event type, narrowed by what the adapter can carry out.
     ///
@@ -418,6 +508,8 @@ impl Event {
     ///   only; see [`Event::is_acknowledge_only`]. `DENY`, `STEER`,
     ///   `EDIT_ARGS` and `APPROVE_PATTERN` are never offered for an action
     ///   that nothing holds back.
+    /// - `APPROVE_PATTERN` needs a grant to carry: it is accepted only when
+    ///   [`Event::grant_suggestions`] is not empty.
     pub fn accepted_decisions(&self) -> Vec<DecisionKind> {
         let acknowledge_only = self.is_acknowledge_only();
         self.event_type
@@ -428,6 +520,8 @@ impl Event {
                 DecisionKind::Steer => self.capabilities.can_steer,
                 DecisionKind::EditArgs => self.capabilities.can_edit_args,
                 DecisionKind::Kill | DecisionKind::Pause => self.capabilities.can_cancel,
+                // Only the workstation proposes grants.
+                DecisionKind::ApprovePattern => !self.grant_suggestions().is_empty(),
                 _ => true,
             })
             .filter(|kind| !acknowledge_only || *kind == DecisionKind::Approve)
@@ -443,7 +537,7 @@ mod tests {
         Action {
             tool: "bash".into(),
             command: Some("pnpm prisma migrate deploy".into()),
-            args: Some(serde_json::json!({"timeout": 60, "background": false})),
+            args: Some(JsonText::new(r#"{"background":false,"timeout":60}"#).unwrap()),
             cwd: Some("/src/billing".into()),
             risk_level: RiskLevel::High,
             risk_reasons: vec!["database_migration".into()],
@@ -525,7 +619,7 @@ mod tests {
 
     #[test]
     fn the_limits_are_the_documented_ones() {
-        assert_eq!(INLINE_PATCH_MAX_BYTES, 1024);
+        assert_eq!(INLINE_PATCH_MAX_BYTES, 896);
         assert_eq!(BLOB_MAX_BYTES, 5_000_000);
     }
 
@@ -536,7 +630,7 @@ mod tests {
         a.command = Some("pnpm prisma migrate reset".into());
         assert_ne!(a.digest(), base);
         let mut b = action();
-        b.args = Some(serde_json::json!({"timeout": 61, "background": false}));
+        b.args = Some(JsonText::new(r#"{"background":false,"timeout":61}"#).unwrap());
         assert_ne!(b.digest(), base);
         let mut c = action();
         c.cwd = None;
@@ -544,10 +638,45 @@ mod tests {
     }
 
     #[test]
-    fn digest_ignores_argument_key_order() {
-        let mut a = action();
-        a.args = Some(serde_json::from_str(r#"{"background":false,"timeout":60}"#).unwrap());
-        assert_eq!(a.digest(), action().digest());
+    fn the_digest_covers_the_text_of_the_arguments_and_not_their_value() {
+        // Each of these is the same value as the arguments of `action()`,
+        // written differently. The digest is over the bytes, so each has
+        // its own: nobody has to agree on one way to write JSON.
+        let same_value = [
+            r#"{"timeout":60,"background":false}"#,
+            r#"{"background": false, "timeout": 60}"#,
+            r#"{"background":false,"timeout":60.0}"#,
+            r#"{"background":false,"timeout":6e1}"#,
+            r#"{"background":false,"timeout":60} "#,
+            r#"{"background":false,"\u0074imeout":60}"#,
+        ];
+        let mut seen = std::collections::BTreeSet::from([action().digest()]);
+        for text in same_value {
+            let mut a = action();
+            let args = JsonText::new(text).unwrap();
+            a.args = Some(args);
+            assert!(seen.insert(a.digest()), "{text} has the digest of another text");
+        }
+        // The same text gives the same digest.
+        assert_eq!(action().digest(), action().digest());
+    }
+
+    #[test]
+    fn an_action_whose_arguments_are_not_json_text_is_not_read() {
+        let good = r#"{"tool":"bash","args":"{\"a\":1}","risk_level":"LOW"}"#;
+        assert!(serde_json::from_str::<Action>(good).is_ok());
+        let refused = [
+            // The same key twice.
+            r#"{"tool":"bash","args":"{\"a\":1,\"a\":2}","risk_level":"LOW"}"#,
+            // Not JSON.
+            r#"{"tool":"bash","args":"{","risk_level":"LOW"}"#,
+            r#"{"tool":"bash","args":"","risk_level":"LOW"}"#,
+            // A JSON value where the text belongs: the form before this one.
+            r#"{"tool":"bash","args":{"a":1},"risk_level":"LOW"}"#,
+        ];
+        for text in refused {
+            assert!(serde_json::from_str::<Action>(text).is_err(), "{text}");
+        }
     }
 
     fn event(event_type: EventType, capabilities: Capabilities) -> Event {
@@ -569,10 +698,85 @@ mod tests {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
+            suggested_grants: Vec::new(),
             capabilities,
             attention: None,
             redacted: false,
         }
+    }
+
+    fn grant(pattern: &str, ttl_seconds: u32) -> PatternGrant {
+        PatternGrant { pattern: pattern.into(), ttl_seconds, scope: crate::decision::GrantScope::Worktree }
+    }
+
+    #[test]
+    fn suggested_grants_are_read_leniently_and_offered_strictly() {
+        let able = Capabilities { can_block: true, ..Default::default() };
+        let mut event = event(EventType::ApprovalRequest, able);
+        assert!(!serde_json::to_string(&event).unwrap().contains("suggested_grants"));
+        let mut value = serde_json::to_value(&event).unwrap();
+        // One good suggestion among entries a later version might send.
+        value["suggested_grants"] = serde_json::json!([
+            {"pattern": "npm test", "ttl_seconds": 900, "scope": "worktree"},
+            {"pattern": "npm test", "ttl_seconds": 900, "scope": "organisation"},
+            {"pattern": "npm test", "ttl_seconds": "long", "scope": "session"},
+            {"pattern": "npm test", "scope": "session"},
+            "npm test",
+            {"pattern": "npm run build", "ttl_seconds": 60, "scope": "session", "note": "a field of a later version"},
+        ]);
+        let read: Event = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(read.suggested_grants.len(), 2);
+        assert_eq!(read.grant_suggestions(), [&grant("npm test", 900), &read.suggested_grants[1]]);
+        assert_eq!(read.suggested_grants[1].scope, crate::decision::GrantScope::Session);
+        // Absent and null are the empty list.
+        value["suggested_grants"] = serde_json::Value::Null;
+        assert!(serde_json::from_value::<Event>(value).unwrap().suggested_grants.is_empty());
+
+        // Equality is on the encoded form: every part counts.
+        let base = grant("npm test", 900);
+        assert_eq!(base.encoded(), grant("npm test", 900).encoded());
+        assert_eq!(hex::encode(base.encoded()), "000000086e706d20746573740000038402");
+        for other in [
+            grant("npm test ", 900),
+            grant("npm  test", 900),
+            grant("Npm test", 900),
+            grant("npm test", 901),
+            PatternGrant { scope: crate::decision::GrantScope::Session, ..grant("npm test", 900) },
+            PatternGrant { scope: crate::decision::GrantScope::Repository, ..grant("npm test", 900) },
+        ] {
+            assert_ne!(base.encoded(), other.encoded(), "{other:?}");
+        }
+
+        // Nothing is offered for a critical action or one of an unknown
+        // level, for a notice, or for an event of another type.
+        event.suggested_grants = vec![grant("npm test", 900)];
+        assert_eq!(event.grant_suggestions().len(), 1);
+        for risk in [RiskLevel::Low, RiskLevel::Medium, RiskLevel::High] {
+            event.action.as_mut().unwrap().risk_level = risk;
+            assert_eq!(event.grant_suggestions().len(), 1);
+        }
+        for risk in [RiskLevel::Critical, RiskLevel::Unknown("SEVERE".into())] {
+            event.action.as_mut().unwrap().risk_level = risk;
+            assert!(event.grant_suggestions().is_empty());
+            assert!(!event.accepted_decisions().contains(&DecisionKind::ApprovePattern));
+        }
+        // Nor for an action that is shown in a changed form.
+        event.action.as_mut().unwrap().risk_level = RiskLevel::Low;
+        assert_eq!(event.grant_suggestions().len(), 1);
+        event.action.as_mut().unwrap().redacted = true;
+        assert!(event.grant_suggestions().is_empty());
+        assert!(!event.accepted_decisions().contains(&DecisionKind::ApprovePattern));
+        event.action.as_mut().unwrap().redacted = false;
+        // Only the first eight entries are looked at: a ninth does not
+        // count, even when an earlier one is outside the limits.
+        event.suggested_grants = (0..9).map(|n| grant(&format!("npm run task{n}"), 900)).collect();
+        event.suggested_grants[2].ttl_seconds = 0;
+        let offered = event.grant_suggestions();
+        assert_eq!(offered.len(), 7);
+        assert!(!offered.contains(&&event.suggested_grants[2]) && !offered.contains(&&event.suggested_grants[8]));
+        let mut review = super::tests::event(EventType::DiffReview, able);
+        review.suggested_grants = vec![grant("npm test", 900)];
+        assert!(review.grant_suggestions().is_empty());
     }
 
     /// The whole rule of `required_presence`, one row per case.
@@ -636,6 +840,9 @@ mod tests {
     #[test]
     fn capabilities_narrow_accepted_decisions() {
         let mut event = event(EventType::ApprovalRequest, Capabilities { can_block: true, ..Default::default() });
+        // Without a suggested grant there is no APPROVE_PATTERN.
+        assert_eq!(event.accepted_decisions(), vec![DecisionKind::Approve, DecisionKind::Deny]);
+        event.suggested_grants = vec![grant("npm test", 900)];
         assert_eq!(
             event.accepted_decisions(),
             vec![DecisionKind::Approve, DecisionKind::ApprovePattern, DecisionKind::Deny]
@@ -655,8 +862,14 @@ mod tests {
         let bare = event(EventType::ApprovalRequest, Capabilities::default());
         assert_eq!(bare.accepted_decisions(), vec![DecisionKind::Approve]);
 
-        let blocking = event(EventType::ApprovalRequest, Capabilities { can_block: true, ..everything_else });
+        let mut blocking = event(EventType::ApprovalRequest, Capabilities { can_block: true, ..everything_else });
+        blocking.suggested_grants = vec![grant("npm test", 900)];
         assert!(!blocking.is_acknowledge_only());
+        // A notice takes no grant, whatever it lists.
+        let mut listing = event(EventType::ApprovalRequest, everything_else);
+        listing.suggested_grants = vec![grant("npm test", 900)];
+        assert!(listing.grant_suggestions().is_empty());
+        assert_eq!(listing.accepted_decisions(), vec![DecisionKind::Approve]);
         assert_eq!(
             blocking.accepted_decisions(),
             vec![
@@ -702,5 +915,22 @@ mod tests {
         assert_eq!(serde_json::to_string(&EventType::ApprovalRequest).unwrap(), "\"APPROVAL_REQUEST\"");
         assert_eq!(serde_json::to_string(&EventType::Attention).unwrap(), "\"ATTENTION\"");
         assert_eq!(serde_json::to_string(&RiskLevel::Critical).unwrap(), "\"CRITICAL\"");
+    }
+
+    #[test]
+    fn a_listed_path_fits_on_one_line() {
+        for good in ["a", "src/db/pool.rs", "docs/caf\u{e9}.md", "a b/c d.txt", &"x".repeat(DIFF_PATH_MAX_BYTES)] {
+            assert!(is_listable_path(good), "{good}");
+        }
+        for bad in ["", "a\nb", "a\rb", "a\tb", "a\0b", "a\u{1b}[31m", "a\u{85}b", &"x".repeat(DIFF_PATH_MAX_BYTES + 1)]
+        {
+            assert!(!is_listable_path(bad), "{bad:?}");
+        }
+        // The list is left out of the JSON when it is empty, and read as
+        // empty when it is absent.
+        let summary = DiffSummary { files_changed: 1, ..DiffSummary::default() };
+        let text = serde_json::to_string(&summary).unwrap();
+        assert!(!text.contains("paths"));
+        assert_eq!(serde_json::from_str::<DiffSummary>(&text).unwrap(), summary);
     }
 }

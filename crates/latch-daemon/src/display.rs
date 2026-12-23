@@ -17,7 +17,8 @@
 //! sent at all: [`ShowError::CannotScrub`].
 
 use latch_crypto::session::MAX_PAYLOAD;
-use latch_proto::event::{DiffSummary, Event, HunkEncoding, InlineHunks};
+use latch_proto::event::{is_listable_path, DiffSummary, Event, HunkEncoding, InlineHunks, DIFF_PATHS_MAX};
+use latch_proto::json_text::JsonText;
 use latch_proto::local::ActionInput;
 use latch_proto::phone::WorkstationMessage;
 use latch_scrub::{scrub, Options, ScrubError};
@@ -33,6 +34,10 @@ pub const MAX_ARGS_BYTES: usize = 16 * 1024;
 /// Largest inline diff shown, in bytes: the protocol's limit. A larger one
 /// is left out, and the summary says so.
 pub const MAX_HUNK_BYTES: usize = latch_proto::event::INLINE_PATCH_MAX_BYTES;
+/// Most bytes of paths a diff summary lists, all paths together. The
+/// protocol allows more; this keeps an event with a diff small.
+pub const MAX_PATHS_BYTES: usize = 4096;
+
 /// Most nested repositories named in a diff summary.
 pub const MAX_NESTED_REPOSITORIES: usize = 32;
 /// Longest notice text, tool name, directory or agent field shown.
@@ -65,8 +70,8 @@ pub struct Shown {
     pub tool: String,
     /// The command with secrets replaced.
     pub command: Option<String>,
-    /// The arguments with secrets replaced.
-    pub args: Option<Value>,
+    /// The arguments with secrets replaced, as the text the event carries.
+    pub args: Option<JsonText>,
     /// The working directory, cut when very long.
     pub cwd: Option<String>,
     /// True when anything differs from the real action.
@@ -156,6 +161,12 @@ impl Counter<'_> {
     }
 }
 
+/// A note that stands in for arguments, as text. A note is a small, flat
+/// object, so it is always JSON text.
+fn note_text(note: &Value) -> JsonText {
+    JsonText::from_value(note).unwrap_or_else(|_| JsonText::new("{}").expect("an empty object is JSON text"))
+}
+
 /// Stands in for arguments that are too large to show.
 fn args_note(args: &Value, bytes: usize) -> Value {
     let mut note = serde_json::Map::new();
@@ -184,12 +195,19 @@ pub fn show_action(action: &ActionInput, options: Option<&Options>) -> Result<Sh
     let args = match &action.args {
         Some(args) => {
             let shown = counter.value(None, args)?;
-            let bytes = serde_json::to_vec(&shown).map(|b| b.len()).unwrap_or(usize::MAX);
-            if bytes > MAX_ARGS_BYTES {
+            let text = shown.to_string();
+            if text.len() > MAX_ARGS_BYTES {
                 counter.altered = true;
-                Some(args_note(&shown, bytes))
+                Some(note_text(&args_note(&shown, text.len())))
             } else {
-                Some(shown)
+                // The protocol limits how deep JSON text may be nested.
+                // Arguments beyond that are not shown.
+                Some(JsonText::new(text).unwrap_or_else(|_| {
+                    counter.altered = true;
+                    note_text(&serde_json::json!({
+                        "latch_note": "The arguments are nested too deeply to show.",
+                    }))
+                }))
             }
         }
         None => None,
@@ -253,12 +271,29 @@ pub fn show_diff(diff: &DiffSummary, options: Option<&Options>) -> DiffSummary {
         .filter_map(|name| counter.scrub(name).ok())
         .map(|name| show_name(&name))
         .collect();
+    // The paths a comment may name. One that cannot be checked for secrets,
+    // or cannot be listed, is left out; the list stops when it would grow
+    // past its limits.
+    let mut paths: Vec<String> = Vec::new();
+    let mut paths_bytes = 0;
+    for path in &diff.paths {
+        let Ok(shown) = counter.scrub(path) else { continue };
+        if !is_listable_path(&shown) || paths.contains(&shown) {
+            continue;
+        }
+        if paths.len() == DIFF_PATHS_MAX || paths_bytes + shown.len() > MAX_PATHS_BYTES {
+            break;
+        }
+        paths_bytes += shown.len();
+        paths.push(shown);
+    }
     let had_patch = diff.inline_hunks.is_some() || diff.external_blob.is_some();
     let secrets_hidden = diff.secrets_hidden.saturating_add(counter.redactions as u32);
     DiffSummary {
         files_changed: diff.files_changed,
         insertions: diff.insertions,
         deletions: diff.deletions,
+        paths,
         patch_omitted: diff.patch_omitted || (had_patch && hunks.is_none()),
         inline_hunks: hunks,
         external_blob: None,
@@ -293,19 +328,23 @@ pub fn fit_event(event: &mut Event, max_bytes: usize) -> Option<Vec<u8>> {
     }
     event.capabilities.can_edit_args = false;
     event.redacted = true;
+    // A grant is suggested only for a command the phone sees whole.
+    event.suggested_grants.clear();
     if let Some(diff) = event.diff_summary.as_mut() {
         if diff.inline_hunks.take().is_some() {
             diff.patch_omitted = true;
         }
+        // Without its paths the event takes no line comments.
+        diff.paths.clear();
     }
     if let Some(action) = event.action.as_mut() {
         action.redacted = true;
         if let Some(args) = action.args.take() {
-            let bytes = serde_json::to_vec(&args).map(|b| b.len()).unwrap_or(0);
-            action.args = Some(serde_json::json!({
+            let bytes = args.as_bytes().len();
+            action.args = Some(note_text(&serde_json::json!({
                 "latch_note": "The arguments are too large to show.",
                 "bytes": bytes,
-            }));
+            })));
         }
         if let Some(command) = action.command.take() {
             action.command = Some(cut(&command, 500).unwrap_or(command));
@@ -344,8 +383,39 @@ mod tests {
         assert!(!shown.altered);
         assert_eq!(shown.redactions, 0);
         assert_eq!(shown.command, input.command);
-        assert_eq!(shown.args, input.args);
+        // The event carries the arguments as text: the same text the
+        // digest of the real action covers, since nothing was changed.
+        let text = shown.args.as_ref().unwrap();
+        assert_eq!(text.as_str(), crate::core::args_text(input.args.as_ref().unwrap()));
+        assert_eq!(Some(text.to_value()), input.args);
         assert_eq!(shown.cwd, input.cwd);
+        let event_action = latch_proto::event::Action {
+            tool: shown.tool.clone(),
+            command: shown.command.clone(),
+            args: shown.args.clone(),
+            cwd: shown.cwd.clone(),
+            risk_level: latch_proto::event::RiskLevel::Low,
+            risk_reasons: vec![],
+            redacted: false,
+        };
+        assert_eq!(event_action.digest(), crate::core::action_digest(&input));
+    }
+
+    #[test]
+    fn arguments_nested_too_deeply_are_described_and_still_have_a_digest() {
+        let mut deep = json!("x");
+        for _ in 0..80 {
+            deep = json!([deep]);
+        }
+        let input = action(None, Some(deep));
+        let shown = show_action(&input, Some(&options())).unwrap();
+        assert!(shown.altered, "the phone is told that it does not see the real arguments");
+        let note = shown.args.unwrap().to_value();
+        assert_eq!(note["latch_note"], "The arguments are nested too deeply to show.");
+        // The real action still has a digest, over the text the daemon wrote.
+        let mut other = input.clone();
+        other.args = Some(json!("x"));
+        assert_ne!(crate::core::action_digest(&input), crate::core::action_digest(&other));
     }
 
     #[test]
@@ -368,7 +438,7 @@ mod tests {
         assert!(text.contains("[REDACTED:"), "{text}");
         // What is not a secret stays readable.
         assert!(shown.command.as_deref().unwrap().ends_with(" ./migrate"));
-        assert_eq!(shown.args.as_ref().unwrap()["env"]["DEBUG"], "1");
+        assert_eq!(shown.args.as_ref().unwrap().to_value()["env"]["DEBUG"], "1");
     }
 
     #[test]
@@ -393,7 +463,7 @@ mod tests {
         let input = action(None, Some(json!({"file_path": "/work/app/src/big.rs", "content": megabyte})));
         let shown = show_action(&input, Some(&options())).unwrap();
         assert!(shown.altered);
-        let args = shown.args.unwrap();
+        let args = shown.args.unwrap().to_value();
         assert_eq!(args["file_path"], "/work/app/src/big.rs");
         let content = args["content"].as_str().unwrap();
         assert!(content.chars().count() < MAX_ARG_STRING_CHARS + 60);
@@ -403,7 +473,7 @@ mod tests {
         let many: Vec<String> = (0..400).map(|n| format!("item {n} {}", "x".repeat(60))).collect();
         let shown = show_action(&action(None, Some(json!({"items": many, "other": 1}))), Some(&options())).unwrap();
         assert!(shown.altered);
-        let note = shown.args.unwrap();
+        let note = shown.args.unwrap().to_value();
         assert_eq!(note["latch_note"], "The arguments are too large to show.");
         assert_eq!(note["keys"], json!(["items", "other"]));
         assert!(note["bytes"].as_u64().unwrap() > MAX_ARGS_BYTES as u64);
@@ -435,6 +505,7 @@ mod tests {
             hidden_by_repository_rules: 9,
             nested_repositories: vec!["vendor/sdk".into(), format!("DB_PASSWORD={secret}"), "x".repeat(5000)],
             patch_omitted: false,
+            paths: Vec::new(),
         };
         let shown = show_diff(&diff, Some(&options()));
         assert_eq!((shown.files_changed, shown.insertions, shown.deletions), (2, 1, 1));
@@ -472,6 +543,50 @@ mod tests {
         assert!(!diff_is_redacted(&counts));
     }
 
+    #[test]
+    fn a_diff_lists_only_paths_that_can_be_shown() {
+        let secret = password();
+        let diff = DiffSummary {
+            files_changed: 7,
+            paths: vec![
+                "src/a.rs".into(),
+                "docs/caf\u{e9} menu.md".into(),
+                // Listed twice: once is enough.
+                "src/a.rs".into(),
+                // Cannot be shown on one line.
+                "src/odd\nname.rs".into(),
+                String::new(),
+                "x".repeat(latch_proto::event::DIFF_PATH_MAX_BYTES + 1),
+                // A secret in a path is replaced, as it is in the patch.
+                format!("conf/DB_PASSWORD={secret}.env"),
+            ],
+            ..DiffSummary::default()
+        };
+        let shown = show_diff(&diff, Some(&options()));
+        assert_eq!(shown.files_changed, 7);
+        assert_eq!(shown.paths.len(), 3, "{:?}", shown.paths);
+        assert_eq!(&shown.paths[..2], ["src/a.rs", "docs/caf\u{e9} menu.md"]);
+        assert!(shown.paths[2].starts_with("conf/") && !shown.paths[2].contains(&secret));
+        assert_eq!(shown.secrets_hidden, 1);
+
+        // No more than the protocol's number of paths, nor than this
+        // daemon's own limit on their size.
+        let many = DiffSummary { paths: (0..150).map(|n| format!("f{n}")).collect(), ..DiffSummary::default() };
+        let shown = show_diff(&many, Some(&options()));
+        assert_eq!(shown.paths.len(), DIFF_PATHS_MAX);
+        assert_eq!(shown.paths[99], "f99");
+        let long = DiffSummary { paths: (0..20).map(|n| format!("{n:0>500}")).collect(), ..DiffSummary::default() };
+        let shown = show_diff(&long, Some(&options()));
+        assert_eq!(shown.paths.len(), MAX_PATHS_BYTES / 500);
+
+        // An event that had to be cut to fit loses its paths, and with them
+        // its line comments.
+        let mut large = event("x".repeat(70_000), json!({}));
+        large.diff_summary = Some(DiffSummary { paths: vec!["src/a.rs".into()], ..DiffSummary::default() });
+        assert!(fit_event(&mut large, MAX_PAYLOAD).is_some());
+        assert!(large.diff_summary.unwrap().paths.is_empty());
+    }
+
     fn event(command: String, args: Value) -> Event {
         Event {
             schema_version: latch_proto::SCHEMA_VERSION.into(),
@@ -482,7 +597,7 @@ mod tests {
             action: Some(Action {
                 tool: "Bash".into(),
                 command: Some(command),
-                args: Some(args),
+                args: Some(JsonText::from_value(&args).unwrap()),
                 cwd: None,
                 risk_level: RiskLevel::Medium,
                 risk_reasons: vec![],
@@ -492,6 +607,7 @@ mod tests {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
+            suggested_grants: Vec::new(),
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false },
             integrity: Integrity {
                 action_sha256: Some([7; 32]),
@@ -537,7 +653,7 @@ mod tests {
         assert!(large.redacted && large.diff_summary.as_ref().unwrap().patch_omitted);
         let action = large.action.as_ref().unwrap();
         assert!(action.redacted);
-        assert_eq!(action.args.as_ref().unwrap()["latch_note"], "The arguments are too large to show.");
+        assert_eq!(action.args.as_ref().unwrap().to_value()["latch_note"], "The arguments are too large to show.");
         assert!(action.command.as_ref().unwrap().contains("more bytes not shown"));
         // The digest still names the real action.
         assert_eq!(large.integrity.action_sha256, Some([7; 32]));

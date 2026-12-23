@@ -110,7 +110,9 @@ impl Policy {
     ///   every action with the reason [`Reason::LatchTampering`].
     /// - A tool that puts a question to the user always asks, unless an allow
     ///   rule names it: to allow it would answer the question.
-    /// - A grant covers commands of low and medium risk only.
+    /// - A grant covers commands of low and medium risk only, and never one
+    ///   of a higher risk than the action it was given for
+    ///   ([`crate::ActiveGrant::max_risk`]).
     /// - An allow rule for commands covers up to high risk, never critical.
     /// - An allow rule for a tool covers low and medium risk only.
     /// - A `high_risk` or `ask` rule wins over allow rules. A grant can answer
@@ -141,6 +143,7 @@ impl Policy {
             let grant = grants
                 .active(context)
                 .filter(|_| assessment.risk_level < RiskLevel::High && analysis.is_command)
+                .filter(|grant| assessment.risk_level <= *grant.max_risk())
                 .find(|grant| allow_matches(grant.pattern(), part.part));
             if let Some(grant) = grant {
                 used = Some(format!("temporary grant `{}`", grant.pattern().as_str()));

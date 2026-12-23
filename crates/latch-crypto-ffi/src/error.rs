@@ -50,10 +50,22 @@ pub enum LatchError {
     #[error("the envelope is older than the keys the session keeps")]
     TooOld,
     /// The envelope is more than 65536 messages ahead of the last one
-    /// opened. If every new envelope fails this way the session cannot
-    /// catch up, and the user has to pair again.
+    /// opened. The session cannot catch up, and the user has to pair
+    /// again. Pass the envelope to `session_broken_request`, which says
+    /// whether to tell the workstation.
     #[error("the envelope is too far ahead of the last one opened")]
     TooFarAhead,
+    /// The envelope names a session this phone does not hold for this
+    /// pairing. The session state is unchanged. Pass the envelope to
+    /// `session_broken_request`, which says whether to tell the
+    /// workstation.
+    #[error("the envelope names a session this phone does not hold")]
+    UnknownSession,
+    /// A "session broken" notice does not count: it is not signed by the
+    /// workstation of this pairing, or it is about another pairing or
+    /// another session. Ignore it: mark nothing and show nothing.
+    #[error("the notice does not count and is ignored")]
+    NoticeIgnored,
     /// The message does not fit in one envelope.
     #[error("the message is too large for one envelope")]
     TooLarge,
@@ -73,10 +85,16 @@ pub enum LatchError {
     /// carried. Leave the field out.
     #[error("the decision carries a field its kind does not take")]
     DecisionUnexpectedField,
-    /// The pattern grant has a blank pattern, or a lifetime of zero or of
-    /// more than `max_grant_ttl_seconds()`.
-    #[error("the pattern grant is blank or its lifetime is out of range")]
+    /// The pattern grant is not one of `EventSummary.suggested_grants`,
+    /// unchanged. An app never builds a grant itself.
+    #[error("the pattern grant is not one the event suggested")]
     InvalidGrant,
+    /// A line comment names a path that is not in
+    /// `EventSummary.comment_paths`, has line 0, has a text that is blank,
+    /// too long or holds a control character, or the comments are over a
+    /// limit of `comment_limits()`.
+    #[error("a line comment is not about this event's diff, or the comments are over a limit")]
+    InvalidComments,
     /// The decision's user presence is weaker than this event and kind
     /// need: `NotVerified` for any decision, or less than `Biometric` for
     /// one of `EventSummary.biometric_decisions`.
@@ -87,6 +105,22 @@ pub enum LatchError {
     /// sealed and the session state is unchanged.
     #[error("the signature is malformed or does not verify")]
     InvalidSignature,
+    /// The value handed over as the workstation's reveal is not the one the
+    /// pairing link committed to. Stop the pairing: show no code, delete
+    /// the state and the keys of this attempt, and tell the user that
+    /// somebody may be interfering. Report it; do not retry with another
+    /// value.
+    #[error("the revealed pairing value does not match the pairing link")]
+    PairingRevealMismatch,
+    /// The envelope decrypted with this pairing's keys, and what is inside
+    /// is not signed by the workstation's identity key for this place in
+    /// the session. The workstation did not send it: somebody who holds
+    /// the session's keys did. Nothing of the message is returned and the
+    /// session state is unchanged. Show nothing from it, drop the envelope,
+    /// and report it to the user as a possible attack: the pairing's keys
+    /// may have been copied, and pairing again gives new ones.
+    #[error("the message is not signed by the workstation")]
+    ForgedMessage,
     /// The downloaded blob is not the one the event names.
     #[error("the blob does not match the hash in its event")]
     BlobMismatch,
@@ -112,8 +146,18 @@ impl From<CryptoError> for LatchError {
             // `DeviceKey` is the workstation's refusal of a phone's key at
             // pairing. A phone refuses the same keys before it sends them.
             CryptoError::Key | CryptoError::DeviceKey(_) => LatchError::InvalidKey,
+            // The bindings derive the identifier from the key, so this is
+            // reached only through an argument that names another device.
+            CryptoError::DeviceId => LatchError::InvalidArgument("device_id"),
+            CryptoError::RevealMismatch => LatchError::PairingRevealMismatch,
             CryptoError::Signature => LatchError::InvalidSignature,
+            CryptoError::MessageSignature => LatchError::ForgedMessage,
+            // The bindings hold the phone's end only: they never seal a
+            // workstation's message, and open one only with the signed call.
+            CryptoError::SignatureRequired => LatchError::Internal,
             CryptoError::State => LatchError::InvalidState,
+            CryptoError::UnknownSession => LatchError::UnknownSession,
+            CryptoError::Notice(_) => LatchError::NoticeIgnored,
         }
     }
 }
@@ -153,8 +197,13 @@ mod tests {
             (Key, LatchError::InvalidKey),
             (DeviceKey("decision_key"), LatchError::InvalidKey),
             (DeviceKey("auth_key"), LatchError::InvalidKey),
+            (DeviceId, LatchError::InvalidArgument("device_id")),
             (Signature, LatchError::InvalidSignature),
+            (MessageSignature, LatchError::ForgedMessage),
+            (SignatureRequired, LatchError::Internal),
             (State, LatchError::InvalidState),
+            (UnknownSession, LatchError::UnknownSession),
+            (Notice("it names another session"), LatchError::NoticeIgnored),
         ];
         for (from, to) in table {
             assert_eq!(LatchError::from(from), to);

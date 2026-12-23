@@ -1,6 +1,7 @@
 //! Vectors for envelopes and the ratchet.
 
 use latch_crypto::session::{Role, Session};
+use latch_proto::phone::{workstation_message_signing_input, WorkstationMessage};
 use serde::{Deserialize, Serialize};
 
 use crate::fixtures;
@@ -18,6 +19,9 @@ pub struct EnvelopeFile {
     pub workstation_id: String,
     /// Device identifier of the session.
     pub device_id: String,
+    /// The session's identifier, 16 bytes (a chosen value: a real one comes
+    /// from the pairing handshake).
+    pub session_id_hex: String,
     /// Chain key at position 0, workstation to phone (fake).
     pub workstation_to_phone_chain_key_hex: String,
     /// Chain key at position 0, phone to workstation (fake).
@@ -28,6 +32,69 @@ pub struct EnvelopeFile {
     pub sequences: Vec<Sequence>,
     /// Envelopes that MUST be refused, each delivered to a fresh receiver.
     pub rejections: Vec<EnvelopeRejection>,
+    /// What travels in the direction workstation to phone: messages signed
+    /// by the workstation's identity key, and payloads a phone MUST refuse
+    /// although their envelope opens.
+    pub signed_messages: SignedMessages,
+}
+
+/// Messages signed by the workstation's identity key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedMessages {
+    /// What the section holds.
+    pub description: String,
+    /// Ed25519 secret key of the workstation's identity (fake).
+    pub identity_secret_hex: String,
+    /// Ed25519 public key: the `i` of the pairing link.
+    pub identity_public_hex: String,
+    /// Messages the workstation signs and seals, in order, in a new session
+    /// with this file's identifiers and chain keys.
+    pub messages: Vec<SignedMessage>,
+    /// Envelopes that authenticate and whose payload is not a message the
+    /// workstation signed for that place. Each is delivered to a new phone
+    /// session, which MUST refuse it and stay exactly as it was.
+    pub rejections: Vec<SignedRejection>,
+}
+
+/// One signed message and its envelope.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedMessage {
+    /// Short name.
+    pub name: String,
+    /// What the case shows.
+    pub description: String,
+    /// The sequence number in the envelope's header.
+    pub seq: u64,
+    /// The 24-byte nonce (fixed for the vector).
+    pub nonce_hex: String,
+    /// The message: the JSON text of a `WorkstationMessage`.
+    pub message: String,
+    /// The signed bytes, split into named parts.
+    pub signing_input_parts: Vec<Part>,
+    /// The signed bytes.
+    pub signing_input_hex: String,
+    /// The 64-byte Ed25519 signature.
+    pub signature_hex: String,
+    /// The payload of the envelope: the signature, then the message.
+    pub payload_hex: String,
+    /// The envelope.
+    pub envelope_hex: String,
+}
+
+/// An envelope whose payload a phone must refuse.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedRejection {
+    /// Short name.
+    pub name: String,
+    /// What is wrong.
+    pub description: String,
+    /// The payload inside the envelope.
+    pub payload_hex: String,
+    /// The envelope. It carries sequence number 0 and authenticates.
+    pub envelope_hex: String,
+    /// The error. The phone's session MUST be unchanged, and the first of
+    /// `messages`, which has the same sequence number, MUST still open.
+    pub expected_error: String,
 }
 
 /// One sealed envelope.
@@ -53,7 +120,7 @@ pub struct SealVector {
     pub payload_hex: String,
     /// The payload as text, when it is text.
     pub payload_text: Option<String>,
-    /// The 15 header bytes, split into fields.
+    /// The 31 header bytes, split into fields.
     pub header_parts: Vec<Part>,
     /// The associated data, split into fields.
     pub associated_data_parts: Vec<Part>,
@@ -117,12 +184,17 @@ pub struct EnvelopeRejection {
     pub receiver_workstation_id: String,
     /// The device identifier the receiver's session holds.
     pub receiver_device_id: String,
+    /// The session identifier the receiver's session holds.
+    pub receiver_session_id_hex: String,
     /// Envelopes the receiver opens successfully first.
     pub opened_first_hex: Vec<String>,
     /// The envelope that must be refused.
     pub envelope_hex: String,
     /// The error `open` returns. The receiver's state MUST be unchanged.
     pub expected_error: String,
+    /// Whether the receiver answers this refusal with a "session broken"
+    /// notice (subject to the limit of one in ten minutes).
+    pub calls_for_notice: bool,
     /// An envelope that MUST still open after the refusal.
     pub then_opens: Option<ThenOpens>,
 }
@@ -158,15 +230,16 @@ fn direction(sender: Role) -> u8 {
     }
 }
 
-/// Builds a session at position 0 from two chain keys.
+/// Builds a session at position 0 from an identifier and two chain keys.
 pub fn session(
     role: Role,
     workstation_id: &str,
     device_id: &str,
+    session_id: &[u8; 16],
     workstation_to_phone: &[u8; 32],
     phone_to_workstation: &[u8; 32],
 ) -> Session {
-    Session::from_chain_keys(role, workstation_id, device_id, *workstation_to_phone, *phone_to_workstation)
+    Session::from_chain_keys(role, workstation_id, device_id, *session_id, *workstation_to_phone, *phone_to_workstation)
 }
 
 /// The receiving half of a session's stored state: the next expected
@@ -220,6 +293,7 @@ fn stream(sender: Role, count: u64) -> Vec<Vec<u8>> {
         sender,
         &fixtures::workstation_id(),
         &fixtures::device_id(),
+        &fixtures::SESSION_ID,
         &fixtures::CHAIN_WORKSTATION_TO_PHONE,
         &fixtures::CHAIN_PHONE_TO_WORKSTATION,
     );
@@ -233,7 +307,7 @@ fn stream(sender: Role, count: u64) -> Vec<Vec<u8>> {
 /// sequence number by sealing every message before it.
 fn far_envelope(from: &([u8; 32], u64), seq: u64) -> Vec<u8> {
     let chain_key = manual::chain_key_at(&from.0, seq - from.1);
-    let header = manual::header(direction(Role::Workstation), 0, seq);
+    let header = manual::header(direction(Role::Workstation), &fixtures::SESSION_ID, 0, seq);
     let aad = manual::associated_data(&header, &fixtures::workstation_id(), &fixtures::device_id());
     manual::seal_framed(
         &manual::message_key(&chain_key),
@@ -253,9 +327,10 @@ fn initial_chain(sender: Role) -> [u8; 32] {
 
 fn header_parts(sender: Role, seq: u64) -> Parts {
     Parts::new()
-        .raw("version", &[1])
+        .raw("version", &[2])
         .raw("suite", &[1])
         .raw("direction", &[direction(sender)])
+        .raw("session identifier", &fixtures::SESSION_ID)
         .raw("epoch", &0u32.to_be_bytes())
         .raw("sequence number", &seq.to_be_bytes())
 }
@@ -302,6 +377,7 @@ impl Scenario {
                 receiver,
                 &fixtures::workstation_id(),
                 &fixtures::device_id(),
+                &fixtures::SESSION_ID,
                 &fixtures::CHAIN_WORKSTATION_TO_PHONE,
                 &fixtures::CHAIN_PHONE_TO_WORKSTATION,
             ),
@@ -310,7 +386,7 @@ impl Scenario {
     }
 
     fn deliver(mut self, note: &str, seq: u64, envelope: &[u8]) -> Self {
-        let result = self.receiver.open(envelope);
+        let result = self.receiver.open_payload(envelope);
         let (next, skipped, floor) = receive_state(&self.receiver);
         self.steps.push(Step {
             note: note.into(),
@@ -451,8 +527,10 @@ fn build() -> EnvelopeFile {
         receiver: "phone".into(),
         receiver_workstation_id: workstation_id.clone(),
         receiver_device_id: device_id.clone(),
+        receiver_session_id_hex: hex::encode(fixtures::SESSION_ID),
         opened_first_hex: Vec::new(),
         envelope_hex: hex::encode(envelope),
+        calls_for_notice: matches!(expected_error, "unknown_session" | "too_far_ahead"),
         expected_error: expected_error.into(),
         then_opens: then_good.clone(),
     };
@@ -470,7 +548,7 @@ fn build() -> EnvelopeFile {
     // Envelopes that authenticate but hold badly framed plaintext. They use
     // the genuine key for workstation message 0.
     let key0 = manual::message_key(&fixtures::CHAIN_WORKSTATION_TO_PHONE);
-    let header0 = manual::header(0, 0, 0);
+    let header0 = manual::header(0, &fixtures::SESSION_ID, 0, 0);
     let aad0 = manual::associated_data(&header0, &workstation_id, &device_id);
     let nonce0 = nonce_for(Role::Workstation, 0);
     let framed_bad = |change: &dyn Fn(&mut Vec<u8>)| {
@@ -480,7 +558,14 @@ fn build() -> EnvelopeFile {
     };
 
     let mut rejections = vec![
-        reject("header_version", "Byte 0 (version) is 2.", with_byte(0, 2), "envelope: unsupported version"),
+        reject("header_version", "Byte 0 (version) is 3.", with_byte(0, 3), "envelope: unsupported version"),
+        reject(
+            "header_version_before",
+            "Byte 0 (version) is 1, the version whose header had no session identifier. There is no reading of \
+             older envelopes.",
+            with_byte(0, 1),
+            "envelope: unsupported version",
+        ),
         reject("header_suite", "Byte 1 (suite) is 2.", with_byte(1, 2), "envelope: unsupported suite"),
         reject(
             "header_direction_is_receivers_own",
@@ -489,16 +574,16 @@ fn build() -> EnvelopeFile {
             "wrong_session",
         ),
         reject("header_direction_unknown", "Byte 2 (direction) is 2.", with_byte(2, 2), "envelope: bad direction"),
-        reject("header_epoch", "The epoch is 1. The session is at epoch 0.", with_byte(6, 1), "wrong_session"),
+        reject("header_epoch", "The epoch is 1. The session is at epoch 0.", with_byte(22, 1), "wrong_session"),
         reject(
             "header_sequence_number",
             "The sequence number was changed from 0 to 3. The receiver derives the key for 3, and authentication \
              fails. It must not keep the keys for 0, 1 and 2 that it derived on the way.",
-            with_byte(14, 3),
+            with_byte(30, 3),
             "authentication",
         ),
-        reject("nonce_altered", "One bit of the nonce is flipped.", flipped(15), "authentication"),
-        reject("ciphertext_altered", "One bit of the first ciphertext byte is flipped.", flipped(39), "authentication"),
+        reject("nonce_altered", "One bit of the nonce is flipped.", flipped(31), "authentication"),
+        reject("ciphertext_altered", "One bit of the first ciphertext byte is flipped.", flipped(55), "authentication"),
         reject("tag_altered", "One bit of the last tag byte is flipped.", flipped(good.len() - 1), "authentication"),
         reject(
             "last_byte_missing",
@@ -508,8 +593,8 @@ fn build() -> EnvelopeFile {
         ),
         reject(
             "too_short",
-            "54 bytes: one less than a header, a nonce and a tag.",
-            good[..54].to_vec(),
+            "70 bytes: one less than a header, a nonce and a tag.",
+            good[..70].to_vec(),
             "envelope: too short",
         ),
         reject(
@@ -593,7 +678,7 @@ fn build() -> EnvelopeFile {
     ));
 
     let mut forged = good.clone();
-    forged[7..15].copy_from_slice(&65_536u64.to_be_bytes());
+    forged[23..31].copy_from_slice(&65_536u64.to_be_bytes());
     rejections.push(reject(
         "forged_far_ahead",
         "Message 0 with its sequence number changed to 65536, the furthest a receiver will go. The receiver walks \
@@ -601,6 +686,72 @@ fn build() -> EnvelopeFile {
         forged,
         "authentication",
     ));
+
+    // The session identifier.
+    let other_id = fixtures::OTHER_SESSION_ID;
+    let mut foreign_session = session(
+        Role::Workstation,
+        &workstation_id,
+        &device_id,
+        &other_id,
+        &fixtures::CHAIN_WORKSTATION_TO_PHONE,
+        &fixtures::CHAIN_PHONE_TO_WORKSTATION,
+    );
+    let foreign = foreign_session
+        .seal_with_nonce(&payload_for(Role::Workstation, 0), nonce_for(Role::Workstation, 0))
+        .expect("payload fits");
+    rejections.push(reject(
+        "session_unknown",
+        "A genuine envelope of another session between the same two parties: the same chain keys, another session \
+         identifier. The receiver holds no such session and says so without using a key.",
+        foreign.clone(),
+        "unknown_session",
+    ));
+    let mut foreign_far = foreign.clone();
+    foreign_far[23..31].copy_from_slice(&u64::MAX.to_be_bytes());
+    rejections.push(reject(
+        "session_unknown_and_far_ahead",
+        "The same, with the largest sequence number. The session identifier is looked at before the sequence \
+         number.",
+        foreign_far,
+        "unknown_session",
+    ));
+    let mut foreign_epoch = foreign.clone();
+    foreign_epoch[22] = 1;
+    rejections.push(reject(
+        "session_unknown_and_another_epoch",
+        "The same, with epoch 1. The session identifier is looked at before the epoch.",
+        foreign_epoch,
+        "unknown_session",
+    ));
+    rejections.push(reject(
+        "session_unknown_bit",
+        "Message 0 with one bit of its session identifier flipped.",
+        flipped(18),
+        "unknown_session",
+    ));
+    let mut renamed = foreign.clone();
+    renamed[3..19].copy_from_slice(&fixtures::SESSION_ID);
+    rejections.push(reject(
+        "session_identifier_rewritten",
+        "The envelope of the other session with its identifier overwritten by the receiver's. The identifier is \
+         part of the associated data, so the envelope does not authenticate.",
+        renamed,
+        "authentication",
+    ));
+    let mut own_foreign = reject(
+        "own_direction_and_another_session",
+        "An envelope in the receiver's own sending direction that names another session. The direction is looked \
+         at first: this is not a reason for a notice.",
+        {
+            let mut envelope = p(0).to_vec();
+            envelope[3] ^= 1;
+            envelope
+        },
+        "wrong_session",
+    );
+    own_foreign.then_opens = then_good.clone();
+    rejections.push(own_foreign);
 
     let mut too_old = reject(
         "too_old",
@@ -615,10 +766,17 @@ fn build() -> EnvelopeFile {
     });
     rejections.push(too_old);
 
+    let signed_messages = signed_messages();
+
     EnvelopeFile {
         description: "Envelope sealing and opening, and the ratchet (docs/protocol/03-envelope.md).".into(),
         notes: vec![
-            "A session starts with the two chain keys given here at position 0, epoch 0.".into(),
+            "A session starts with the two chain keys given here at position 0, epoch 0, and has the session \
+             identifier given here."
+                .into(),
+            "`calls_for_notice` is true for the two refusals that are answered with a \"session broken\" notice: \
+             unknown_session and too_far_ahead. See notice.json."
+                .into(),
             "Message n from the workstation uses nonce 30 (16 times) followed by n as 8 big-endian bytes; from the \
              phone, 31 (16 times) followed by n. Fixed nonces are for vectors only: a real sender uses 24 random \
              bytes."
@@ -637,23 +795,224 @@ fn build() -> EnvelopeFile {
             "Not in this file, because of size: a body longer than 66064 bytes is refused with too_large before \
              any key is derived."
                 .into(),
+            "`seal`, `sequences` and `rejections` are about the envelope alone: their payloads are any bytes, in              either direction. What a workstation really puts into an envelope is in `signed_messages`: a 64-byte              Ed25519 signature by its identity key, then the message. A phone verifies the signature before it              reads the message, and before its session changes."
+                .into(),
             "All keys are fake test values.".into(),
         ],
         workstation_id,
         device_id,
+        session_id_hex: hex::encode(fixtures::SESSION_ID),
         workstation_to_phone_chain_key_hex: hex::encode(fixtures::CHAIN_WORKSTATION_TO_PHONE),
         phone_to_workstation_chain_key_hex: hex::encode(fixtures::CHAIN_PHONE_TO_WORKSTATION),
         seal,
         sequences,
         rejections,
+        signed_messages,
     }
 }
 
-fn fresh(file: &EnvelopeFile, receiver: Role, workstation_id: &str, device_id: &str) -> Result<Session, String> {
+/// Nonce of the signed message at `seq`, and of rejection `index`: sixteen
+/// bytes of `0x32` or `0x33`, then the number.
+fn signed_nonce(rejection: bool, number: u64) -> [u8; 24] {
+    let mut nonce = [0x32 + u8::from(rejection); 24];
+    nonce[16..].copy_from_slice(&number.to_be_bytes());
+    nonce
+}
+
+/// The signing input of a message, built from the rules in
+/// `docs/protocol/03-envelope.md` and not by calling the library.
+pub fn message_signing_parts(
+    workstation_id: &str,
+    device_id: &str,
+    session_id: &[u8; 16],
+    epoch: u32,
+    seq: u64,
+    message: &[u8],
+) -> Parts {
+    Parts::new()
+        .raw("tag", b"latch/v1/workstation-message\0")
+        .field("workstation_id", workstation_id.as_bytes())
+        .field("device_id", device_id.as_bytes())
+        .raw("session_id", session_id)
+        .raw("epoch", &epoch.to_be_bytes())
+        .raw("seq", &seq.to_be_bytes())
+        .field("message", message)
+}
+
+fn new_session(role: Role) -> Session {
+    session(
+        role,
+        &fixtures::workstation_id(),
+        &fixtures::device_id(),
+        &fixtures::SESSION_ID,
+        &fixtures::CHAIN_WORKSTATION_TO_PHONE,
+        &fixtures::CHAIN_PHONE_TO_WORKSTATION,
+    )
+}
+
+fn signed_messages() -> SignedMessages {
+    let identity = fixtures::identity();
+    let other = latch_crypto::keys::SigningIdentity::from_bytes(&fixtures::OTHER_SIGNING_SECRET);
+    let (workstation_id, device_id) = (fixtures::workstation_id(), fixtures::device_id());
+    let json = |message: &WorkstationMessage| serde_json::to_string(message).expect("messages serialise");
+    let texts = [
+        (
+            "paired",
+            "The first message of a session.",
+            json(&WorkstationMessage::Paired {
+                workstation_id: workstation_id.clone(),
+                workstation_label: fixtures::WORKSTATION_LABEL.into(),
+            }),
+        ),
+        (
+            "event",
+            "An approval request.",
+            json(&WorkstationMessage::Event {
+                event: Box::new(fixtures::approval_event(latch_proto::event::RiskLevel::Medium)),
+            }),
+        ),
+        (
+            "decision_refused",
+            "The workstation did not accept a decision.",
+            json(&WorkstationMessage::DecisionRefused {
+                event_id: fixtures::event_id(),
+                reason: latch_proto::phone::RefusalReason::Expired,
+            }),
+        ),
+        (
+            "unknown_type",
+            "A message of a type this version does not know is signed like any other, and verified before its \
+             type is read.",
+            r#"{"type":"future_message","text":"hello"}"#.to_owned(),
+        ),
+    ];
+    let mut workstation = new_session(Role::Workstation);
+    let mut messages = Vec::new();
+    for (seq, (name, description, message)) in texts.into_iter().enumerate() {
+        let seq = seq as u64;
+        let parts =
+            message_signing_parts(&workstation_id, &device_id, &fixtures::SESSION_ID, 0, seq, message.as_bytes());
+        let input = parts.bytes();
+        let signature = identity.sign(&input);
+        let nonce = signed_nonce(false, seq);
+        let prepared = workstation
+            .prepare_seal_signed_with_nonce(message.as_bytes(), &|bytes| identity.sign(bytes), nonce)
+            .expect("message fits");
+        workstation.commit_seal(&prepared).expect("the envelope is the next one");
+        assert_eq!(prepared.seq, seq);
+        messages.push(SignedMessage {
+            name: name.into(),
+            description: description.into(),
+            seq,
+            nonce_hex: hex::encode(nonce),
+            signing_input_parts: parts.into_vec(),
+            signing_input_hex: hex::encode(&input),
+            signature_hex: hex::encode(signature),
+            payload_hex: hex::encode([&signature[..], message.as_bytes()].concat()),
+            envelope_hex: hex::encode(prepared.envelope),
+            message,
+        });
+    }
+
+    // What someone can seal who holds the session's keys and not the
+    // identity key: any payload, at sequence number 0.
+    let first = messages[0].message.clone().into_bytes();
+    let second = messages[1].message.clone().into_bytes();
+    let sign_for = |workstation: &str, device: &str, session_id: &[u8; 16], epoch: u32, seq: u64, message: &[u8]| {
+        identity.sign(&workstation_message_signing_input(workstation, device, session_id, epoch, seq, message)).to_vec()
+    };
+    let good = sign_for(&workstation_id, &device_id, &fixtures::SESSION_ID, 0, 0, &first);
+    let mut one_bit = good.clone();
+    one_bit[0] ^= 0x01;
+    let other_input =
+        workstation_message_signing_input(&workstation_id, &device_id, &fixtures::SESSION_ID, 0, 0, &first);
+    let with = |signature: &[u8], message: &[u8]| [signature, message].concat();
+    let cases: Vec<(&str, &str, Vec<u8>)> = vec![
+        ("unsigned", "The message alone, with no signature before it.", first.clone()),
+        ("empty", "An empty payload.", Vec::new()),
+        ("too_short", "63 bytes: shorter than a signature.", vec![0x7b; 63]),
+        ("zero_signature", "64 zero bytes where the signature goes.", with(&[0; 64], &first)),
+        ("other_key", "Signed by a key that is not the workstation's identity key.", {
+            with(&other.sign(&other_input), &first)
+        }),
+        ("altered_signature", "One bit of the signature is changed.", with(&one_bit, &first)),
+        ("other_message", "The signature of the first message, before the text of the second.", with(&good, &second)),
+        ("altered_message", "One space is added after the message.", with(&good, &[&first[..], b" "].concat())),
+        (
+            "moved_from_position_1",
+            "The whole payload of the second message, which was signed for sequence number 1, in an envelope \
+             with sequence number 0.",
+            unhex(&messages[1].payload_hex).expect("own hex"),
+        ),
+        (
+            "signed_for_another_session",
+            "Signed for a session of the same workstation and device with another identifier.",
+            with(&sign_for(&workstation_id, &device_id, &fixtures::OTHER_SESSION_ID, 0, 0, &first), &first),
+        ),
+        (
+            "signed_for_another_device",
+            "Signed for another device of the same workstation.",
+            with(&sign_for(&workstation_id, "dev_other", &fixtures::SESSION_ID, 0, 0, &first), &first),
+        ),
+        (
+            "signed_for_another_workstation",
+            "Signed with another workstation identifier.",
+            with(&sign_for("wks_other", &device_id, &fixtures::SESSION_ID, 0, 0, &first), &first),
+        ),
+        (
+            "signed_for_another_epoch",
+            "Signed for epoch 1.",
+            with(&sign_for(&workstation_id, &device_id, &fixtures::SESSION_ID, 1, 0, &first), &first),
+        ),
+        (
+            "signature_over_the_message_alone",
+            "An Ed25519 signature by the identity key over the message, without the label and the other fields.",
+            with(&identity.sign(&first), &first),
+        ),
+    ];
+    let rejections = cases
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, description, payload))| {
+            let envelope = new_session(Role::Workstation)
+                .seal_with_nonce(&payload, signed_nonce(true, index as u64))
+                .expect("payload fits");
+            SignedRejection {
+                name: name.into(),
+                description: description.into(),
+                payload_hex: hex::encode(&payload),
+                envelope_hex: hex::encode(envelope),
+                expected_error: "message_signature".into(),
+            }
+        })
+        .collect();
+
+    SignedMessages {
+        description: "In the direction workstation to phone, the payload of an envelope is a 64-byte Ed25519 \
+                      signature by the workstation's identity key followed by the message. The signature covers \
+                      the label, both identifiers, the session identifier, the epoch, the envelope's sequence \
+                      number and the message. Signed messages use nonce 32 (16 times) followed by the sequence \
+                      number; rejections use 33 (16 times) followed by their index."
+            .into(),
+        identity_secret_hex: hex::encode(fixtures::IDENTITY_SECRET),
+        identity_public_hex: hex::encode(identity.public()),
+        messages,
+        rejections,
+    }
+}
+
+fn fresh(
+    file: &EnvelopeFile,
+    receiver: Role,
+    workstation_id: &str,
+    device_id: &str,
+    session_id_hex: &str,
+) -> Result<Session, String> {
     Ok(session(
         receiver,
         workstation_id,
         device_id,
+        &unhex_n(session_id_hex)?,
         &unhex_n(&file.workstation_to_phone_chain_key_hex)?,
         &unhex_n(&file.phone_to_workstation_chain_key_hex)?,
     ))
@@ -665,8 +1024,8 @@ pub fn verify(file: &EnvelopeFile) -> Result<(), String> {
     // it, and the hand-built envelope from the published key must be equal.
     for sender in [Role::Workstation, Role::Phone] {
         let receiver_role = if sender == Role::Workstation { Role::Phone } else { Role::Workstation };
-        let mut sending = fresh(file, sender, &file.workstation_id, &file.device_id)?;
-        let mut receiving = fresh(file, receiver_role, &file.workstation_id, &file.device_id)?;
+        let mut sending = fresh(file, sender, &file.workstation_id, &file.device_id, &file.session_id_hex)?;
+        let mut receiving = fresh(file, receiver_role, &file.workstation_id, &file.device_id, &file.session_id_hex)?;
         for (expected_seq, v) in file.seal.iter().filter(|v| v.sender == role_name(sender)).enumerate() {
             if v.seq != expected_seq as u64 {
                 return Err(format!("{}: seal vectors must be in sequence order", v.name));
@@ -677,7 +1036,7 @@ pub fn verify(file: &EnvelopeFile) -> Result<(), String> {
             if hex::encode(&envelope) != v.envelope_hex {
                 return Err(format!("{}: the library seals to different bytes", v.name));
             }
-            let opened = receiving.open(&envelope).map_err(|e| format!("{}: peer cannot open: {e}", v.name))?;
+            let opened = receiving.open_payload(&envelope).map_err(|e| format!("{}: peer cannot open: {e}", v.name))?;
             if opened != payload {
                 return Err(format!("{}: peer opened another payload", v.name));
             }
@@ -692,8 +1051,11 @@ pub fn verify(file: &EnvelopeFile) -> Result<(), String> {
             {
                 return Err(format!("{}: key derivation differs", v.name));
             }
-            let header: [u8; 15] =
-                join(&v.header_parts)?.try_into().map_err(|_| format!("{}: header is not 15 bytes", v.name))?;
+            let header: [u8; 31] =
+                join(&v.header_parts)?.try_into().map_err(|_| format!("{}: header is not 31 bytes", v.name))?;
+            if header != manual::header(direction(sender), &unhex_n(&file.session_id_hex)?, 0, v.seq) {
+                return Err(format!("{}: the header is not the documented one", v.name));
+            }
             let aad = join(&v.associated_data_parts)?;
             if aad != manual::associated_data(&header, &file.workstation_id, &file.device_id) {
                 return Err(format!("{}: associated data differs", v.name));
@@ -709,11 +1071,12 @@ pub fn verify(file: &EnvelopeFile) -> Result<(), String> {
     }
 
     for sequence in &file.sequences {
-        let mut receiver = fresh(file, role(&sequence.receiver)?, &file.workstation_id, &file.device_id)?;
+        let mut receiver =
+            fresh(file, role(&sequence.receiver)?, &file.workstation_id, &file.device_id, &file.session_id_hex)?;
         for (index, step) in sequence.steps.iter().enumerate() {
             let at = format!("{} step {}", sequence.name, index + 1);
             let before = receiver.to_bytes();
-            let result = receiver.open(&unhex(&step.envelope_hex)?);
+            let result = receiver.open_payload(&unhex(&step.envelope_hex)?);
             match (&result, &step.payload_hex, &step.expected_error) {
                 (Ok(payload), Some(expected), None) if hex::encode(payload) == *expected => {}
                 (Err(e), None, Some(expected)) if crypto_error_name(e) == *expected => {
@@ -731,14 +1094,24 @@ pub fn verify(file: &EnvelopeFile) -> Result<(), String> {
     }
 
     for r in &file.rejections {
-        let mut receiver = fresh(file, role(&r.receiver)?, &r.receiver_workstation_id, &r.receiver_device_id)?;
+        let mut receiver = fresh(
+            file,
+            role(&r.receiver)?,
+            &r.receiver_workstation_id,
+            &r.receiver_device_id,
+            &r.receiver_session_id_hex,
+        )?;
         for first in &r.opened_first_hex {
-            receiver.open(&unhex(first)?).map_err(|e| format!("{}: setup envelope failed: {e}", r.name))?;
+            receiver.open_payload(&unhex(first)?).map_err(|e| format!("{}: setup envelope failed: {e}", r.name))?;
         }
         let before = receiver.to_bytes();
-        match receiver.open(&unhex(&r.envelope_hex)?) {
+        match receiver.open_payload(&unhex(&r.envelope_hex)?) {
             Ok(_) => return Err(format!("{}: opened, but must be refused", r.name)),
-            Err(e) if crypto_error_name(&e) == r.expected_error => {}
+            Err(e) if crypto_error_name(&e) == r.expected_error => {
+                if latch_crypto::notice::calls_for_notice(&e) != r.calls_for_notice {
+                    return Err(format!("{}: calls_for_notice is wrong", r.name));
+                }
+            }
             Err(e) => {
                 return Err(format!(
                     "{}: refused with {}, expected {}",
@@ -753,11 +1126,94 @@ pub fn verify(file: &EnvelopeFile) -> Result<(), String> {
         }
         if let Some(then) = &r.then_opens {
             let payload = receiver
-                .open(&unhex(&then.envelope_hex)?)
+                .open_payload(&unhex(&then.envelope_hex)?)
                 .map_err(|e| format!("{}: then_opens failed: {e}", r.name))?;
             if hex::encode(payload) != then.payload_hex {
                 return Err(format!("{}: then_opens gave another payload", r.name));
             }
+        }
+    }
+    verify_signed(file)?;
+    Ok(())
+}
+
+/// Checks the `signed_messages` section against `latch-crypto`.
+fn verify_signed(file: &EnvelopeFile) -> Result<(), String> {
+    let signed = &file.signed_messages;
+    let identity = latch_crypto::keys::SigningIdentity::from_bytes(&unhex_n(&signed.identity_secret_hex)?);
+    let public: [u8; 32] = unhex_n(&signed.identity_public_hex)?;
+    if identity.public() != public {
+        return Err("signed_messages: public key differs".into());
+    }
+    let session_id: [u8; 16] = unhex_n(&file.session_id_hex)?;
+    let new = |role: Role| fresh(file, role, &file.workstation_id, &file.device_id, &file.session_id_hex);
+    let (mut workstation, mut phone) = (new(Role::Workstation)?, new(Role::Phone)?);
+    for (index, m) in signed.messages.iter().enumerate() {
+        let at = format!("signed_messages.{}", m.name);
+        if m.seq != index as u64 {
+            return Err(format!("{at}: messages must be in sequence order"));
+        }
+        let input = workstation_message_signing_input(
+            &file.workstation_id,
+            &file.device_id,
+            &session_id,
+            0,
+            m.seq,
+            m.message.as_bytes(),
+        );
+        if hex::encode(&input) != m.signing_input_hex || join(&m.signing_input_parts)? != input {
+            return Err(format!("{at}: signing input differs"));
+        }
+        let signature = identity.sign(&input);
+        if hex::encode(signature) != m.signature_hex {
+            return Err(format!("{at}: signature differs"));
+        }
+        if hex::encode([&signature[..], m.message.as_bytes()].concat()) != m.payload_hex {
+            return Err(format!("{at}: the payload is not the signature followed by the message"));
+        }
+        let prepared = workstation
+            .prepare_seal_signed_with_nonce(m.message.as_bytes(), &|bytes| identity.sign(bytes), unhex_n(&m.nonce_hex)?)
+            .map_err(|e| format!("{at}: {e}"))?;
+        workstation.commit_seal(&prepared).map_err(|e| format!("{at}: {e}"))?;
+        if hex::encode(&prepared.envelope) != m.envelope_hex {
+            return Err(format!("{at}: the library seals to different bytes"));
+        }
+        let opened = phone.open_signed(&prepared.envelope, &public).map_err(|e| format!("{at}: phone refuses: {e}"))?;
+        if opened != m.message.as_bytes() {
+            return Err(format!("{at}: the phone read another message"));
+        }
+        // The messages are real ones: they parse, the last as an unknown type.
+        if serde_json::from_slice::<WorkstationMessage>(&opened).is_err() {
+            return Err(format!("{at}: not a workstation message"));
+        }
+    }
+    let Some(first) = signed.messages.first() else {
+        return Err("signed_messages: no message".into());
+    };
+    for r in &signed.rejections {
+        let at = format!("signed_messages.{}", r.name);
+        let mut phone = new(Role::Phone)?;
+        let envelope = unhex(&r.envelope_hex)?;
+        // The envelope itself is sound: it holds the payload given.
+        if hex::encode(phone.clone().open_payload(&envelope).map_err(|e| format!("{at}: {e}"))?) != r.payload_hex {
+            return Err(format!("{at}: the envelope holds another payload"));
+        }
+        let before = phone.to_bytes();
+        match phone.open_signed(&envelope, &public) {
+            Ok(_) => return Err(format!("{at}: accepted, but must be refused")),
+            Err(e) if crypto_error_name(&e) == r.expected_error => {}
+            Err(e) => {
+                return Err(format!("{at}: refused with {}, expected {}", crypto_error_name(&e), r.expected_error))
+            }
+        }
+        if phone.to_bytes() != before {
+            return Err(format!("{at}: a refused message changed the state"));
+        }
+        let opened = phone
+            .open_signed(&unhex(&first.envelope_hex)?, &public)
+            .map_err(|e| format!("{at}: the workstation's own message no longer opens: {e}"))?;
+        if opened != first.message.as_bytes() {
+            return Err(format!("{at}: the workstation's own message reads differently"));
         }
     }
     Ok(())

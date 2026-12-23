@@ -6,7 +6,7 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::{device, error, pending, status, FakeDaemon, Reply, Scratch};
-use latch_proto::local::{AwayMode, DaemonStatus, LocalErrorCode, Operation, Outcome};
+use latch_proto::local::{AwayMode, DaemonStatus, DeviceSummary, LocalErrorCode, Operation, Outcome};
 use serde_json::json;
 
 fn with_status(scratch: &Scratch, status: DaemonStatus) -> FakeDaemon {
@@ -247,6 +247,26 @@ fn devices_are_listed() {
             "device_id": "dev_1", "label": "Test phone", "platform": "ios", "paired_at_unix_ms": 1_799_913_600_000_u64
         }] })
     );
+}
+
+#[test]
+fn a_device_whose_session_is_broken_is_shown_as_such() {
+    let scratch = Scratch::new();
+    let broken = DeviceSummary { broken_since_unix_ms: Some(1_800_000_000_000), ..device() };
+    let listed = broken.clone();
+    let _daemon = FakeDaemon::start(&scratch, move |operation| match operation {
+        Operation::DevicesList => Some(Reply::Send(Outcome::Devices { devices: vec![listed.clone()] })),
+        Operation::Status => {
+            Some(Reply::Send(Outcome::Status { status: Box::new(status(vec![listed.clone()], Vec::new())) }))
+        }
+        _ => None,
+    });
+    let line = "dev_1  Test phone  ios  paired 2027-01-14  BROKEN since 2027-01-15: pair this phone again with \
+                `latch pair`\n";
+    assert_eq!(scratch.run(&["devices"]).exits(0).stdout, line);
+    assert!(scratch.run(&["status"]).exits(0).stdout.contains(line.trim_end()));
+    let value = scratch.run(&["devices", "--json"]).exits(0).json();
+    assert_eq!(value["devices"][0]["broken_since_unix_ms"], 1_800_000_000_000_u64);
 }
 
 #[test]

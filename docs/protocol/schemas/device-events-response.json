@@ -20,6 +20,21 @@
         }
       ]
     },
+    "NoticeSender": {
+      "description": "Which side of a pairing sent a notice. A closed enumeration: a notice\nwith any other value is refused.",
+      "oneOf": [
+        {
+          "const": "workstation",
+          "description": "Signed with the workstation's identity key.",
+          "type": "string"
+        },
+        {
+          "const": "phone",
+          "description": "Signed with the phone's request key (`auth_key`).",
+          "type": "string"
+        }
+      ]
+    },
     "QueuedEvent": {
       "description": "One event waiting for a device.",
       "properties": {
@@ -52,6 +67,46 @@
         "ciphertext"
       ],
       "type": "object"
+    },
+    "SessionBrokenNotice": {
+      "description": "\"I received an envelope of this session and cannot use it.\"",
+      "properties": {
+        "device_id": {
+          "description": "The device of the pairing.",
+          "type": "string"
+        },
+        "sender": {
+          "$ref": "#/$defs/NoticeSender",
+          "description": "Who sends the notice and signed it."
+        },
+        "sent_at_unix_ms": {
+          "description": "The sender's clock when it signed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "description": "The session identifier in the header of the envelope the sender could\nnot use: 16 bytes, as 32 lowercase hex characters.",
+          "type": "string"
+        },
+        "signature": {
+          "description": "Ed25519 signature over [`SessionBrokenNotice::signing_input`], 64\nbytes, base64url.",
+          "type": "string"
+        },
+        "workstation_id": {
+          "description": "The workstation of the pairing.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workstation_id",
+        "device_id",
+        "sender",
+        "session_id",
+        "sent_at_unix_ms",
+        "signature"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -67,12 +122,30 @@
       "description": "False until the workstation accepts the pairing.",
       "type": "boolean"
     },
+    "pairing_reveal": {
+      "description": "The value the workstation revealed for this device's pairing\n(`pair.reveal`), 32 bytes as base64url. Absent until the workstation\nhas sent it. The phone checks it against the commitment in the\npairing link before it shows the six-digit code.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "resolved": {
       "description": "Event identifiers resolved since `after`; the phone clears them.",
       "items": {
         "type": "string"
       },
       "type": "array"
+    },
+    "session_broken": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/SessionBrokenNotice"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The newest \"session broken\" notice the workstation sent for this\ndevice, if any. The relay repeats it in every response until the\ndevice is removed."
     }
   },
   "required": [

@@ -33,10 +33,7 @@ Vectors: `vectors/action-digest.json`.
   "action": {
     "tool": "bash",
     "command": "pnpm prisma migrate deploy",
-    "args": {
-      "background": false,
-      "timeout": 60
-    },
+    "args": "{\"background\":false,\"timeout\":60}",
     "cwd": "/src/billing-service",
     "risk_level": "HIGH",
     "risk_reasons": [
@@ -49,8 +46,15 @@ Vectors: `vectors/action-digest.json`.
     "can_edit_args": true,
     "can_cancel": true
   },
+  "suggested_grants": [
+    {
+      "pattern": "pnpm prisma migrate deploy",
+      "ttl_seconds": 900,
+      "scope": "worktree"
+    }
+  ],
   "integrity": {
-    "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+    "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
     "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
     "issued_at_unix_ms": 1800000000000,
     "expires_at_unix_ms": 1800001800000
@@ -74,6 +78,7 @@ Vectors: `vectors/action-digest.json`.
 | `attention` | no | For `ATTENTION`: what the agent needs from its user |
 | `resolves_event_id` | no | For `EVENT_RESOLVED`: the event that was decided elsewhere |
 | `capabilities` | default: all `false` | What the adapter can carry out |
+| `suggested_grants` | default: empty; left out when empty | For an `APPROVAL_REQUEST`: the pattern grants the workstation is willing to give with `APPROVE_PATTERN`. See [`suggested_grants`](#suggested_grants) |
 | `integrity` | yes | Hashes and times that bind a decision to this event |
 | `redacted` | default `false`; left out when `false` | `true` when the workstation changed anything in this event before sending it: a secret replaced by a marker, text cut, or a part left out. See [What the phone is shown](#what-the-phone-is-shown) |
 
@@ -110,6 +115,11 @@ The decisions an event accepts are the list for its type, narrowed by
 keeps `APPROVE` and nothing else. See
 [Events that cannot be blocked](#events-that-cannot-be-blocked).
 
+**Step 3.** `APPROVE_PATTERN` is kept only when the event suggests at least
+one grant that counts ([`suggested_grants`](#suggested_grants)). An event
+whose action is of risk `CRITICAL` or above, or is shown in a changed form
+(`action.redacted`), suggests none, whatever it lists.
+
 The phone shows only the kinds that are left. The workstation refuses any
 other with `not_accepted`
 ([04-decisions.md](04-decisions.md#checks-before-a-decision-is-accepted)).
@@ -118,20 +128,22 @@ The result for each event type, produced by `Event::accepted_decisions`:
 
 <!-- include: examples/events/accepted-decisions.txt -->
 ```text
-event type        capabilities          accepted decisions
-APPROVAL_REQUEST  none                  APPROVE
-APPROVAL_REQUEST  all but can_block     APPROVE
-APPROVAL_REQUEST  can_block             APPROVE, APPROVE_PATTERN, DENY
-APPROVAL_REQUEST  can_block, can_steer  APPROVE, APPROVE_PATTERN, DENY, STEER
-APPROVAL_REQUEST  all                   APPROVE, APPROVE_PATTERN, DENY, STEER, EDIT_ARGS
-DIFF_REVIEW       none                  APPROVE, REQUEST_CHANGES, REVERT
-LOOP_DETECTED     none                  CONTINUE
-LOOP_DETECTED     can_steer             STEER, CONTINUE
-LOOP_DETECTED     all                   PAUSE, STEER, KILL, CONTINUE
-RUN_COMPLETE      all                   (none)
-EVENT_RESOLVED    all                   (none)
-ATTENTION         all                   (none)
-(any unknown type)  all                   (none)
+event type        capabilities             accepted decisions
+APPROVAL_REQUEST  none                     APPROVE
+APPROVAL_REQUEST  all but can_block        APPROVE
+APPROVAL_REQUEST  can_block                APPROVE, APPROVE_PATTERN, DENY
+APPROVAL_REQUEST  can_block, can_steer     APPROVE, APPROVE_PATTERN, DENY, STEER
+APPROVAL_REQUEST  all                      APPROVE, APPROVE_PATTERN, DENY, STEER, EDIT_ARGS
+APPROVAL_REQUEST  all; no suggested grant  APPROVE, DENY, STEER, EDIT_ARGS
+APPROVAL_REQUEST  all; risk CRITICAL       APPROVE, DENY, STEER, EDIT_ARGS
+DIFF_REVIEW       none                     APPROVE, REQUEST_CHANGES, REVERT
+LOOP_DETECTED     none                     CONTINUE
+LOOP_DETECTED     can_steer                STEER, CONTINUE
+LOOP_DETECTED     all                      PAUSE, STEER, KILL, CONTINUE
+RUN_COMPLETE      all                      (none)
+EVENT_RESOLVED    all                      (none)
+ATTENTION         all                      (none)
+(any unknown type)  all                      (none)
 ```
 
 ### Events that cannot be blocked
@@ -183,6 +195,63 @@ notices and the user cannot deny anything.
 How each one narrows the decisions is in
 [Accepted decisions](#accepted-decisions).
 
+### `suggested_grants`
+
+A pattern grant is a temporary rule: for a limited time, commands that match
+a pattern run without the user being asked
+([04-decisions.md](04-decisions.md#pattern_grant)). The workstation decides
+which grants it is willing to give for an action and lists them here,
+narrowest first. Each entry is a complete grant: `pattern`, `ttl_seconds`
+and `scope`, as in a decision.
+
+The phone does not build a grant and does not change one. It shows the
+entries, and an `APPROVE_PATTERN` decision carries the one the user chose,
+unchanged. The workstation refuses any other grant.
+
+Which entries count (`Event::grant_suggestions`):
+
+- none, unless the event is an `APPROVAL_REQUEST` with
+  `capabilities.can_block` `true`, has an `action` whose `redacted` is not
+  `true`, and its risk level is below `CRITICAL`;
+- otherwise, only the first eight entries (`MAX_SUGGESTED_GRANTS`) are
+  looked at, and of those the ones within the limits of a grant count: a
+  pattern that is not blank, of at most 256 bytes and without control
+  characters, and a lifetime from 1 to 28800 seconds. A ninth entry never
+  counts, even when an earlier one is outside the limits.
+
+A workstation MUST NOT list more than eight entries.
+
+A reader drops an entry it cannot read, for example one with a scope that
+its version does not know, and keeps the others. A later version can then
+add a scope without breaking this one; a phone never offers what it could
+not read, and the workstation, which wrote the entry, can.
+
+When no entry counts, the event does not accept `APPROVE_PATTERN` and the
+phone shows no "allow similar" button.
+
+What a workstation suggests is its own choice, within these rules:
+
+- A lifetime of at most 900 seconds, unless the workstation's owner raised
+  that limit in the workstation's own configuration, and never more than
+  28800.
+- Only a pattern it would accept and apply. The workstation checks the
+  pattern against its policy when it builds the event, not when the decision
+  arrives.
+- Nothing, when the phone is not shown the command as it is
+  ([What the phone is shown](#what-the-phone-is-shown)): the user would
+  approve a rule made from text that was hidden from them, and a pattern
+  made from the command would show what was hidden. An event whose
+  `action.redacted` is `true` suggests nothing, whatever it lists.
+
+The reference workstation suggests, for a shell command, the command itself
+and, when the command has options, the command without them (`cargo test`
+for `cargo test --workspace`). It lists a pattern only when its policy,
+holding that grant alone, would let this same action run, so it suggests
+nothing for a command of high risk, for a line of several commands or for a
+command that its rules deny. The scope is `worktree` when the action runs in
+a repository and `session` otherwise. The lifetime is 900 seconds, or the
+value of `grant_ttl_seconds` in `daemon.toml`; `0` there turns grants off.
+
 ### `workstation`
 
 | Field | Value |
@@ -214,7 +283,7 @@ by `session_id` and, inside a session, tells sub-agents apart by `agent_id`.
 |:--|:--|:--|:--|
 | `tool` | yes | yes | Tool name |
 | `command` | no | yes | The command line, when the tool runs one |
-| `args` | no | yes | Structured tool arguments, any JSON. `null` is read as absent |
+| `args` | no | yes | Structured tool arguments: a JSON string that holds JSON text ([00-conventions.md](00-conventions.md#json-text)). `null` in place of the string is read as absent. An action whose `args` is not valid JSON text is not read |
 | `cwd` | no | yes | Working directory |
 | `risk_level` | yes | no | `LOW`, `MEDIUM`, `HIGH` or `CRITICAL`. An open enumeration: a level the reader does not know counts as **above `CRITICAL`** ([00-conventions.md](00-conventions.md#open-enumerations)) |
 | `risk_reasons` | default: empty | no | Short names of why the level was chosen |
@@ -287,7 +356,7 @@ action, not the action.
     "can_cancel": true
   },
   "integrity": {
-    "action_sha256": "3601c2f100deccbfc306ecaf95b02a73e4a12d1f5c474a185c1dea4f4a52bd05",
+    "action_sha256": "867a3fb17b2fce2e060590bba5e82200571c26481990e32d10b03c6fb3de87fb",
     "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
     "issued_at_unix_ms": 1800000000000,
     "expires_at_unix_ms": 1800001800000
@@ -307,12 +376,42 @@ another value (`latch-vectors` has a test that says so).
 | `files_changed` | yes | Number of files |
 | `insertions` | yes | Lines added |
 | `deletions` | yes | Lines removed |
-| `inline_hunks` | no | The diff itself, when it is at most 1,024 bytes |
+| `paths` | default: empty; left out when empty | The files the diff changes; see [Paths](#paths) |
+| `inline_hunks` | no | The diff itself, when it is at most 896 bytes |
 | `external_blob` | no | A reference to an encrypted blob, when it is larger |
 | `secrets_hidden` | default `0`; left out when `0` | How many secrets were replaced by markers in the patch and its paths |
 | `hidden_by_repository_rules` | default `0`; left out when `0` | How many of those were found by rules that come from the repository itself and not from the workstation's own. Never more than `secrets_hidden` |
 | `nested_repositories` | default: empty; left out when empty | Paths, scrubbed, of repositories inside the working tree whose own changes are **not** in this diff |
 | `patch_omitted` | default `false`; left out when `false` | `true` when there is a patch and the event carries neither `inline_hunks` nor `external_blob` for it: it is over the blob limit, or could not be made safe to send |
+
+#### Paths
+
+`paths` lists the files the diff changes, each by the path it has after the
+change (before it, for a file that was deleted), relative to the top of the
+working tree, with `/` between the parts, as the header lines of the patch
+name them without the `a/` and `b/`. The order is the order of the patch.
+
+- A path is listed as the phone is shown it: a secret found in a path is
+  replaced by a marker here exactly as it is in the patch.
+- At most **100** paths are listed (`latch_proto::event::DIFF_PATHS_MAX`),
+  each at most **512 bytes** of UTF-8, not empty and without control
+  characters (`is_listable_path`). A path that breaks those rules is left
+  out, and a workstation MAY stop the list earlier to keep the event small.
+  So the list can be shorter than `files_changed`, which always counts every
+  file.
+- A receiver that finds more than 100 entries uses the first 100. It does
+  not show, and does not let the user comment on, an entry that breaks the
+  rules.
+
+The list is there for one purpose: a decision's line comments name files,
+and the workstation accepts a comment only on a path that is in this list,
+byte for byte ([04-decisions.md](04-decisions.md#line-comments)). The list
+is in the event, and not worked out from the patch, because the patch may be
+absent (`patch_omitted`), may be in a blob the workstation would have to
+keep and parse again, and names files in a form with quoting rules of its
+own. A phone that shows the patch matches a file header to an entry of
+`paths` to know what to put in a comment; a file it cannot match takes no
+comments.
 
 All four additions are about what the user is *not* seeing, and a phone
 SHOULD show each of them when set:
@@ -330,7 +429,7 @@ SHOULD show each of them when set:
 
 | Constant | Value | Applies to |
 |:--|:--|:--|
-| `INLINE_PATCH_MAX_BYTES` | 1,024 | `inline_hunks.data`, decoded. A larger patch goes into a blob |
+| `INLINE_PATCH_MAX_BYTES` | 896 | `inline_hunks.data`, decoded. A larger patch goes into a blob |
 | `BLOB_MAX_BYTES` | 5,000,000 | A blob as stored: nonce, ciphertext and tag. The largest patch is therefore 4,999,960 bytes. A larger one is not sent, and the summary says `patch_omitted` |
 
 A workstation MUST NOT send more than `INLINE_PATCH_MAX_BYTES` inline. The
@@ -369,6 +468,9 @@ download a blob whose `size` is over `BLOB_MAX_BYTES`.
     "files_changed": 1,
     "insertions": 1,
     "deletions": 1,
+    "paths": [
+      "src/retry.rs"
+    ],
     "inline_hunks": {
       "encoding": "plain",
       "data": "LS0tIGEvc3JjL3JldHJ5LnJzCisrKyBiL3NyYy9yZXRyeS5ycwpAQCAtMSwzICsxLDMgQEAKIGZuIHJldHJpZXMoKSAtPiB1MzIgewotICAgIDMKKyAgICA1CiB9Cg"
@@ -421,6 +523,20 @@ download a blob whose `size` is over `BLOB_MAX_BYTES`.
     "files_changed": 12,
     "insertions": 480,
     "deletions": 95,
+    "paths": [
+      "Cargo.lock",
+      "Cargo.toml",
+      "docs/café menu.md",
+      "migrations/0007_orders.sql",
+      "src/db/mod.rs",
+      "src/db/orders.rs",
+      "src/db/pool.rs",
+      "src/http/orders.rs",
+      "src/http/router.rs",
+      "src/lib.rs",
+      "src/retry.rs",
+      "tests/orders.rs"
+    ],
     "external_blob": {
       "blob_id": "blob_00000000000000000000000005",
       "key": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws",
@@ -695,43 +811,46 @@ specification covers
 `integrity.action_sha256` is SHA-256 over these bytes:
 
 ```text
-"latch/v0/action" || 00
+"latch/v1/action" || 00
 || field(tool)            UTF-8
 || opt_field(command)     UTF-8
-|| opt_field(args)        canonical JSON
+|| opt_field(args)        the JSON text as carried, UTF-8
 || opt_field(cwd)         UTF-8
 ```
 
 `field` and `opt_field` are defined in
-[00-conventions.md](00-conventions.md#length-prefixed-fields), and canonical
-JSON in [the same file](00-conventions.md#canonical-json).
+[00-conventions.md](00-conventions.md#length-prefixed-fields), and JSON text
+in [the same file](00-conventions.md#json-text).
 
 - It covers what will be executed: the tool, the command, the arguments and
   the working directory.
 - It does **not** cover `risk_level`, `risk_reasons` or `redacted`. They describe the
   action and do not change what runs.
 - An absent field and an empty one give different digests.
-- The order of keys inside `args` does not matter; everything else does,
-  down to a trailing space in `command`.
+- **`args` goes in as the bytes of its text**, not as a value. Everything
+  matters, down to the order of keys and a space inside `args`, and a
+  trailing space in `command`. The workstation writes the text of the
+  arguments once, hashes that text, and keeps it; nobody parses it and
+  writes it again on the way to a digest.
 
 The digest input of the action in the first example of this file:
 
 <!-- include: examples/events/action-digest-input.txt -->
 ```text
-offset  length  field                          bytes
-     0      16  tag                            6c 61 74 63 68 2f 76 30 2f 61 63 74 69 6f 6e 00
-    16       4  tool: length                   00 00 00 04
-    20       4  tool                           62 61 73 68
-    24       4  command: length                00 00 00 1a
-    28      26  command                        70 6e 70 6d 20 70 72 69 73 6d 61 20 6d 69 67 72
-                                               61 74 65 20 64 65 70 6c 6f 79
-    54       4  args (canonical JSON): length  00 00 00 21
-    58      33  args (canonical JSON)          7b 22 62 61 63 6b 67 72 6f 75 6e 64 22 3a 66 61
-                                               6c 73 65 2c 22 74 69 6d 65 6f 75 74 22 3a 36 30
-                                               7d
-    91       4  cwd: length                    00 00 00 14
-    95      20  cwd                            2f 73 72 63 2f 62 69 6c 6c 69 6e 67 2d 73 65 72
-                                               76 69 63 65
+offset  length  field                              bytes
+     0      16  tag                                6c 61 74 63 68 2f 76 31 2f 61 63 74 69 6f 6e 00
+    16       4  tool: length                       00 00 00 04
+    20       4  tool                               62 61 73 68
+    24       4  command: length                    00 00 00 1a
+    28      26  command                            70 6e 70 6d 20 70 72 69 73 6d 61 20 6d 69 67 72
+                                                   61 74 65 20 64 65 70 6c 6f 79
+    54       4  args (the text, as UTF-8): length  00 00 00 21
+    58      33  args (the text, as UTF-8)          7b 22 62 61 63 6b 67 72 6f 75 6e 64 22 3a 66 61
+                                                   6c 73 65 2c 22 74 69 6d 65 6f 75 74 22 3a 36 30
+                                                   7d
+    91       4  cwd: length                        00 00 00 14
+    95      20  cwd                                2f 73 72 63 2f 62 69 6c 6c 69 6e 67 2d 73 65 72
+                                                   76 69 63 65
    115          (end)
 ```
 
@@ -743,9 +862,10 @@ is over the real action, and the event often carries a scrubbed one
 not part of the digest either.
 
 `vectors/action-digest.json` has actions with their digest inputs split into
-fields, groups of actions that MUST have equal digests (key order, risk
-fields, `null` against absent), groups that MUST differ, and the canonical
-JSON cases.
+fields, groups of actions that MUST have equal digests (risk fields, `null`
+against absent), groups that MUST differ (among them one value of `args`
+written in six ways), actions that MUST NOT be read, and the JSON text
+cases.
 
 ## Expiry
 

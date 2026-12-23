@@ -7,7 +7,8 @@ use latch_proto::encoding::{b64_decode, b64_encode};
 use latch_proto::ids::{is_valid_id, unix_ms};
 use latch_proto::pairing::validate_relay_url;
 use latch_proto::phone::{
-    request_signing_input, DeviceEventsResponse, ErrorBody, HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
+    request_signing_input as proto_signing_input, DeviceEventsResponse, ErrorBody, HEADER_DEVICE, HEADER_SIGNATURE,
+    HEADER_TIMESTAMP,
 };
 use latch_proto::relay::{DeliveryKind as ProtoDeliveryKind, ErrorCode};
 
@@ -85,12 +86,18 @@ fn relay_base(relay_url: &str) -> Result<RelayBase<'_>, LatchError> {
     Ok(RelayBase { origin, prefix: prefix.trim_end_matches('/') })
 }
 
-/// Joins a request to the relay's base URL and, given a signer, signs it.
-pub(crate) fn http_request(
-    relay_url: &str,
-    request: &RelayRequest,
-    signer: Option<(&[u8], &str)>,
-) -> Result<HttpRequest, LatchError> {
+/// A request joined to the relay's base URL: what goes on the wire, before
+/// the three signing headers.
+struct Target {
+    method: String,
+    /// The full URL.
+    url: String,
+    /// What goes on the request line, including any path in the relay's
+    /// URL. This is the text the signature covers.
+    path_and_query: String,
+}
+
+fn target(relay_url: &str, request: &RelayRequest) -> Result<Target, LatchError> {
     let base = relay_base(relay_url)?;
     let method = request.method.to_ascii_uppercase();
     if method.is_empty() || !method.chars().all(|c| c.is_ascii_uppercase()) {
@@ -99,24 +106,52 @@ pub(crate) fn http_request(
     if !request.path.starts_with('/') || !url_text(&request.path) {
         return Err(LatchError::InvalidArgument("the request path is not a URL path"));
     }
-    // What goes on the request line, including any path in the relay's URL.
     let path_and_query = format!("{}{}", base.prefix, request.path);
+    Ok(Target { method, url: format!("{}{}", base.origin, path_and_query), path_and_query })
+}
+
+/// What a signed request adds: who signed, when, and the signature.
+struct Signed<'a> {
+    device_id: &'a str,
+    timestamp_unix_ms: u64,
+    signature: [u8; 64],
+}
+
+fn assemble(target: Target, request: &RelayRequest, signed: Option<Signed<'_>>) -> HttpRequest {
     let mut headers = Vec::new();
     if !request.body.is_empty() {
         headers.push(HttpHeader { name: "content-type".into(), value: "application/json".into() });
     }
-    if let Some((auth_key, device_id)) = signer {
-        if path_segment(device_id).is_none() {
-            return Err(LatchError::InvalidArgument("the device identifier is not valid"));
-        }
-        let key = auth_identity(auth_key)?;
-        let timestamp = unix_ms();
-        let input = request_signing_input(&method, &path_and_query, timestamp, device_id, &request.body);
-        headers.push(HttpHeader { name: HEADER_DEVICE.into(), value: device_id.to_owned() });
-        headers.push(HttpHeader { name: HEADER_TIMESTAMP.into(), value: timestamp.to_string() });
-        headers.push(HttpHeader { name: HEADER_SIGNATURE.into(), value: b64_encode(&key.sign(&input)) });
+    if let Some(signed) = signed {
+        headers.push(HttpHeader { name: HEADER_DEVICE.into(), value: signed.device_id.to_owned() });
+        headers.push(HttpHeader { name: HEADER_TIMESTAMP.into(), value: signed.timestamp_unix_ms.to_string() });
+        headers.push(HttpHeader { name: HEADER_SIGNATURE.into(), value: b64_encode(&signed.signature) });
     }
-    Ok(HttpRequest { method, url: format!("{}{}", base.origin, path_and_query), headers, body: request.body.clone() })
+    HttpRequest { method: target.method, url: target.url, headers, body: request.body.clone() }
+}
+
+/// Joins a request to the relay's base URL and, given a signer, signs it.
+pub(crate) fn http_request(
+    relay_url: &str,
+    request: &RelayRequest,
+    signer: Option<(&[u8], &str)>,
+) -> Result<HttpRequest, LatchError> {
+    let target = target(relay_url, request)?;
+    let Some((auth_key, device_id)) = signer else { return Ok(assemble(target, request, None)) };
+    if path_segment(device_id).is_none() {
+        return Err(LatchError::InvalidArgument("the device identifier is not valid"));
+    }
+    let key = auth_identity(auth_key)?;
+    // A device identifier comes from its key. One that does not is a
+    // mistake in the app (the keys of another pairing, most likely), and
+    // the relay would refuse the request anyway.
+    if !latch_proto::ids::device_id_matches_key(device_id, &key.public()) {
+        return Err(LatchError::InvalidArgument("the device identifier is not the one this auth key gives"));
+    }
+    let timestamp_unix_ms = unix_ms();
+    let input = request_signing_input_bytes(&target, device_id, timestamp_unix_ms, request);
+    let signature = key.sign(&input);
+    Ok(assemble(target, request, Some(Signed { device_id, timestamp_unix_ms, signature })))
 }
 
 /// Signs a request with the auth key and joins it to the relay's base URL.
@@ -127,8 +162,19 @@ pub(crate) fn http_request(
 /// five minutes off its own, so sign just before sending and sign again for
 /// every retry.
 ///
+/// This call takes the private key. Where the key cannot be read (a
+/// browser), use [`request_signing_input`] and [`finish_request`], which
+/// give the same request.
+///
+/// `device_id` must be the identifier of this `auth_key`: the one
+/// [`crate::respond_to_pairing`] returned when these keys were used. A phone
+/// that is paired with two workstations has two sets of keys and two
+/// identifiers, and signs each request with the pair of the workstation it
+/// is for.
+///
 /// Errors: `InvalidKey` (the auth key is not 32 bytes), `InvalidArgument`
-/// (the relay URL, the device identifier or the request is malformed).
+/// (the relay URL, the device identifier or the request is malformed, or the
+/// device identifier is not the one the auth key gives).
 #[uniffi::export]
 pub fn sign_request(
     auth_key: Vec<u8>,
@@ -139,6 +185,81 @@ pub fn sign_request(
     guard(|| {
         let auth_key = zeroize::Zeroizing::new(auth_key);
         http_request(&relay_url, &request, Some((&auth_key, &device_id)))
+    })
+}
+
+/// The bytes the auth key signs for one request: the first half of signing
+/// where this library does not hold the key.
+///
+/// Sign the result as it is with the device's Ed25519 request key (in a
+/// browser, `crypto.subtle.sign("Ed25519", key, bytes)`), then give the
+/// 64-byte signature to [`finish_request`] with the same `relay_url`,
+/// `request` and `timestamp_unix_ms`.
+///
+/// - `device_id`: the identifier of the pairing whose key will sign.
+/// - `timestamp_unix_ms`: the device's clock now. The relay refuses a
+///   request more than five minutes off its own clock, and keeps this value
+///   with a push registration to order it, so take a new one for every
+///   request and for every retry.
+///
+/// Errors: `InvalidArgument` (the relay URL, the device identifier or the
+/// request is malformed).
+#[uniffi::export]
+pub fn request_signing_input(
+    device_id: String,
+    relay_url: String,
+    request: RelayRequest,
+    timestamp_unix_ms: u64,
+) -> Result<Vec<u8>, LatchError> {
+    guard(|| {
+        if path_segment(&device_id).is_none() {
+            return Err(LatchError::InvalidArgument("the device identifier is not valid"));
+        }
+        let target = target(&relay_url, &request)?;
+        Ok(request_signing_input_bytes(&target, &device_id, timestamp_unix_ms, &request))
+    })
+}
+
+fn request_signing_input_bytes(
+    target: &Target,
+    device_id: &str,
+    timestamp_unix_ms: u64,
+    request: &RelayRequest,
+) -> Vec<u8> {
+    proto_signing_input(&target.method, &target.path_and_query, timestamp_unix_ms, device_id, &request.body)
+}
+
+/// Checks a signature made outside this library and returns the request
+/// ready to send: the second half of [`request_signing_input`].
+///
+/// - `auth_public_key`: the public half of the key that signed, 32 bytes.
+///   The device identifier in the request is the one this key gives.
+/// - `relay_url`, `request`, `timestamp_unix_ms`: exactly what was given to
+///   [`request_signing_input`].
+/// - `signature`: the Ed25519 signature, 64 bytes.
+///
+/// The signature is verified here, so a request this returns is one the
+/// relay will accept as signed by this device. The result is the same as
+/// [`sign_request`] gives for that key and time.
+///
+/// Errors: `InvalidKey` (the public key is not a usable Ed25519 key),
+/// `InvalidSignature` (the signature is not 64 bytes, or was not made by
+/// this key over these bytes), `InvalidArgument`.
+#[uniffi::export]
+pub fn finish_request(
+    auth_public_key: Vec<u8>,
+    relay_url: String,
+    request: RelayRequest,
+    timestamp_unix_ms: u64,
+    signature: Vec<u8>,
+) -> Result<HttpRequest, LatchError> {
+    guard(|| {
+        let public = crate::keys::auth_public_key(&auth_public_key)?;
+        let device_id = latch_proto::ids::device_id_for_key(&public);
+        let target = target(&relay_url, &request)?;
+        let input = request_signing_input_bytes(&target, &device_id, timestamp_unix_ms, &request);
+        let signature = crate::keys::verified_signature(&public, &input, &signature)?;
+        Ok(assemble(target, &request, Some(Signed { device_id: &device_id, timestamp_unix_ms, signature })))
     })
 }
 
@@ -160,14 +281,26 @@ pub fn events_request(device_id: String, after_seq: u64) -> Result<RelayRequest,
     })
 }
 
-/// The request that registers or replaces this phone's push tokens.
+/// The request that registers this device's way of being woken, or
+/// replaces the one the relay holds.
 ///
-/// Errors: `InvalidArgument` (the device identifier is malformed).
+/// The registration replaces the earlier one as a whole. The relay orders
+/// registrations by the timestamp of the signed request and keeps the
+/// newest: a request that arrives late changes nothing and is answered 410
+/// (`RelayErrorCode::Expired`). That answer means "the relay holds a newer
+/// one", not "try again". So sign each registration when it is sent, and
+/// when a registration changes, send the new one in a new request and stop
+/// retrying the old one.
+///
+/// Errors: `InvalidArgument` (the device identifier is malformed, or the
+/// registration is not valid: for a browser, the endpoint is not an
+/// `https://` URL of a named host, `p256dh` is not 65 bytes starting with
+/// `0x04`, or `auth` is not 16 bytes).
 #[uniffi::export]
 pub fn push_token_request(device_id: String, push: PushRegistration) -> Result<RelayRequest, LatchError> {
     guard(|| {
         let id = path_segment(&device_id).ok_or(LatchError::InvalidArgument("the device identifier is not valid"))?;
-        let body = serde_json::to_vec(&push.into_proto()).map_err(|_| LatchError::Internal)?;
+        let body = serde_json::to_vec(&push.into_proto()?).map_err(|_| LatchError::Internal)?;
         Ok(RelayRequest { method: "PUT".into(), path: format!("/v1/devices/{id}/push-token"), body })
     })
 }
@@ -212,6 +345,15 @@ pub struct EventsResponse {
     pub envelopes: Vec<QueuedEnvelope>,
     /// Events decided elsewhere. Clear them from the screen.
     pub resolved: Vec<String>,
+    /// During pairing: the value the workstation revealed, once it has read
+    /// this phone's pairing message. Pass it to `pairing_code`, which
+    /// checks it and gives the six digits to show. Absent before that.
+    pub pairing_reveal: Option<Vec<u8>>,
+    /// A notice from the workstation that it cannot use this pairing's
+    /// session, when the relay holds one. Pass it to
+    /// `check_session_broken` before believing it: the relay repeats it in
+    /// every answer, and anyone can write one.
+    pub session_broken: Option<Vec<u8>>,
 }
 
 /// Reads the body of the relay's answer to [`events_request`].
@@ -239,7 +381,17 @@ pub fn parse_events_response(body: Vec<u8>) -> Result<EventsResponse, LatchError
             })
             .collect();
         envelopes.sort_by_key(|e| e.seq);
-        Ok(EventsResponse { paired: response.paired, envelopes, resolved: response.resolved })
+        let session_broken = match &response.session_broken {
+            Some(notice) => Some(serde_json::to_vec(notice).map_err(|_| LatchError::Internal)?),
+            None => None,
+        };
+        Ok(EventsResponse {
+            paired: response.paired,
+            envelopes,
+            resolved: response.resolved,
+            pairing_reveal: response.pairing_reveal,
+            session_broken,
+        })
     })
 }
 

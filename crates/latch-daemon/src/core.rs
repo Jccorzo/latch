@@ -30,7 +30,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 use latch_crypto::decision::DecisionError;
 use latch_policy::{Context, TimeoutAction};
 use latch_proto::decision::{DecisionKind, PatternGrant, SignedDecision};
-use latch_proto::event::{Action, Event, EventType, RiskLevel};
+use latch_proto::event::{Event, EventType, RiskLevel};
 use latch_proto::local::{ActionInput, DecidedBy, GateOutcome, PendingSummary, Verdict};
 use latch_proto::phone::RefusalReason;
 use serde_json::Value;
@@ -46,19 +46,25 @@ pub const MAX_PENDING: usize = 256;
 /// from a decision for an event that never existed.
 const REMEMBER_DECIDED: usize = 2048;
 
+/// The text of an action's arguments that the digest covers: the arguments
+/// the hook sent, written once, compactly. The daemon writes this text and
+/// nobody else has to write the same bytes: the phone copies the digest and
+/// never computes it.
+pub fn args_text(args: &Value) -> String {
+    args.to_string()
+}
+
 /// The digest that binds a decision to an action: over the tool, the command,
-/// the arguments and the working directory, exactly as the hook sent them.
+/// the text of the arguments and the working directory, as the hook sent
+/// them.
 pub fn action_digest(action: &ActionInput) -> [u8; 32] {
-    Action {
-        tool: action.tool.clone(),
-        command: action.command.clone(),
-        args: action.args.clone(),
-        cwd: action.cwd.clone(),
-        risk_level: RiskLevel::Low,
-        risk_reasons: Vec::new(),
-        redacted: false,
-    }
-    .digest()
+    let args = action.args.as_ref().map(args_text);
+    latch_proto::event::action_digest(
+        &action.tool,
+        action.command.as_deref(),
+        args.as_deref().map(str::as_bytes),
+        action.cwd.as_deref(),
+    )
 }
 
 /// The answer when Latch has no decision of its own. See the module
@@ -175,8 +181,9 @@ pub struct Resolution {
     pub ending: Ending,
     /// A hook was waiting for this answer.
     pub had_waiter: bool,
-    /// A temporary allow rule to store, with the context it belongs to.
-    pub grant: Option<(PatternGrant, Context)>,
+    /// A temporary allow rule to store, with the context it belongs to
+    /// and the risk of the action it was given for: it never covers more.
+    pub grant: Option<(PatternGrant, Context, RiskLevel)>,
     /// Something to do at the session's next request.
     pub directive: Option<Directive>,
 }
@@ -347,13 +354,26 @@ impl Core {
         let outcome = match decision.decision {
             DecisionKind::Approve | DecisionKind::Continue => phone(Verdict::Allow, None),
             DecisionKind::ApprovePattern => {
-                grant = decision.pattern_grant.clone().map(|g| (g, pending.context.clone()));
+                grant =
+                    decision.pattern_grant.clone().map(|g| (g, pending.context.clone(), pending.event.risk_level()));
                 phone(Verdict::Allow, None)
             }
             DecisionKind::Deny => phone(Verdict::Deny, None),
-            DecisionKind::Steer | DecisionKind::RequestChanges => phone(Verdict::Deny, decision.steer_text.clone()),
+            // The agent is given the text and the line comments as one
+            // text, in the form the protocol fixes.
+            DecisionKind::Steer | DecisionKind::RequestChanges => phone(
+                Verdict::Deny,
+                decision.steer_text.as_deref().map(|text| latch_proto::decision::agent_text(text, &decision.comments)),
+            ),
             DecisionKind::EditArgs => {
-                let edited = decision.edited_args.clone().ok_or(Refusal::Check(DecisionError::Incomplete))?;
+                // The signature was verified over the text. Only now is the
+                // text parsed, to judge the edited action and to hand the
+                // arguments to the adapter.
+                let edited = decision
+                    .edited_args
+                    .as_ref()
+                    .map(|text| text.to_value())
+                    .ok_or(Refusal::Check(DecisionError::Incomplete))?;
                 let denied = pending.held_action.as_ref().and_then(|held| {
                     let mut action = held.clone();
                     // A command line is also an argument: keep the two the
@@ -519,7 +539,8 @@ impl Core {
 mod tests {
     use latch_crypto::decision::SoftwareDecisionKey;
     use latch_proto::decision::{Decision, GrantScope, UserPresence};
-    use latch_proto::event::{AgentInfo, Capabilities, EventType, Integrity, WorkstationRef};
+    use latch_proto::event::{Action, AgentInfo, Capabilities, EventType, Integrity, WorkstationRef};
+    use latch_proto::json_text::JsonText;
     use serde_json::json;
 
     use super::*;
@@ -550,6 +571,7 @@ mod tests {
                 device_id: self.device_id.clone(),
                 decision: kind,
                 steer_text: None,
+                comments: Vec::new(),
                 pattern_grant: None,
                 edited_args: None,
                 action_sha256: event.integrity.action_sha256,
@@ -596,7 +618,7 @@ mod tests {
             action: Some(Action {
                 tool: action.tool.clone(),
                 command: action.command.clone(),
-                args: action.args.clone(),
+                args: action.args.as_ref().map(|args| JsonText::new(args_text(args)).unwrap()),
                 cwd: action.cwd.clone(),
                 risk_level: risk,
                 risk_reasons: vec![],
@@ -606,6 +628,7 @@ mod tests {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
+            suggested_grants: Vec::new(),
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false },
             integrity: Integrity {
                 action_sha256: Some(action_digest(&action)),
@@ -700,6 +723,59 @@ mod tests {
     }
 
     #[test]
+    fn line_comments_reach_the_agent_in_the_fixed_form_or_not_at_all() {
+        use latch_proto::decision::{DiffSide, LineComment};
+        use latch_proto::event::DiffSummary;
+        let phone = Phone::new("dev_a");
+        let comment = |path: &str, text: &str| LineComment {
+            path: path.into(),
+            side: DiffSide::New,
+            line: 12,
+            text: text.into(),
+        };
+        let with_diff = |event_id: &str| {
+            let mut pending = pending(event_id, RiskLevel::Medium, &["dev_a"], false);
+            pending.event.diff_summary =
+                Some(DiffSummary { files_changed: 1, paths: vec!["src/db.rs".into()], ..DiffSummary::default() });
+            pending
+        };
+        // A comment on a file the event did not list is refused whole: the
+        // agent is told nothing, and the event keeps waiting.
+        let (mut core, event) = core_with(with_diff("evt_1"));
+        let mut steer = phone.decision(&event, DecisionKind::Steer, UserPresence::DeviceUnlocked);
+        steer.steer_text = Some("Use a transaction.".into());
+        steer.comments = vec![comment("src/db.rs", "Open it here."), comment("src/main.rs", "Delete this file.")];
+        let refused =
+            core.decide("dev_a", &phone.public(), &phone.sign(steer.clone()), T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::InvalidComments));
+        assert_eq!(refused.reason(), Some(RefusalReason::InvalidComments));
+        assert!(core.is_pending("evt_1"));
+        // A comment added after the phone signed.
+        steer.comments.pop();
+        let mut signed = phone.sign(steer.clone());
+        signed.decision.comments.push(comment("src/db.rs", "Also drop the table."));
+        let refused = core.decide("dev_a", &phone.public(), &signed, T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::BadSignature));
+        // As signed, the text and the comment go to the agent together.
+        let done = core.decide("dev_a", &phone.public(), &phone.sign(steer), T0 + 10, never_denied).unwrap();
+        assert_eq!(done.outcome.verdict, Verdict::Deny);
+        assert_eq!(
+            done.outcome.reason.as_deref(),
+            Some(
+                "Use a transaction.\n\nComments on lines of the diff (\"old\" is the file before the change, \
+                 \"new\" is the file after it):\n\nsrc/db.rs:12 (new)\n    Open it here."
+            )
+        );
+        // An approval with a comment lets nothing run.
+        let (mut core, event) = core_with(with_diff("evt_2"));
+        let mut approve = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
+        approve.comments = vec![comment("src/db.rs", "Fine.")];
+        let refused = core.decide("dev_a", &phone.public(), &phone.sign(approve), T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::UnexpectedField));
+        assert!(core.is_pending("evt_2"));
+    }
+
+    #[test]
     fn deny_and_steer_block_and_only_steer_carries_text() {
         let phone = Phone::new("dev_a");
         let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
@@ -719,6 +795,7 @@ mod tests {
         steer.steer_text = Some("Use a transaction.".into());
         let done = core.decide("dev_a", &phone.public(), &phone.sign(steer), T0 + 10, never_denied).unwrap();
         assert_eq!(done.outcome.verdict, Verdict::Deny);
+        assert_eq!(done.outcome.reason.as_deref(), Some("Use a transaction."));
         assert_eq!(done.outcome.decided_by, DecidedBy::Phone);
         assert_eq!(done.outcome.reason.as_deref(), Some("Use a transaction."));
     }
@@ -726,38 +803,87 @@ mod tests {
     #[test]
     fn approve_with_a_pattern_allows_and_hands_back_the_grant() {
         let phone = Phone::new("dev_a");
-        let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
-        let grant = PatternGrant { pattern: "npm run *".into(), ttl_seconds: 900, scope: GrantScope::Session };
-        let mut decision = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
-        decision.pattern_grant = Some(grant.clone());
-        let done = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap();
+        let grant = PatternGrant { pattern: "npm run build".into(), ttl_seconds: 900, scope: GrantScope::Session };
+        let suggesting = |event_id: &str| {
+            let mut pending = pending(event_id, RiskLevel::Medium, &["dev_a"], false);
+            pending.event.suggested_grants = vec![grant.clone()];
+            pending
+        };
+        let try_grant = |core: &mut Core, event: &Event, kind: DecisionKind, grant: PatternGrant| {
+            let mut decision = phone.decision(event, kind, UserPresence::DeviceUnlocked);
+            decision.pattern_grant = Some(grant);
+            core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied)
+        };
+        // What the phone may not do, first. A grant it made up, and the
+        // suggestion with its pattern widened, its life lengthened or its
+        // scope changed: each is refused, nothing runs, nothing is stored.
+        let (mut core, event) = core_with(suggesting("evt_1"));
+        let invented = [
+            PatternGrant { pattern: "*".into(), ..grant.clone() },
+            PatternGrant { pattern: "npm run *".into(), ..grant.clone() },
+            PatternGrant { pattern: "npm run".into(), ..grant.clone() },
+            PatternGrant { ttl_seconds: 901, ..grant.clone() },
+            PatternGrant { ttl_seconds: 28_800, ..grant.clone() },
+            PatternGrant { ttl_seconds: 86_400, ..grant.clone() },
+            PatternGrant { ttl_seconds: 0, ..grant.clone() },
+            PatternGrant { scope: GrantScope::Repository, ..grant.clone() },
+            PatternGrant { scope: GrantScope::Worktree, ..grant.clone() },
+        ];
+        for other in invented {
+            let refused = try_grant(&mut core, &event, DecisionKind::ApprovePattern, other.clone()).unwrap_err();
+            assert_eq!(refused, Refusal::Check(DecisionError::InvalidGrant), "{other:?}");
+            assert_eq!(refused.reason(), Some(RefusalReason::InvalidGrant));
+            assert!(core.is_pending("evt_1"));
+        }
+        // The suggestion as it was given.
+        let done = try_grant(&mut core, &event, DecisionKind::ApprovePattern, grant.clone()).unwrap();
         assert_eq!(done.outcome.verdict, Verdict::Allow);
-        let (stored, context) = done.grant.unwrap();
+        let (stored, context, origin_risk) = done.grant.unwrap();
         assert_eq!(stored, grant);
         assert_eq!(context.session_id, "s1");
+        // The grant is kept with the risk of the action it came from.
+        assert_eq!(origin_risk, RiskLevel::Medium);
 
         // A grant on a plain APPROVE is not a field of that kind.
-        let (mut core, event) = core_with(pending("evt_2", RiskLevel::Medium, &["dev_a"], false));
-        let mut decision = phone.decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked);
-        decision.pattern_grant = Some(grant);
-        let refused = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap_err();
+        let (mut core, event) = core_with(suggesting("evt_2"));
+        let refused = try_grant(&mut core, &event, DecisionKind::Approve, grant.clone()).unwrap_err();
         assert_eq!(refused, Refusal::Check(DecisionError::UnexpectedField));
-        // So is a grant that would last longer than the protocol allows.
-        let long = PatternGrant { pattern: "npm run *".into(), ttl_seconds: 86_400, scope: GrantScope::Session };
-        let mut decision = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
-        decision.pattern_grant = Some(long);
-        let refused = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap_err();
-        assert_eq!(refused, Refusal::Check(DecisionError::InvalidGrant));
         assert!(core.is_pending("evt_2"));
+
+        // An event that suggests nothing takes no grant at all.
+        let (mut core, event) = core_with(pending("evt_3", RiskLevel::Medium, &["dev_a"], false));
+        let refused = try_grant(&mut core, &event, DecisionKind::ApprovePattern, grant.clone()).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::NotAccepted));
+        // Nor does a critical one, even if it listed one.
+        let mut critical = pending("evt_4", RiskLevel::Critical, &["dev_a"], false);
+        critical.event.suggested_grants = vec![grant.clone()];
+        let (mut core, event) = core_with(critical);
+        let mut decision = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::Biometric);
+        decision.pattern_grant = Some(grant.clone());
+        let refused = core.decide("dev_a", &phone.public(), &phone.sign(decision), T0 + 10, never_denied).unwrap_err();
+        assert_eq!(refused, Refusal::Check(DecisionError::NotAccepted));
+        assert!(core.is_pending("evt_4"));
     }
 
     #[test]
     fn edited_arguments_are_returned_unless_a_deny_rule_blocks_them() {
         let phone = Phone::new("dev_a");
-        let edited = json!({"command": "npm run migrate -- --dry-run"});
+        // The phone writes the text its own way. The adapter gets its
+        // value; the signature was over the text.
+        let text = "{ \"command\" : \"npm run migrate -- --dry-run\", \"timeout\": 1e3 }";
+        let edited = json!({"command": "npm run migrate -- --dry-run", "timeout": 1000.0});
         let (mut core, event) = core_with(pending("evt_1", RiskLevel::Medium, &["dev_a"], false));
         let mut decision = phone.decision(&event, DecisionKind::EditArgs, UserPresence::DeviceUnlocked);
-        decision.edited_args = Some(edited.clone());
+        decision.edited_args = Some(JsonText::new(text).unwrap());
+        // The same arguments written again, under the signature of the
+        // first text, are not what the phone signed.
+        let mut rewritten = phone.sign(decision.clone());
+        rewritten.decision.edited_args = Some(JsonText::from_value(&edited).unwrap());
+        assert_eq!(
+            core.decide("dev_a", &phone.public(), &rewritten, T0 + 10, never_denied),
+            Err(Refusal::Check(DecisionError::BadSignature))
+        );
+        assert!(core.is_pending("evt_1"));
         let mut seen = None;
         let done = core
             .decide("dev_a", &phone.public(), &phone.sign(decision.clone()), T0 + 10, |action| {
@@ -903,7 +1029,7 @@ mod tests {
         let mut steer = phone.decision(&event, DecisionKind::Steer, UserPresence::DeviceUnlocked);
         steer.steer_text = Some("do it differently".into());
         let mut edit = phone.decision(&event, DecisionKind::EditArgs, UserPresence::DeviceUnlocked);
-        edit.edited_args = Some(json!({}));
+        edit.edited_args = Some(JsonText::new("{}").unwrap());
         let kill = phone.decision(&event, DecisionKind::Kill, UserPresence::DeviceUnlocked);
         let revert = phone.decision(&event, DecisionKind::Revert, UserPresence::DeviceUnlocked);
         for decision in [steer, edit, kill, revert] {
@@ -913,7 +1039,10 @@ mod tests {
             );
         }
         // Fields that the kind needs must be there.
-        let (mut core, event) = core_with(pending("evt_2", RiskLevel::Medium, &["dev_a"], false));
+        let mut suggesting = pending("evt_2", RiskLevel::Medium, &["dev_a"], false);
+        suggesting.event.suggested_grants =
+            vec![PatternGrant { pattern: "npm test".into(), ttl_seconds: 900, scope: GrantScope::Session }];
+        let (mut core, event) = core_with(suggesting);
         let empty_steer = phone.decision(&event, DecisionKind::Steer, UserPresence::DeviceUnlocked);
         let no_grant = phone.decision(&event, DecisionKind::ApprovePattern, UserPresence::DeviceUnlocked);
         for decision in [empty_steer, no_grant] {

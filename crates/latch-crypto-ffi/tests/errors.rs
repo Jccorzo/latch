@@ -31,8 +31,13 @@ fn invalid_pairing_link() {
     let mut bad = vec![
         String::new(),
         "https://example.com".to_owned(),
-        "latch://pair?v=0".to_owned(),
-        good.replace("v=0", "v=1"),
+        "latch://pair?v=1".to_owned(),
+        // The version before this one, and one that does not exist yet.
+        good.replace("v=1", "v=0"),
+        good.replace("v=1", "v=2"),
+        // No commitment, and one that is too short.
+        good.split("&c=").next().unwrap().to_owned(),
+        good.replace("&c=", "&c=AAAA&x="),
         // A relay URL that requests could not be built on.
         good.replace("https%3A%2F%2Frelay.example", "https%3A%2F%2Fuser%40relay.example"),
         good.replace("https%3A%2F%2Frelay.example", "https%3A%2F%2Frelay.example%2F%3Fa%3D1"),
@@ -121,34 +126,65 @@ fn invalid_argument() {
     assert!(is_invalid_argument(parse_events_response(b"{}".to_vec())));
     assert!(is_invalid_argument(events_request("dev/1".into(), 0)));
     assert!(is_invalid_argument(events_request(String::new(), 0)));
-    let push =
-        PushRegistration { service: PushService::NoPush, token: None, live_activity_token: None, environment: None };
-    assert!(is_invalid_argument(push_token_request("dev?x".into(), push)));
+    assert!(is_invalid_argument(push_token_request("dev?x".into(), PushRegistration::NoPush)));
+    // A browser's registration that the relay would refuse.
+    let push = PushRegistration::WebPush {
+        endpoint: "https://push.example.net/x".into(),
+        p256dh: vec![4; 64],
+        auth: vec![0; 16],
+    };
+    assert!(is_invalid_argument(push_token_request("dev_1".into(), push)));
 
-    let request = events_request("dev_1".into(), 0).unwrap();
+    // The identifier of the auth key that is 32 bytes of 1.
+    let own = latch_proto::ids::device_id_for_key(&latch_crypto::keys::SigningIdentity::from_bytes(&[1; 32]).public());
+    let own = own.as_str();
+    let request = events_request(own.into(), 0).unwrap();
     let sign = |device: &str, relay: &str, request: &RelayRequest| {
         sign_request(vec![1; 32], device.into(), relay.into(), request.clone())
     };
-    assert!(sign("dev_1", RELAY, &request).is_ok());
+    assert!(sign(own, RELAY, &request).is_ok());
     assert!(is_invalid_argument(sign("dev 1", RELAY, &request)));
-    assert!(is_invalid_argument(sign("dev_1", "relay.example", &request)));
-    assert!(is_invalid_argument(sign("dev_1", "https://relay.example/#x", &request)));
+    // A device identifier that is not the one this auth key gives: a chosen
+    // name, the identifier of another key, another spelling of the right one.
+    let of_another_key =
+        latch_proto::ids::device_id_for_key(&latch_crypto::keys::SigningIdentity::from_bytes(&[2; 32]).public());
+    for claimed in ["dev_1", of_another_key.as_str(), &own.to_uppercase(), &own[..own.len() - 1]] {
+        assert!(is_invalid_argument(sign(claimed, RELAY, &request)), "{claimed}");
+    }
+    assert!(is_invalid_argument(sign(own, "relay.example", &request)));
+    assert!(is_invalid_argument(sign(own, "https://relay.example/#x", &request)));
     // Plain http is for a relay on the phone itself.
-    assert!(is_invalid_argument(sign("dev_1", "http://relay.example", &request)));
-    assert!(sign("dev_1", "http://localhost:8787", &request).is_ok());
+    assert!(is_invalid_argument(sign(own, "http://relay.example", &request)));
+    assert!(sign(own, "http://localhost:8787", &request).is_ok());
     let mut odd = request.clone();
     odd.path = "v1/no-leading-slash".into();
-    assert!(is_invalid_argument(sign("dev_1", RELAY, &odd)));
+    assert!(is_invalid_argument(sign(own, RELAY, &odd)));
     let mut odd = request.clone();
     odd.method = String::new();
-    assert!(is_invalid_argument(sign("dev_1", RELAY, &odd)));
+    assert!(is_invalid_argument(sign(own, RELAY, &odd)));
+
+    // The earlier device named when pairing again.
+    let again = |replaces: &str| {
+        let device = DeviceInfo { replaces_device_id: Some(replaces.into()), ..device_info() };
+        let link = offer(RELAY).link().to_app_url();
+        respond_to_pairing(link, create_device_keys().unwrap(), Keystore::new().public_sec1(), device, None)
+    };
+    assert!(again(&of_another_key).is_ok());
+    for bad in ["", "dev/1", "dev 1", ".."] {
+        assert!(is_invalid_argument(again(bad)), "{bad:?}");
+    }
 
     // Decisions.
     let event = workstation.event(ProtoRiskLevel::Low);
     let (_, json) = phone.open_event(&workstation.seal_event(&event));
     assert!(is_invalid_argument(phone.prepare("{", DecisionKind::Approve, options(UserPresence::Biometric))));
-    let edit = DecisionOptions { edited_args_json: Some("{not json".into()), ..options(UserPresence::Biometric) };
-    assert!(is_invalid_argument(phone.prepare(&json, DecisionKind::EditArgs, edit)));
+    // Edited arguments that are not JSON text: not JSON, the same key
+    // twice (also when one is written with an escape), nested too deeply.
+    let deep = format!("{}{}", "[".repeat(65), "]".repeat(65));
+    for bad in ["{not json", "", r#"{"a":1,"a":2}"#, r#"{"a":1,"\u0061":2}"#, "[1e400]", "{} {}", deep.as_str()] {
+        let edit = DecisionOptions { edited_args_json: Some(bad.into()), ..options(UserPresence::Biometric) };
+        assert!(is_invalid_argument(phone.prepare(&json, DecisionKind::EditArgs, edit)), "{bad}");
+    }
     let mut odd_id = event.clone();
     odd_id.event_id = "evt/1".into();
     assert!(is_invalid_argument(phone.prepare(
@@ -180,15 +216,24 @@ fn invalid_argument() {
 fn pairing_failed() {
     // The device description has to fit in one handshake message.
     let link = offer(RELAY).link().to_app_url();
-    let device = DeviceInfo { label: "x".repeat(5000), platform: Platform::Android, app_version: None };
+    let device = DeviceInfo {
+        label: "x".repeat(5000),
+        platform: Platform::Android,
+        app_version: None,
+        replaces_device_id: None,
+    };
     let keys = create_device_keys().unwrap();
     assert_eq!(
         respond_to_pairing(link.clone(), keys, Keystore::new().public_sec1(), device, None).err(),
         Some(LatchError::PairingFailed)
     );
     // The guide promises room for about 3 KB of label and app version.
-    let device =
-        DeviceInfo { label: "x".repeat(2_900), platform: Platform::Android, app_version: Some("y".repeat(100)) };
+    let device = DeviceInfo {
+        label: "x".repeat(2_900),
+        platform: Platform::Android,
+        app_version: Some("y".repeat(100)),
+        replaces_device_id: None,
+    };
     let keys = create_device_keys().unwrap();
     assert!(respond_to_pairing(link, keys, Keystore::new().public_sec1(), device, None).is_ok());
 }
@@ -203,17 +248,29 @@ fn envelope_errors() {
 
     // MalformedEnvelope.
     assert!(matches!(open(vec![]), Some(LatchError::MalformedEnvelope(_))));
-    assert!(matches!(open(vec![0; 54]), Some(LatchError::MalformedEnvelope(_))));
-    let mut other_version = envelope.clone();
-    other_version[0] = 2;
-    assert!(matches!(open(other_version), Some(LatchError::MalformedEnvelope(_))));
+    assert!(matches!(open(vec![0; 70]), Some(LatchError::MalformedEnvelope(_))));
+    // The envelope version before this one (a 15-byte header with no
+    // session identifier) and a later one are both refused.
+    for version in [1, 3] {
+        let mut other_version = envelope.clone();
+        other_version[0] = version;
+        assert!(matches!(open(other_version), Some(LatchError::MalformedEnvelope(_))), "version {version}");
+    }
 
-    // AuthenticationFailed: changed in transit, or sealed for another phone.
+    // AuthenticationFailed: changed in transit.
     let mut changed = envelope.clone();
     changed[60] ^= 1;
     assert_eq!(open(changed), Some(LatchError::AuthenticationFailed));
+
+    // UnknownSession: sealed in another session, here another phone's. The
+    // header says so, and no key is tried.
     let for_other_phone = other_workstation.seal_event(&event);
-    assert_eq!(open(for_other_phone.clone()), Some(LatchError::AuthenticationFailed));
+    assert_eq!(open(for_other_phone.clone()), Some(LatchError::UnknownSession));
+    // Writing this session's identifier over it does not help: the
+    // identifier is authenticated with the rest.
+    let mut relabelled = for_other_phone.clone();
+    relabelled[3..19].copy_from_slice(&envelope[3..19]);
+    assert_eq!(open(relabelled), Some(LatchError::AuthenticationFailed));
     assert!(open_envelope(other_phone.state.clone(), for_other_phone).is_ok());
 
     // TooLarge: more ciphertext than any envelope holds.
@@ -241,6 +298,52 @@ fn envelope_errors() {
     assert!(open_envelope(after_jump, sealed[258].clone()).is_ok());
 }
 
+/// Every message from the workstation is signed by its identity key. An
+/// envelope that opens with the session's keys and holds anything else is
+/// refused before a byte of it is read, and the state does not move.
+#[test]
+fn forged_message() {
+    use latch_proto::phone::{workstation_message_signing_input, WorkstationMessage};
+
+    let (mut workstation, mut phone) = pair();
+    let info = session_info(phone.state.clone()).unwrap();
+    let event = workstation.event(ProtoRiskLevel::Low);
+    let text = serde_json::to_vec(&WorkstationMessage::Event { event: Box::new(event.clone()) }).unwrap();
+    let session_id = workstation.session.session_id();
+    let input = |seq: u64, text: &[u8]| {
+        workstation_message_signing_input(&info.workstation_id, &info.device_id, &session_id, 0, seq, text)
+    };
+    let attacker = latch_crypto::keys::SigningIdentity::generate();
+    let signed_for_next = [&workstation.identity.sign(&input(1, &text))[..], &text].concat();
+    let forgeries: Vec<(&str, Vec<u8>)> = vec![
+        ("no signature", text.clone()),
+        ("nothing at all", Vec::new()),
+        ("shorter than a signature", vec![b'{'; 63]),
+        ("zero signature", [&[0u8; 64][..], &text].concat()),
+        ("another key", [&attacker.sign(&input(0, &text))[..], &text].concat()),
+        ("signed for the next position", signed_for_next),
+        ("signed over the message alone", [&workstation.identity.sign(&text)[..], &text].concat()),
+        ("a changed message", [&workstation.identity.sign(&input(0, &text))[..], &text[..], b" "].concat()),
+    ];
+    for (name, payload) in forgeries {
+        let envelope = workstation.seal_without_identity(&payload);
+        assert_eq!(
+            open_envelope(phone.state.clone(), envelope.clone()).err(),
+            Some(LatchError::ForgedMessage),
+            "{name}"
+        );
+        // A forged message is no reason to tell the workstation anything.
+        let notice =
+            session_broken_request(phone.state.clone(), phone.keys_auth.clone(), envelope, None, 1_000_000).unwrap();
+        assert!(notice.is_none(), "{name}");
+    }
+    // The state did not move, so the workstation's own message for that
+    // place opens, and it is the one shown.
+    let (summary, _) = phone.open_event(&workstation.seal_event(&event));
+    assert_eq!(summary.event_id, event.event_id);
+    assert_eq!(session_info(phone.state.clone()).unwrap().generation, 1);
+}
+
 /// A gap longer than 65536 envelopes is the one a session cannot step over.
 /// The header is not encrypted, so an envelope that claims to be that far
 /// ahead is made here by changing the sequence number of a real one.
@@ -250,7 +353,7 @@ fn too_far_ahead() {
     let envelope = workstation.seal_paired();
     let claims = |seq: u64| {
         let mut changed = envelope.clone();
-        changed[7..15].copy_from_slice(&seq.to_be_bytes());
+        changed[23..31].copy_from_slice(&seq.to_be_bytes());
         open_envelope(phone.state.clone(), changed).err()
     };
     assert_eq!(claims(65_537), Some(LatchError::TooFarAhead));
@@ -387,21 +490,71 @@ fn refused_decisions() {
     let with_null = DecisionOptions { edited_args_json: Some(" null ".into()), ..options(UserPresence::Biometric) };
     assert_eq!(prepare(DecisionKind::Approve, with_null), None);
 
-    // InvalidGrant: a blank pattern, or a lifetime outside 1 second to eight
-    // hours.
-    let approve_pattern = |pattern: &str, ttl_seconds: u32| {
-        let options =
-            DecisionOptions { pattern_grant: Some(grant(pattern, ttl_seconds)), ..options(UserPresence::Biometric) };
-        prepare(DecisionKind::ApprovePattern, options)
+    // DecisionUnexpectedField and InvalidComments: this event has no diff,
+    // so it has no path a comment could name.
+    assert!(summary.comment_paths.is_empty() && summary.comment_decisions.is_empty());
+    let comment = |path: &str, line: u32, text: &str| LineComment {
+        path: path.into(),
+        side: DiffSide::New,
+        line,
+        text: text.into(),
     };
+    let commented = |kind: DecisionKind, comments: Vec<LineComment>| {
+        prepare(kind, DecisionOptions { comments, ..options_for(kind, UserPresence::Biometric) })
+    };
+    assert_eq!(commented(DecisionKind::Steer, vec![comment("src/a.rs", 1, "text")]), Some(LatchError::InvalidComments));
+    assert_eq!(
+        commented(DecisionKind::Approve, vec![comment("src/a.rs", 1, "text")]),
+        Some(LatchError::DecisionUnexpectedField)
+    );
+    assert_eq!(commented(DecisionKind::Steer, vec![]), None);
+
+    // InvalidGrant: anything but the grant the event suggested, unchanged.
+    // An app cannot widen the pattern, lengthen or shorten the lifetime,
+    // change the scope, or make up a grant.
+    assert_eq!(summary.suggested_grants, [grant("npm test*", 900)]);
+    let approve_grant = |grant: PatternGrant| {
+        prepare(
+            DecisionKind::ApprovePattern,
+            DecisionOptions { pattern_grant: Some(grant), ..options(UserPresence::Biometric) },
+        )
+    };
+    let approve_pattern = |pattern: &str, ttl_seconds: u32| approve_grant(grant(pattern, ttl_seconds));
     assert_eq!(max_grant_ttl_seconds(), MAX_GRANT_TTL_SECONDS);
-    assert_eq!(approve_pattern("npm test*", 1), None);
-    assert_eq!(approve_pattern("npm test*", max_grant_ttl_seconds()), None);
-    assert_eq!(approve_pattern("npm test*", max_grant_ttl_seconds() + 1), Some(LatchError::InvalidGrant));
-    assert_eq!(approve_pattern("npm test*", u32::MAX), Some(LatchError::InvalidGrant));
-    assert_eq!(approve_pattern("npm test*", 0), Some(LatchError::InvalidGrant));
-    assert_eq!(approve_pattern("", 900), Some(LatchError::InvalidGrant));
-    assert_eq!(approve_pattern(" \t", 900), Some(LatchError::InvalidGrant));
+    assert_eq!(approve_grant(summary.suggested_grants[0].clone()), None);
+    for (pattern, ttl_seconds) in [
+        ("npm test*", 1),
+        ("npm test*", 899),
+        ("npm test*", 901),
+        ("npm test*", max_grant_ttl_seconds()),
+        ("npm test*", max_grant_ttl_seconds() + 1),
+        ("npm test*", u32::MAX),
+        ("npm test*", 0),
+        ("npm test", 900),
+        ("npm *", 900),
+        ("*", 900),
+        ("npm test* ", 900),
+        ("", 900),
+        (" \t", 900),
+    ] {
+        assert_eq!(approve_pattern(pattern, ttl_seconds), Some(LatchError::InvalidGrant), "{pattern:?} {ttl_seconds}");
+    }
+    for scope in [GrantScope::Repository, GrantScope::Worktree] {
+        let other = PatternGrant { scope, ..grant("npm test*", 900) };
+        assert_eq!(approve_grant(other), Some(LatchError::InvalidGrant), "{scope:?}");
+    }
+    // An event that suggests nothing does not take the kind at all.
+    let mut bare = workstation.event(ProtoRiskLevel::Low);
+    bare.suggested_grants.clear();
+    let (bare_summary, bare_json) = phone.open_event(&workstation.seal_event(&bare));
+    assert!(bare_summary.suggested_grants.is_empty());
+    assert!(!bare_summary.accepted_decisions.contains(&DecisionKind::ApprovePattern));
+    let with_grant =
+        DecisionOptions { pattern_grant: Some(grant("npm test*", 900)), ..options(UserPresence::Biometric) };
+    assert_eq!(
+        phone.prepare(&bare_json, DecisionKind::ApprovePattern, with_grant).err(),
+        Some(LatchError::DecisionNotAccepted)
+    );
 
     // An event that only informs takes no decision at all.
     let mut done = workstation.event(ProtoRiskLevel::Low);
@@ -439,9 +592,23 @@ fn finish_checks_fields_and_grants_itself() {
         Some(LatchError::DecisionUnexpectedField)
     );
     assert_eq!(
-        finish_changed(&phone, DecisionKind::Deny, &|d| d["edited_args"] = serde_json::json!({})).err(),
+        finish_changed(&phone, DecisionKind::Deny, &|d| d["edited_args"] = "{}".into()).err(),
         Some(LatchError::DecisionUnexpectedField)
     );
+    // A prepared decision whose edited arguments are not JSON text, or are
+    // a JSON value where the text belongs, is not a prepared decision.
+    for bad in [serde_json::json!({}), "{\"a\":1,\"a\":2}".into(), "{".into()] {
+        let prepared = phone.prepare(&json, DecisionKind::Deny, options(UserPresence::DeviceUnlocked)).unwrap();
+        let mut value: serde_json::Value = serde_json::from_slice(&prepared.prepared).unwrap();
+        value["decision"]["edited_args"] = bad.clone();
+        let changed = finish_decision(
+            phone.state.clone(),
+            serde_json::to_vec(&value).unwrap(),
+            vec![0; 70],
+            SignatureEncoding::Der,
+        );
+        assert!(matches!(changed, Err(LatchError::InvalidArgument(_))), "{bad}");
+    }
     assert_eq!(
         finish_changed(&phone, DecisionKind::ApprovePattern, &|d| d["pattern_grant"]["ttl_seconds"] = 28_801.into())
             .err(),
@@ -591,6 +758,7 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
                     steer_text: fields.steer_text.map(str::to_owned),
                     pattern_grant: fields.grant.map(|(pattern, ttl_seconds)| grant(pattern, ttl_seconds)),
                     edited_args_json: fields.edited_args.map(str::to_owned),
+                    comments: Vec::new(),
                 },
             )
             .map(|_| ());
@@ -607,7 +775,8 @@ fn prepare_refuses_exactly_what_the_workstation_would_refuse() {
                     ttl_seconds,
                     scope: ProtoGrantScope::Session,
                 }),
-                edited_args: fields.edited_args.map(|text| serde_json::from_str(text).unwrap()),
+                edited_args: fields.edited_args.map(|text| latch_proto::json_text::JsonText::new(text).unwrap()),
+                comments: Vec::new(),
                 action_sha256: event.integrity.action_sha256,
                 pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
                 decided_at_unix_ms: now,

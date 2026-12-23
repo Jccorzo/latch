@@ -38,6 +38,7 @@ use latch_crypto::keys::SigningIdentity;
 use latch_crypto::session::Session;
 use latch_proto::decision::PatternGrant;
 use latch_proto::encoding::b64;
+use latch_proto::event::RiskLevel;
 use latch_proto::ids::{new_id, unix_ms, WORKSTATION_PREFIX};
 use latch_proto::local::{AwayMode, DeviceSummary};
 use latch_proto::pairing::DevicePlatform;
@@ -116,7 +117,7 @@ struct IdentityFile {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DeviceRecord {
     version: u32,
-    /// The identifier the phone chose.
+    /// The identifier of the device: the one its `auth_key` gives.
     pub device_id: String,
     /// Name the phone gave itself. Untrusted text.
     pub label: String,
@@ -136,6 +137,10 @@ pub struct DeviceRecord {
     pub app_version: Option<String>,
     /// When the pairing was confirmed.
     pub paired_at_unix_ms: u64,
+    /// When the device said, in a signed notice, that it cannot use this
+    /// pairing's session any more. The user has to pair it again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broken_since_unix_ms: Option<u64>,
     /// The session, as `Session::to_bytes` writes it.
     session: serde_json::Value,
 }
@@ -164,6 +169,7 @@ impl DeviceRecord {
             agreement_key,
             app_version,
             paired_at_unix_ms,
+            broken_since_unix_ms: None,
             session: serde_json::Value::Null,
         };
         record.set_session(session);
@@ -199,6 +205,7 @@ impl DeviceRecord {
             label: self.label.clone(),
             platform: self.platform.clone(),
             paired_at_unix_ms: self.paired_at_unix_ms,
+            broken_since_unix_ms: self.broken_since_unix_ms,
         }
     }
 }
@@ -218,6 +225,15 @@ pub struct GrantRecord {
     pub repository_root: Option<String>,
     /// When the grant started.
     pub created_at_unix_ms: u64,
+    /// Risk of the action the grant was given for. The grant covers
+    /// nothing above it. A record written before this field existed
+    /// counts as low.
+    #[serde(default = "lowest_risk")]
+    pub origin_risk: RiskLevel,
+}
+
+fn lowest_risk() -> RiskLevel {
+    RiskLevel::Low
 }
 
 #[derive(Serialize, Deserialize)]
@@ -617,37 +633,31 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use latch_crypto::keys::AgreementKeypair;
-    use latch_crypto::pairing::{respond, PairingOffer};
     use latch_proto::decision::GrantScope;
-    use latch_proto::pairing::DeviceDescription;
 
     use super::*;
 
-    /// A real pair of sessions, made by the pairing handshake.
+    /// A device record with real keys and a pair of sessions, under a
+    /// chosen name. The store keeps what the daemon gives it; that a device
+    /// identifier is the one its key gives is checked when the pairing
+    /// handshake is opened, before anything reaches the store.
     fn paired(device_id: &str) -> (DeviceRecord, Session, Session) {
-        let offer = PairingOffer::new("https://relay.example", "slot_1", "wks_1", "laptop", [9; 32], None);
-        let device = DeviceDescription {
-            device_id: device_id.to_owned(),
-            label: "Test phone".into(),
-            platform: DevicePlatform::Test,
-            decision_key: latch_crypto::decision::SoftwareDecisionKey::generate().public_sec1(),
-            auth_key: latch_crypto::keys::SigningIdentity::generate().public().to_vec(),
-            app_version: None,
-        };
-        let phone = respond(offer.link(), &device, &AgreementKeypair::generate().private).unwrap();
-        let accepted = offer.accept(&phone.handshake).unwrap();
+        use latch_crypto::session::Role;
+        let chains = (latch_crypto::keys::random_bytes::<32>(), latch_crypto::keys::random_bytes::<32>());
+        let workstation = Session::from_chain_keys(Role::Workstation, "wks_1", device_id, [5; 16], chains.0, chains.1);
+        let phone = Session::from_chain_keys(Role::Phone, "wks_1", device_id, [5; 16], chains.0, chains.1);
         let record = DeviceRecord::new(
-            device.device_id,
-            device.label,
-            device.platform,
-            device.decision_key,
-            device.auth_key,
-            accepted.device_agreement_key.to_vec(),
+            device_id.to_owned(),
+            "Test phone".into(),
+            DevicePlatform::Test,
+            latch_crypto::decision::SoftwareDecisionKey::generate().public_sec1(),
+            latch_crypto::keys::SigningIdentity::generate().public().to_vec(),
+            AgreementKeypair::generate().public.to_vec(),
             None,
             1_000,
-            &accepted.session,
+            &workstation,
         );
-        (record, accepted.session, phone.session)
+        (record, workstation, phone)
     }
 
     #[test]
@@ -717,7 +727,9 @@ mod tests {
         let store = Store::open(dir.path()).unwrap();
         let (record, mut session, mut phone) = paired("dev_1");
         // Advance the session, store it, load it, and carry on from there.
-        let first = session.seal(b"one").unwrap();
+        let identity = latch_crypto::keys::SigningIdentity::generate();
+        let sign = |input: &[u8]| identity.sign(input);
+        let first = session.seal_signed(b"one", &sign).unwrap();
         store.save_device(&record.with_session(&session)).unwrap();
         drop(store);
 
@@ -728,9 +740,9 @@ mod tests {
         let (loaded, mut loaded_session) = devices.into_iter().next().unwrap();
         assert_eq!(loaded.summary(), record.summary());
         assert_eq!(loaded.decision_key, record.decision_key);
-        let second = loaded_session.seal(b"two").unwrap();
-        assert_eq!(phone.open(&first).unwrap(), b"one");
-        assert_eq!(phone.open(&second).unwrap(), b"two");
+        let second = loaded_session.seal_signed(b"two", &sign).unwrap();
+        assert_eq!(phone.open_signed(&first, &identity.public()).unwrap(), b"one");
+        assert_eq!(phone.open_signed(&second, &identity.public()).unwrap(), b"two");
     }
 
     #[test]
@@ -806,9 +818,15 @@ mod tests {
             session_id: "s1".into(),
             repository_root: None,
             created_at_unix_ms: 5,
+            origin_risk: RiskLevel::Medium,
         };
         store.save_grants(std::slice::from_ref(&grant)).unwrap();
-        assert_eq!(store.load_grants().unwrap(), vec![grant]);
+        assert_eq!(store.load_grants().unwrap(), vec![grant.clone()]);
+        // A record from before grants kept the risk they came from covers
+        // low risk only.
+        let mut old = serde_json::to_value(&grant).unwrap();
+        old.as_object_mut().unwrap().remove("origin_risk");
+        assert_eq!(serde_json::from_value::<GrantRecord>(old).unwrap().origin_risk, RiskLevel::Low);
 
         let state = DaemonState {
             away_mode: AwayMode::On,

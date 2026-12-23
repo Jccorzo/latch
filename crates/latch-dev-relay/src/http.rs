@@ -17,10 +17,10 @@ use axum::{Json, Router};
 use http_body_util::BodyExt;
 use latch_proto::ids::{is_valid_id, unix_ms};
 use latch_proto::phone::{
-    http_status, DecisionRequest, ErrorBody, PairCompleteRequest, PushRegistration, HEADER_DEVICE, HEADER_SIGNATURE,
-    HEADER_TIMESTAMP,
+    http_status, DecisionRequest, ErrorBody, PairCompleteRequest, PushRegistration, SessionBrokenRequest,
+    HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
 };
-use latch_proto::relay::{signing_host, ErrorCode};
+use latch_proto::relay::{signing_host, workstation_id_from_query, ErrorCode};
 use serde::Deserialize;
 
 use crate::auth::{self, SignedHeaders};
@@ -89,6 +89,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route("/v1/pair/{slot_id}/complete", post(pair_complete))
         .route("/v1/devices/{device_id}/push-token", put(push_token))
         .route("/v1/devices/{device_id}/events", get(device_events))
+        .route("/v1/devices/{device_id}/session-broken", post(session_broken))
         .route("/v1/events/{event_id}/decision", post(decision))
         .route("/v1/blobs/{blob_id}", get(blob_download).put(blob_upload))
         .fallback(|| async { refuse(ErrorCode::NotFound, "no such route") })
@@ -138,13 +139,20 @@ async fn ws_upgrade(
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
     check_rate(&shared, peer)?;
+    // The address names the workstation. Without that there is no
+    // WebSocket: the answer is an ordinary refused request. What it names is
+    // a claim, and nothing is done with it here but to compare it with the
+    // signed `hello` later.
+    let named = workstation_id_from_query(uri.query())
+        .map_err(|e| refuse(ErrorCode::BadRequest, &format!("the WebSocket address must name the workstation: {e}")))?
+        .to_owned();
     let (host, upload_base) =
         public_names(&shared, &headers, &uri).ok_or_else(|| refuse(ErrorCode::BadRequest, "no usable Host header"))?;
     let max = shared.limits.max_frame_bytes;
     Ok(upgrade
         .max_message_size(max)
         .max_frame_size(max)
-        .on_upgrade(move |socket| ws::serve(socket, shared, host, upload_base)))
+        .on_upgrade(move |socket| ws::serve(socket, shared, named, host, upload_base)))
 }
 
 fn check_rate(shared: &Shared, peer: SocketAddr) -> Result<(), ApiError> {
@@ -201,6 +209,17 @@ fn header<'a>(parts: &'a Parts, name: &str) -> Option<&'a str> {
 ///
 /// When the path names a device, it must be the device that signed.
 fn signed_device(shared: &Shared, parts: &Parts, body: &[u8], path_device: Option<&str>) -> Result<String, ApiError> {
+    signed_request(shared, parts, body, path_device).map(|(device_id, _)| device_id)
+}
+
+/// Checks a signed request. Returns the device that signed it and the
+/// timestamp it signed.
+fn signed_request(
+    shared: &Shared,
+    parts: &Parts,
+    body: &[u8],
+    path_device: Option<&str>,
+) -> Result<(String, u64), ApiError> {
     let unauthorized = |message: &str| refuse(ErrorCode::Unauthorized, message);
     let headers = SignedHeaders {
         device_id: header(parts, HEADER_DEVICE).ok_or_else(|| unauthorized("the Latch-Device header is missing"))?,
@@ -216,8 +235,8 @@ fn signed_device(shared: &Shared, parts: &Parts, body: &[u8], path_device: Optio
     let auth_key =
         shared.state().device_auth_key(now, headers.device_id).ok_or_else(|| unauthorized("unknown device"))?;
     let path_and_query = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
-    auth::check_device_request(&headers, &auth_key, parts.method.as_str(), path_and_query, body, now)?;
-    Ok(headers.device_id.to_owned())
+    let timestamp = auth::check_device_request(&headers, &auth_key, parts.method.as_str(), path_and_query, body, now)?;
+    Ok((headers.device_id.to_owned(), timestamp))
 }
 
 async fn pair_complete(
@@ -242,9 +261,11 @@ async fn push_token(
     check_rate(&shared, peer)?;
     let (parts, body) = request.into_parts();
     let body = read_body(body, shared.limits.max_push_body_bytes).await?;
-    let device_id = signed_device(&shared, &parts, &body, Some(&device_id))?;
+    let (device_id, timestamp) = signed_request(&shared, &parts, &body, Some(&device_id))?;
+    // A body that is not a valid registration is refused whatever its
+    // timestamp. Only then is it compared with the one the relay holds.
     let registration: PushRegistration = parse_json(&body)?;
-    shared.state().set_push(unix_ms(), &device_id, registration)?;
+    shared.state().set_push(unix_ms(), &device_id, timestamp, registration)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 
@@ -282,6 +303,21 @@ async fn decision(
     let device_id = signed_device(&shared, &parts, &body, None)?;
     let decision: DecisionRequest = parse_json(&body)?;
     shared.state().decision(unix_ms(), &device_id, &event_id, decision.ciphertext)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn session_broken(
+    State(shared): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(device_id): Path<String>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    check_rate(&shared, peer)?;
+    let (parts, body) = request.into_parts();
+    let body = read_body(body, shared.limits.max_push_body_bytes).await?;
+    let device_id = signed_device(&shared, &parts, &body, Some(&device_id))?;
+    let request: SessionBrokenRequest = parse_json(&body)?;
+    shared.state().session_broken_from_device(unix_ms(), &device_id, request.notice)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

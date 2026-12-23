@@ -1,15 +1,15 @@
-offset  length  field                          bytes
-     0      16  tag                            6c 61 74 63 68 2f 76 30 2f 61 63 74 69 6f 6e 00
-    16       4  tool: length                   00 00 00 04
-    20       4  tool                           62 61 73 68
-    24       4  command: length                00 00 00 1a
-    28      26  command                        70 6e 70 6d 20 70 72 69 73 6d 61 20 6d 69 67 72
-                                               61 74 65 20 64 65 70 6c 6f 79
-    54       4  args (canonical JSON): length  00 00 00 21
-    58      33  args (canonical JSON)          7b 22 62 61 63 6b 67 72 6f 75 6e 64 22 3a 66 61
-                                               6c 73 65 2c 22 74 69 6d 65 6f 75 74 22 3a 36 30
-                                               7d
-    91       4  cwd: length                    00 00 00 14
-    95      20  cwd                            2f 73 72 63 2f 62 69 6c 6c 69 6e 67 2d 73 65 72
-                                               76 69 63 65
+offset  length  field                              bytes
+     0      16  tag                                6c 61 74 63 68 2f 76 31 2f 61 63 74 69 6f 6e 00
+    16       4  tool: length                       00 00 00 04
+    20       4  tool                               62 61 73 68
+    24       4  command: length                    00 00 00 1a
+    28      26  command                            70 6e 70 6d 20 70 72 69 73 6d 61 20 6d 69 67 72
+                                                   61 74 65 20 64 65 70 6c 6f 79
+    54       4  args (the text, as UTF-8): length  00 00 00 21
+    58      33  args (the text, as UTF-8)          7b 22 62 61 63 6b 67 72 6f 75 6e 64 22 3a 66 61
+                                                   6c 73 65 2c 22 74 69 6d 65 6f 75 74 22 3a 36 30
+                                                   7d
+    91       4  cwd: length                        00 00 00 14
+    95      20  cwd                                2f 73 72 63 2f 62 69 6c 6c 69 6e 67 2d 73 65 72
+                                                   76 69 63 65
    115          (end)

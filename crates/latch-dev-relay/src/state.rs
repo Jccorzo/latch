@@ -4,11 +4,15 @@
 //! current time, so the rules can be tested directly. It never looks inside a
 //! ciphertext. To the relay an envelope is bytes with a destination.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-use latch_proto::ids::{is_valid_id, new_id, BLOB_PREFIX, SLOT_PREFIX};
-use latch_proto::phone::{DeviceEventsResponse, PairCompleteRequest, PushRegistration, QueuedEvent};
+use latch_proto::ids::{device_id_matches_key, is_valid_id, new_id, BLOB_PREFIX, SLOT_PREFIX};
+use latch_proto::notice::{NoticeSender, SessionBrokenNotice};
+use latch_proto::phone::{
+    push_registration_order, DeviceEventsResponse, PairCompleteRequest, PushRegistration, PushRegistrationOrder,
+    QueuedEvent,
+};
 use latch_proto::relay::{Delivery, ErrorCode, Quota, RelayDevice, RelayFrame, WorkstationFrame};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
@@ -19,6 +23,8 @@ use crate::Limits;
 /// Largest pairing handshake message. The handshake is one Noise message
 /// carrying a small device description.
 const MAX_HANDSHAKE_BYTES: usize = 4096;
+/// Length of the value a workstation reveals during pairing.
+const PAIRING_REVEAL_BYTES: usize = 32;
 /// Largest identifier of any kind.
 /// How many resolved event identifiers are remembered per device.
 const MAX_RESOLVED_PER_DEVICE: usize = 256;
@@ -85,7 +91,6 @@ enum Link {
 }
 
 struct Queued {
-    workstation_id: String,
     event: QueuedEvent,
 }
 
@@ -97,12 +102,28 @@ struct Resolved {
 
 struct Device {
     auth_key: Vec<u8>,
-    /// Workstations this device answered or is paired with.
-    links: BTreeMap<String, Link>,
+    /// The one workstation this device answered or is paired with. A device
+    /// identifier comes from a key that is made for one pairing, so a device
+    /// never belongs to two workstations.
+    workstation_id: String,
+    link: Link,
     queue: VecDeque<Queued>,
     next_seq: u64,
     resolved: VecDeque<Resolved>,
     push: Option<PushRegistration>,
+    /// The `Latch-Timestamp` of the signed request that set `push`. 0 for
+    /// the registration of the pairing request, and when there is none. A
+    /// request replaces the registration only with a greater timestamp.
+    push_set_at_unix_ms: u64,
+    /// The value the workstation revealed for this device's pairing
+    /// (`pair.reveal`). Handed out with every answer to the events request.
+    pairing_reveal: Option<Vec<u8>>,
+    /// The newest "session broken" notice the workstation sent for this
+    /// device. Handed out with every answer to the events request.
+    broken_from_workstation: Option<SessionBrokenNotice>,
+    /// The newest notice the device sent, kept while the workstation is not
+    /// connected.
+    broken_for_workstation: Option<SessionBrokenNotice>,
 }
 
 struct EventRecord {
@@ -135,6 +156,12 @@ fn error(code: ErrorCode, message: &str, reference: &str) -> RelayFrame {
     RelayFrame::Error { code, message: message.to_owned(), reference: Some(reference.to_owned()) }
 }
 
+impl Device {
+    fn is_paired_with(&self, workstation_id: &str) -> bool {
+        self.link == Link::Paired && self.workstation_id == workstation_id
+    }
+}
+
 impl State {
     pub(crate) fn new(settings: Settings, log: Arc<Log>, now: u64) -> Self {
         State {
@@ -163,7 +190,7 @@ impl State {
         let mut devices: Vec<RelayDevice> = self
             .devices
             .iter()
-            .filter(|(_, d)| d.links.get(workstation_id) == Some(&Link::Paired))
+            .filter(|(_, d)| d.is_paired_with(workstation_id))
             .map(|(id, d)| RelayDevice { device_id: id.clone(), auth_key: d.auth_key.clone() })
             .collect();
         devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
@@ -212,30 +239,22 @@ impl State {
             let waiting_on_this_slot = self
                 .devices
                 .get(&device.device_id)
-                .and_then(|d| d.links.get(&slot.workstation_id))
-                .is_some_and(|link| *link == Link::Pending { slot_id: slot_id.to_owned() });
+                .is_some_and(|d| d.link == Link::Pending { slot_id: slot_id.to_owned() });
             if waiting_on_this_slot {
-                self.unlink(&device.device_id, &slot.workstation_id);
+                self.forget_device(&device.device_id);
             }
         }
     }
 
-    /// Ends the relation between a device and a workstation. A device with no
-    /// relation left is forgotten, with its queue and push registration.
-    fn unlink(&mut self, device_id: &str, workstation_id: &str) {
-        let Some(device) = self.devices.get_mut(device_id) else { return };
-        device.links.remove(workstation_id);
-        device.queue.retain(|q| q.workstation_id != workstation_id);
-        let forgotten = device.links.is_empty();
+    /// Forgets a device, with its queue and push registration.
+    fn forget_device(&mut self, device_id: &str) {
+        if self.devices.remove(device_id).is_none() {
+            return;
+        }
         for record in self.events.values_mut() {
-            if record.workstation_id == workstation_id {
-                record.device_ids.retain(|id| id != device_id);
-            }
+            record.device_ids.retain(|id| id != device_id);
         }
-        if forgotten {
-            self.devices.remove(device_id);
-            self.log.line(format!("device {device_id}: forgotten, push registration dropped"));
-        }
+        self.log.line(format!("device {device_id}: forgotten, push registration dropped"));
     }
 
     // ----- workstation connection -----
@@ -298,6 +317,15 @@ impl State {
         workstation.connection = Some(Connection { id: connection_id, tx });
         let mut frames = vec![ack];
         frames.extend(workstation.held.drain(..).map(|h| h.frame));
+        // Notices that devices sent while the workstation was away.
+        let mut waiting: Vec<(&String, &mut Device)> =
+            self.devices.iter_mut().filter(|(_, d)| d.workstation_id == workstation_id).collect();
+        waiting.sort_by(|a, b| a.0.cmp(b.0));
+        for (device_id, device) in waiting {
+            if let Some(notice) = device.broken_for_workstation.take() {
+                frames.push(RelayFrame::SessionBroken { device_id: device_id.clone(), notice });
+            }
+        }
         self.log.line(format!("workstation {workstation_id}: connected, {} held frame(s) delivered", frames.len() - 1));
         Ok((connection_id, frames))
     }
@@ -362,6 +390,7 @@ impl State {
             WorkstationFrame::Ping { t } => vec![RelayFrame::Pong { t }],
             WorkstationFrame::PairInit { request_id } => self.pair_init(now, workstation_id, request_id),
             WorkstationFrame::PairAccept { slot_id, device } => self.pair_accept(workstation_id, &slot_id, &device),
+            WorkstationFrame::PairReveal { slot_id, value } => self.pair_reveal(workstation_id, &slot_id, value),
             WorkstationFrame::PairReject { slot_id } => {
                 if self.slots.get(&slot_id).is_some_and(|s| s.workstation_id == workstation_id) {
                     self.remove_slot(&slot_id);
@@ -397,13 +426,16 @@ impl State {
                 self.blob_request(now, workstation_id, request_id, size, ciphertext_sha256, upload_base)
             }
             WorkstationFrame::DeviceRevoke { device_id } => {
-                if self.devices.get(&device_id).is_some_and(|d| d.links.contains_key(workstation_id)) {
-                    self.unlink(&device_id, workstation_id);
+                if self.devices.get(&device_id).is_some_and(|d| d.workstation_id == workstation_id) {
+                    self.forget_device(&device_id);
                     self.log.line(format!("device {device_id}: revoked by workstation {workstation_id}"));
                 }
                 // Answered even when the device was not known: the state the
                 // workstation asked for holds either way.
                 vec![RelayFrame::DeviceRevoked { device_id }]
+            }
+            WorkstationFrame::SessionBrokenSend { device_id, notice } => {
+                self.session_broken_from_workstation(workstation_id, &device_id, notice)
             }
             // A frame of a type this relay does not know changes nothing.
             // The sender is told, and the connection stays.
@@ -459,18 +491,23 @@ impl State {
         if device.auth_key.len() != 32 {
             return Err(Refusal::new(ErrorCode::BadRequest, "auth_key must be 32 bytes"));
         }
+        // A device identifier is the one its key gives. A chosen one, or the
+        // identifier of another key, is refused before anything is stored.
+        if !device_id_matches_key(&device.device_id, &device.auth_key) {
+            return Err(Refusal::new(ErrorCode::BadRequest, "device_id is not the identifier of auth_key"));
+        }
         if request.handshake.is_empty() || request.handshake.len() > MAX_HANDSHAKE_BYTES {
             return Err(Refusal::new(ErrorCode::BadRequest, "handshake is empty or too long"));
         }
-        match self.devices.get(&device.device_id) {
-            Some(known) if known.auth_key != device.auth_key => {
-                return Err(Refusal::new(ErrorCode::Unauthorized, "this device_id is registered with a different key"));
-            }
-            Some(_) => {}
-            None if self.devices.len() >= self.settings.limits.max_devices => {
-                return Err(Refusal::new(ErrorCode::RateLimited, "too many devices are registered"));
-            }
-            None => {}
+        // An identifier belongs to one pairing: a phone makes a new key,
+        // and so a new identifier, each time it pairs. The entry of a device
+        // that is known is never touched from here, so its key, its queue
+        // and its push registration cannot be replaced by a second answer.
+        if self.devices.contains_key(&device.device_id) {
+            return Err(Refusal::new(ErrorCode::BadRequest, "this device_id is already registered"));
+        }
+        if self.devices.len() >= self.settings.limits.max_devices {
+            return Err(Refusal::new(ErrorCode::RateLimited, "too many devices are registered"));
         }
         // The workstation now has as long again to accept or reject.
         let accept_by = now + self.settings.slot_ttl_ms;
@@ -483,21 +520,25 @@ impl State {
             },
             accept_by,
         )?;
-        let entry = self.devices.entry(device.device_id.clone()).or_insert_with(|| Device {
-            auth_key: device.auth_key.clone(),
-            links: BTreeMap::new(),
-            queue: VecDeque::new(),
-            next_seq: 1,
-            resolved: VecDeque::new(),
-            push: None,
-        });
-        if entry.links.get(&workstation_id) != Some(&Link::Paired) {
-            entry.links.insert(workstation_id.clone(), Link::Pending { slot_id: slot_id.to_owned() });
+        if let Some(push) = &request.push {
+            self.log.line(describe_push(&device.device_id, push));
         }
-        if let Some(push) = request.push {
-            self.log.line(describe_push(&device.device_id, &push));
-            entry.push = Some(push);
-        }
+        self.devices.insert(
+            device.device_id.clone(),
+            Device {
+                auth_key: device.auth_key.clone(),
+                workstation_id: workstation_id.clone(),
+                link: Link::Pending { slot_id: slot_id.to_owned() },
+                queue: VecDeque::new(),
+                next_seq: 1,
+                resolved: VecDeque::new(),
+                push: request.push,
+                push_set_at_unix_ms: 0,
+                pairing_reveal: None,
+                broken_from_workstation: None,
+                broken_for_workstation: None,
+            },
+        );
         self.log.line(format!(
             "slot {slot_id}: answered by device {}, waiting for workstation {workstation_id}",
             device.device_id
@@ -506,6 +547,37 @@ impl State {
         slot.completed = Some(device);
         slot.expires_at_unix_ms = accept_by;
         Ok(())
+    }
+
+    /// Keeps the value the workstation revealed, for the phone that
+    /// answered the slot. The relay does not know the commitment and checks
+    /// nothing about the value but its length: the phone does that.
+    fn pair_reveal(&mut self, workstation_id: &str, slot_id: &str, value: Vec<u8>) -> Vec<RelayFrame> {
+        let Some(slot) = self.slots.get(slot_id).filter(|s| s.workstation_id == workstation_id) else {
+            return vec![error(ErrorCode::NotFound, "unknown or expired pairing slot", slot_id)];
+        };
+        let Some(answered) = &slot.completed else {
+            return vec![error(ErrorCode::BadRequest, "no phone has answered this slot", slot_id)];
+        };
+        if value.len() != PAIRING_REVEAL_BYTES {
+            return vec![error(ErrorCode::BadRequest, "the revealed value must be 32 bytes", slot_id)];
+        }
+        let Some(device) = self.devices.get_mut(&answered.device_id).filter(|d| d.workstation_id == workstation_id)
+        else {
+            return vec![error(ErrorCode::NotFound, "unknown or expired pairing slot", slot_id)];
+        };
+        match &device.pairing_reveal {
+            // Sent again, for example after a reconnect: nothing changes.
+            Some(known) if *known == value => {}
+            // A value is revealed once. A second, different one is refused
+            // and the first one stays.
+            Some(_) => return vec![error(ErrorCode::BadRequest, "another value was already revealed", slot_id)],
+            None => {
+                device.pairing_reveal = Some(value);
+                self.log.line(format!("slot {slot_id}: workstation {workstation_id} revealed its pairing value"));
+            }
+        }
+        Vec::new()
     }
 
     fn pair_accept(&mut self, workstation_id: &str, slot_id: &str, device: &RelayDevice) -> Vec<RelayFrame> {
@@ -523,9 +595,12 @@ impl State {
             }
             Some(_) => {}
         }
+        if !device_id_matches_key(&device.device_id, &device.auth_key) {
+            return vec![error(ErrorCode::BadRequest, "device_id is not the identifier of auth_key", slot_id)];
+        }
         self.slots.remove(slot_id);
-        if let Some(entry) = self.devices.get_mut(&device.device_id) {
-            entry.links.insert(workstation_id.to_owned(), Link::Paired);
+        if let Some(entry) = self.devices.get_mut(&device.device_id).filter(|d| d.workstation_id == workstation_id) {
+            entry.link = Link::Paired;
         }
         self.log.line(format!("device {}: paired with workstation {workstation_id}", device.device_id));
         Vec::new()
@@ -575,7 +650,7 @@ impl State {
             let device = self
                 .devices
                 .get(&delivery.device_id)
-                .filter(|d| d.links.get(workstation_id) == Some(&Link::Paired))
+                .filter(|d| d.is_paired_with(workstation_id))
                 .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "a device is not paired with this workstation"))?;
             if device.queue.len() >= limits.max_queue_per_device {
                 return Err(Refusal::new(ErrorCode::RateLimited, "a device's queue is full"));
@@ -593,14 +668,14 @@ impl State {
             let device = self.devices.get_mut(&delivery.device_id).expect("checked above");
             let seq = device.next_seq;
             device.next_seq += 1;
-            let service = match device.push.as_ref().map(|p| p.service) {
+            let service = match device.push.as_ref().map(PushRegistration::service) {
                 Some(latch_proto::phone::PushService::Apns) => "apns",
                 Some(latch_proto::phone::PushService::Fcm) => "fcm",
+                Some(latch_proto::phone::PushService::WebPush) => "web_push",
                 Some(latch_proto::phone::PushService::None) | None => "no push service (the device polls)",
             };
             pushed.push((delivery.device_id.clone(), delivery.ciphertext.len(), service.to_owned()));
             device.queue.push_back(Queued {
-                workstation_id: workstation_id.to_owned(),
                 event: QueuedEvent {
                     seq,
                     event_id: event_id.to_owned(),
@@ -646,6 +721,84 @@ impl State {
         }
     }
 
+    // ----- "session broken" notices -----
+
+    /// Checks what a relay can check about a notice: that it names this
+    /// pairing and this sender, and that the sender's key signed it. The
+    /// receiver of the notice makes these checks again, and one more that
+    /// only it can make (the session identifier).
+    fn check_notice(
+        notice: &SessionBrokenNotice,
+        workstation_id: &str,
+        device_id: &str,
+        sender: NoticeSender,
+        key: &[u8],
+    ) -> Result<(), Refusal> {
+        let bad = |message: &str| Refusal::new(ErrorCode::BadRequest, message);
+        if notice.workstation_id != workstation_id || notice.device_id != device_id {
+            return Err(bad("the notice names another workstation or device"));
+        }
+        if notice.sender != sender {
+            return Err(bad("the notice names another sender"));
+        }
+        crate::auth::verify(key, &notice.signing_input(), &notice.signature)
+            .map_err(|_| bad("the notice is not signed by its sender"))
+    }
+
+    fn session_broken_from_workstation(
+        &mut self,
+        workstation_id: &str,
+        device_id: &str,
+        notice: SessionBrokenNotice,
+    ) -> Vec<RelayFrame> {
+        if !self.devices.get(device_id).is_some_and(|d| d.is_paired_with(workstation_id)) {
+            return vec![error(ErrorCode::NotFound, "no such device is paired with this workstation", device_id)];
+        }
+        let identity_key = self.workstations.get(workstation_id).map(|w| w.identity_key.clone()).unwrap_or_default();
+        if let Err(refusal) =
+            Self::check_notice(&notice, workstation_id, device_id, NoticeSender::Workstation, &identity_key)
+        {
+            return vec![error(refusal.code, &refusal.message, device_id)];
+        }
+        if let Some(device) = self.devices.get_mut(device_id) {
+            device.broken_from_workstation = Some(notice);
+        }
+        self.log.line(format!("device {device_id}: workstation {workstation_id} says its session is broken"));
+        Vec::new()
+    }
+
+    /// Passes a device's notice to its workstation: at once when the
+    /// workstation is connected, otherwise at its next login. Only the
+    /// newest notice of a device is kept.
+    pub(crate) fn session_broken_from_device(
+        &mut self,
+        now: u64,
+        device_id: &str,
+        notice: SessionBrokenNotice,
+    ) -> Result<(), Refusal> {
+        self.prune(now);
+        let device = self.device_mut(device_id)?;
+        if device.link != Link::Paired {
+            return Err(Refusal::new(ErrorCode::NotFound, "the device is not paired"));
+        }
+        let workstation_id = device.workstation_id.clone();
+        Self::check_notice(&notice, &workstation_id, device_id, NoticeSender::Phone, &device.auth_key)?;
+        let frame = RelayFrame::SessionBroken { device_id: device_id.to_owned(), notice: notice.clone() };
+        let sent = self
+            .workstations
+            .get(&workstation_id)
+            .and_then(|w| w.connection.as_ref())
+            .is_some_and(|connection| connection.tx.try_send(frame).is_ok());
+        if !sent {
+            self.device_mut(device_id)?.broken_for_workstation = Some(notice);
+        }
+        self.log.line(format!(
+            "device {device_id}: says its session is broken; {}",
+            if sent { "passed on" } else { "kept for the workstation" }
+        ));
+        Ok(())
+    }
+
     // ----- phone requests -----
 
     /// The key that must have signed a request from this device.
@@ -658,12 +811,35 @@ impl State {
         self.devices.get_mut(device_id).ok_or_else(|| Refusal::new(ErrorCode::Unauthorized, "unknown device"))
     }
 
-    pub(crate) fn set_push(&mut self, now: u64, device_id: &str, push: PushRegistration) -> Result<(), Refusal> {
+    /// Takes a push registration from a signed request. `timestamp` is the
+    /// request's `Latch-Timestamp`, after its signature was verified.
+    ///
+    /// The registration replaces the one held only when the request is
+    /// newer, so a request that arrives late cannot put an old registration
+    /// back. The rule is `latch_proto::phone::push_registration_order`.
+    pub(crate) fn set_push(
+        &mut self,
+        now: u64,
+        device_id: &str,
+        timestamp: u64,
+        push: PushRegistration,
+    ) -> Result<(), Refusal> {
         self.prune(now);
-        let line = describe_push(device_id, &push);
-        self.device_mut(device_id)?.push = Some(push);
-        self.log.line(line);
-        Ok(())
+        let device = self.device_mut(device_id)?;
+        match push_registration_order(device.push_set_at_unix_ms, device.push.as_ref(), timestamp, &push) {
+            PushRegistrationOrder::Newer => {
+                let line = describe_push(device_id, &push);
+                device.push = Some(push);
+                device.push_set_at_unix_ms = timestamp;
+                self.log.line(line);
+                Ok(())
+            }
+            PushRegistrationOrder::Same => Ok(()),
+            PushRegistrationOrder::Stale => {
+                self.log.line(format!("device {device_id}: an older push registration was not taken"));
+                Err(Refusal::new(ErrorCode::Expired, "the relay holds a push registration from a later request"))
+            }
+        }
     }
 
     pub(crate) fn device_events(
@@ -683,7 +859,9 @@ impl State {
                 .map(|q| q.event.clone())
                 .collect(),
             resolved: device.resolved.iter().filter(|r| r.seq > after).map(|r| r.event_id.clone()).collect(),
-            paired: device.links.values().any(|link| *link == Link::Paired),
+            paired: device.link == Link::Paired,
+            pairing_reveal: device.pairing_reveal.clone(),
+            session_broken: device.broken_from_workstation.clone(),
         })
     }
 
@@ -791,7 +969,7 @@ impl State {
             self.devices.get(device_id).ok_or_else(|| Refusal::new(ErrorCode::Unauthorized, "unknown device"))?;
         self.blobs
             .get(blob_id)
-            .filter(|b| device.links.get(&b.workstation_id) == Some(&Link::Paired))
+            .filter(|b| device.is_paired_with(&b.workstation_id))
             .and_then(|b| b.data.clone())
             .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no such blob for this device"))
     }
@@ -799,18 +977,32 @@ impl State {
 
 /// A log line for a push registration. Tokens are not written out.
 fn describe_push(device_id: &str, push: &PushRegistration) -> String {
-    format!(
-        "device {device_id}: push registration service={:?} token={} live_activity_token={} environment={:?}",
-        push.service,
-        if push.token.is_some() { "present" } else { "absent" },
-        if push.live_activity_token.is_some() { "present" } else { "absent" },
-        push.environment
-    )
+    let present = |token: &Option<String>| if token.is_some() { "present" } else { "absent" };
+    let fields = match push {
+        PushRegistration::Apns { token, live_activity_token, environment } => format!(
+            "service=apns token={} live_activity_token={} environment={environment:?}",
+            present(token),
+            present(live_activity_token)
+        ),
+        PushRegistration::Fcm { token } => format!("service=fcm token={}", present(token)),
+        // The endpoint holds the subscription's capability: only its host
+        // is written.
+        PushRegistration::WebPush { endpoint, .. } => {
+            let host = endpoint.trim_start_matches("https://").split(['/', '?']).next().unwrap_or("");
+            format!("service=web_push endpoint host={host} keys=present")
+        }
+        PushRegistration::None => "service=none".to_owned(),
+    };
+    format!("device {device_id}: push registration {fields}")
 }
 
 #[cfg(test)]
 mod tests {
     use latch_proto::relay::{DeliveryKind, Urgency};
+
+    use std::sync::LazyLock;
+
+    use latch_proto::ids::device_id_for_key;
 
     use super::*;
 
@@ -836,6 +1028,11 @@ mod tests {
         state.hello(T0, id, &[key; 32], tx).expect("hello accepted");
         rx
     }
+
+    /// The identifiers of the devices whose keys are 32 bytes of 7, 8 and 9.
+    static DEV_A: LazyLock<String> = LazyLock::new(|| device_id_for_key(&[7; 32]));
+    static DEV_B: LazyLock<String> = LazyLock::new(|| device_id_for_key(&[8; 32]));
+    static DEV_C: LazyLock<String> = LazyLock::new(|| device_id_for_key(&[9; 32]));
 
     fn device(id: &str, key: u8) -> RelayDevice {
         RelayDevice { device_id: id.to_owned(), auth_key: vec![key; 32] }
@@ -938,25 +1135,28 @@ mod tests {
         let mut rx = connect(&mut state, "wks_1", 1);
         let slot = open_slot(&mut state, T0, "wks_1");
 
-        assert_eq!(state.pair_complete(T0, "slot_other", complete("dev_a", 7)).unwrap_err().code, ErrorCode::NotFound);
-        let mut short_key = complete("dev_a", 7);
+        assert_eq!(
+            state.pair_complete(T0, "slot_other", complete(DEV_A.as_str(), 7)).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        let mut short_key = complete(DEV_A.as_str(), 7);
         short_key.device.auth_key.pop();
         assert_eq!(state.pair_complete(T0, &slot, short_key).unwrap_err().code, ErrorCode::BadRequest);
         // A refused answer does not use the slot up.
-        state.pair_complete(T0, &slot, complete("dev_a", 7)).unwrap();
+        state.pair_complete(T0, &slot, complete(DEV_A.as_str(), 7)).unwrap();
         match rx.try_recv() {
             Ok(RelayFrame::PairCompleted { slot_id, device: d, handshake }) => {
                 assert_eq!(slot_id, slot);
-                assert_eq!(d, device("dev_a", 7));
+                assert_eq!(d, device(DEV_A.as_str(), 7));
                 assert_eq!(handshake, vec![1, 2, 3]);
             }
             other => panic!("expected pair.completed, got {other:?}"),
         }
-        assert_eq!(state.pair_complete(T0, &slot, complete("dev_b", 8)).unwrap_err().code, ErrorCode::Expired);
+        assert_eq!(state.pair_complete(T0, &slot, complete(DEV_B.as_str(), 8)).unwrap_err().code, ErrorCode::Expired);
 
         let late = open_slot(&mut state, T0, "wks_1");
         assert_eq!(
-            state.pair_complete(T0 + 300_001, &late, complete("dev_c", 9)).unwrap_err().code,
+            state.pair_complete(T0 + 300_001, &late, complete(DEV_C.as_str(), 9)).unwrap_err().code,
             ErrorCode::NotFound,
             "a slot is gone after five minutes"
         );
@@ -967,31 +1167,79 @@ mod tests {
         let mut state = new_state(settings());
         let _rx = connect(&mut state, "wks_1", 1);
         let slot = open_slot(&mut state, T0, "wks_1");
-        assert_eq!(state.device_events(T0, "dev_a", 0).unwrap_err().code, ErrorCode::Unauthorized);
-        state.pair_complete(T0, &slot, complete("dev_a", 7)).unwrap();
-        let pending = state.device_events(T0, "dev_a", 0).unwrap();
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 0).unwrap_err().code, ErrorCode::Unauthorized);
+        state.pair_complete(T0, &slot, complete(DEV_A.as_str(), 7)).unwrap();
+        let pending = state.device_events(T0, DEV_A.as_str(), 0).unwrap();
         assert!(!pending.paired && pending.events.is_empty());
 
         // A pending device cannot be sent events.
-        let refused = send(&mut state, T0, "wks_1", "evt_1", &["dev_a"], T0 + 1000);
+        let refused = send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], T0 + 1000);
         assert_eq!(error_code(&refused), ErrorCode::NotFound);
 
         // Accepting a different key than the one that answered is refused.
-        let wrong = WorkstationFrame::PairAccept { slot_id: slot.clone(), device: device("dev_a", 8) };
+        let wrong = WorkstationFrame::PairAccept { slot_id: slot.clone(), device: device(DEV_A.as_str(), 8) };
         let replies = state.handle_frame(T0, "wks_1", wrong, "");
         assert_eq!(error_code(&replies[0]), ErrorCode::BadRequest);
-        assert!(!state.device_events(T0, "dev_a", 0).unwrap().paired);
+        assert!(!state.device_events(T0, DEV_A.as_str(), 0).unwrap().paired);
 
         // Another workstation cannot accept this slot.
         let _other = connect(&mut state, "wks_2", 2);
-        let foreign = WorkstationFrame::PairAccept { slot_id: slot.clone(), device: device("dev_a", 7) };
+        let foreign = WorkstationFrame::PairAccept { slot_id: slot.clone(), device: device(DEV_A.as_str(), 7) };
         let replies = state.handle_frame(T0, "wks_2", foreign, "");
         assert_eq!(error_code(&replies[0]), ErrorCode::NotFound);
 
-        let accept = WorkstationFrame::PairAccept { slot_id: slot, device: device("dev_a", 7) };
+        let accept = WorkstationFrame::PairAccept { slot_id: slot, device: device(DEV_A.as_str(), 7) };
         assert!(state.handle_frame(T0, "wks_1", accept, "").is_empty());
-        assert!(state.device_events(T0, "dev_a", 0).unwrap().paired);
-        assert_eq!(state.paired_devices("wks_1"), vec![device("dev_a", 7)]);
+        assert!(state.device_events(T0, DEV_A.as_str(), 0).unwrap().paired);
+        assert_eq!(state.paired_devices("wks_1"), vec![device(DEV_A.as_str(), 7)]);
+    }
+
+    #[test]
+    fn a_revealed_value_reaches_the_device_that_answered_and_nobody_else() {
+        let mut state = new_state(settings());
+        let _rx = connect(&mut state, "wks_1", 1);
+        let _other = connect(&mut state, "wks_2", 2);
+        let slot = open_slot(&mut state, T0, "wks_1");
+        let reveal = |slot: &str, value: Vec<u8>| WorkstationFrame::PairReveal { slot_id: slot.to_owned(), value };
+        let value = vec![9u8; 32];
+
+        // Nothing to reveal to before a phone has answered, and nothing for
+        // a slot that does not exist.
+        let early = state.handle_frame(T0, "wks_1", reveal(&slot, value.clone()), "");
+        assert_eq!(error_code(&early[0]), ErrorCode::BadRequest);
+        let unknown = state.handle_frame(T0, "wks_1", reveal("slot_none", value.clone()), "");
+        assert_eq!(error_code(&unknown[0]), ErrorCode::NotFound);
+
+        state.pair_complete(T0, &slot, complete(DEV_A.as_str(), 7)).unwrap();
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 0).unwrap().pairing_reveal, None);
+
+        // Another workstation cannot reveal into this slot, and a value of
+        // another length is not a value.
+        let foreign = state.handle_frame(T0, "wks_2", reveal(&slot, vec![1; 32]), "");
+        assert_eq!(error_code(&foreign[0]), ErrorCode::NotFound);
+        for bad in [vec![], vec![9; 31], vec![9; 33]] {
+            let refused = state.handle_frame(T0, "wks_1", reveal(&slot, bad), "");
+            assert_eq!(error_code(&refused[0]), ErrorCode::BadRequest);
+        }
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 0).unwrap().pairing_reveal, None);
+
+        // The value, once. The device sees it while it waits, in every
+        // answer. Sending it again changes nothing; another value is
+        // refused and the first one stays.
+        assert!(state.handle_frame(T0, "wks_1", reveal(&slot, value.clone()), "").is_empty());
+        let pending = state.device_events(T0, DEV_A.as_str(), 0).unwrap();
+        assert!(!pending.paired);
+        assert_eq!(pending.pairing_reveal, Some(value.clone()));
+        assert!(state.handle_frame(T0, "wks_1", reveal(&slot, value.clone()), "").is_empty());
+        let second = state.handle_frame(T0, "wks_1", reveal(&slot, vec![8; 32]), "");
+        assert_eq!(error_code(&second[0]), ErrorCode::BadRequest);
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 5).unwrap().pairing_reveal, Some(value));
+
+        // After the pairing is accepted the slot is gone.
+        let accept = WorkstationFrame::PairAccept { slot_id: slot.clone(), device: device(DEV_A.as_str(), 7) };
+        assert!(state.handle_frame(T0, "wks_1", accept, "").is_empty());
+        let late = state.handle_frame(T0, "wks_1", reveal(&slot, vec![8; 32]), "");
+        assert_eq!(error_code(&late[0]), ErrorCode::NotFound);
     }
 
     #[test]
@@ -999,74 +1247,137 @@ mod tests {
         let mut state = new_state(settings());
         let _rx = connect(&mut state, "wks_1", 1);
         let slot = open_slot(&mut state, T0, "wks_1");
-        state.pair_complete(T0, &slot, complete("dev_a", 7)).unwrap();
+        state.pair_complete(T0, &slot, complete(DEV_A.as_str(), 7)).unwrap();
         state.handle_frame(T0, "wks_1", WorkstationFrame::PairReject { slot_id: slot }, "");
-        assert_eq!(state.device_events(T0, "dev_a", 0).unwrap_err().code, ErrorCode::Unauthorized);
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 0).unwrap_err().code, ErrorCode::Unauthorized);
 
         let slot = open_slot(&mut state, T0, "wks_1");
-        state.pair_complete(T0, &slot, complete("dev_b", 8)).unwrap();
-        assert!(state.device_events(T0 + 300_000, "dev_b", 0).is_ok());
+        state.pair_complete(T0, &slot, complete(DEV_B.as_str(), 8)).unwrap();
+        assert!(state.device_events(T0 + 300_000, DEV_B.as_str(), 0).is_ok());
         assert_eq!(
-            state.device_events(T0 + 300_001, "dev_b", 0).unwrap_err().code,
+            state.device_events(T0 + 300_001, DEV_B.as_str(), 0).unwrap_err().code,
             ErrorCode::Unauthorized,
             "a pending device is dropped when the workstation never answers"
         );
     }
 
     #[test]
-    fn a_known_device_id_cannot_be_claimed_with_another_key() {
+    fn a_device_id_must_be_the_one_its_key_gives() {
         let mut state = new_state(settings());
         let mut rx = connect(&mut state, "wks_1", 1);
-        pair(&mut state, &mut rx, "wks_1", "dev_a", 7);
         let slot = open_slot(&mut state, T0, "wks_1");
-        assert_eq!(state.pair_complete(T0, &slot, complete("dev_a", 9)).unwrap_err().code, ErrorCode::Unauthorized);
-        assert_eq!(state.device_auth_key(T0, "dev_a"), Some(vec![7; 32]));
+        let upper = DEV_A.to_uppercase().replace("DEV_", "dev_");
+        // A chosen name, the identifier of another key, another spelling,
+        // a generated identifier.
+        for claimed in ["dev_my-phone", DEV_B.as_str(), upper.as_str(), &new_id("dev_")] {
+            let refused = state.pair_complete(T0, &slot, complete(claimed, 7)).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::BadRequest, "{claimed}");
+            // Nothing was stored or passed on, and the slot is still open.
+            assert_eq!(state.device_auth_key(T0, claimed), None, "{claimed}");
+            assert!(rx.try_recv().is_err(), "{claimed}");
+        }
+        assert_eq!(state.devices.len(), 0);
+        state.pair_complete(T0, &slot, complete(DEV_A.as_str(), 7)).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(RelayFrame::PairCompleted { .. })));
+    }
+
+    #[test]
+    fn a_known_device_id_cannot_be_registered_again() {
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        let mut rx2 = connect(&mut state, "wks_2", 2);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], T0 + 60_000);
+        // With another key: the identifier is not that key's.
+        let slot = open_slot(&mut state, T0, "wks_1");
+        assert_eq!(
+            state.pair_complete(T0, &slot, complete(DEV_A.as_str(), 9)).unwrap_err().code,
+            ErrorCode::BadRequest
+        );
+        // With its own key, at the same workstation and at another one: a
+        // key is for one pairing.
+        let mut with_push = complete(DEV_A.as_str(), 7);
+        with_push.push =
+            Some(PushRegistration::Apns { token: Some("other".into()), live_activity_token: None, environment: None });
+        assert_eq!(state.pair_complete(T0, &slot, with_push.clone()).unwrap_err().code, ErrorCode::BadRequest);
+        let other = open_slot(&mut state, T0, "wks_2");
+        assert_eq!(state.pair_complete(T0, &other, with_push).unwrap_err().code, ErrorCode::BadRequest);
+        assert!(rx.try_recv().is_err() && rx2.try_recv().is_err());
+        // The device is as it was: its key, its workstation, its queue and
+        // its (absent) push registration.
+        assert_eq!(state.device_auth_key(T0, DEV_A.as_str()), Some(vec![7; 32]));
+        let device = &state.devices[DEV_A.as_str()];
+        assert!(device.is_paired_with("wks_1") && device.push.is_none());
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 0).unwrap().events.len(), 1);
+        // A device that is only waiting for its workstation is protected in
+        // the same way.
+        state.pair_complete(T0, &slot, complete(DEV_B.as_str(), 8)).unwrap();
+        assert_eq!(
+            state.pair_complete(T0, &other, complete(DEV_B.as_str(), 8)).unwrap_err().code,
+            ErrorCode::BadRequest
+        );
+        assert_eq!(state.devices[DEV_B.as_str()].workstation_id, "wks_1");
+    }
+
+    #[test]
+    fn pair_accept_must_name_a_device_by_the_identifier_of_its_key() {
+        // Reached only if the relay's own stored answer were wrong; the
+        // check is made all the same.
+        let mut state = new_state(settings());
+        let _rx = connect(&mut state, "wks_1", 1);
+        let slot = open_slot(&mut state, T0, "wks_1");
+        state.slots.get_mut(&slot).unwrap().completed = Some(device("dev_chosen", 7));
+        let accept = WorkstationFrame::PairAccept { slot_id: slot, device: device("dev_chosen", 7) };
+        assert_eq!(error_code(&state.handle_frame(T0, "wks_1", accept, "")[0]), ErrorCode::BadRequest);
+        assert!(state.paired_devices("wks_1").is_empty());
     }
 
     #[test]
     fn events_are_queued_in_order_with_the_relays_own_counter() {
         let mut state = new_state(settings());
         let mut rx = connect(&mut state, "wks_1", 1);
-        pair(&mut state, &mut rx, "wks_1", "dev_a", 7);
-        pair(&mut state, &mut rx, "wks_1", "dev_b", 8);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        pair(&mut state, &mut rx, "wks_1", DEV_B.as_str(), 8);
 
-        for (event, devices) in
-            [("evt_1", &["dev_a", "dev_b"][..]), ("evt_2", &["dev_a"]), ("evt_3", &["dev_a", "dev_b"])]
-        {
+        for (event, devices) in [
+            ("evt_1", &[DEV_A.as_str(), DEV_B.as_str()][..]),
+            ("evt_2", &[DEV_A.as_str()]),
+            ("evt_3", &[DEV_A.as_str(), DEV_B.as_str()]),
+        ] {
             let reply = send(&mut state, T0, "wks_1", event, devices, T0 + 60_000);
             assert!(matches!(reply, RelayFrame::EventAccepted { event_id, .. } if event_id == event));
         }
-        let a = state.device_events(T0, "dev_a", 0).unwrap();
+        let a = state.device_events(T0, DEV_A.as_str(), 0).unwrap();
         assert_eq!(
             a.events.iter().map(|e| (e.seq, e.event_id.as_str())).collect::<Vec<_>>(),
             [(1, "evt_1"), (2, "evt_2"), (3, "evt_3")]
         );
         assert_eq!(a.events[1].ciphertext, b"evt_2");
         // Each device has its own counter.
-        let b = state.device_events(T0, "dev_b", 0).unwrap();
+        let b = state.device_events(T0, DEV_B.as_str(), 0).unwrap();
         assert_eq!(
             b.events.iter().map(|e| (e.seq, e.event_id.as_str())).collect::<Vec<_>>(),
             [(1, "evt_1"), (2, "evt_3")]
         );
         // `after` pages.
-        let later = state.device_events(T0, "dev_a", 1).unwrap();
+        let later = state.device_events(T0, DEV_A.as_str(), 1).unwrap();
         assert_eq!(later.events.iter().map(|e| e.seq).collect::<Vec<_>>(), [2, 3]);
-        assert!(state.device_events(T0, "dev_a", 3).unwrap().events.is_empty());
+        assert!(state.device_events(T0, DEV_A.as_str(), 3).unwrap().events.is_empty());
     }
 
     #[test]
     fn a_repeated_event_is_accepted_once() {
         let mut state = new_state(Settings { pushes_limit: Some(10), ..settings() });
         let mut rx = connect(&mut state, "wks_1", 1);
-        pair(&mut state, &mut rx, "wks_1", "dev_a", 7);
-        send(&mut state, T0, "wks_1", "evt_1", &["dev_a"], T0 + 60_000);
-        let again = send(&mut state, T0, "wks_1", "evt_1", &["dev_a"], T0 + 60_000);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], T0 + 60_000);
+        let again = send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], T0 + 60_000);
         assert!(matches!(again, RelayFrame::EventAccepted { quota, .. } if quota.pushes_used == 1));
-        assert_eq!(state.device_events(T0, "dev_a", 0).unwrap().events.len(), 1);
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 0).unwrap().events.len(), 1);
         // Another workstation cannot reuse the identifier.
         let mut rx2 = connect(&mut state, "wks_2", 2);
-        pair(&mut state, &mut rx2, "wks_2", "dev_b", 8);
-        let foreign = send(&mut state, T0, "wks_2", "evt_1", &["dev_b"], T0 + 60_000);
+        pair(&mut state, &mut rx2, "wks_2", DEV_B.as_str(), 8);
+        let foreign = send(&mut state, T0, "wks_2", "evt_1", &[DEV_B.as_str()], T0 + 60_000);
         assert_eq!(error_code(&foreign), ErrorCode::BadRequest);
     }
 
@@ -1074,43 +1385,46 @@ mod tests {
     fn resolved_events_leave_the_queue_and_are_listed() {
         let mut state = new_state(settings());
         let mut rx = connect(&mut state, "wks_1", 1);
-        pair(&mut state, &mut rx, "wks_1", "dev_a", 7);
-        send(&mut state, T0, "wks_1", "evt_1", &["dev_a"], T0 + 60_000);
-        send(&mut state, T0, "wks_1", "evt_2", &["dev_a"], T0 + 60_000);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], T0 + 60_000);
+        send(&mut state, T0, "wks_1", "evt_2", &[DEV_A.as_str()], T0 + 60_000);
         state.handle_frame(T0, "wks_1", WorkstationFrame::EventResolved { event_id: "evt_1".into() }, "");
 
-        let all = state.device_events(T0, "dev_a", 0).unwrap();
+        let all = state.device_events(T0, DEV_A.as_str(), 0).unwrap();
         assert_eq!(all.events.iter().map(|e| e.event_id.as_str()).collect::<Vec<_>>(), ["evt_2"]);
         assert_eq!(all.resolved, ["evt_1"]);
         // A phone that had seen both events still learns of the resolution.
-        let seen_both = state.device_events(T0, "dev_a", 2).unwrap();
+        let seen_both = state.device_events(T0, DEV_A.as_str(), 2).unwrap();
         assert!(seen_both.events.is_empty());
         assert_eq!(seen_both.resolved, ["evt_1"]);
         // The next event moves the phone past it.
-        send(&mut state, T0, "wks_1", "evt_3", &["dev_a"], T0 + 60_000);
-        let next = state.device_events(T0, "dev_a", 2).unwrap();
+        send(&mut state, T0, "wks_1", "evt_3", &[DEV_A.as_str()], T0 + 60_000);
+        let next = state.device_events(T0, DEV_A.as_str(), 2).unwrap();
         let last = next.events.last().unwrap().seq;
-        assert!(state.device_events(T0, "dev_a", last).unwrap().resolved.is_empty());
+        assert!(state.device_events(T0, DEV_A.as_str(), last).unwrap().resolved.is_empty());
         // A decision for a resolved event is refused.
-        assert_eq!(state.decision(T0, "dev_a", "evt_1", vec![1]).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(state.decision(T0, DEV_A.as_str(), "evt_1", vec![1]).unwrap_err().code, ErrorCode::NotFound);
         // Resolving twice, or resolving another workstation's event, does nothing.
         let _rx2 = connect(&mut state, "wks_2", 2);
         state.handle_frame(T0, "wks_2", WorkstationFrame::EventResolved { event_id: "evt_2".into() }, "");
-        assert_eq!(state.device_events(T0, "dev_a", 0).unwrap().events.len(), 2);
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 0).unwrap().events.len(), 2);
     }
 
     #[test]
     fn expired_events_are_dropped() {
         let mut state = new_state(settings());
         let mut rx = connect(&mut state, "wks_1", 1);
-        pair(&mut state, &mut rx, "wks_1", "dev_a", 7);
-        send(&mut state, T0, "wks_1", "evt_short", &["dev_a"], T0 + 1000);
-        send(&mut state, T0, "wks_1", "evt_long", &["dev_a"], T0 + 60_000);
-        assert_eq!(state.device_events(T0 + 1000, "dev_a", 0).unwrap().events.len(), 2);
-        let after = state.device_events(T0 + 1001, "dev_a", 0).unwrap();
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        send(&mut state, T0, "wks_1", "evt_short", &[DEV_A.as_str()], T0 + 1000);
+        send(&mut state, T0, "wks_1", "evt_long", &[DEV_A.as_str()], T0 + 60_000);
+        assert_eq!(state.device_events(T0 + 1000, DEV_A.as_str(), 0).unwrap().events.len(), 2);
+        let after = state.device_events(T0 + 1001, DEV_A.as_str(), 0).unwrap();
         assert_eq!(after.events.iter().map(|e| e.event_id.as_str()).collect::<Vec<_>>(), ["evt_long"]);
-        assert_eq!(state.decision(T0 + 1001, "dev_a", "evt_short", vec![1]).unwrap_err().code, ErrorCode::NotFound);
-        let stale = send(&mut state, T0 + 5000, "wks_1", "evt_stale", &["dev_a"], T0 + 4000);
+        assert_eq!(
+            state.decision(T0 + 1001, DEV_A.as_str(), "evt_short", vec![1]).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+        let stale = send(&mut state, T0 + 5000, "wks_1", "evt_stale", &[DEV_A.as_str()], T0 + 4000);
         assert_eq!(error_code(&stale), ErrorCode::Expired);
     }
 
@@ -1119,30 +1433,30 @@ mod tests {
         let mut state =
             new_state(Settings { limits: Limits { max_held_frames: 2, ..Limits::default() }, ..settings() });
         let mut rx = connect(&mut state, "wks_1", 1);
-        pair(&mut state, &mut rx, "wks_1", "dev_a", 7);
-        pair(&mut state, &mut rx, "wks_1", "dev_b", 8);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        pair(&mut state, &mut rx, "wks_1", DEV_B.as_str(), 8);
         for event in ["evt_1", "evt_2", "evt_3", "evt_4"] {
-            send(&mut state, T0, "wks_1", event, &["dev_a"], T0 + 60_000);
+            send(&mut state, T0, "wks_1", event, &[DEV_A.as_str()], T0 + 60_000);
         }
 
-        state.decision(T0, "dev_a", "evt_1", vec![9, 9]).unwrap();
+        state.decision(T0, DEV_A.as_str(), "evt_1", vec![9, 9]).unwrap();
         match rx.try_recv() {
             Ok(RelayFrame::Decision { event_id, device_id, ciphertext }) => {
-                assert_eq!((event_id.as_str(), device_id.as_str(), ciphertext), ("evt_1", "dev_a", vec![9, 9]));
+                assert_eq!((event_id.as_str(), device_id.as_str(), ciphertext), ("evt_1", DEV_A.as_str(), vec![9, 9]));
             }
             other => panic!("expected a decision frame, got {other:?}"),
         }
         // Unknown event, and an event that went to another device.
-        assert_eq!(state.decision(T0, "dev_a", "evt_none", vec![1]).unwrap_err().code, ErrorCode::NotFound);
-        assert_eq!(state.decision(T0, "dev_b", "evt_1", vec![1]).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(state.decision(T0, DEV_A.as_str(), "evt_none", vec![1]).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(state.decision(T0, DEV_B.as_str(), "evt_1", vec![1]).unwrap_err().code, ErrorCode::NotFound);
         assert_eq!(state.decision(T0, "dev_zzz", "evt_1", vec![1]).unwrap_err().code, ErrorCode::Unauthorized);
         assert!(rx.try_recv().is_err(), "nothing was passed on for the refused decisions");
 
         // Workstation away: held, up to the bound, then refused.
         drop(rx);
-        state.decision(T0, "dev_a", "evt_2", vec![2]).unwrap();
-        state.decision(T0, "dev_a", "evt_3", vec![3]).unwrap();
-        assert_eq!(state.decision(T0, "dev_a", "evt_4", vec![4]).unwrap_err().code, ErrorCode::RateLimited);
+        state.decision(T0, DEV_A.as_str(), "evt_2", vec![2]).unwrap();
+        state.decision(T0, DEV_A.as_str(), "evt_3", vec![3]).unwrap();
+        assert_eq!(state.decision(T0, DEV_A.as_str(), "evt_4", vec![4]).unwrap_err().code, ErrorCode::RateLimited);
 
         let (tx, _rx) = mpsc::channel(16);
         let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
@@ -1161,10 +1475,10 @@ mod tests {
     fn a_held_decision_is_dropped_when_its_event_expires() {
         let mut state = new_state(settings());
         let mut rx = connect(&mut state, "wks_1", 1);
-        pair(&mut state, &mut rx, "wks_1", "dev_a", 7);
-        send(&mut state, T0, "wks_1", "evt_1", &["dev_a"], T0 + 1000);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], T0 + 1000);
         drop(rx);
-        state.decision(T0, "dev_a", "evt_1", vec![1]).unwrap();
+        state.decision(T0, DEV_A.as_str(), "evt_1", vec![1]).unwrap();
         let (tx, _rx) = mpsc::channel(16);
         let (_, frames) = state.hello(T0 + 2000, "wks_1", &[1; 32], tx).unwrap();
         assert_eq!(frames.len(), 1, "only hello_ack: {frames:?}");
@@ -1174,26 +1488,168 @@ mod tests {
     fn revoking_forgets_the_device_and_its_events() {
         let mut state = new_state(settings());
         let mut rx = connect(&mut state, "wks_1", 1);
-        pair(&mut state, &mut rx, "wks_1", "dev_a", 7);
-        send(&mut state, T0, "wks_1", "evt_1", &["dev_a"], T0 + 60_000);
-        let replies = state.handle_frame(T0, "wks_1", WorkstationFrame::DeviceRevoke { device_id: "dev_a".into() }, "");
-        assert_eq!(replies, vec![RelayFrame::DeviceRevoked { device_id: "dev_a".into() }]);
-        assert_eq!(state.device_auth_key(T0, "dev_a"), None);
-        assert_eq!(state.device_events(T0, "dev_a", 0).unwrap_err().code, ErrorCode::Unauthorized);
-        assert_eq!(state.decision(T0, "dev_a", "evt_1", vec![1]).unwrap_err().code, ErrorCode::Unauthorized);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], T0 + 60_000);
+        let replies =
+            state.handle_frame(T0, "wks_1", WorkstationFrame::DeviceRevoke { device_id: DEV_A.as_str().into() }, "");
+        assert_eq!(replies, vec![RelayFrame::DeviceRevoked { device_id: DEV_A.as_str().into() }]);
+        assert_eq!(state.device_auth_key(T0, DEV_A.as_str()), None);
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 0).unwrap_err().code, ErrorCode::Unauthorized);
+        assert_eq!(state.decision(T0, DEV_A.as_str(), "evt_1", vec![1]).unwrap_err().code, ErrorCode::Unauthorized);
         assert!(state.paired_devices("wks_1").is_empty());
-        let refused = send(&mut state, T0, "wks_1", "evt_2", &["dev_a"], T0 + 60_000);
+        let refused = send(&mut state, T0, "wks_1", "evt_2", &[DEV_A.as_str()], T0 + 60_000);
         assert_eq!(error_code(&refused), ErrorCode::NotFound);
         // Revoking again gives the same answer.
-        let replies = state.handle_frame(T0, "wks_1", WorkstationFrame::DeviceRevoke { device_id: "dev_a".into() }, "");
-        assert_eq!(replies, vec![RelayFrame::DeviceRevoked { device_id: "dev_a".into() }]);
+        let replies =
+            state.handle_frame(T0, "wks_1", WorkstationFrame::DeviceRevoke { device_id: DEV_A.as_str().into() }, "");
+        assert_eq!(replies, vec![RelayFrame::DeviceRevoked { device_id: DEV_A.as_str().into() }]);
+    }
+
+    fn notice(key: u8, sender: NoticeSender, workstation: &str, device: &str) -> SessionBrokenNotice {
+        let mut notice = SessionBrokenNotice {
+            workstation_id: workstation.into(),
+            device_id: device.into(),
+            sender,
+            session_id: [0x5e; 16],
+            sent_at_unix_ms: T0,
+            signature: Vec::new(),
+        };
+        let signer = latch_crypto::keys::SigningIdentity::from_bytes(&[key; 32]);
+        notice.signature = signer.sign(&notice.signing_input()).to_vec();
+        notice
+    }
+
+    /// A workstation whose identity key is the public half of `[key; 32]`.
+    fn connect_signing(state: &mut State, id: &str, key: u8) -> mpsc::Receiver<RelayFrame> {
+        let (tx, rx) = mpsc::channel(16);
+        let public = latch_crypto::keys::SigningIdentity::from_bytes(&[key; 32]).public();
+        state.hello(T0, id, &public, tx).unwrap();
+        rx
+    }
+
+    /// The identifier and relay entry of the device whose request key is the
+    /// public half of `[key; 32]`.
+    fn signing_device(key: u8) -> RelayDevice {
+        let public = latch_crypto::keys::SigningIdentity::from_bytes(&[key; 32]).public();
+        RelayDevice { device_id: latch_proto::ids::device_id_for_key(&public), auth_key: public.to_vec() }
+    }
+
+    fn pair_signing(state: &mut State, rx: &mut mpsc::Receiver<RelayFrame>, workstation: &str, key: u8) -> String {
+        let device = signing_device(key);
+        let slot = open_slot(state, T0, workstation);
+        let request = PairCompleteRequest { device: device.clone(), handshake: vec![1], push: None };
+        state.pair_complete(T0, &slot, request).unwrap();
+        rx.try_recv().unwrap();
+        state.handle_frame(T0, workstation, WorkstationFrame::PairAccept { slot_id: slot, device: device.clone() }, "");
+        device.device_id
+    }
+
+    #[test]
+    fn a_workstations_notice_is_kept_for_the_device_and_handed_out_with_its_events() {
+        let mut state = new_state(settings());
+        let mut rx = connect_signing(&mut state, "wks_1", 1);
+        let device = pair_signing(&mut state, &mut rx, "wks_1", 7);
+        assert_eq!(state.device_events(T0, &device, 0).unwrap().session_broken, None);
+
+        let good = notice(1, NoticeSender::Workstation, "wks_1", &device);
+        let send = |state: &mut State, notice: &SessionBrokenNotice| {
+            let frame = WorkstationFrame::SessionBrokenSend { device_id: device.clone(), notice: notice.clone() };
+            state.handle_frame(T0, "wks_1", frame, "")
+        };
+        // Refused, and nothing kept: another key, another sender, other names.
+        let mut renamed = good.clone();
+        renamed.device_id = "dev_other".into();
+        for bad in [
+            notice(2, NoticeSender::Workstation, "wks_1", &device),
+            notice(1, NoticeSender::Phone, "wks_1", &device),
+            notice(1, NoticeSender::Workstation, "wks_2", &device),
+            renamed,
+        ] {
+            let replies = send(&mut state, &bad);
+            assert_eq!(error_code(&replies[0]), ErrorCode::BadRequest, "{bad:?}");
+            assert_eq!(state.device_events(T0, &device, 0).unwrap().session_broken, None);
+        }
+        // A device that is not this workstation's.
+        let frame = WorkstationFrame::SessionBrokenSend { device_id: "dev_unknown".into(), notice: good.clone() };
+        assert_eq!(error_code(&state.handle_frame(T0, "wks_1", frame, "")[0]), ErrorCode::NotFound);
+
+        assert!(send(&mut state, &good).is_empty());
+        // It stays: every fetch repeats it.
+        for _ in 0..2 {
+            assert_eq!(state.device_events(T0, &device, 0).unwrap().session_broken, Some(good.clone()));
+        }
+        // A newer one replaces it.
+        let mut newer = good.clone();
+        newer.sent_at_unix_ms += 1;
+        newer.signature =
+            latch_crypto::keys::SigningIdentity::from_bytes(&[1; 32]).sign(&newer.signing_input()).to_vec();
+        assert!(send(&mut state, &newer).is_empty());
+        assert_eq!(state.device_events(T0, &device, 0).unwrap().session_broken, Some(newer));
+    }
+
+    #[test]
+    fn a_devices_notice_reaches_the_workstation_now_or_at_its_next_login() {
+        let mut state = new_state(settings());
+        let mut rx = connect_signing(&mut state, "wks_1", 1);
+        let device = pair_signing(&mut state, &mut rx, "wks_1", 7);
+        let good = notice(7, NoticeSender::Phone, "wks_1", &device);
+
+        // Refused: another key, the workstation as sender, another workstation.
+        for bad in [
+            notice(8, NoticeSender::Phone, "wks_1", &device),
+            notice(7, NoticeSender::Workstation, "wks_1", &device),
+            notice(7, NoticeSender::Phone, "wks_2", &device),
+        ] {
+            let refusal = state.session_broken_from_device(T0, &device, bad).unwrap_err();
+            assert_eq!(refusal.code, ErrorCode::BadRequest);
+        }
+        assert!(rx.try_recv().is_err());
+
+        state.session_broken_from_device(T0, &device, good.clone()).unwrap();
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            RelayFrame::SessionBroken { device_id: device.clone(), notice: good.clone() }
+        );
+
+        // While the workstation is away the newest notice waits for it.
+        drop(rx);
+        let mut newer = good.clone();
+        newer.sent_at_unix_ms += 5;
+        newer.signature =
+            latch_crypto::keys::SigningIdentity::from_bytes(&[7; 32]).sign(&newer.signing_input()).to_vec();
+        state.session_broken_from_device(T0, &device, good.clone()).unwrap();
+        state.session_broken_from_device(T0, &device, newer.clone()).unwrap();
+        let (tx, _rx) = mpsc::channel(16);
+        let public = latch_crypto::keys::SigningIdentity::from_bytes(&[1; 32]).public();
+        let (_, frames) = state.hello(T0, "wks_1", &public, tx).unwrap();
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[1], RelayFrame::SessionBroken { device_id: device.clone(), notice: newer });
+        // Delivered once.
+        let (tx, _rx2) = mpsc::channel(16);
+        assert_eq!(state.hello(T0, "wks_1", &public, tx).unwrap().1.len(), 1);
+    }
+
+    #[test]
+    fn a_device_that_is_not_paired_yet_sends_no_notice() {
+        let mut state = new_state(settings());
+        let mut rx = connect_signing(&mut state, "wks_1", 1);
+        let device = signing_device(7);
+        let slot = open_slot(&mut state, T0, "wks_1");
+        state
+            .pair_complete(T0, &slot, PairCompleteRequest { device: device.clone(), handshake: vec![1], push: None })
+            .unwrap();
+        rx.try_recv().unwrap();
+        let notice = notice(7, NoticeSender::Phone, "wks_1", &device.device_id);
+        let refusal = state.session_broken_from_device(T0, &device.device_id, notice).unwrap_err();
+        assert_eq!(refusal.code, ErrorCode::NotFound);
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]
     fn a_frame_of_an_unknown_type_is_answered_and_changes_nothing() {
         let mut state = new_state(settings());
         let mut rx = connect(&mut state, "wks_1", 1);
-        pair(&mut state, &mut rx, "wks_1", "dev_a", 7);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
         let frame: WorkstationFrame =
             serde_json::from_str(r#"{"type":"presence.update","away":true,"device_id":"dev_a"}"#).unwrap();
         let replies = state.handle_frame(T0, "wks_1", frame, "");
@@ -1201,57 +1657,56 @@ mod tests {
         assert_eq!(error_code(&replies[0]), ErrorCode::BadRequest);
         // The connection and the pairing are as before.
         assert_eq!(state.paired_devices("wks_1").len(), 1);
-        let accepted = send(&mut state, T0, "wks_1", "evt_1", &["dev_a"], T0 + 60_000);
+        let accepted = send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], T0 + 60_000);
         assert!(matches!(accepted, RelayFrame::EventAccepted { .. }), "{accepted:?}");
     }
 
     #[test]
-    fn one_device_can_pair_with_two_workstations() {
+    fn a_device_belongs_to_one_workstation() {
         let mut state = new_state(settings());
         let mut rx1 = connect(&mut state, "wks_1", 1);
         let mut rx2 = connect(&mut state, "wks_2", 2);
-        pair(&mut state, &mut rx1, "wks_1", "dev_a", 7);
-        pair(&mut state, &mut rx2, "wks_2", "dev_a", 7);
-        send(&mut state, T0, "wks_1", "evt_1", &["dev_a"], T0 + 60_000);
-        send(&mut state, T0, "wks_2", "evt_2", &["dev_a"], T0 + 60_000);
-        let events = state.device_events(T0, "dev_a", 0).unwrap().events;
-        assert_eq!(
-            events.iter().map(|e| (e.seq, e.event_id.as_str())).collect::<Vec<_>>(),
-            [(1, "evt_1"), (2, "evt_2")]
-        );
-        // Each decision goes to the workstation that sent the event.
-        state.decision(T0, "dev_a", "evt_2", vec![5]).unwrap();
-        assert!(matches!(rx2.try_recv(), Ok(RelayFrame::Decision { .. })));
-        assert!(rx1.try_recv().is_err());
-        // Revoking on one workstation leaves the other pairing alone.
-        state.handle_frame(T0, "wks_1", WorkstationFrame::DeviceRevoke { device_id: "dev_a".into() }, "");
-        let left = state.device_events(T0, "dev_a", 0).unwrap();
-        assert!(left.paired);
-        assert_eq!(left.events.iter().map(|e| e.event_id.as_str()).collect::<Vec<_>>(), ["evt_2"]);
-        assert_eq!(state.decision(T0, "dev_a", "evt_1", vec![5]).unwrap_err().code, ErrorCode::NotFound);
+        pair(&mut state, &mut rx1, "wks_1", DEV_A.as_str(), 7);
+        send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], T0 + 60_000);
+        // Another workstation cannot send to the device, accept it, or
+        // revoke it.
+        let foreign = send(&mut state, T0, "wks_2", "evt_2", &[DEV_A.as_str()], T0 + 60_000);
+        assert_eq!(error_code(&foreign), ErrorCode::NotFound);
+        let slot = open_slot(&mut state, T0, "wks_2");
+        let accept = WorkstationFrame::PairAccept { slot_id: slot, device: device(DEV_A.as_str(), 7) };
+        assert_eq!(error_code(&state.handle_frame(T0, "wks_2", accept, "")[0]), ErrorCode::BadRequest);
+        assert!(state.paired_devices("wks_2").is_empty());
+        state.handle_frame(T0, "wks_2", WorkstationFrame::DeviceRevoke { device_id: DEV_A.as_str().into() }, "");
+        let queue = state.device_events(T0, DEV_A.as_str(), 0).unwrap();
+        assert!(queue.paired);
+        assert_eq!(queue.events.iter().map(|e| e.event_id.as_str()).collect::<Vec<_>>(), ["evt_1"]);
+        // The decision goes to the device's own workstation.
+        state.decision(T0, DEV_A.as_str(), "evt_1", vec![5]).unwrap();
+        assert!(matches!(rx1.try_recv(), Ok(RelayFrame::Decision { .. })));
+        assert!(rx2.try_recv().is_err());
     }
 
     #[test]
     fn the_quota_counts_deliveries_and_refuses_whole_sends() {
         let mut state = new_state(Settings { pushes_limit: Some(3), ..settings() });
         let mut rx = connect(&mut state, "wks_1", 1);
-        pair(&mut state, &mut rx, "wks_1", "dev_a", 7);
-        pair(&mut state, &mut rx, "wks_1", "dev_b", 8);
-        let first = send(&mut state, T0, "wks_1", "evt_1", &["dev_a", "dev_b"], T0 + 60_000);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        pair(&mut state, &mut rx, "wks_1", DEV_B.as_str(), 8);
+        let first = send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str(), DEV_B.as_str()], T0 + 60_000);
         assert!(matches!(first, RelayFrame::EventAccepted { quota, .. }
             if quota.pushes_used == 2 && quota.pushes_limit == Some(3)));
         // Two more deliveries would pass the limit: nothing is queued.
-        let over = send(&mut state, T0, "wks_1", "evt_2", &["dev_a", "dev_b"], T0 + 60_000);
+        let over = send(&mut state, T0, "wks_1", "evt_2", &[DEV_A.as_str(), DEV_B.as_str()], T0 + 60_000);
         assert_eq!(error_code(&over), ErrorCode::QuotaExceeded);
-        assert_eq!(state.device_events(T0, "dev_a", 0).unwrap().events.len(), 1);
-        let last = send(&mut state, T0, "wks_1", "evt_3", &["dev_a"], T0 + 60_000);
+        assert_eq!(state.device_events(T0, DEV_A.as_str(), 0).unwrap().events.len(), 1);
+        let last = send(&mut state, T0, "wks_1", "evt_3", &[DEV_A.as_str()], T0 + 60_000);
         assert!(matches!(last, RelayFrame::EventAccepted { quota, .. } if quota.pushes_used == 3));
-        let full = send(&mut state, T0, "wks_1", "evt_4", &["dev_a"], T0 + 60_000);
+        let full = send(&mut state, T0, "wks_1", "evt_4", &[DEV_A.as_str()], T0 + 60_000);
         assert_eq!(error_code(&full), ErrorCode::QuotaExceeded);
         // The count is per workstation.
         let mut rx2 = connect(&mut state, "wks_2", 2);
-        pair(&mut state, &mut rx2, "wks_2", "dev_c", 9);
-        let other = send(&mut state, T0, "wks_2", "evt_5", &["dev_c"], T0 + 60_000);
+        pair(&mut state, &mut rx2, "wks_2", DEV_C.as_str(), 9);
+        let other = send(&mut state, T0, "wks_2", "evt_5", &[DEV_C.as_str()], T0 + 60_000);
         assert!(matches!(other, RelayFrame::EventAccepted { quota, .. } if quota.pushes_used == 1));
     }
 
@@ -1260,27 +1715,30 @@ mod tests {
         let mut state =
             new_state(Settings { limits: Limits { max_ciphertext_bytes: 8, ..Limits::default() }, ..settings() });
         let mut rx = connect(&mut state, "wks_1", 1);
-        pair(&mut state, &mut rx, "wks_1", "dev_a", 7);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
         assert_eq!(error_code(&send(&mut state, T0, "wks_1", "evt_1", &[], T0 + 1000)), ErrorCode::BadRequest);
         assert_eq!(
-            error_code(&send(&mut state, T0, "wks_1", "evt_1", &["dev_a", "dev_a"], T0 + 1000)),
+            error_code(&send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str(), DEV_A.as_str()], T0 + 1000)),
             ErrorCode::BadRequest
         );
-        assert_eq!(error_code(&send(&mut state, T0, "wks_1", "evt/1", &["dev_a"], T0 + 1000)), ErrorCode::BadRequest);
         assert_eq!(
-            error_code(&send(&mut state, T0, "wks_1", "evt_too_long_for_cap", &["dev_a"], T0 + 1000)),
+            error_code(&send(&mut state, T0, "wks_1", "evt/1", &[DEV_A.as_str()], T0 + 1000)),
+            ErrorCode::BadRequest
+        );
+        assert_eq!(
+            error_code(&send(&mut state, T0, "wks_1", "evt_too_long_for_cap", &[DEV_A.as_str()], T0 + 1000)),
             ErrorCode::TooLarge
         );
-        assert!(state.device_events(T0, "dev_a", 0).unwrap().events.is_empty());
+        assert!(state.device_events(T0, DEV_A.as_str(), 0).unwrap().events.is_empty());
     }
 
     #[test]
     fn blobs_are_stored_only_with_the_announced_size_and_hash() {
         let mut state = new_state(settings());
         let mut rx = connect(&mut state, "wks_1", 1);
-        pair(&mut state, &mut rx, "wks_1", "dev_a", 7);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
         let mut rx2 = connect(&mut state, "wks_2", 2);
-        pair(&mut state, &mut rx2, "wks_2", "dev_b", 8);
+        pair(&mut state, &mut rx2, "wks_2", DEV_B.as_str(), 8);
 
         let data = b"ciphertext bytes".to_vec();
         let hash: [u8; 32] = Sha256::digest(&data).into();
@@ -1295,23 +1753,92 @@ mod tests {
         assert_eq!(state.blob_upload_size(T0, blob_id).unwrap(), data.len() as u64);
 
         // Not uploaded yet.
-        assert_eq!(state.blob_get(T0, "dev_a", blob_id).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(state.blob_get(T0, DEV_A.as_str(), blob_id).unwrap_err().code, ErrorCode::NotFound);
         let mut wrong = data.clone();
         wrong[0] ^= 1;
         assert_eq!(state.blob_put(T0, blob_id, wrong).unwrap_err().code, ErrorCode::BadRequest);
         assert_eq!(state.blob_put(T0, blob_id, data[1..].to_vec()).unwrap_err().code, ErrorCode::BadRequest);
-        assert_eq!(state.blob_get(T0, "dev_a", blob_id).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(state.blob_get(T0, DEV_A.as_str(), blob_id).unwrap_err().code, ErrorCode::NotFound);
         state.blob_put(T0, blob_id, data.clone()).unwrap();
-        assert_eq!(state.blob_get(T0, "dev_a", blob_id).unwrap(), data);
+        assert_eq!(state.blob_get(T0, DEV_A.as_str(), blob_id).unwrap(), data);
         // A device of another workstation cannot fetch it.
-        assert_eq!(state.blob_get(T0, "dev_b", blob_id).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(state.blob_get(T0, DEV_B.as_str(), blob_id).unwrap_err().code, ErrorCode::NotFound);
         // It is gone after its lifetime.
-        assert_eq!(state.blob_get(T0 + 3_600_001, "dev_a", blob_id).unwrap_err().code, ErrorCode::NotFound);
+        assert_eq!(state.blob_get(T0 + 3_600_001, DEV_A.as_str(), blob_id).unwrap_err().code, ErrorCode::NotFound);
 
         let too_big = state.handle_frame(T0, "wks_1", request(u64::MAX), "");
         assert_eq!(error_code(&too_big[0]), ErrorCode::TooLarge);
         let empty = state.handle_frame(T0, "wks_1", request(0), "");
         assert_eq!(error_code(&empty[0]), ErrorCode::BadRequest);
+    }
+
+    #[test]
+    fn a_late_request_cannot_put_an_old_push_registration_back() {
+        let fcm = |token: &str| PushRegistration::Fcm { token: Some(token.into()) };
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        // The pairing request registers "none". It carries no timestamp.
+        let slot = open_slot(&mut state, T0, "wks_1");
+        let mut request = complete(DEV_A.as_str(), 7);
+        request.push = Some(PushRegistration::None);
+        state.pair_complete(T0, &slot, request).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(RelayFrame::PairCompleted { .. })));
+        let held = |state: &State| {
+            let device = &state.devices[DEV_A.as_str()];
+            (device.push.clone(), device.push_set_at_unix_ms)
+        };
+        assert_eq!(held(&state), (Some(PushRegistration::None), 0));
+
+        // Any signed request is newer than the pairing request.
+        state.set_push(T0, DEV_A.as_str(), T0 + 10, fcm("first")).unwrap();
+        assert_eq!(held(&state), (Some(fcm("first")), T0 + 10));
+        state.set_push(T0, DEV_A.as_str(), T0 + 20, fcm("second")).unwrap();
+        assert_eq!(held(&state), (Some(fcm("second")), T0 + 20));
+
+        // The first request arrives again, late: refused, nothing changes.
+        let stale = state.set_push(T0, DEV_A.as_str(), T0 + 10, fcm("first")).unwrap_err();
+        assert_eq!(stale.code, ErrorCode::Expired);
+        // One millisecond older, and another registration under the same
+        // timestamp, are refused as well.
+        assert_eq!(state.set_push(T0, DEV_A.as_str(), T0 + 19, fcm("x")).unwrap_err().code, ErrorCode::Expired);
+        assert_eq!(state.set_push(T0, DEV_A.as_str(), T0 + 20, fcm("x")).unwrap_err().code, ErrorCode::Expired);
+        assert_eq!(held(&state), (Some(fcm("second")), T0 + 20));
+        // The newest request sent again is not an error, and changes nothing.
+        state.set_push(T0, DEV_A.as_str(), T0 + 20, fcm("second")).unwrap();
+        assert_eq!(held(&state), (Some(fcm("second")), T0 + 20));
+
+        // Turning push off is a registration: an older request does not
+        // turn it on again.
+        state.set_push(T0, DEV_A.as_str(), T0 + 30, PushRegistration::None).unwrap();
+        assert_eq!(state.set_push(T0, DEV_A.as_str(), T0 + 20, fcm("second")).unwrap_err().code, ErrorCode::Expired);
+        assert_eq!(held(&state), (Some(PushRegistration::None), T0 + 30));
+
+        // A browser's registration replaces it like any other.
+        let web = PushRegistration::WebPush {
+            endpoint: "https://push.example.net/wpush/v2/abc".into(),
+            p256dh: [&[4u8][..], &[7u8; 64]].concat(),
+            auth: vec![9; 16],
+        };
+        state.set_push(T0, DEV_A.as_str(), T0 + 40, web.clone()).unwrap();
+        assert_eq!(held(&state), (Some(web), T0 + 40));
+        // An unknown device is refused as everywhere.
+        assert_eq!(state.set_push(T0, DEV_B.as_str(), T0 + 50, fcm("x")).unwrap_err().code, ErrorCode::Unauthorized);
+    }
+
+    #[test]
+    fn a_push_registration_is_logged_without_its_secrets() {
+        let web = PushRegistration::WebPush {
+            endpoint: "https://push.example.net/wpush/v2/capability-part?x=1".into(),
+            p256dh: [&[4u8][..], &[7u8; 64]].concat(),
+            auth: vec![9; 16],
+        };
+        let line = describe_push("dev_1", &web);
+        assert!(line.contains("service=web_push") && line.contains("push.example.net"), "{line}");
+        assert!(!line.contains("capability-part") && !line.contains("x=1"), "{line}");
+        let apns =
+            PushRegistration::Apns { token: Some("secret-token".into()), live_activity_token: None, environment: None };
+        let line = describe_push("dev_1", &apns);
+        assert!(line.contains("token=present") && !line.contains("secret-token"), "{line}");
     }
 
     #[test]

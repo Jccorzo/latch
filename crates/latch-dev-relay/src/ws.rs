@@ -3,9 +3,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use axum::extract::ws::{Message, WebSocket};
+use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use latch_proto::ids::unix_ms;
-use latch_proto::relay::{ErrorCode, RelayFrame, WorkstationFrame};
+use latch_proto::relay::{ErrorCode, RelayFrame, WorkstationFrame, CLOSE_WORKSTATION_MISMATCH};
 use latch_proto::PROTOCOL_VERSION;
 use tokio::sync::mpsc;
 
@@ -57,18 +57,27 @@ async fn next(socket: &mut WebSocket) -> Incoming {
 
 /// Runs one workstation connection from `challenge` to close.
 ///
-/// `host` is the relay host the client connected to; the hello signature
-/// must cover it. `upload_base` is the URL prefix for blob uploads.
-pub(crate) async fn serve(mut socket: WebSocket, shared: Arc<Shared>, host: String, upload_base: String) {
+/// `named` is the workstation the WebSocket address named; `hello` must
+/// name the same one. `host` is the relay host the client connected to; the
+/// hello signature must cover it. `upload_base` is the URL prefix for blob
+/// uploads.
+pub(crate) async fn serve(
+    mut socket: WebSocket,
+    shared: Arc<Shared>,
+    named: String,
+    host: String,
+    upload_base: String,
+) {
     let mut shutdown = shared.shutdown.subscribe();
-    tokio::select! {
+    let close_code = tokio::select! {
         // `wait_for` looks at the current value first, so a relay that was
         // told to stop before this task started is noticed too.
-        _ = shutdown.wait_for(|stop| *stop) => {}
-        _ = session(&mut socket, &shared, &host, &upload_base) => {}
-    }
+        _ = shutdown.wait_for(|stop| *stop) => None,
+        code = session(&mut socket, &shared, &named, &host, &upload_base) => code,
+    };
     // Say goodbye properly where the peer is still listening.
-    let _ = tokio::time::timeout(Duration::from_secs(1), socket.send(Message::Close(None))).await;
+    let close = close_code.map(|code| CloseFrame { code, reason: "workstation_id mismatch".into() });
+    let _ = tokio::time::timeout(Duration::from_secs(1), socket.send(Message::Close(close))).await;
 }
 
 /// Unregisters a connection when its session ends, however it ends.
@@ -84,22 +93,35 @@ impl Drop for Registered<'_> {
     }
 }
 
-async fn session(socket: &mut WebSocket, shared: &Shared, host: &str, upload_base: &str) {
+/// Runs the connection. Returns the close code to end it with, when the
+/// protocol names one.
+async fn session(socket: &mut WebSocket, shared: &Shared, named: &str, host: &str, upload_base: &str) -> Option<u16> {
+    login_and_serve(socket, shared, named, host, upload_base).await.err()
+}
+
+/// The body of [`session`]. `Err` carries a close code of the protocol.
+async fn login_and_serve(
+    socket: &mut WebSocket,
+    shared: &Shared,
+    named: &str,
+    host: &str,
+    upload_base: &str,
+) -> Result<(), u16> {
     let mut nonce = [0u8; 32];
     if getrandom::fill(&mut nonce).is_err() {
         send_error(socket, ErrorCode::Internal, "no random source").await;
-        return;
+        return Ok(());
     }
     let challenge = RelayFrame::Challenge { nonce: nonce.to_vec(), protocol_versions: vec![PROTOCOL_VERSION] };
     if !send(socket, &challenge).await {
-        return;
+        return Ok(());
     }
 
     let first = match tokio::time::timeout(shared.hello_timeout, next(socket)).await {
         Ok(incoming) => incoming,
         Err(_) => {
             send_error(socket, ErrorCode::Unauthorized, "no hello arrived in time").await;
-            return;
+            return Ok(());
         }
     };
     let (workstation_id, identity_key, signature) = match first {
@@ -109,28 +131,37 @@ async fn session(socket: &mut WebSocket, shared: &Shared, host: &str, upload_bas
             if protocol_version != PROTOCOL_VERSION {
                 let message = format!("this relay speaks protocol version {PROTOCOL_VERSION} only");
                 send_error(socket, ErrorCode::UnsupportedVersion, &message).await;
-                return;
+                return Ok(());
             }
             (workstation_id, identity_key, signature)
         }
         Incoming::Frame(_) => {
             send_error(socket, ErrorCode::Unauthorized, "the first frame must be hello").await;
-            return;
+            return Ok(());
         }
         Incoming::Unreadable => {
             send_error(socket, ErrorCode::BadRequest, "the first frame must be hello").await;
-            return;
+            return Ok(());
         }
         Incoming::Broken => {
             send_error(socket, ErrorCode::TooLarge, "the message is too large or malformed").await;
-            return;
+            return Ok(());
         }
-        Incoming::Closed => return,
+        Incoming::Closed => return Ok(()),
     };
+    // The address and the hello must name one workstation. This comes
+    // before the signature: until here the name in the address was a claim
+    // and nothing was done with it, and a hello for another workstation is
+    // refused whether or not its signature is good.
+    if workstation_id != named {
+        shared.log.line(format!("hello refused: it names {workstation_id:?}, the address named {named:?}"));
+        send_error(socket, ErrorCode::BadRequest, "hello names another workstation than the WebSocket address").await;
+        return Err(CLOSE_WORKSTATION_MISMATCH);
+    }
     if let Err(refusal) = auth::check_hello(&nonce, host, &workstation_id, &identity_key, &signature) {
         shared.log.line(format!("hello refused: signature does not verify (host {host:?})"));
         send_error(socket, refusal.code, &refusal.message).await;
-        return;
+        return Ok(());
     }
 
     let (tx, mut rx) = mpsc::channel::<RelayFrame>(OUTBOUND_FRAMES);
@@ -140,7 +171,7 @@ async fn session(socket: &mut WebSocket, shared: &Shared, host: &str, upload_bas
         Err(refusal) => {
             shared.log.line(format!("hello refused: {}", refusal.message));
             send_error(socket, refusal.code, &refusal.message).await;
-            return;
+            return Ok(());
         }
     };
 
@@ -191,4 +222,5 @@ async fn session(socket: &mut WebSocket, shared: &Shared, host: &str, upload_bas
             },
         }
     }
+    Ok(())
 }

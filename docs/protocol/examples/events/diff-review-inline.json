@@ -19,6 +19,9 @@
     "files_changed": 1,
     "insertions": 1,
     "deletions": 1,
+    "paths": [
+      "src/retry.rs"
+    ],
     "inline_hunks": {
       "encoding": "plain",
       "data": "LS0tIGEvc3JjL3JldHJ5LnJzCisrKyBiL3NyYy9yZXRyeS5ycwpAQCAtMSwzICsxLDMgQEAKIGZuIHJldHJpZXMoKSAtPiB1MzIgewotICAgIDMKKyAgICA1CiB9Cg"

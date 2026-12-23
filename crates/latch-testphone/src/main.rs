@@ -55,6 +55,11 @@ enum Command {
         /// Seconds to wait. A pairing slot lasts five minutes.
         #[arg(long, default_value_t = 300)]
         timeout: u64,
+        /// The device identifier this phone had in an earlier pairing with
+        /// the same workstation. The workstation removes that device when
+        /// the new pairing is confirmed.
+        #[arg(long, value_name = "DEVICE_ID")]
+        replaces: Option<String>,
     },
     /// Print the events that wait for a decision.
     Events {
@@ -78,12 +83,20 @@ enum Command {
     Approve {
         #[command(flatten)]
         target: Target,
-        /// Also allow commands that match this pattern for a while.
+        /// Also take the grant the event suggests under this number, as
+        /// `events` lists them, counted from 1: matching commands are then
+        /// allowed for a while without asking.
+        #[arg(long, value_name = "NUMBER", conflicts_with_all = ["args", "pattern"])]
+        grant: Option<usize>,
+        /// For testing a workstation: send a grant with this pattern, made
+        /// up here. A workstation takes only a grant its event suggested,
+        /// unchanged, and refuses any other.
         #[arg(long, conflicts_with = "args")]
         pattern: Option<String>,
-        /// How long the pattern lasts, in seconds.
+        /// With `--pattern`: how long the grant lasts, in seconds.
         #[arg(long, default_value_t = 900, requires = "pattern")]
         ttl: u32,
+        /// With `--pattern`: how far the grant reaches.
         #[arg(long, value_enum, default_value = "session", requires = "pattern")]
         scope: Scope,
         /// Approve with these tool arguments instead, as JSON.
@@ -97,6 +110,11 @@ enum Command {
         #[command(flatten)]
         target: Target,
         text: String,
+        /// A comment on one line of the event's diff, as
+        /// `PATH:SIDE:LINE:TEXT` with SIDE `old` or `new`. May be given
+        /// more than once. PATH is one of the paths `show` lists.
+        #[arg(long = "comment", value_name = "PATH:SIDE:LINE:TEXT")]
+        comments: Vec<String>,
     },
     /// Undo the reviewed changes.
     Revert(Target),
@@ -147,6 +165,7 @@ impl From<Presence> for UserPresence {
 enum Scope {
     Session,
     Repository,
+    Worktree,
 }
 
 type CliResult = Result<(), Box<dyn std::error::Error>>;
@@ -163,28 +182,51 @@ fn main() -> ExitCode {
 
 fn run(command: Command) -> CliResult {
     match command {
-        Command::Pair { link, state, label, timeout } => pair(&link, &state, &label, Duration::from_secs(timeout)),
+        Command::Pair { link, state, label, timeout, replaces } => {
+            pair(&link, &state, &label, Duration::from_secs(timeout), replaces.as_deref())
+        }
         Command::Events { state, wait, json } => events(&state, wait, json),
         Command::Diff { event_id, state } => diff(&event_id, &state),
-        Command::Approve { target, pattern, ttl, scope, args } => {
+        Command::Approve { target, grant, pattern, ttl, scope, args } => {
+            if let Some(number) = grant {
+                return decide_with(&target, |event| {
+                    let suggestions = event.grant_suggestions();
+                    let grant = number
+                        .checked_sub(1)
+                        .and_then(|index| suggestions.get(index))
+                        .ok_or_else(|| format!("this event suggests {} grant(s)", suggestions.len()))?;
+                    let options = DecideOptions { pattern_grant: Some((*grant).clone()), ..Default::default() };
+                    Ok((DecisionKind::ApprovePattern, options))
+                });
+            }
             if let Some(pattern) = pattern {
                 let scope = match scope {
                     Scope::Session => GrantScope::Session,
                     Scope::Repository => GrantScope::Repository,
+                    Scope::Worktree => GrantScope::Worktree,
                 };
                 let grant = PatternGrant { pattern, ttl_seconds: ttl, scope };
                 let options = DecideOptions { pattern_grant: Some(grant), ..Default::default() };
                 return decide(&target, |_| Some(DecisionKind::ApprovePattern), options);
             }
             if let Some(args) = args {
-                let args = serde_json::from_str(&args).map_err(|e| format!("--args is not JSON: {e}"))?;
+                // Sent and signed as typed: the text is not written again.
+                let args = latch_proto::json_text::JsonText::new(args)
+                    .map_err(|e| format!("--args is not JSON this protocol accepts: {e}"))?;
                 let options = DecideOptions { edited_args: Some(args), ..Default::default() };
                 return decide(&target, |_| Some(DecisionKind::EditArgs), options);
             }
             decide_verb(&target, Verb::Approve, None)
         }
         Command::Deny(target) => decide_verb(&target, Verb::Deny, None),
-        Command::Steer { target, text } => decide_verb(&target, Verb::Steer, Some(text)),
+        Command::Steer { target, text, comments } => {
+            let comments = comments.iter().map(|text| parse_comment(text)).collect::<Result<Vec<_>, _>>()?;
+            decide(
+                &target,
+                |event| Verb::Steer.decision_for(event),
+                DecideOptions { steer_text: Some(text), comments, ..Default::default() },
+            )
+        }
         Command::Revert(target) => decide(&target, |_| Some(DecisionKind::Revert), DecideOptions::default()),
         Command::Kill(target) => decide_verb(&target, Verb::Kill, None),
         Command::Pause(target) => decide_verb(&target, Verb::Pause, None),
@@ -217,9 +259,12 @@ fn read_policy(words: &[String]) -> Result<Policy, String> {
     }
 }
 
-fn pair(link: &str, state: &StateArg, label: &str, timeout: Duration) -> CliResult {
+fn pair(link: &str, state: &StateArg, label: &str, timeout: Duration, replaces: Option<&str>) -> CliResult {
     let deadline = Instant::now() + timeout;
-    let (mut phone, code) = TestPhone::pair(link, &state.state, label)?;
+    let (mut phone, code) = match replaces {
+        Some(earlier) => TestPhone::pair_again(link, &state.state, label, earlier)?,
+        None => TestPhone::pair(link, &state.state, label)?,
+    };
     println!("code: {code}");
     println!("Check that {} shows the same code.", clean(phone.workstation_label()));
     let mut relay_says_paired = false;
@@ -293,9 +338,16 @@ fn events_json(phone: &TestPhone, items: &[Item]) -> serde_json::Value {
     let failed: Vec<serde_json::Value> = items
         .iter()
         .filter_map(|i| match i {
-            Item::Failed { seq, event_id, error } => {
-                Some(serde_json::json!({"seq": seq, "event_id": event_id, "error": error.to_string()}))
-            }
+            Item::Failed { seq, event_id, error, notice_sent } => Some(serde_json::json!({
+                "seq": seq, "event_id": event_id, "error": error.to_string(), "notice_sent": notice_sent
+            })),
+            _ => None,
+        })
+        .collect();
+    let forged: Vec<serde_json::Value> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Forged { seq, event_id } => Some(serde_json::json!({ "seq": seq, "event_id": event_id })),
             _ => None,
         })
         .collect();
@@ -315,6 +367,8 @@ fn events_json(phone: &TestPhone, items: &[Item]) -> serde_json::Value {
         "resolved": resolved,
         "refused": refused,
         "failed": failed,
+        "forged": forged,
+        "broken_since_unix_ms": phone.broken_since(),
     })
 }
 
@@ -327,14 +381,42 @@ fn find_event(phone: &mut TestPhone, event_id: &str) -> Result<Event, Box<dyn st
     Ok(pending.event.clone())
 }
 
+/// Reads `PATH:SIDE:LINE:TEXT`. The path may hold colons: the three other
+/// parts are taken from the first `:old:` or `:new:` followed by a number.
+fn parse_comment(text: &str) -> Result<latch_proto::decision::LineComment, String> {
+    use latch_proto::decision::{DiffSide, LineComment};
+    let usage = || format!("--comment takes PATH:SIDE:LINE:TEXT, with SIDE old or new; got {text:?}");
+    for (marker, side) in [(":old:", DiffSide::Old), (":new:", DiffSide::New)] {
+        for (at, _) in text.match_indices(marker) {
+            let rest = &text[at + marker.len()..];
+            let Some((line, words)) = rest.split_once(':') else { continue };
+            if let Ok(line) = line.parse::<u32>() {
+                return Ok(LineComment { path: text[..at].to_owned(), side, line, text: words.to_owned() });
+            }
+        }
+    }
+    Err(usage())
+}
+
 fn decide_verb(target: &Target, verb: Verb, text: Option<String>) -> CliResult {
     decide(target, |event| verb.decision_for(event), DecideOptions { steer_text: text, ..Default::default() })
 }
 
-fn decide(target: &Target, kind_for: impl Fn(&Event) -> Option<DecisionKind>, mut options: DecideOptions) -> CliResult {
+fn decide(target: &Target, kind_for: impl Fn(&Event) -> Option<DecisionKind>, options: DecideOptions) -> CliResult {
+    decide_with(target, |event| {
+        let kind = kind_for(event).ok_or("this event cannot be answered that way")?;
+        Ok((kind, options))
+    })
+}
+
+/// As [`decide`], for a decision whose fields depend on the event.
+fn decide_with(
+    target: &Target,
+    build: impl FnOnce(&Event) -> Result<(DecisionKind, DecideOptions), String>,
+) -> CliResult {
     let mut phone = TestPhone::open(&target.state.state)?;
     let event = find_event(&mut phone, &target.event_id)?;
-    let kind = kind_for(&event).ok_or("this event cannot be answered that way")?;
+    let (kind, mut options) = build(&event)?;
     options.presence = target.presence.into();
     options.steer_text = auto::text_for(kind, options.steer_text);
     // Sent anyway, so that the workstation's checks can be tested.
@@ -403,8 +485,20 @@ fn describe_item(item: &Item) -> String {
         Item::UnknownMessage { message_type } => {
             format!("a message of a type this version does not know ({}); ignored\n", clean(message_type))
         }
-        Item::Failed { seq, event_id, error } => {
-            format!("cannot open message {seq} ({}): {}\n", clean(event_id), clean(&error.to_string()))
+        Item::Failed { seq, event_id, error, notice_sent } => {
+            let told = if *notice_sent { "; the workstation was told that this session cannot be used" } else { "" };
+            format!("cannot open message {seq} ({}): {}{told}\n", clean(event_id), clean(&error.to_string()))
+        }
+        Item::Forged { seq, event_id } => format!(
+            "POSSIBLE ATTACK: message {seq} ({}) was encrypted with this pairing's keys and is not signed by the \
+             workstation. It was dropped. Somebody else may hold this pairing's keys: pair this phone again\n",
+            clean(event_id)
+        ),
+        Item::SessionBroken { .. } => {
+            "the workstation cannot use this pairing any more: pair this phone again\n".to_owned()
+        }
+        Item::NoticeIgnored { why } => {
+            format!("a notice that this pairing is broken was ignored: {}\n", clean(&why.to_string()))
         }
     }
 }
@@ -428,7 +522,7 @@ fn describe(event: &Event) -> String {
             line("command", command);
         }
         if let Some(args) = &action.args {
-            line("args", &args.to_string());
+            line("args", args.as_str());
         }
         if let Some(cwd) = &action.cwd {
             line("directory", cwd);
@@ -445,8 +539,19 @@ fn describe(event: &Event) -> String {
             line("note", "the action shown is not the exact one that runs: secrets were hidden or text was cut");
         }
     }
+    for (index, grant) in event.grant_suggestions().iter().enumerate() {
+        let reach = match grant.scope {
+            GrantScope::Session => "in this session",
+            GrantScope::Repository => "in this repository",
+            GrantScope::Worktree => "in this working tree",
+        };
+        line(&format!("grant {}", index + 1), &format!("`{}` for {} s {reach}", grant.pattern, grant.ttl_seconds));
+    }
     if let Some(d) = &event.diff_summary {
         line("diff", &format!("{} files, +{} -{}", d.files_changed, d.insertions, d.deletions));
+        for path in event.comment_paths() {
+            line("file", path);
+        }
         if d.secrets_hidden > 0 {
             line(
                 "hidden",
@@ -511,6 +616,20 @@ mod tests {
     fn arguments_are_well_formed() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn a_comment_is_read_from_its_four_parts() {
+        use latch_proto::decision::DiffSide;
+        let comment = parse_comment("src/a.rs:new:12:Use the pool: it is there.").unwrap();
+        assert_eq!((comment.path.as_str(), comment.side, comment.line), ("src/a.rs", DiffSide::New, 12));
+        assert_eq!(comment.text, "Use the pool: it is there.");
+        // A path with a colon, and one that holds the word "new".
+        let comment = parse_comment("C:/new:folder/a.rs:old:3:why").unwrap();
+        assert_eq!((comment.path.as_str(), comment.side, comment.line), ("C:/new:folder/a.rs", DiffSide::Old, 3));
+        for bad in ["", "src/a.rs", "src/a.rs:12:text", "src/a.rs:both:12:text", "src/a.rs:new:x:text", "a:new:-1:t"] {
+            assert!(parse_comment(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

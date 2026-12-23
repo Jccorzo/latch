@@ -83,8 +83,7 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     let keystore = Keystore::new();
     let keys = create_device_keys().unwrap();
     let auth_key = keys.auth_key.clone();
-    let push = PushRegistration {
-        service: PushService::Apns,
+    let push = PushRegistration::Apns {
         token: Some("first-token".into()),
         live_activity_token: None,
         environment: Some(PushEnvironment::Sandbox),
@@ -114,7 +113,15 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     let (device, handshake) = workstation.wait_completed(&slot_id).await.unwrap();
     assert_eq!(device.device_id, phone.device_id);
     let accepted = offer.accept(&handshake).expect("the workstation accepts the phone's keys and identifier");
-    assert_eq!(accepted.code, pairing.code);
+    // The workstation reveals its value through the relay. Until then the
+    // phone has nothing to show.
+    assert_eq!(waiting.pairing_reveal, None);
+    let reveal = WorkstationFrame::PairReveal { slot_id: slot_id.clone(), value: accepted.reveal.to_vec() };
+    workstation.send(&reveal).await.unwrap();
+    let seen = workstation.frames_until_pong().await.unwrap();
+    assert!(!seen.iter().any(|frame| matches!(frame, RelayFrame::Error { .. })), "{seen:?}");
+    let revealed = phone.poll(&net, 0).await.pairing_reveal.expect("the relay hands the value to the pending device");
+    assert_eq!(pairing_code(pairing.pending_code.clone(), revealed).unwrap(), accepted.code);
     assert_eq!(device.auth_key, accepted.device.auth_key);
     workstation.send(&WorkstationFrame::PairAccept { slot_id: slot_id.clone(), device: device.clone() }).await.unwrap();
     workstation.devices.insert(
@@ -126,14 +133,35 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     assert!(phone.poll(&net, 0).await.paired);
 
     // `PUT /v1/devices/{device_id}/push-token`: 204, no body.
-    let push = PushRegistration {
-        service: PushService::Fcm,
-        token: Some("second-token".into()),
-        live_activity_token: None,
-        environment: None,
-    };
+    let push = PushRegistration::Fcm { token: Some("second-token".into()) };
     let answer = send(&net, &phone.sign(&push_token_request(phone.device_id.clone(), push).unwrap())).await;
     assert_eq!((answer.status, answer.body.len()), (204, 0), "{}", answer.describe());
+
+    // A browser's registration, signed outside the library: the bytes to
+    // sign go out, the signature comes in, and the relay accepts the
+    // request. Sent late, an older registration is answered 410 and the
+    // relay keeps the newer one.
+    let browser_key = SigningIdentity::from_bytes(&phone.auth_key.clone().try_into().unwrap());
+    let web_push = |name: &str| PushRegistration::WebPush {
+        endpoint: format!("https://push.example.net/wpush/v2/{name}"),
+        p256dh: [&[4u8][..], &[0x5a; 64]].concat(),
+        auth: vec![0xa5; 16],
+    };
+    let signed_outside = |registration: PushRegistration, timestamp: u64| {
+        let request = push_token_request(phone.device_id.clone(), registration).unwrap();
+        let input = request_signing_input(phone.device_id.clone(), phone.relay_url.clone(), request.clone(), timestamp)
+            .unwrap();
+        let signature = browser_key.sign(&input).to_vec();
+        finish_request(browser_key.public().to_vec(), phone.relay_url.clone(), request, timestamp, signature).unwrap()
+    };
+    let later = latch_proto::ids::unix_ms() + 1_000;
+    let answer = send(&net, &signed_outside(web_push("newer"), later)).await;
+    assert_eq!((answer.status, answer.body.len()), (204, 0), "{}", answer.describe());
+    let answer = send(&net, &signed_outside(web_push("older"), later - 500)).await;
+    assert_eq!(answer.status, 410, "{}", answer.describe());
+    assert_eq!(refusal(&answer).code, RelayErrorCode::Expired);
+    let answer = send(&net, &signed_outside(web_push("newer"), later)).await;
+    assert_eq!(answer.status, 204, "the same request again: {}", answer.describe());
 
     // An event travels: `GET /v1/devices/{device_id}/events?after={seq}`.
     let event = workstation.approval_event(Duration::from_secs(120), ProtoRiskLevel::Medium);
@@ -153,9 +181,21 @@ async fn the_phones_requests_work_against_the_reference_relay() {
 
     // Requests the relay refuses, read from its error body.
     let request = events_request(phone.device_id.clone(), 0).unwrap();
-    // Signed with a key that is not this device's.
+    // Signed with a key that is not this device's. The binding refuses to
+    // build such a request, so the request of another key is taken and the
+    // device's name is written into it.
     let other_key = create_device_keys().unwrap().auth_key;
-    let forged = sign_request(other_key, phone.device_id.clone(), phone.relay_url.clone(), request.clone()).unwrap();
+    let refused = sign_request(other_key.clone(), phone.device_id.clone(), phone.relay_url.clone(), request.clone());
+    assert!(matches!(refused, Err(LatchError::InvalidArgument(_))));
+    let other_public = SigningIdentity::from_bytes(&other_key.clone().try_into().unwrap()).public();
+    let other_id = latch_proto::ids::device_id_for_key(&other_public);
+    let mut forged = sign_request(other_key, other_id.clone(), phone.relay_url.clone(), request.clone()).unwrap();
+    for header in &mut forged.headers {
+        if header.name == "latch-device" {
+            header.value = phone.device_id.clone();
+        }
+    }
+    assert!(forged.headers.iter().any(|h| h.name == "latch-device"));
     let answer = send(&net, &forged).await;
     assert_eq!(answer.status, 401, "{}", answer.describe());
     assert_eq!(
@@ -240,10 +280,11 @@ async fn the_phones_requests_work_against_the_reference_relay() {
         files_changed: 3,
         insertions: 2_000,
         deletions: 0,
+        paths: Vec::new(),
         inline_hunks: None,
         external_blob: Some(BlobRef {
             blob_id: blob_id.clone(),
-            key: blob.key.to_vec(),
+            key: blob.key().to_vec(),
             ciphertext_sha256: blob.ciphertext_sha256,
             size: blob.ciphertext.len() as u64,
         }),
@@ -281,8 +322,9 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     // A phone the relay has never heard of gets the same 401 as a bad
     // signature: the relay does not say which it was.
     let stranger = SigningIdentity::generate();
-    let request = events_request("dev_unknown".into(), 0).unwrap();
-    let signed = sign_request(stranger.to_bytes().to_vec(), "dev_unknown".into(), relay.base_url.clone(), request);
+    let unknown = latch_proto::ids::device_id_for_key(&stranger.public());
+    let request = events_request(unknown.clone(), 0).unwrap();
+    let signed = sign_request(stranger.to_bytes().to_vec(), unknown, relay.base_url.clone(), request);
     let answer = send(&net, &signed.unwrap()).await;
     assert_eq!((answer.status, refusal(&answer).code), (401, RelayErrorCode::Unauthorized), "{}", answer.describe());
 

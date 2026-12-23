@@ -61,6 +61,8 @@ pub struct Workstation {
     pub device: DeviceDescription,
     pub device_agreement_key: [u8; 32],
     pub workstation_id: String,
+    /// The identity key whose public half was in the pairing link.
+    pub identity: SigningIdentity,
 }
 
 /// A phone as the app would hold it: what it stores, and its keystore.
@@ -75,18 +77,21 @@ pub struct Phone {
 }
 
 pub fn offer(relay: &str) -> PairingOffer {
-    PairingOffer::new(
-        relay,
-        &new_id(SLOT_PREFIX),
-        &new_id(WORKSTATION_PREFIX),
-        "Test laptop",
-        SigningIdentity::generate().public(),
-        None,
-    )
+    offer_from(relay, &SigningIdentity::generate())
+}
+
+/// An offer from the workstation that holds `identity`.
+pub fn offer_from(relay: &str, identity: &SigningIdentity) -> PairingOffer {
+    PairingOffer::new(relay, &new_id(SLOT_PREFIX), &new_id(WORKSTATION_PREFIX), "Test laptop", identity.public(), None)
 }
 
 pub fn device_info() -> DeviceInfo {
-    DeviceInfo { label: "Test phone".into(), platform: Platform::Ios, app_version: Some("1.2.3".into()) }
+    DeviceInfo {
+        label: "Test phone".into(),
+        platform: Platform::Ios,
+        app_version: Some("1.2.3".into()),
+        replaces_device_id: None,
+    }
 }
 
 /// Pairs a phone, through the binding, with a workstation, through
@@ -96,7 +101,8 @@ pub fn pair() -> (Workstation, Phone) {
 }
 
 pub fn pair_with(keystore: Keystore, public_key: impl Fn(&Keystore) -> Vec<u8>) -> (Workstation, Phone) {
-    let offer = offer(RELAY);
+    let identity = SigningIdentity::generate();
+    let offer = offer_from(RELAY, &identity);
     let keys = create_device_keys().unwrap();
     let (auth, agreement) = (keys.auth_key.clone(), keys.agreement_key.clone());
     let response =
@@ -106,12 +112,14 @@ pub fn pair_with(keystore: Keystore, public_key: impl Fn(&Keystore) -> Vec<u8>) 
     // Accepting uses the offer up. The workstation checks the phone's
     // identifier and both public keys here.
     let accepted = offer.accept(&complete.handshake).unwrap();
-    assert_eq!(accepted.code, response.code);
+    // The phone has a code only once it holds the workstation's value.
+    assert_eq!(pairing_code(response.pending_code.clone(), accepted.reveal.to_vec()).unwrap(), accepted.code);
     let workstation = Workstation {
         session: accepted.session,
         device: accepted.device,
         device_agreement_key: accepted.device_agreement_key,
         workstation_id,
+        identity,
     };
     let phone = Phone {
         keystore,
@@ -126,7 +134,20 @@ pub fn pair_with(keystore: Keystore, public_key: impl Fn(&Keystore) -> Vec<u8>) 
 
 impl Workstation {
     pub fn seal(&mut self, message: &WorkstationMessage) -> Vec<u8> {
-        self.session.seal(&serde_json::to_vec(message).unwrap()).unwrap()
+        self.seal_text(&serde_json::to_vec(message).unwrap())
+    }
+
+    /// Signs `message` with the identity key and seals it.
+    pub fn seal_text(&mut self, message: &[u8]) -> Vec<u8> {
+        let identity = &self.identity;
+        self.session.seal_signed(message, &|input| identity.sign(input)).unwrap()
+    }
+
+    /// What someone can send who has the session's keys and not the
+    /// workstation's identity key: an envelope that opens, with `payload`
+    /// inside. The workstation's own session does not move.
+    pub fn seal_without_identity(&self, payload: &[u8]) -> Vec<u8> {
+        self.session.clone().seal_with_nonce(payload, [7; 24]).unwrap()
     }
 
     pub fn seal_event(&mut self, event: &Event) -> Vec<u8> {
@@ -145,7 +166,7 @@ impl Workstation {
         let action = Action {
             tool: "bash".into(),
             command: Some("rm -rf build".into()),
-            args: Some(serde_json::json!({"timeout": 60})),
+            args: latch_proto::json_text::JsonText::new(r#"{"timeout":60}"#).ok(),
             cwd: Some("/src/app".into()),
             risk_level: risk,
             risk_reasons: vec![],
@@ -169,6 +190,12 @@ impl Workstation {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
+            // The grant that `grant("npm test*", 900)` builds.
+            suggested_grants: vec![latch_proto::decision::PatternGrant {
+                pattern: "npm test*".into(),
+                ttl_seconds: 900,
+                scope: latch_proto::decision::GrantScope::Session,
+            }],
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true },
             attention: None,
             redacted: false,
@@ -227,7 +254,13 @@ impl Phone {
 }
 
 pub fn options(presence: UserPresence) -> DecisionOptions {
-    DecisionOptions { user_presence: presence, steer_text: None, pattern_grant: None, edited_args_json: None }
+    DecisionOptions {
+        user_presence: presence,
+        steer_text: None,
+        pattern_grant: None,
+        edited_args_json: None,
+        comments: Vec::new(),
+    }
 }
 
 pub fn grant(pattern: &str, ttl_seconds: u32) -> PatternGrant {

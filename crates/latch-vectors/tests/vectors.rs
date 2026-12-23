@@ -4,8 +4,7 @@
 
 use latch_crypto::session::Role;
 use latch_crypto::CryptoError;
-use latch_vectors::parts::unhex;
-use latch_vectors::vectors::{blob, decision, digest, envelope, identifiers, pairing, signing, unknown};
+use latch_vectors::vectors::{blob, decision, digest, envelope, identifiers, notice, pairing, signing, unknown};
 use latch_vectors::{docs_dir, fixtures, manual, Vectors};
 
 fn committed() -> Vectors {
@@ -127,7 +126,54 @@ fn decision_vectors_hold() {
         assert!(names.contains(&required), "no rejection named {required}");
     }
     assert!(file.vectors.iter().any(|v| v.name == "acknowledge_high_risk_without_biometric"));
-    assert!(file.unsigned_rejections.iter().filter(|r| r.set_edited_args_to_null).count() >= 2);
+    // Edited arguments are signed as text: one accepted text that no JSON
+    // library would write, the same arguments written again under the old
+    // signature, and texts that are not read at all.
+    let odd = file.vectors.iter().find(|v| v.name == "edit_args_text_as_written").expect("the vector exists");
+    let odd_text = odd.signed.decision.edited_args.as_ref().unwrap().as_str();
+    for part in ["1.2e2", "18446744073709551616", "1.0", "-0", "\\u00e9", "\u{e9}", "\n"] {
+        assert!(odd_text.contains(part), "the text lacks {part:?}");
+    }
+    assert!(hex::encode(odd_text.as_bytes()).len() > 2 && odd.signing_input_hex.contains(&hex::encode(odd_text)));
+    for required in [
+        "edited_args_keys_reordered",
+        "edited_args_number_rewritten",
+        "edited_args_parsed_and_written_again",
+        "edit_args_null",
+        "approve_with_null_edited_args",
+    ] {
+        assert!(names.contains(&required), "no rejection named {required}");
+    }
+    let unreadable: Vec<&str> = file.unreadable.iter().map(|u| u.name.as_str()).collect();
+    for required in ["edited_args_duplicate_key", "edited_args_not_json", "edited_args_as_a_json_object"] {
+        assert!(unreadable.contains(&required), "no unreadable decision named {required}");
+    }
+}
+
+/// A file in which a refused text became an accepted one, or the other way
+/// round, does not pass.
+#[test]
+fn json_text_vectors_cannot_be_swapped() {
+    let file = committed().digest;
+    assert!(file.json_text_accepted.len() >= 12 && file.json_text_refused.len() >= 25);
+    for reason in ["not_json", "duplicate_key", "too_deep"] {
+        assert!(file.json_text_refused.iter().any(|r| r.expected_error == reason), "no text refused as {reason}");
+    }
+    let mut swapped = file.clone();
+    swapped.json_text_refused[0].text = swapped.json_text_accepted[0].text.clone();
+    assert!(digest::verify(&swapped).unwrap_err().contains("accepted, but must be refused"));
+    let mut swapped = file.clone();
+    swapped.json_text_accepted[0].text = file.json_text_refused[0].text.clone();
+    assert!(digest::verify(&swapped).unwrap_err().contains("refused"));
+    let mut other_reason = file.clone();
+    other_reason.json_text_refused[0].expected_error = "too_deep".into();
+    assert!(digest::verify(&other_reason).is_err());
+    let mut readable = file.clone();
+    readable.unreadable_actions[0].action_json = file.actions[0].action_json.clone();
+    assert!(digest::verify(&readable).unwrap_err().contains("read as an action"));
+    // One value written in several ways: every way has its own digest.
+    let group = file.different_digests.iter().find(|g| g.contains(&"full_other_key_order".to_owned())).unwrap();
+    assert!(group.len() >= 6);
 }
 
 #[test]
@@ -148,9 +194,12 @@ fn the_largest_inline_diff_fits_in_a_push() {
     let payload = latch_vectors::examples::largest_inline_diff_payload_len();
     let blocks = latch_vectors::examples::blocks_for(payload);
     assert!(blocks <= 5, "{payload} bytes take {blocks} blocks");
-    let envelope = 15 + 24 + blocks * 512 + 16;
+    let envelope = 31 + 24 + blocks * 512 + 16;
     let base64url = (envelope * 4).div_ceil(3);
-    assert!(base64url + 500 <= 4000, "{base64url} characters leave too little for the rest of the push");
+    // 05-phone-api.md gives the room that is left: 492 characters under
+    // the smaller limit.
+    assert_eq!(base64url, 3508);
+    assert!(base64url + 490 <= 4000, "{base64url} characters leave too little for the rest of the push");
 }
 
 /// What a phone is shown is not what the digest covers when the action was
@@ -170,6 +219,8 @@ fn relay_hello_vectors_hold() {
     let file = committed().relay_hello;
     signing::verify_relay_hello(&file).unwrap();
     assert!(file.signing_hosts.len() >= 10 && file.signing_host_rejections.len() >= 10);
+    assert!(file.websocket_addresses.len() >= 5 && file.websocket_address_rejections.len() >= 10);
+    assert!(file.websocket_hello_mismatches.len() >= 3);
     // Some URL keeps its port and some URL drops it.
     assert!(file.signing_hosts.iter().any(|h| h.relay_host.ends_with(":8443")));
     assert!(file.signing_hosts.iter().any(|h| h.url.contains(":443") && !h.relay_host.contains(':')));
@@ -245,6 +296,52 @@ fn phone_request_vectors_hold() {
 }
 
 #[test]
+fn push_registration_vectors_hold() {
+    use latch_vectors::vectors::push;
+    let file = committed().push;
+    push::verify(&file).unwrap();
+    // Every service is read, and every answer of the order rule appears.
+    for service in ["apns", "fcm", "web_push", "none"] {
+        assert!(file.registrations.iter().any(|c| c.service == service), "{service}");
+    }
+    for outcome in ["newer", "same", "stale"] {
+        assert!(file.order.iter().any(|c| c.expected == outcome), "{outcome}");
+    }
+    assert!(file.rejections.len() >= 20 && file.endpoint_rejections.len() >= 20);
+    // The request vector that registers push carries the example
+    // registration of this file.
+    let request = committed().phone_request;
+    let put = request.vectors.iter().find(|v| v.name == "put_push_token").expect("a push-token request vector");
+    let web_push = file.registrations.iter().find(|c| c.name == "web_push").unwrap();
+    assert_eq!(put.body, web_push.json);
+
+    // `verify` notices a file that is wrong.
+    let mut wrong = file.clone();
+    wrong.rejections[0].json = wrong.registrations[0].json.clone();
+    assert!(push::verify(&wrong).unwrap_err().contains("must be refused"));
+    let mut wrong = file.clone();
+    wrong.registrations[0].json = wrong.rejections[2].json.clone();
+    assert!(push::verify(&wrong).unwrap_err().contains("refused"));
+    let mut wrong = file.clone();
+    wrong.registrations[0].service = "fcm".into();
+    assert!(push::verify(&wrong).unwrap_err().contains("another service"));
+    let mut wrong = file.clone();
+    wrong.endpoint_rejections[0].text = wrong.endpoints[0].clone();
+    assert!(push::verify(&wrong).unwrap_err().contains("must be refused"));
+    let mut wrong = file.clone();
+    wrong.endpoints[0] = wrong.endpoint_rejections[2].text.clone();
+    assert!(push::verify(&wrong).is_err());
+    let mut wrong = file.clone();
+    let stale = wrong.order.iter_mut().find(|c| c.expected == "stale").unwrap();
+    stale.expected = "newer".into();
+    assert!(push::verify(&wrong).unwrap_err().contains("expected newer"));
+    let mut wrong = file.clone();
+    let same = wrong.order.iter_mut().find(|c| c.expected == "same").unwrap();
+    same.timestamp_unix_ms -= 1;
+    assert!(push::verify(&wrong).unwrap_err().contains("expected same"));
+}
+
+#[test]
 fn blob_vectors_hold() {
     blob::verify(&committed().blob).unwrap();
 }
@@ -269,12 +366,27 @@ fn verification_notices_a_wrong_vector() {
     v.envelope.rejections[0].expected_error = "authentication".into();
     assert!(envelope::verify(&v.envelope).unwrap_err().contains("expected authentication"));
 
+    // Signed messages: a signature that is not the key's, and a "refused"
+    // payload that is in fact the workstation's own message.
+    let mut v = committed();
+    v.envelope.signed_messages.messages[0].signature_hex = "00".repeat(64);
+    assert!(envelope::verify(&v.envelope).unwrap_err().contains("signature differs"));
+    let mut v = committed();
+    let honest = v.envelope.signed_messages.messages[0].clone();
+    v.envelope.signed_messages.rejections[0].envelope_hex = honest.envelope_hex;
+    v.envelope.signed_messages.rejections[0].payload_hex = honest.payload_hex;
+    assert!(envelope::verify(&v.envelope).unwrap_err().contains("must be refused"));
+    let mut v = committed();
+    v.envelope.signed_messages.rejections[1].expected_error = "authentication".into();
+    assert!(envelope::verify(&v.envelope).unwrap_err().contains("expected authentication"));
+
     let mut v = committed();
     v.envelope.sequences[0].steps[0].skipped_after.clear();
     assert!(envelope::verify(&v.envelope).unwrap_err().contains("receiver state"));
 
     let mut v = committed();
     v.decision.rejections[0].signed = v.decision.vectors[0].signed.clone();
+    v.decision.rejections[0].event = v.decision.vectors[0].event.clone();
     assert!(decision::verify(&v.decision).unwrap_err().contains("must be refused"));
 
     let mut v = committed();
@@ -309,6 +421,21 @@ fn verification_notices_a_wrong_vector() {
     v.relay_hello.signing_host_rejections[0].text = "https://relay.example".into();
     assert!(signing::verify_relay_hello(&v.relay_hello).unwrap_err().contains("must be refused"));
 
+    // The WebSocket address: one that names another workstation, a refused
+    // one that names one after all, and a "mismatch" that is none.
+    let mut v = committed();
+    v.relay_hello.websocket_addresses[0].workstation_id = "wks_other".into();
+    assert!(signing::verify_relay_hello(&v.relay_hello).unwrap_err().contains("names"));
+    let mut v = committed();
+    v.relay_hello.vectors[0].websocket_path_and_query = "/v1/ws".into();
+    assert!(signing::verify_relay_hello(&v.relay_hello).is_err());
+    let mut v = committed();
+    v.relay_hello.websocket_address_rejections[0].text = "/v1/ws?workstation_id=wks_1".into();
+    assert!(signing::verify_relay_hello(&v.relay_hello).unwrap_err().contains("must be refused"));
+    let mut v = committed();
+    v.relay_hello.websocket_hello_mismatches[0].hello_workstation_id = "wks_1".into();
+    assert!(signing::verify_relay_hello(&v.relay_hello).unwrap_err().contains("same workstation"));
+
     let mut v = committed();
     v.phone_request.timestamp_rejections[0].text = "17".into();
     assert!(signing::verify_phone_request(&v.phone_request).unwrap_err().contains("must be refused"));
@@ -324,6 +451,55 @@ fn verification_notices_a_wrong_vector() {
     let mut v = committed();
     v.identifiers.refused[0].text = "dev_1".into();
     assert!(identifiers::verify(&v.identifiers).unwrap_err().contains("must be refused"));
+
+    // A device identifier that is one character off its key's.
+    let mut v = committed();
+    let last = v.identifiers.device_ids[0].device_id.pop().unwrap();
+    v.identifiers.device_ids[0].device_id.push(if last == '0' { '1' } else { '0' });
+    assert!(identifiers::verify(&v.identifiers).unwrap_err().contains("another device identifier"));
+
+    // A mismatch case that in fact matches.
+    let mut v = committed();
+    v.identifiers.device_id_mismatches[0].device_id = v.identifiers.device_ids[0].device_id.clone();
+    assert!(identifiers::verify(&v.identifiers).unwrap_err().contains("does not belong"));
+
+    // A notice that is said to be refused and is genuine.
+    let mut v = committed();
+    v.notice.rejections[0].notice = v.notice.vectors[0].notice.clone();
+    assert!(notice::verify(&v.notice).unwrap_err().contains("must be ignored"));
+
+    // A notice with another time than the one that was signed.
+    let mut v = committed();
+    v.notice.vectors[0].notice.sent_at_unix_ms += 1;
+    assert!(notice::verify(&v.notice).is_err());
+
+    // A refusal that is said to call for a notice and does not.
+    let mut v = committed();
+    let replay = v.envelope.rejections.iter_mut().find(|r| r.name == "replay").unwrap();
+    replay.calls_for_notice = true;
+    assert!(envelope::verify(&v.envelope).unwrap_err().contains("calls_for_notice"));
+
+    // Another session identifier than the handshake gives.
+    let mut v = committed();
+    v.pairing.vectors[0].expected.session_id_hex = "00".repeat(16);
+    assert!(pairing::verify(&v.pairing).unwrap_err().contains("session identifier"));
+}
+
+#[test]
+fn notice_vectors_hold() {
+    let file = committed().notice;
+    notice::verify(&file).unwrap();
+    assert_eq!(file.vectors.len(), 2);
+    assert!(file.rejections.len() >= 10);
+    assert!(file.rate_limit.iter().any(|c| c.allowed) && file.rate_limit.iter().any(|c| !c.allowed));
+    // The notices are about the session of envelope.json, and the refusals
+    // there say which ones lead to a notice.
+    let envelopes = committed().envelope;
+    assert_eq!(file.session_id_hex, envelopes.session_id_hex);
+    let calling: Vec<&str> =
+        envelopes.rejections.iter().filter(|r| r.calls_for_notice).map(|r| r.expected_error.as_str()).collect();
+    assert!(calling.contains(&"unknown_session") && calling.contains(&"too_far_ahead"));
+    assert!(calling.iter().all(|e| ["unknown_session", "too_far_ahead"].contains(e)));
 }
 
 #[test]
@@ -340,6 +516,8 @@ fn committed_vectors_equal_generated_vectors() {
     assert_eq!(committed.phone_request, generated.phone_request, "phone-request.json");
     assert_eq!(committed.blob, generated.blob, "blob.json");
     assert_eq!(committed.identifiers, generated.identifiers, "identifiers.json");
+    assert_eq!(committed.notice, generated.notice, "notice.json");
+    assert_eq!(committed.push, generated.push, "push-registration.json");
 }
 
 /// A phone-side session at position 0 with the envelope file's chain keys.
@@ -348,6 +526,7 @@ fn phone() -> latch_crypto::session::Session {
         Role::Phone,
         &fixtures::workstation_id(),
         &fixtures::device_id(),
+        &fixtures::SESSION_ID,
         &fixtures::CHAIN_WORKSTATION_TO_PHONE,
         &fixtures::CHAIN_PHONE_TO_WORKSTATION,
     )
@@ -362,14 +541,14 @@ fn size_limits_are_as_documented() {
     let workstation_id = fixtures::workstation_id();
     let device_id = fixtures::device_id();
     let key = manual::message_key(&fixtures::CHAIN_WORKSTATION_TO_PHONE);
-    let header = manual::header(0, 0, 0);
+    let header = manual::header(0, &fixtures::SESSION_ID, 0, 0);
     let aad = manual::associated_data(&header, &workstation_id, &device_id);
     let nonce = [0u8; 24];
 
     let largest = vec![7u8; 65_536];
     let envelope = manual::seal_framed(&key, &header, &nonce, &aad, &manual::frame(&largest));
-    assert_eq!(envelope.len(), 15 + 24 + 65_536 + 512 + 16);
-    assert_eq!(phone().open(&envelope).unwrap(), largest);
+    assert_eq!(envelope.len(), 31 + 24 + 65_536 + 512 + 16);
+    assert_eq!(phone().open_payload(&envelope).unwrap(), largest);
 
     // The receiver's limit is on the body, not the payload. A payload that
     // still frames to 65536 + 512 bytes opens, although no sender built on
@@ -377,14 +556,14 @@ fn size_limits_are_as_documented() {
     let widest = vec![7u8; 65_536 + 507];
     let same_size = manual::seal_framed(&key, &header, &nonce, &aad, &manual::frame(&widest));
     assert_eq!(same_size.len(), envelope.len());
-    assert_eq!(phone().open(&same_size).unwrap(), widest);
+    assert_eq!(phone().open_payload(&same_size).unwrap(), widest);
 
     // One more block of authentic, correctly framed plaintext is refused.
     let too_big = manual::seal_framed(&key, &header, &nonce, &aad, &manual::frame(&vec![7u8; 65_536 + 508]));
     assert_eq!(too_big.len(), envelope.len() + 512);
     let mut receiver = phone();
     let before = receiver.to_bytes();
-    assert_eq!(receiver.open(&too_big), Err(CryptoError::TooLarge));
+    assert_eq!(receiver.open_payload(&too_big), Err(CryptoError::TooLarge));
     assert_eq!(receiver.to_bytes(), before);
 
     // The sender refuses a payload of 65537 bytes.
@@ -392,10 +571,17 @@ fn size_limits_are_as_documented() {
         Role::Workstation,
         &workstation_id,
         &device_id,
+        &fixtures::SESSION_ID,
         &fixtures::CHAIN_WORKSTATION_TO_PHONE,
         &fixtures::CHAIN_PHONE_TO_WORKSTATION,
     );
-    assert_eq!(sender.seal(&vec![0u8; 65_537]), Err(CryptoError::TooLarge));
+    assert_eq!(sender.seal_with_nonce(&vec![0u8; 65_537], [0; 24]), Err(CryptoError::TooLarge));
+    // What a workstation sends starts with a 64-byte signature, so its
+    // longest message is 64 bytes shorter than the longest payload.
+    let identity = fixtures::identity();
+    let sign = |input: &[u8]| identity.sign(input);
+    assert!(sender.prepare_seal_signed(&vec![b'a'; 65_536 - 64], &sign).is_ok());
+    assert_eq!(sender.prepare_seal_signed(&vec![b'a'; 65_536 - 63], &sign).map(|_| ()), Err(CryptoError::TooLarge));
 }
 
 #[test]
@@ -407,12 +593,16 @@ fn a_random_nonce_gives_the_same_plaintext() {
         Role::Workstation,
         &file.workstation_id,
         &file.device_id,
+        &fixtures::SESSION_ID,
         &fixtures::CHAIN_WORKSTATION_TO_PHONE,
         &fixtures::CHAIN_PHONE_TO_WORKSTATION,
     );
-    let payload = unhex(&file.seal[0].payload_hex).unwrap();
-    let sealed = sender.seal(&payload).unwrap();
-    assert_ne!(hex::encode(&sealed), file.seal[0].envelope_hex);
-    assert_eq!(sealed.len() * 2, file.seal[0].envelope_hex.len());
-    assert_eq!(phone().open(&sealed).unwrap(), payload);
+    let published = &file.signed_messages.messages[0];
+    let identity = fixtures::identity();
+    let sealed = sender.seal_signed(published.message.as_bytes(), &|input| identity.sign(input)).unwrap();
+    assert_ne!(hex::encode(&sealed), published.envelope_hex);
+    assert_eq!(sealed.len() * 2, published.envelope_hex.len());
+    // The signature does not depend on the nonce: the payload is the same.
+    assert_eq!(hex::encode(phone().open_payload(&sealed).unwrap()), published.payload_hex);
+    assert_eq!(phone().open_signed(&sealed, &identity.public()).unwrap(), published.message.as_bytes());
 }

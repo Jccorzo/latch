@@ -9,12 +9,12 @@ use std::time::Duration;
 
 use latch_crypto::decision::SoftwareDecisionKey;
 use latch_crypto::keys::{AgreementKeypair, SigningIdentity};
-use latch_crypto::pairing::{self, PairingOffer};
+use latch_crypto::pairing::{self, PairingOffer, PendingCode};
 use latch_crypto::session::Session;
 use latch_proto::decision::{Decision, DecisionKind, SignedDecision, UserPresence};
 use latch_proto::encoding::b64_encode;
 use latch_proto::event::{Action, AgentInfo, Capabilities, Event, EventType, Integrity, RiskLevel, WorkstationRef};
-use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX, EVENT_PREFIX, WORKSTATION_PREFIX};
+use latch_proto::ids::{device_id_for_key, new_id, unix_ms, EVENT_PREFIX, WORKSTATION_PREFIX};
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
     request_signing_input, DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushRegistration,
@@ -53,12 +53,18 @@ pub struct HelloAck {
     pub devices: Vec<RelayDevice>,
 }
 
-/// Opens a WebSocket and reads the `challenge`, which must come first.
-pub async fn open_socket(net: &Net, relay: &Url) -> Result<(Socket, Challenge), String> {
-    let mut socket = net.websocket(relay).await?;
+/// Opens a WebSocket for a workstation and reads the `challenge`, which
+/// must come first.
+pub async fn open_socket(net: &Net, relay: &Url, workstation_id: &str) -> Result<(Socket, Challenge), String> {
+    let mut socket = net.websocket(relay, workstation_id).await?;
+    read_challenge(&mut socket).await.map(|challenge| (socket, challenge))
+}
+
+/// Reads the `challenge`, which must be the first frame on a socket.
+pub async fn read_challenge(socket: &mut Socket) -> Result<Challenge, String> {
     match socket.recv().await? {
         Received::Frame(RelayFrame::Challenge { nonce, protocol_versions }) => {
-            Ok((socket, Challenge { nonce, protocol_versions }))
+            Ok(Challenge { nonce, protocol_versions })
         }
         Received::Frame(other) => Err(format!("the first frame was not challenge: {other:?}")),
         Received::Closed => Err("the relay closed the socket before sending challenge".to_owned()),
@@ -250,9 +256,26 @@ impl Workstation {
     pub async fn pair(&mut self, phone: &mut Phone) -> Result<(), String> {
         let (slot_id, _) = self.open_slot().await?;
         let offer = self.offer(&slot_id);
-        let phone_code = phone.answer(&offer.link().to_app_url()).await?;
+        let pending_code = phone.answer(&offer.link().to_app_url()).await?;
         let (device, handshake) = self.wait_completed(&slot_id).await?;
         let accepted = offer.accept(&handshake).map_err(|e| format!("the handshake did not verify: {e}"))?;
+        // The handshake is read: the workstation reveals the value its link
+        // committed to. The phone has no code before it has checked it.
+        self.send(&WorkstationFrame::PairReveal { slot_id: slot_id.clone(), value: accepted.reveal.to_vec() }).await?;
+        let seen = self.frames_until_pong().await?;
+        if let Some(RelayFrame::Error { code, message, .. }) =
+            seen.iter().find(|f| matches!(f, RelayFrame::Error { .. }))
+        {
+            return Err(format!("pair.reveal was refused: {code:?} {message}"));
+        }
+        let revealed = phone
+            .events(0)
+            .await?
+            .pairing_reveal
+            .ok_or("the events answer of a pending device has no pairing_reveal after pair.reveal")?;
+        let phone_code = pending_code
+            .reveal(&revealed)
+            .map_err(|e| format!("the relay passed on a value that is not the one the workstation revealed: {e}"))?;
         if accepted.code != phone_code {
             return Err("the two sides computed different confirmation codes".to_owned());
         }
@@ -276,11 +299,12 @@ impl Workstation {
         Ok(())
     }
 
-    /// Seals a message for one device.
+    /// Signs a message with the identity key and seals it for one device.
     pub fn seal(&mut self, device_id: &str, message: &WorkstationMessage) -> Result<Vec<u8>, String> {
         let device = self.devices.get_mut(device_id).ok_or_else(|| format!("no session with {device_id}"))?;
         let plaintext = serde_json::to_vec(message).expect("messages serialise");
-        device.session.seal(&plaintext).map_err(|e| format!("cannot seal: {e}"))
+        let identity = &self.identity;
+        device.session.seal_signed(&plaintext, &|input| identity.sign(input)).map_err(|e| format!("cannot seal: {e}"))
     }
 
     /// Sends `event.send` with ready-made ciphertexts and waits for the
@@ -340,7 +364,7 @@ impl Workstation {
         let action = Action {
             tool: "bash".to_owned(),
             command: Some("cargo test --workspace".to_owned()),
-            args: Some(serde_json::json!({"timeout": 120})),
+            args: latch_proto::json_text::JsonText::new(r#"{"timeout":120}"#).ok(),
             cwd: Some("/work/project".to_owned()),
             risk_level: risk,
             risk_reasons: Vec::new(),
@@ -375,6 +399,7 @@ impl Workstation {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
+            suggested_grants: Vec::new(),
             capabilities: Capabilities { can_block: true, can_steer: true, ..Capabilities::default() },
             attention: None,
             redacted: false,
@@ -408,7 +433,7 @@ impl Workstation {
 
 /// Signs and sends `hello`, and reads `hello_ack`.
 async fn login(net: &Net, relay: &Url, id: &str, identity: &SigningIdentity) -> Result<(Socket, HelloAck), String> {
-    let (mut socket, challenge) = open_socket(net, relay).await?;
+    let (mut socket, challenge) = open_socket(net, relay, id).await?;
     if !challenge.protocol_versions.contains(&PROTOCOL_VERSION) {
         return Err(format!(
             "the relay accepts protocol versions {:?}, not {PROTOCOL_VERSION}",
@@ -464,7 +489,8 @@ pub enum Tamper {
 
 /// A phone: its three keys and, once paired, a session.
 pub struct Phone {
-    /// The `dev_` identifier.
+    /// The `dev_` identifier: the one `auth` gives. A case that needs a
+    /// phone to lie about it changes this field.
     pub device_id: String,
     /// Name shown on the workstation.
     pub label: String,
@@ -476,20 +502,26 @@ pub struct Phone {
     pub agreement: AgreementKeypair,
     /// The phone's end of the session, once it has answered a link.
     pub session: Option<Session>,
+    /// The workstation's identity key, from the link the phone answered.
+    /// Every message from the workstation is verified with it.
+    pub workstation_identity_key: Option<[u8; 32]>,
     net: Net,
     relay: Url,
 }
 
 impl Phone {
-    /// A phone with new keys and a new device identifier.
+    /// A phone with new keys, and the device identifier its request key
+    /// gives.
     pub fn new(net: &Net, relay: &Url) -> Phone {
+        let auth = SigningIdentity::generate();
         Phone {
-            device_id: new_id(DEVICE_PREFIX),
+            device_id: device_id_for_key(&auth.public()),
             label: "conformance phone".to_owned(),
-            auth: SigningIdentity::generate(),
+            auth,
             decision_key: SoftwareDecisionKey::generate(),
             agreement: AgreementKeypair::generate(),
             session: None,
+            workstation_identity_key: None,
             net: net.clone(),
             relay: relay.clone(),
         }
@@ -498,14 +530,7 @@ impl Phone {
     /// What the phone tells the workstation about itself, inside the
     /// handshake.
     pub fn description(&self) -> DeviceDescription {
-        DeviceDescription {
-            device_id: self.device_id.clone(),
-            label: self.label.clone(),
-            platform: DevicePlatform::Test,
-            decision_key: self.decision_key.public_sec1(),
-            auth_key: self.auth.public().to_vec(),
-            app_version: None,
-        }
+        DeviceDescription::new(&self.label, DevicePlatform::Test, self.decision_key.public_sec1(), &self.auth.public())
     }
 
     /// What the phone tells the relay about itself.
@@ -514,24 +539,24 @@ impl Phone {
     }
 
     /// Builds the body of `POST /v1/pair/{slot}/complete` for a scanned link
-    /// and keeps the session. Returns the body and the confirmation code.
-    pub fn prepare_answer(&mut self, link_text: &str) -> Result<(PairingLink, PairCompleteRequest, String), String> {
+    /// and keeps the session. Returns the body and what becomes the
+    /// confirmation code once the workstation has revealed its value.
+    pub fn prepare_answer(
+        &mut self,
+        link_text: &str,
+    ) -> Result<(PairingLink, PairCompleteRequest, PendingCode), String> {
         // The phone only ever sees the link as text.
         let link = PairingLink::parse(link_text).map_err(|e| format!("the pairing link does not parse: {e}"))?;
-        let response = pairing::respond(&link, &self.description(), &self.agreement.private)
+        let response = pairing::respond(&link, &self.description(), self.agreement.private())
             .map_err(|e| format!("the phone could not answer the link: {e}"))?;
         self.session = Some(response.session);
+        self.workstation_identity_key = Some(link.identity_key);
         let request = PairCompleteRequest {
             device: self.relay_device(),
             handshake: response.handshake,
-            push: Some(PushRegistration {
-                service: latch_proto::phone::PushService::None,
-                token: None,
-                live_activity_token: None,
-                environment: None,
-            }),
+            push: Some(PushRegistration::None),
         };
-        Ok((link, request, response.code))
+        Ok((link, request, response.pending_code))
     }
 
     /// Posts a pairing answer to a slot.
@@ -541,8 +566,9 @@ impl Phone {
         self.net.request("POST", &url, &[("content-type", "application/json".to_owned())], body).await
     }
 
-    /// Scans a link and answers it. Returns the confirmation code.
-    pub async fn answer(&mut self, link_text: &str) -> Result<String, String> {
+    /// Scans a link and answers it. Returns what becomes the confirmation
+    /// code once the workstation has revealed its value.
+    pub async fn answer(&mut self, link_text: &str) -> Result<PendingCode, String> {
         let (link, request, code) = self.prepare_answer(link_text)?;
         let response = self.complete(&link.slot_id, &request).await?;
         if !response.ok() {
@@ -589,6 +615,28 @@ impl Phone {
         self.net.request(method, &url, &headers, body).await
     }
 
+    /// Sends a correctly signed request whose `Latch-Timestamp` is the one
+    /// given, so that a case can send requests out of order, or the same
+    /// request twice.
+    pub async fn signed_at(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        body: Vec<u8>,
+        timestamp_unix_ms: u64,
+    ) -> Result<HttpResponse, String> {
+        let url = self.relay.with_path(path_and_query);
+        let input = request_signing_input(method, path_and_query, timestamp_unix_ms, &self.device_id, &body);
+        let mut headers: Vec<(&str, String)> = Vec::new();
+        if !body.is_empty() {
+            headers.push(("content-type", "application/json".to_owned()));
+        }
+        headers.push((HEADER_DEVICE, self.device_id.clone()));
+        headers.push((HEADER_TIMESTAMP, timestamp_unix_ms.to_string()));
+        headers.push((HEADER_SIGNATURE, b64_encode(&self.auth.sign(&input))));
+        self.net.request(method, &url, &headers, body).await
+    }
+
     /// The path of this device's event queue.
     pub fn events_path(&self, after: u64) -> String {
         format!("/v1/devices/{}/events?after={after}", self.device_id)
@@ -604,10 +652,13 @@ impl Phone {
             .map_err(|e| format!("the events response is not a DeviceEventsResponse ({e}): {}", response.describe()))
     }
 
-    /// Opens an envelope from the workstation.
+    /// Opens an envelope from the workstation, and verifies the signature
+    /// of the workstation's identity key on the message inside.
     pub fn open(&mut self, ciphertext: &[u8]) -> Result<WorkstationMessage, String> {
         let session = self.session.as_mut().ok_or("the phone has no session")?;
-        let plaintext = session.open(ciphertext).map_err(|e| format!("the envelope does not open: {e}"))?;
+        let identity_key = self.workstation_identity_key.ok_or("the phone has no session")?;
+        let plaintext =
+            session.open_signed(ciphertext, &identity_key).map_err(|e| format!("the envelope does not open: {e}"))?;
         serde_json::from_slice(&plaintext).map_err(|e| format!("the message is not readable: {e}"))
     }
 
@@ -626,6 +677,7 @@ impl Phone {
             steer_text: (kind == DecisionKind::Steer).then(|| "Run only the unit tests.".to_owned()),
             pattern_grant: None,
             edited_args: None,
+            comments: Vec::new(),
             action_sha256: event.integrity.action_sha256,
             pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
             decided_at_unix_ms: unix_ms(),

@@ -9,7 +9,7 @@
 //!
 //! | Input | Output |
 //! |:--|:--|
-//! | `accept <handshake>` | `code <six digits> <device id> <decision key>` |
+//! | `accept <handshake>` | `code <six digits> <device id> <decision key> <revealed value>` |
 //! | `paired` | `envelope <bytes>`: the pairing confirmation |
 //! | `event <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request |
 //! | `notice <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request whose agent cannot be held back |
@@ -28,6 +28,9 @@ use latch_proto::pairing::PairingLink;
 use latch_proto::phone::{DecisionRequest, PhoneMessage, RefusalReason, WorkstationMessage};
 
 struct Workstation {
+    /// The identity key: its public half is in the link, and it signs
+    /// every message to the phone.
+    identity: SigningIdentity,
     link: PairingLink,
     /// Answers one handshake, then it is used up.
     offer: Option<PairingOffer>,
@@ -39,7 +42,9 @@ impl Workstation {
     fn seal(&mut self, message: &WorkstationMessage) -> Result<String, String> {
         let pairing = self.pairing.as_mut().ok_or("not paired yet")?;
         let plaintext = serde_json::to_vec(message).map_err(|e| e.to_string())?;
-        let envelope = pairing.session.seal(&plaintext).map_err(|e| e.to_string())?;
+        let identity = &self.identity;
+        let envelope =
+            pairing.session.seal_signed(&plaintext, &|input| identity.sign(input)).map_err(|e| e.to_string())?;
         Ok(format!("envelope {}", hex::encode(envelope)))
     }
 
@@ -71,6 +76,12 @@ impl Workstation {
             loop_info: None,
             run_summary: None,
             resolves_event_id: None,
+            // One grant the phone may take with `ApprovePattern`.
+            suggested_grants: vec![latch_proto::decision::PatternGrant {
+                pattern: "npm test*".into(),
+                ttl_seconds: 900,
+                scope: latch_proto::decision::GrantScope::Session,
+            }],
             capabilities: Capabilities { can_block, can_steer: true, can_edit_args: false, can_cancel: true },
             attention: None,
             redacted: false,
@@ -84,11 +95,15 @@ impl Workstation {
                 let handshake = hex::decode(argument).map_err(|e| e.to_string())?;
                 let offer = self.offer.take().ok_or("the offer was already used")?;
                 let accepted = offer.accept(&handshake).map_err(|e| e.to_string())?;
+                // The last word is the value the link committed to. The
+                // workstation lets go of it here, after it has read the
+                // handshake, and the phone needs it to work out its code.
                 let answer = format!(
-                    "code {} {} {}",
+                    "code {} {} {} {}",
                     accepted.code,
                     accepted.device.device_id,
-                    hex::encode(&accepted.device.decision_key)
+                    hex::encode(&accepted.device.decision_key),
+                    hex::encode(accepted.reveal)
                 );
                 self.pairing = Some(accepted);
                 Ok(answer)
@@ -144,19 +159,20 @@ impl Workstation {
 }
 
 fn main() {
+    let identity = SigningIdentity::generate();
     let offer = PairingOffer::new(
         "https://relay.example",
         &new_id(SLOT_PREFIX),
         &new_id(WORKSTATION_PREFIX),
         "Smoke test",
-        SigningIdentity::generate().public(),
+        identity.public(),
         None,
     );
     let mut out = std::io::stdout().lock();
     let link = offer.link().clone();
     let _ = writeln!(out, "link {}", link.to_app_url());
     let _ = out.flush();
-    let mut workstation = Workstation { link, offer: Some(offer), pairing: None, event: None };
+    let mut workstation = Workstation { identity, link, offer: Some(offer), pairing: None, event: None };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let answer = workstation.answer(line.trim()).unwrap_or_else(|why| format!("error {why}"));

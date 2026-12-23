@@ -446,6 +446,7 @@ mod tests {
                 label: "Phone".into(),
                 platform: latch_proto::pairing::DevicePlatform::Ios,
                 paired_at_unix_ms: 1,
+                broken_since_unix_ms: None,
             }],
             pending: vec![reference::PendingSummary {
                 event_id: "evt_1".into(),

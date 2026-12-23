@@ -1,64 +1,284 @@
 {
-  "description": "Canonical JSON and the action digest (docs/protocol/07-events.md).",
+  "description": "JSON text (docs/protocol/00-conventions.md) and the action digest (docs/protocol/07-events.md).",
   "notes": [
     "The digest is SHA-256 over the concatenation of digest_input_parts.",
     "A field written as `name: length` is the four-byte big-endian length of the field that follows. A field written as `name: absent` is the four bytes ff ff ff ff that stand for a missing optional field.",
-    "The canonical JSON cases record what the reference implementation does. Numbers with a fraction or an exponent depend on float formatting; see docs/protocol/open-items.md."
+    "Tool arguments are JSON carried as text. The digest covers the bytes of the text as it was carried. An implementation MUST NOT parse the arguments and write them again before it hashes them: the cases whose names start with `full_` are one value written in different ways, and each has its own digest.",
+    "An implementation passes the JSON text cases when it accepts every text in json_text_accepted and keeps it byte for byte, and refuses every text in json_text_refused. The reason in expected_error is for the reader; implementations need not tell the reasons apart."
   ],
-  "canonical_json": [
+  "json_text_max_depth": 64,
+  "json_text_accepted": [
     {
-      "name": "sorted_keys",
-      "description": "Object keys are sorted. Whitespace between tokens is removed. Array order is kept.",
-      "input": "{ \"b\": 1, \"a\": { \"d\": [3, 1, 2], \"c\": \"x\" } }",
-      "canonical": "{\"a\":{\"c\":\"x\",\"d\":[3,1,2]},\"b\":1}"
+      "name": "object",
+      "description": "An object, written compactly.",
+      "text": "{\"background\":false,\"timeout\":60}",
+      "bytes_hex": "7b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d"
     },
     {
-      "name": "key_order_is_by_utf8_bytes",
-      "description": "Keys are compared as UTF-8 byte strings: upper case before lower case, a prefix before a longer key, and U+FFFF before U+1F600 (the opposite of an ordering by UTF-16 code units).",
-      "input": "{\"😀\":7,\"￿\":6,\"é\":5,\"b\":4,\"aa\":3,\"a\":2,\"B\":1}",
-      "canonical": "{\"B\":1,\"a\":2,\"aa\":3,\"b\":4,\"é\":5,\"￿\":6,\"😀\":7}"
+      "name": "key_order_is_kept",
+      "description": "Keys in an order no sorting gives. The text is kept as it is; nothing sorts it.",
+      "text": "{\"b\":1,\"a\":2,\"B\":3,\"aa\":4}",
+      "bytes_hex": "7b2262223a312c2261223a322c2242223a332c226161223a347d"
     },
     {
-      "name": "string_escapes",
-      "description": "Only the quotation mark, the backslash and control characters below U+0020 are escaped. \\b \\t \\n \\f \\r use the short form; other control characters use \\u00xx with lowercase hex. A slash and non-ASCII characters are written as they are, whatever escape the input used.",
-      "input": "[\"quote \\\" backslash \\\\ slash \\/\", \"tab \\t newline \\n cr \\r bs \\b ff \\f\", \"\\u0001 \\u001f\", \"\\u00e9 \\u2028 \\ud83d\\ude00\"]",
-      "canonical": "[\"quote \\\" backslash \\\\ slash /\",\"tab \\t newline \\n cr \\r bs \\b ff \\f\",\"\\u0001 \\u001f\",\"é   😀\"]"
+      "name": "white_space_is_kept",
+      "description": "White space between tokens and around the value is part of the text.",
+      "text": " {\n\t\"a\" : [ 1 , 2 ] ,\r\n  \"b\" : null }\n",
+      "bytes_hex": "207b0a09226122203a205b2031202c2032205d202c0d0a2020226222203a206e756c6c207d0a"
     },
     {
-      "name": "integers",
-      "description": "Integers that fit in 64 bits are written in decimal with no exponent and no leading zeros.",
-      "input": "[0, -1, 60, 18446744073709551615, -9223372036854775808]",
-      "canonical": "[0,-1,60,18446744073709551615,-9223372036854775808]"
+      "name": "number_forms",
+      "description": "Number forms that programs read alike and write differently: a fraction of zero, an exponent in both letter cases, trailing zeros, a negative zero, and zero with an exponent.",
+      "text": "[1.0,1e3,1E3,1e+3,10e2,2.50,-0,-0.0,0e0,1.5e-7]",
+      "bytes_hex": "5b312e302c3165332c3145332c31652b332c313065322c322e35302c2d302c2d302e302c3065302c312e35652d375d"
     },
     {
-      "name": "numbers_with_a_fraction_or_exponent",
-      "description": "A number written with a fraction or an exponent is read as a 64-bit float and written in the shortest form that reads back as the same float, always with a fraction or an exponent. 1.0 stays 1.0 and does not become 1; 1e2 becomes 100.0. Avoid such numbers in tool arguments where possible.",
-      "input": "[1.0, 1e2, 0.1, 2.50, -0.0, 1.5e-7, 1e21, 123456789012345680000]",
-      "canonical": "[1.0,100.0,0.1,2.5,-0.0,1.5e-7,1e+21,1.2345678901234567e+20]"
+      "name": "large_integers",
+      "description": "Integers that do not fit in 64 bits, or in the 53 bits a double holds exactly. A parser may read them as approximate values; the text is what is hashed.",
+      "text": "[9007199254740993,18446744073709551616,-9223372036854775809,123456789012345678901234567890]",
+      "bytes_hex": "5b393030373139393235343734303939332c31383434363734343037333730393535313631362c2d393232333337323033363835343737353830392c3132333435363738393031323334353637383930313233343536373839305d"
     },
     {
-      "name": "literals_and_empty_containers",
-      "description": "true, false, null, the empty object, the empty array and the empty string.",
-      "input": "{\"t\": true, \"f\": false, \"n\": null, \"o\": {}, \"a\": [], \"s\": \"\"}",
-      "canonical": "{\"a\":[],\"f\":false,\"n\":null,\"o\":{},\"s\":\"\",\"t\":true}"
+      "name": "long_fraction",
+      "description": "More digits than a double holds, and the largest double.",
+      "text": "[0.1000000000000000055511151231257827,3.141592653589793238462643383279,1.7976931348623157e308]",
+      "bytes_hex": "5b302e313030303030303030303030303030303035353531313135313233313235373832372c332e3134313539323635333538393739333233383436323634333338333237392c312e37393736393331333438363233313537653330385d"
     },
     {
-      "name": "duplicate_keys",
-      "description": "When a key appears twice, the last value is kept.",
-      "input": "{\"a\": 1, \"a\": 2}",
-      "canonical": "{\"a\":2}"
+      "name": "non_ascii",
+      "description": "Characters outside ASCII, written as they are: two bytes, three bytes and four bytes in UTF-8, and U+2028, which some languages treat as a line end.",
+      "text": "{\"café\":\"日本語 😀  \"}",
+      "bytes_hex": "7b22636166c3a9223a22e697a5e69cace8aa9e20f09f988020e280a8227d"
+    },
+    {
+      "name": "escapes",
+      "description": "The same kinds of character written as escapes, with hex digits in both cases, a surrogate pair, an escaped slash and the short escapes. The escapes are kept as written.",
+      "text": "{\"caf\\u00e9\":\"\\u65E5\\u672c \\ud83d\\ude00 \\u2028 \\/ \\\" \\\\ \\b\\f\\n\\r\\t \\u0000\"}",
+      "bytes_hex": "7b226361665c7530306539223a225c75363545355c7536373263205c75643833645c7564653030205c7532303238205c2f205c22205c5c205c625c665c6e5c725c74205c7530303030227d"
+    },
+    {
+      "name": "combining_characters_are_not_normalised",
+      "description": "Two keys that look the same on a screen: one is U+00E9, the other is e followed by U+0301. They are different keys, and nothing normalises the text.",
+      "text": "{\"é\":1,\"é\":2}",
+      "bytes_hex": "7b22c3a9223a312c2265cc81223a327d"
+    },
+    {
+      "name": "same_key_in_different_objects",
+      "description": "The same key in two objects, and in an object inside the other, is not a duplicate.",
+      "text": "[{\"a\":1},{\"a\":{\"a\":2}}]",
+      "bytes_hex": "5b7b2261223a317d2c7b2261223a7b2261223a327d7d5d"
+    },
+    {
+      "name": "scalar",
+      "description": "A text does not have to be an object.",
+      "text": "\"just a string\"",
+      "bytes_hex": "226a757374206120737472696e6722"
+    },
+    {
+      "name": "null",
+      "description": "The value null is JSON text. (EDIT_ARGS refuses it; see vectors/decision.json.)",
+      "text": "null",
+      "bytes_hex": "6e756c6c"
+    },
+    {
+      "name": "empty_object",
+      "description": "The empty object.",
+      "text": "{}",
+      "bytes_hex": "7b7d"
+    },
+    {
+      "name": "deepest",
+      "description": "Arrays nested 64 deep, the limit.",
+      "text": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+      "bytes_hex": "5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5b5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d5d"
+    }
+  ],
+  "json_text_refused": [
+    {
+      "name": "duplicate_key",
+      "description": "The same key twice in one object.",
+      "text": "{\"timeout\":60,\"timeout\":6000}",
+      "expected_error": "duplicate_key"
+    },
+    {
+      "name": "duplicate_key_same_value",
+      "description": "The same key twice, with the same value.",
+      "text": "{\"a\":1,\"a\":1}",
+      "expected_error": "duplicate_key"
+    },
+    {
+      "name": "duplicate_key_nested",
+      "description": "The same key twice in an object deep inside the text.",
+      "text": "{\"env\":[{\"name\":\"A\"},{\"name\":\"B\",\"name\":\"C\"}]}",
+      "expected_error": "duplicate_key"
+    },
+    {
+      "name": "duplicate_key_by_escape",
+      "description": "The same key twice, once written with an escape. Keys are compared after escapes are resolved.",
+      "text": "{\"command\":\"ls\",\"\\u0063ommand\":\"rm -rf /\"}",
+      "expected_error": "duplicate_key"
+    },
+    {
+      "name": "duplicate_empty_key",
+      "description": "The empty key twice.",
+      "text": "{\"\":1,\"\":2}",
+      "expected_error": "duplicate_key"
+    },
+    {
+      "name": "empty",
+      "description": "The empty text.",
+      "text": "",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "white_space_only",
+      "description": "White space and no value.",
+      "text": " \n",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "cut_short",
+      "description": "An object that does not end.",
+      "text": "{\"a\":1",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "two_values",
+      "description": "Two values.",
+      "text": "{\"a\":1} {\"b\":2}",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "text_after_the_value",
+      "description": "Something after the value.",
+      "text": "{\"a\":1};",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "trailing_comma",
+      "description": "A comma before the closing bracket.",
+      "text": "{\"a\":[1,2,],\"b\":1}",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "single_quotes",
+      "description": "Strings in single quotes.",
+      "text": "{'a':1}",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "bare_key",
+      "description": "A key without quotes.",
+      "text": "{a:1}",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "comment",
+      "description": "A comment.",
+      "text": "{\"a\":1} // one",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "leading_zero",
+      "description": "A number with a leading zero.",
+      "text": "[01]",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "plus_sign",
+      "description": "A number with a plus sign.",
+      "text": "[+1]",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "hex_number",
+      "description": "A number in hexadecimal.",
+      "text": "[0x10]",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "bare_fraction",
+      "description": "A number that starts with the decimal point.",
+      "text": "[.5]",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "nan",
+      "description": "NaN is not JSON.",
+      "text": "[NaN]",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "infinity",
+      "description": "Infinity is not JSON.",
+      "text": "[-Infinity]",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "number_too_large",
+      "description": "A number that no 64-bit float holds: read as a double it would be infinite.",
+      "text": "[1e400]",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "lone_high_surrogate",
+      "description": "An escape that is the first half of a surrogate pair, alone.",
+      "text": "\"\\ud83d\"",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "lone_low_surrogate",
+      "description": "An escape that is the second half of a surrogate pair, alone.",
+      "text": "\"\\ude00\"",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "unknown_escape",
+      "description": "An escape JSON does not have.",
+      "text": "\"\\x41\"",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "control_character",
+      "description": "A tab inside a string, not escaped.",
+      "text": "\"a\tb\"",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "byte_order_mark",
+      "description": "A byte order mark before the value.",
+      "text": "﻿{}",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "capitalised_literal",
+      "description": "True is not true.",
+      "text": "[True]",
+      "expected_error": "not_json"
+    },
+    {
+      "name": "too_deep",
+      "description": "Arrays nested 65 deep, one more than the limit.",
+      "text": "[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]",
+      "expected_error": "too_deep"
+    },
+    {
+      "name": "too_deep_objects",
+      "description": "Objects nested 65 deep.",
+      "text": "{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}",
+      "expected_error": "too_deep"
     }
   ],
   "actions": [
     {
       "name": "full",
       "description": "Every hashed field present.",
-      "action_json": "{\"tool\":\"bash\",\"command\":\"pnpm prisma migrate deploy\",\"args\":{\"background\":false,\"timeout\":60},\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\",\"risk_reasons\":[\"database_migration\"]}",
-      "canonical_args": "{\"background\":false,\"timeout\":60}",
+      "action_json": "{\"args\":\"{\\\"background\\\":false,\\\"timeout\\\":60}\",\"command\":\"pnpm prisma migrate deploy\",\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\",\"tool\":\"bash\"}",
+      "args_text": "{\"background\":false,\"timeout\":60}",
       "digest_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f616374696f6e00"
+          "hex": "6c617463682f76312f616374696f6e00"
         },
         {
           "field": "tool: length",
@@ -77,11 +297,11 @@
           "hex": "706e706d20707269736d61206d696772617465206465706c6f79"
         },
         {
-          "field": "args (canonical JSON): length",
+          "field": "args (the text, as UTF-8): length",
           "hex": "00000021"
         },
         {
-          "field": "args (canonical JSON)",
+          "field": "args (the text, as UTF-8)",
           "hex": "7b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d"
         },
         {
@@ -93,64 +313,18 @@
           "hex": "2f7372632f62696c6c696e672d73657276696365"
         }
       ],
-      "digest_input_hex": "6c617463682f76302f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000217b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d000000142f7372632f62696c6c696e672d73657276696365",
-      "sha256_hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
-    },
-    {
-      "name": "full_other_key_order",
-      "description": "The same action with its argument keys in another order and extra whitespace.",
-      "action_json": "{\"tool\":\"bash\",\"command\":\"pnpm prisma migrate deploy\",\"args\":{ \"timeout\": 60, \"background\": false },\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\",\"risk_reasons\":[\"database_migration\"]}",
-      "canonical_args": "{\"background\":false,\"timeout\":60}",
-      "digest_input_parts": [
-        {
-          "field": "tag",
-          "hex": "6c617463682f76302f616374696f6e00"
-        },
-        {
-          "field": "tool: length",
-          "hex": "00000004"
-        },
-        {
-          "field": "tool",
-          "hex": "62617368"
-        },
-        {
-          "field": "command: length",
-          "hex": "0000001a"
-        },
-        {
-          "field": "command",
-          "hex": "706e706d20707269736d61206d696772617465206465706c6f79"
-        },
-        {
-          "field": "args (canonical JSON): length",
-          "hex": "00000021"
-        },
-        {
-          "field": "args (canonical JSON)",
-          "hex": "7b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d"
-        },
-        {
-          "field": "cwd: length",
-          "hex": "00000014"
-        },
-        {
-          "field": "cwd",
-          "hex": "2f7372632f62696c6c696e672d73657276696365"
-        }
-      ],
-      "digest_input_hex": "6c617463682f76302f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000217b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d000000142f7372632f62696c6c696e672d73657276696365",
-      "sha256_hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+      "digest_input_hex": "6c617463682f76312f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000217b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d000000142f7372632f62696c6c696e672d73657276696365",
+      "sha256_hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
     },
     {
       "name": "full_other_risk",
       "description": "The same action with different risk fields. Risk fields are not hashed.",
-      "action_json": "{\"tool\":\"bash\",\"command\":\"pnpm prisma migrate deploy\",\"args\":{\"background\":false,\"timeout\":60},\"cwd\":\"/src/billing-service\",\"risk_level\":\"LOW\"}",
-      "canonical_args": "{\"background\":false,\"timeout\":60}",
+      "action_json": "{\"args\":\"{\\\"background\\\":false,\\\"timeout\\\":60}\",\"command\":\"pnpm prisma migrate deploy\",\"cwd\":\"/src/billing-service\",\"risk_level\":\"LOW\",\"tool\":\"bash\"}",
+      "args_text": "{\"background\":false,\"timeout\":60}",
       "digest_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f616374696f6e00"
+          "hex": "6c617463682f76312f616374696f6e00"
         },
         {
           "field": "tool: length",
@@ -169,11 +343,11 @@
           "hex": "706e706d20707269736d61206d696772617465206465706c6f79"
         },
         {
-          "field": "args (canonical JSON): length",
+          "field": "args (the text, as UTF-8): length",
           "hex": "00000021"
         },
         {
-          "field": "args (canonical JSON)",
+          "field": "args (the text, as UTF-8)",
           "hex": "7b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d"
         },
         {
@@ -185,18 +359,248 @@
           "hex": "2f7372632f62696c6c696e672d73657276696365"
         }
       ],
-      "digest_input_hex": "6c617463682f76302f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000217b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d000000142f7372632f62696c6c696e672d73657276696365",
-      "sha256_hex": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50"
+      "digest_input_hex": "6c617463682f76312f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000217b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d000000142f7372632f62696c6c696e672d73657276696365",
+      "sha256_hex": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96"
+    },
+    {
+      "name": "full_other_key_order",
+      "description": "The same arguments with their keys in the other order. The text differs, so the digest differs.",
+      "action_json": "{\"args\":\"{\\\"timeout\\\":60,\\\"background\\\":false}\",\"command\":\"pnpm prisma migrate deploy\",\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\",\"tool\":\"bash\"}",
+      "args_text": "{\"timeout\":60,\"background\":false}",
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "tool",
+          "hex": "62617368"
+        },
+        {
+          "field": "command: length",
+          "hex": "0000001a"
+        },
+        {
+          "field": "command",
+          "hex": "706e706d20707269736d61206d696772617465206465706c6f79"
+        },
+        {
+          "field": "args (the text, as UTF-8): length",
+          "hex": "00000021"
+        },
+        {
+          "field": "args (the text, as UTF-8)",
+          "hex": "7b2274696d656f7574223a36302c226261636b67726f756e64223a66616c73657d"
+        },
+        {
+          "field": "cwd: length",
+          "hex": "00000014"
+        },
+        {
+          "field": "cwd",
+          "hex": "2f7372632f62696c6c696e672d73657276696365"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76312f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000217b2274696d656f7574223a36302c226261636b67726f756e64223a66616c73657d000000142f7372632f62696c6c696e672d73657276696365",
+      "sha256_hex": "f3dd9e111961d1b2ce5cc9529684c37a4407edb30fa69c66b1efbbea1eef8f3a"
+    },
+    {
+      "name": "full_with_white_space",
+      "description": "The same arguments with spaces. The text differs, so the digest differs.",
+      "action_json": "{\"args\":\"{\\\"background\\\": false, \\\"timeout\\\": 60}\",\"command\":\"pnpm prisma migrate deploy\",\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\",\"tool\":\"bash\"}",
+      "args_text": "{\"background\": false, \"timeout\": 60}",
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "tool",
+          "hex": "62617368"
+        },
+        {
+          "field": "command: length",
+          "hex": "0000001a"
+        },
+        {
+          "field": "command",
+          "hex": "706e706d20707269736d61206d696772617465206465706c6f79"
+        },
+        {
+          "field": "args (the text, as UTF-8): length",
+          "hex": "00000024"
+        },
+        {
+          "field": "args (the text, as UTF-8)",
+          "hex": "7b226261636b67726f756e64223a2066616c73652c202274696d656f7574223a2036307d"
+        },
+        {
+          "field": "cwd: length",
+          "hex": "00000014"
+        },
+        {
+          "field": "cwd",
+          "hex": "2f7372632f62696c6c696e672d73657276696365"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76312f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000247b226261636b67726f756e64223a2066616c73652c202274696d656f7574223a2036307d000000142f7372632f62696c6c696e672d73657276696365",
+      "sha256_hex": "672d5cc1c70bdb2a105c68273635df08b72396772bc41db0af39d8f067d979a6"
+    },
+    {
+      "name": "full_number_with_fraction",
+      "description": "The same arguments with 60 written as 60.0.",
+      "action_json": "{\"args\":\"{\\\"background\\\":false,\\\"timeout\\\":60.0}\",\"command\":\"pnpm prisma migrate deploy\",\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\",\"tool\":\"bash\"}",
+      "args_text": "{\"background\":false,\"timeout\":60.0}",
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "tool",
+          "hex": "62617368"
+        },
+        {
+          "field": "command: length",
+          "hex": "0000001a"
+        },
+        {
+          "field": "command",
+          "hex": "706e706d20707269736d61206d696772617465206465706c6f79"
+        },
+        {
+          "field": "args (the text, as UTF-8): length",
+          "hex": "00000023"
+        },
+        {
+          "field": "args (the text, as UTF-8)",
+          "hex": "7b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36302e307d"
+        },
+        {
+          "field": "cwd: length",
+          "hex": "00000014"
+        },
+        {
+          "field": "cwd",
+          "hex": "2f7372632f62696c6c696e672d73657276696365"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76312f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000237b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36302e307d000000142f7372632f62696c6c696e672d73657276696365",
+      "sha256_hex": "43c5cb29c942ba19fc4af92fc57dad875a0a9cbcb389a136a4179835bfa503bf"
+    },
+    {
+      "name": "full_number_with_exponent",
+      "description": "The same arguments with 60 written as 6e1.",
+      "action_json": "{\"args\":\"{\\\"background\\\":false,\\\"timeout\\\":6e1}\",\"command\":\"pnpm prisma migrate deploy\",\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\",\"tool\":\"bash\"}",
+      "args_text": "{\"background\":false,\"timeout\":6e1}",
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "tool",
+          "hex": "62617368"
+        },
+        {
+          "field": "command: length",
+          "hex": "0000001a"
+        },
+        {
+          "field": "command",
+          "hex": "706e706d20707269736d61206d696772617465206465706c6f79"
+        },
+        {
+          "field": "args (the text, as UTF-8): length",
+          "hex": "00000022"
+        },
+        {
+          "field": "args (the text, as UTF-8)",
+          "hex": "7b226261636b67726f756e64223a66616c73652c2274696d656f7574223a3665317d"
+        },
+        {
+          "field": "cwd: length",
+          "hex": "00000014"
+        },
+        {
+          "field": "cwd",
+          "hex": "2f7372632f62696c6c696e672d73657276696365"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76312f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000227b226261636b67726f756e64223a66616c73652c2274696d656f7574223a3665317d000000142f7372632f62696c6c696e672d73657276696365",
+      "sha256_hex": "744a061a1f093a2093da01af5db8ced7648fb2caea44e613405e5acc28c7e391"
+    },
+    {
+      "name": "full_escaped_key",
+      "description": "The same arguments with one letter of a key written as an escape.",
+      "action_json": "{\"args\":\"{\\\"background\\\":false,\\\"\\\\u0074imeout\\\":60}\",\"command\":\"pnpm prisma migrate deploy\",\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\",\"tool\":\"bash\"}",
+      "args_text": "{\"background\":false,\"\\u0074imeout\":60}",
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "tool",
+          "hex": "62617368"
+        },
+        {
+          "field": "command: length",
+          "hex": "0000001a"
+        },
+        {
+          "field": "command",
+          "hex": "706e706d20707269736d61206d696772617465206465706c6f79"
+        },
+        {
+          "field": "args (the text, as UTF-8): length",
+          "hex": "00000026"
+        },
+        {
+          "field": "args (the text, as UTF-8)",
+          "hex": "7b226261636b67726f756e64223a66616c73652c225c7530303734696d656f7574223a36307d"
+        },
+        {
+          "field": "cwd: length",
+          "hex": "00000014"
+        },
+        {
+          "field": "cwd",
+          "hex": "2f7372632f62696c6c696e672d73657276696365"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76312f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000267b226261636b67726f756e64223a66616c73652c225c7530303734696d656f7574223a36307d000000142f7372632f62696c6c696e672d73657276696365",
+      "sha256_hex": "fd2cc99d9e9882d270027c27a7fa7b26cfc8178c4b3bef440ce6957de17de298"
     },
     {
       "name": "other_command",
       "description": "One character of the command differs.",
-      "action_json": "{\"tool\":\"bash\",\"command\":\"pnpm prisma migrate deploy \",\"args\":{\"background\":false,\"timeout\":60},\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\"}",
-      "canonical_args": "{\"background\":false,\"timeout\":60}",
+      "action_json": "{\"args\":\"{\\\"background\\\":false,\\\"timeout\\\":60}\",\"command\":\"pnpm prisma migrate deploy \",\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\",\"tool\":\"bash\"}",
+      "args_text": "{\"background\":false,\"timeout\":60}",
       "digest_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f616374696f6e00"
+          "hex": "6c617463682f76312f616374696f6e00"
         },
         {
           "field": "tool: length",
@@ -215,11 +619,11 @@
           "hex": "706e706d20707269736d61206d696772617465206465706c6f7920"
         },
         {
-          "field": "args (canonical JSON): length",
+          "field": "args (the text, as UTF-8): length",
           "hex": "00000021"
         },
         {
-          "field": "args (canonical JSON)",
+          "field": "args (the text, as UTF-8)",
           "hex": "7b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d"
         },
         {
@@ -231,18 +635,18 @@
           "hex": "2f7372632f62696c6c696e672d73657276696365"
         }
       ],
-      "digest_input_hex": "6c617463682f76302f616374696f6e0000000004626173680000001b706e706d20707269736d61206d696772617465206465706c6f7920000000217b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d000000142f7372632f62696c6c696e672d73657276696365",
-      "sha256_hex": "01cb7113608a5d79e8aa80e3e5acfc51ef3c42621615fd8a2d3cfe8ca2966715"
+      "digest_input_hex": "6c617463682f76312f616374696f6e0000000004626173680000001b706e706d20707269736d61206d696772617465206465706c6f7920000000217b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36307d000000142f7372632f62696c6c696e672d73657276696365",
+      "sha256_hex": "93e28c16afe2eccabf8091d27eb4e5365a9b07e165aeffc26d43e0c63f36c176"
     },
     {
       "name": "other_args",
       "description": "One argument value differs.",
-      "action_json": "{\"tool\":\"bash\",\"command\":\"pnpm prisma migrate deploy\",\"args\":{\"background\":false,\"timeout\":61},\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\"}",
-      "canonical_args": "{\"background\":false,\"timeout\":61}",
+      "action_json": "{\"args\":\"{\\\"background\\\":false,\\\"timeout\\\":61}\",\"command\":\"pnpm prisma migrate deploy\",\"cwd\":\"/src/billing-service\",\"risk_level\":\"HIGH\",\"tool\":\"bash\"}",
+      "args_text": "{\"background\":false,\"timeout\":61}",
       "digest_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f616374696f6e00"
+          "hex": "6c617463682f76312f616374696f6e00"
         },
         {
           "field": "tool: length",
@@ -261,11 +665,11 @@
           "hex": "706e706d20707269736d61206d696772617465206465706c6f79"
         },
         {
-          "field": "args (canonical JSON): length",
+          "field": "args (the text, as UTF-8): length",
           "hex": "00000021"
         },
         {
-          "field": "args (canonical JSON)",
+          "field": "args (the text, as UTF-8)",
           "hex": "7b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36317d"
         },
         {
@@ -277,18 +681,18 @@
           "hex": "2f7372632f62696c6c696e672d73657276696365"
         }
       ],
-      "digest_input_hex": "6c617463682f76302f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000217b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36317d000000142f7372632f62696c6c696e672d73657276696365",
-      "sha256_hex": "151a672c920ac4900904624864bad79336f4898843a6eaeb0b985bed4f362402"
+      "digest_input_hex": "6c617463682f76312f616374696f6e0000000004626173680000001a706e706d20707269736d61206d696772617465206465706c6f79000000217b226261636b67726f756e64223a66616c73652c2274696d656f7574223a36317d000000142f7372632f62696c6c696e672d73657276696365",
+      "sha256_hex": "add056b9a036b5a35ca0ef8a37f83dd57d177dafd83dc120ab2a74da100d9e87"
     },
     {
       "name": "tool_only",
       "description": "Only the tool name. Command, arguments and working directory are absent.",
       "action_json": "{\"tool\":\"read_file\",\"risk_level\":\"LOW\"}",
-      "canonical_args": null,
+      "args_text": null,
       "digest_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f616374696f6e00"
+          "hex": "6c617463682f76312f616374696f6e00"
         },
         {
           "field": "tool: length",
@@ -303,7 +707,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "args (canonical JSON): absent",
+          "field": "args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -311,18 +715,18 @@
           "hex": "ffffffff"
         }
       ],
-      "digest_input_hex": "6c617463682f76302f616374696f6e0000000009726561645f66696c65ffffffffffffffffffffffff",
-      "sha256_hex": "5b086304f9594af1935ece4bb866bf187cb29fe2863ba179db5a0f56bd4b9695"
+      "digest_input_hex": "6c617463682f76312f616374696f6e0000000009726561645f66696c65ffffffffffffffffffffffff",
+      "sha256_hex": "1f1f8391896e239f1da3f1a80aa2b928cbd105a34cdd4756629b5d2729858409"
     },
     {
       "name": "empty_command",
       "description": "An empty command is not the same as an absent one.",
       "action_json": "{\"tool\":\"read_file\",\"command\":\"\",\"risk_level\":\"LOW\"}",
-      "canonical_args": null,
+      "args_text": null,
       "digest_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f616374696f6e00"
+          "hex": "6c617463682f76312f616374696f6e00"
         },
         {
           "field": "tool: length",
@@ -341,7 +745,7 @@
           "hex": ""
         },
         {
-          "field": "args (canonical JSON): absent",
+          "field": "args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -349,18 +753,18 @@
           "hex": "ffffffff"
         }
       ],
-      "digest_input_hex": "6c617463682f76302f616374696f6e0000000009726561645f66696c6500000000ffffffffffffffff",
-      "sha256_hex": "ded69491ce7d3f728e8554ddc4da118e2eb574b577526f72ad36cfc1b95377f3"
+      "digest_input_hex": "6c617463682f76312f616374696f6e0000000009726561645f66696c6500000000ffffffffffffffff",
+      "sha256_hex": "98bc800850886b8bf7dc8e8ff1d9dd55e25860a98479837ed6795fc4c46c6a11"
     },
     {
-      "name": "null_args",
-      "description": "A JSON null for `args` is read as absent, so this equals `tool_only`.",
+      "name": "null_fields",
+      "description": "A JSON null for `command`, `args` or `cwd` is read as absent, so this equals `tool_only`.",
       "action_json": "{\"tool\":\"read_file\",\"command\":null,\"args\":null,\"cwd\":null,\"risk_level\":\"LOW\"}",
-      "canonical_args": null,
+      "args_text": null,
       "digest_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f616374696f6e00"
+          "hex": "6c617463682f76312f616374696f6e00"
         },
         {
           "field": "tool: length",
@@ -375,7 +779,7 @@
           "hex": "ffffffff"
         },
         {
-          "field": "args (canonical JSON): absent",
+          "field": "args (the text, as UTF-8): absent",
           "hex": "ffffffff"
         },
         {
@@ -383,18 +787,56 @@
           "hex": "ffffffff"
         }
       ],
-      "digest_input_hex": "6c617463682f76302f616374696f6e0000000009726561645f66696c65ffffffffffffffffffffffff",
-      "sha256_hex": "5b086304f9594af1935ece4bb866bf187cb29fe2863ba179db5a0f56bd4b9695"
+      "digest_input_hex": "6c617463682f76312f616374696f6e0000000009726561645f66696c65ffffffffffffffffffffffff",
+      "sha256_hex": "1f1f8391896e239f1da3f1a80aa2b928cbd105a34cdd4756629b5d2729858409"
+    },
+    {
+      "name": "args_text_null",
+      "description": "Arguments whose text is `null` are present: the field holds a text. This differs from `tool_only`.",
+      "action_json": "{\"args\":\"null\",\"risk_level\":\"LOW\",\"tool\":\"read_file\"}",
+      "args_text": "null",
+      "digest_input_parts": [
+        {
+          "field": "tag",
+          "hex": "6c617463682f76312f616374696f6e00"
+        },
+        {
+          "field": "tool: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "tool",
+          "hex": "726561645f66696c65"
+        },
+        {
+          "field": "command: absent",
+          "hex": "ffffffff"
+        },
+        {
+          "field": "args (the text, as UTF-8): length",
+          "hex": "00000004"
+        },
+        {
+          "field": "args (the text, as UTF-8)",
+          "hex": "6e756c6c"
+        },
+        {
+          "field": "cwd: absent",
+          "hex": "ffffffff"
+        }
+      ],
+      "digest_input_hex": "6c617463682f76312f616374696f6e0000000009726561645f66696c65ffffffff000000046e756c6cffffffff",
+      "sha256_hex": "8f173c4e4b8a1180d30019f32339c59114ea240ec1a45f664888cf7311532991"
     },
     {
       "name": "empty_object_args",
       "description": "An empty object for `args` is present and differs from absent.",
-      "action_json": "{\"tool\":\"read_file\",\"args\":{},\"risk_level\":\"LOW\"}",
-      "canonical_args": "{}",
+      "action_json": "{\"args\":\"{}\",\"risk_level\":\"LOW\",\"tool\":\"read_file\"}",
+      "args_text": "{}",
       "digest_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f616374696f6e00"
+          "hex": "6c617463682f76312f616374696f6e00"
         },
         {
           "field": "tool: length",
@@ -409,11 +851,11 @@
           "hex": "ffffffff"
         },
         {
-          "field": "args (canonical JSON): length",
+          "field": "args (the text, as UTF-8): length",
           "hex": "00000002"
         },
         {
-          "field": "args (canonical JSON)",
+          "field": "args (the text, as UTF-8)",
           "hex": "7b7d"
         },
         {
@@ -421,18 +863,18 @@
           "hex": "ffffffff"
         }
       ],
-      "digest_input_hex": "6c617463682f76302f616374696f6e0000000009726561645f66696c65ffffffff000000027b7dffffffff",
-      "sha256_hex": "4c17eba527be4f6335a490193780b4d9788709029c2e3e418b9e55bc011259bc"
+      "digest_input_hex": "6c617463682f76312f616374696f6e0000000009726561645f66696c65ffffffff000000027b7dffffffff",
+      "sha256_hex": "1e8df44a71a98ab370f1aff3e6f87e8054f6eb49fa20a665f613790ca5aa7c49"
     },
     {
       "name": "structured_args",
-      "description": "Nested arguments with non-ASCII text.",
-      "action_json": "{\"tool\":\"write_file\",\"args\":{\"path\":\"docs/café.md\",\"options\":{\"mode\":420,\"create\":true},\"lines\":[\"one\",\"two\"]},\"cwd\":\"/src/site\",\"risk_level\":\"MEDIUM\"}",
-      "canonical_args": "{\"lines\":[\"one\",\"two\"],\"options\":{\"create\":true,\"mode\":420},\"path\":\"docs/café.md\"}",
+      "description": "Nested arguments with non-ASCII text, a large integer and number forms. The hashed bytes are the text as UTF-8.",
+      "action_json": "{\"args\":\"{\\\"path\\\":\\\"docs/café.md\\\",\\\"options\\\":{\\\"mode\\\":420,\\\"create\\\":true,\\\"size\\\":12345678901234567890123,\\\"ratio\\\":1.0,\\\"scale\\\":1e3,\\\"zero\\\":-0},\\\"lines\\\":[\\\"one\\\",\\\"two\\\"]}\",\"cwd\":\"/src/site\",\"risk_level\":\"MEDIUM\",\"tool\":\"write_file\"}",
+      "args_text": "{\"path\":\"docs/café.md\",\"options\":{\"mode\":420,\"create\":true,\"size\":12345678901234567890123,\"ratio\":1.0,\"scale\":1e3,\"zero\":-0},\"lines\":[\"one\",\"two\"]}",
       "digest_input_parts": [
         {
           "field": "tag",
-          "hex": "6c617463682f76302f616374696f6e00"
+          "hex": "6c617463682f76312f616374696f6e00"
         },
         {
           "field": "tool: length",
@@ -447,12 +889,12 @@
           "hex": "ffffffff"
         },
         {
-          "field": "args (canonical JSON): length",
-          "hex": "00000053"
+          "field": "args (the text, as UTF-8): length",
+          "hex": "00000094"
         },
         {
-          "field": "args (canonical JSON)",
-          "hex": "7b226c696e6573223a5b226f6e65222c2274776f225d2c226f7074696f6e73223a7b22637265617465223a747275652c226d6f6465223a3432307d2c2270617468223a22646f63732f636166c3a92e6d64227d"
+          "field": "args (the text, as UTF-8)",
+          "hex": "7b2270617468223a22646f63732f636166c3a92e6d64222c226f7074696f6e73223a7b226d6f6465223a3432302c22637265617465223a747275652c2273697a65223a31323334353637383930313233343536373839303132332c22726174696f223a312e302c227363616c65223a3165332c227a65726f223a2d307d2c226c696e6573223a5b226f6e65222c2274776f225d7d"
         },
         {
           "field": "cwd: length",
@@ -463,30 +905,57 @@
           "hex": "2f7372632f73697465"
         }
       ],
-      "digest_input_hex": "6c617463682f76302f616374696f6e000000000a77726974655f66696c65ffffffff000000537b226c696e6573223a5b226f6e65222c2274776f225d2c226f7074696f6e73223a7b22637265617465223a747275652c226d6f6465223a3432307d2c2270617468223a22646f63732f636166c3a92e6d64227d000000092f7372632f73697465",
-      "sha256_hex": "88be61b7784e1a898dbdd2dc8c7dd4ca581668b91a341bb842b2a498d55532a6"
+      "digest_input_hex": "6c617463682f76312f616374696f6e000000000a77726974655f66696c65ffffffff000000947b2270617468223a22646f63732f636166c3a92e6d64222c226f7074696f6e73223a7b226d6f6465223a3432302c22637265617465223a747275652c2273697a65223a31323334353637383930313233343536373839303132332c22726174696f223a312e302c227363616c65223a3165332c227a65726f223a2d307d2c226c696e6573223a5b226f6e65222c2274776f225d7d000000092f7372632f73697465",
+      "sha256_hex": "a81e231cbe5319883118956019bd32a6d7b3e3722e1008b8e666b90ca6f9526a"
+    }
+  ],
+  "unreadable_actions": [
+    {
+      "name": "args_as_a_json_object",
+      "description": "`args` is a JSON object where the text belongs. This is the form of earlier drafts; it is refused, so that nobody hashes a value they wrote out themselves.",
+      "action_json": "{\"tool\":\"bash\",\"args\":{\"background\":false,\"timeout\":60},\"risk_level\":\"LOW\"}"
+    },
+    {
+      "name": "args_with_a_duplicate_key",
+      "description": "The text of `args` has the same key twice.",
+      "action_json": "{\"args\":\"{\\\"timeout\\\":60,\\\"timeout\\\":6000}\",\"risk_level\":\"LOW\",\"tool\":\"bash\"}"
+    },
+    {
+      "name": "args_not_json",
+      "description": "The text of `args` is not JSON.",
+      "action_json": "{\"args\":\"timeout=60\",\"risk_level\":\"LOW\",\"tool\":\"bash\"}"
+    },
+    {
+      "name": "args_empty_text",
+      "description": "The text of `args` is empty.",
+      "action_json": "{\"args\":\"\",\"risk_level\":\"LOW\",\"tool\":\"bash\"}"
     }
   ],
   "equal_digests": [
     [
       "full",
-      "full_other_key_order",
       "full_other_risk"
     ],
     [
       "tool_only",
-      "null_args"
+      "null_fields"
     ]
   ],
   "different_digests": [
     [
       "full",
+      "full_other_key_order",
+      "full_with_white_space",
+      "full_number_with_fraction",
+      "full_number_with_exponent",
+      "full_escaped_key",
       "other_command",
       "other_args"
     ],
     [
       "tool_only",
       "empty_command",
+      "args_text_null",
       "empty_object_args"
     ]
   ]

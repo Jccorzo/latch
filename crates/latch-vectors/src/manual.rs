@@ -42,20 +42,21 @@ pub fn chain_key_at(initial: &[u8; 32], seq: u64) -> [u8; 32] {
     key
 }
 
-/// The 15-byte envelope header for version 1, suite 1.
-pub fn header(direction: u8, epoch: u32, seq: u64) -> [u8; 15] {
-    let mut out = [0u8; 15];
-    out[0] = 1;
+/// The 31-byte envelope header for version 2, suite 1.
+pub fn header(direction: u8, session_id: &[u8; 16], epoch: u32, seq: u64) -> [u8; 31] {
+    let mut out = [0u8; 31];
+    out[0] = 2;
     out[1] = 1;
     out[2] = direction;
-    out[3..7].copy_from_slice(&epoch.to_be_bytes());
-    out[7..15].copy_from_slice(&seq.to_be_bytes());
+    out[3..19].copy_from_slice(session_id);
+    out[19..23].copy_from_slice(&epoch.to_be_bytes());
+    out[23..31].copy_from_slice(&seq.to_be_bytes());
     out
 }
 
 /// Associated data: the header, then the two identifiers, each with a
 /// four-byte big-endian length.
-pub fn associated_data(header: &[u8; 15], workstation_id: &str, device_id: &str) -> Vec<u8> {
+pub fn associated_data(header: &[u8; 31], workstation_id: &str, device_id: &str) -> Vec<u8> {
     let mut out = header.to_vec();
     for id in [workstation_id, device_id] {
         out.extend_from_slice(&(id.len() as u32).to_be_bytes());
@@ -77,7 +78,7 @@ pub fn frame(payload: &[u8]) -> Vec<u8> {
 
 /// Seals already-framed plaintext into an envelope. The caller chooses the
 /// framed bytes, so this can produce envelopes with deliberately bad framing.
-pub fn seal_framed(message_key: &[u8; 32], header: &[u8; 15], nonce: &[u8; 24], aad: &[u8], framed: &[u8]) -> Vec<u8> {
+pub fn seal_framed(message_key: &[u8; 32], header: &[u8; 31], nonce: &[u8; 24], aad: &[u8], framed: &[u8]) -> Vec<u8> {
     let body = XChaCha20Poly1305::new(message_key.into())
         .encrypt(&XNonce::from(*nonce), Payload { msg: framed, aad })
         .expect("encryption of an in-memory buffer cannot fail");

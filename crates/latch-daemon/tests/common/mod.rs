@@ -114,7 +114,7 @@ impl World {
         }
         let device_id = phone.device_id().to_owned();
         match conn.call(Operation::PairConfirm { slot_id, accept: true }).await {
-            Outcome::PairDone { device } => {
+            Outcome::PairDone { device, .. } => {
                 assert_eq!(device.device_id, device_id);
                 assert_eq!(device.label, label);
             }

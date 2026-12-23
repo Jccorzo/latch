@@ -109,55 +109,102 @@ says where they are.
 Every hash input, signing input and key derivation starts with, or uses, a
 label that no other use shares.
 
+**The label scheme.** A label is the ASCII text `latch/v<n>/<name>`. `<name>`
+says what the bytes are for. `<n>` is a number that belongs to that one label,
+not to the protocol: it is raised by one every time the bytes that follow the
+label, or what they mean, change in any way, so that nothing hashed, signed or
+derived under one layout can ever be read under another. A label that has
+never changed keeps the number it was first given. An implementation MUST use
+exactly the labels in this table, and there is no fallback to an earlier
+number: bytes made under `latch/v0/decision`, for example, verify under no
+rule of this document.
+
 | Label (ASCII) | Zero byte after it | Used for |
 |:--|:--|:--|
-| `latch/v0/action` | yes | Action digest ([07-events.md](07-events.md)) |
-| `latch/v0/decision` | yes | Decision signing input ([04-decisions.md](04-decisions.md)) |
+| `latch/v1/device-id` | yes | Device identifier, from the device's `auth_key` ([Device identifiers](#device-identifiers)) |
+| `latch/v1/action` | yes | Action digest ([07-events.md](07-events.md)) |
+| `latch/v1/decision` | yes | Decision signing input ([04-decisions.md](04-decisions.md)) |
 | `latch/v0/relay-hello` | yes | Workstation login signature ([02-relay.md](02-relay.md)) |
 | `latch/v0/device-request` | yes | Phone request signature ([05-phone-api.md](05-phone-api.md)) |
-| `latch/v0/pair` | yes | Noise prologue ([01-pairing.md](01-pairing.md)) |
+| `latch/v1/pair` | yes | Noise prologue ([01-pairing.md](01-pairing.md)) |
+| `latch/v1/pair-commit` | yes | The commitment, in the pairing link, to the workstation's reveal value ([01-pairing.md](01-pairing.md#the-commitment)) |
+| `latch/v1/pair-code` | yes | The hash that gives the six-digit code, over the code key and the reveal value ([01-pairing.md](01-pairing.md#the-code)) |
 | `latch/v0/session` | no | HKDF info for the two chain keys |
-| `latch/v0/sas` | no | HKDF info for the six-digit code |
+| `latch/v1/sas` | no | HKDF info for the code key, one of the two inputs of the six-digit code |
+| `latch/v1/session-id` | no | HKDF info for the session identifier ([01-pairing.md](01-pairing.md), [03-envelope.md](03-envelope.md#session-identifier)) |
+| `latch/v1/session-broken` | yes | Signing input of a "session broken" notice ([03-envelope.md](03-envelope.md#a-session-that-is-broken)) |
+| `latch/v1/workstation-message` | yes | Signing input of every message a workstation sends to a phone ([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)) |
 | `latch/v0/blob` | no | Associated data of a blob ([03-envelope.md](03-envelope.md)) |
 
 "Zero byte after it: yes" means the label is followed by one byte `0x00`
 before the first field.
 
-## Canonical JSON
+## JSON text
 
-Two places hash or sign a JSON value: the `args` of an action and the
-`edited_args` of a decision. Both first turn the value into canonical bytes:
+Tool arguments are free-form JSON: the `args` of an action and the
+`edited_args` of a decision. Both are covered by a hash or a signature. Two
+programs that read the same JSON and write it again do not always write the
+same bytes: they differ on numbers (`1.0` or `1`, `1e3` or `1000.0`, large
+integers), on the order of keys and on escapes. So:
 
-1. No white space between tokens.
-2. Object members sorted by key. Keys are compared as their UTF-8 bytes. This
-   is the same as ordering by Unicode code point. It is **not** the default
-   string order of languages that compare UTF-16 code units, which differs for
-   characters above U+FFFF.
-3. If the input had the same key twice in one object, the last value is used.
-4. Array order is kept.
-5. Strings: `"` and `\` are escaped as `\"` and `\\`. The control characters
-   U+0008, U+0009, U+000A, U+000C and U+000D are written `\b`, `\t`, `\n`,
-   `\f`, `\r`. Other characters below U+0020 are written `\u00xx` with
-   lowercase hex digits. Every other character, `/` and all non-ASCII
-   characters included, is written as itself in UTF-8.
-6. `true`, `false` and `null` are written so.
-7. A number written without fraction and exponent that fits a signed or
-   unsigned 64-bit integer is written in decimal, with a leading `-` when
-   negative.
-8. Any other number is read as an IEEE 754 double and written in the shortest
-   decimal form that reads back as the same double. This is the form the Rust
-   `ryu` library produces through `serde_json`: `1.0` stays `1.0`, `1e2`
-   becomes `100.0`, `1e21` becomes `1e+21`.
+**Nothing in this protocol hashes or signs a JSON value. Free-form JSON is
+carried as a JSON string that holds JSON text, and a hash or a signature
+covers exactly the bytes of that text, as UTF-8.**
 
-Rule 8 depends on one library's float formatting and is the weakest part of
-this definition. An implementation that signs or hashes through the published
-bindings is not affected. One that reimplements canonical JSON MUST pass every
-case in `vectors/action-digest.json`, and SHOULD keep fractions and exponents
-out of tool arguments. See
-[open-items.md](open-items.md#r-3-canonical-json-depends-on-float-formatting).
+```json
+"args": "{\"background\":false,\"timeout\":60}"
+```
 
-Note that `args: null` is read as "no arguments", not as a JSON null value:
-there is no way to hash a top-level `null`.
+The rules:
+
+1. **The party that creates the text writes it once**, in any way it likes.
+   White space, key order and number forms are its choice.
+2. **Everyone else keeps the text as received.** A receiver MUST NOT parse
+   the text and write it again before it hashes it, verifies a signature
+   over it, or passes it on. Two texts with the same meaning are different
+   texts.
+3. **A receiver parses the text only to show it or to act on it, and only
+   after it has verified what covers it.**
+4. **Text that is not valid JSON text is refused** when the message is read:
+   a message with such a field is not an event or a decision at all.
+
+Valid JSON text (`latch_proto::json_text::check`) is:
+
+- exactly one JSON value as RFC 8259 defines it, of any type, with optional
+  white space (space, tab, line feed, carriage return) before and after it,
+  and nothing else. No byte order mark, no comments, no trailing comma;
+- with **no object that has the same key twice.** Keys are compared after
+  their escapes are resolved, so `"a"` and `"\u0061"` are the same key.
+  Nothing else is folded: `"é"` as one code point and as `e` followed by
+  U+0301 are different keys. The same key may appear in different objects;
+- with no escape that is half of a surrogate pair without its other half;
+- with arrays and objects nested at most 64 deep (`JSON_TEXT_MAX_DEPTH`): a
+  scalar alone has depth 0, `[]` has depth 1;
+- with no number so large that an IEEE 754 double cannot hold it (`1e400`).
+  Every other number is accepted whatever its form: `-0`, `1.0`, `1e3`, an
+  integer of any length, any number of digits.
+
+Why duplicate keys are refused and not resolved: parsers disagree on which of
+two values counts. A phone that showed the first and an agent that ran the
+second would break the one promise this protocol makes, that what the user
+approved is what runs.
+
+Why large integers are accepted: the text is what is signed, so no party has
+to represent the number to verify it. A party that acts on the text reads it
+with its own parser, and one that cannot hold a number exactly SHOULD show
+the text itself to the user and not a value it parsed.
+
+There is no size limit of its own: the text is inside an envelope, which
+holds 65,536 bytes.
+
+The text `null` is valid JSON text. In an action, `"args": "null"` is present
+arguments whose value is null, and `"args": null` (the JSON null, not a
+string) is no arguments. A decision's `edited_args` whose text is `null` is
+refused by the decision check ([04-decisions.md](04-decisions.md#fields-by-kind)).
+
+`vectors/action-digest.json` has texts that MUST be accepted and kept byte
+for byte, texts that MUST be refused, and one value written in several ways
+with a different digest for each.
 
 ## Identifiers
 
@@ -175,7 +222,7 @@ that fails it:
 - a phone, to the slot and the workstation identifier of a pairing link
   ([01-pairing.md](01-pairing.md)), and to an identifier before it puts it in a
   URL path;
-- a workstation, to the device identifier in a handshake
+- a workstation, to the device identifiers in a handshake
   ([01-pairing.md](01-pairing.md));
 - a relay, to the identifiers in frames and in URL paths.
 
@@ -188,14 +235,16 @@ attacks. The two dot-only names are refused because URL libraries read them as
 Beyond that rule an identifier is opaque: nothing parses it. Identifiers are
 compared byte for byte, so `Dev_1` and `dev_1` are different.
 
-The reference implementation creates identifiers as a prefix followed by 26
-characters:
+A device identifier is the one identifier that is not chosen by whoever
+creates it: see [Device identifiers](#device-identifiers) below.
+
+The reference implementation creates the other identifiers as a prefix
+followed by 26 characters:
 
 | Prefix | Names |
 |:--|:--|
 | `evt_` | An event |
 | `wks_` | A workstation |
-| `dev_` | A device (a phone) |
 | `slot_` | A pairing slot |
 | `blob_` | A stored blob |
 
@@ -203,8 +252,8 @@ The 26 characters are Crockford base32 (alphabet
 `0123456789ABCDEFGHJKMNPQRSTVWXYZ`) of a 130-bit number, most significant
 character first: two zero bits, 48 bits of Unix time in milliseconds, then 80
 random bits. Identifiers made this way sort by creation time. A receiver MUST
-NOT require this layout or a known prefix: a phone may name itself in another
-way, as long as the name passes the rule above.
+NOT require this layout or a known prefix for an event, a workstation, a slot
+or a blob.
 
 Identifiers appear inside length-prefixed fields in signing inputs and in the
 envelope's associated data, as their bytes.
@@ -212,6 +261,63 @@ envelope's associated data, as their bytes.
 `vectors/identifiers.json` holds identifiers built from a stated time and
 stated random bytes, texts that MUST be accepted, and texts that MUST be
 refused.
+
+### Device identifiers
+
+A device identifier is derived from the device's `auth_key`, the Ed25519
+public key that signs the phone's requests to the relay
+([01-pairing.md](01-pairing.md)):
+
+```text
+device_id = "dev_" || lowercase_hex( SHA-256( "latch/v1/device-id" || 0x00 || field(auth_key) )[0..20] )
+```
+
+`field` is the length-prefixed form above, so the hash input is the 19 bytes
+of the label and its zero byte, the four bytes `00 00 00 20`, and the 32 bytes
+of the key: 55 bytes. The identifier is `dev_` and 40 characters from
+`0-9 a-f`, 44 characters in all. It passes the rule for identifiers.
+Reference code: `latch_proto::ids::device_id_for_key`.
+
+Rules:
+
+- **A new key for every pairing.** A phone MUST create a new `auth_key` each
+  time it pairs. A phone that is paired with two workstations therefore has
+  two device identifiers, and a device identifier belongs to exactly one
+  pairing with exactly one workstation. The queue a relay keeps for a device
+  identifier holds the events of that one workstation and nothing else.
+- **Whoever learns an identifier together with its key checks the pair.** The
+  check is: compute the identifier from the key and compare byte for byte
+  (`latch_proto::ids::device_id_matches_key`). A key that is not 32 bytes
+  matches nothing. This is done by:
+  - the workstation, on the device description it decrypts from a pairing
+    message, and on the copy the relay sends with it
+    ([01-pairing.md](01-pairing.md));
+  - a relay, when a device registers with `pair/complete`
+    ([05-phone-api.md](05-phone-api.md)) and when a workstation names a
+    device with its key in `pair.accept` ([02-relay.md](02-relay.md));
+  - a phone, when it builds its own description and when it signs a request
+    with a key and an identifier it was given.
+  A pair that does not match is refused. Nothing accepts a device identifier
+  that somebody chose.
+- A device identifier that arrives **without** its key (in an envelope's
+  associated data, in a decision, in a URL path) is looked up, not derived:
+  the receiver already holds the key it belongs to.
+
+Notes on the choice:
+
+- The identifier is a hash of the key and not the key itself so that it keeps
+  one short, fixed form (it is a URL path segment and a field of every signed
+  decision) whatever key type a later version uses for `auth_key`.
+- 160 bits are kept. Finding a second key for a given identifier takes about
+  2^160 hash computations; finding any two keys with one identifier takes
+  about 2^80. Neither helps an attacker much, since a relay keeps the first
+  key it saw for an identifier and never replaces it, but 128 bits would have
+  left the second number at 2^64.
+- Lowercase hexadecimal, because every language produces it the same way.
+
+`vectors/identifiers.json` holds device identifiers with the key, the hash
+input and the hash of each (`device_ids`), and pairs of an identifier and a
+key that MUST be refused (`device_id_mismatches`).
 
 ## Version numbers
 

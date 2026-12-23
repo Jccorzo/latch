@@ -187,6 +187,9 @@ impl Diff {
             files_changed: self.files.len() as u32,
             insertions: sum(|f| f.insertions),
             deletions: sum(|f| f.deletions),
+            // The daemon keeps the ones it can list; see
+            // `latch_proto::event::DiffSummary::paths`.
+            paths: self.files.iter().map(|file| file.path.as_str().to_owned()).collect(),
             inline_hunks: None,
             external_blob: None,
             secrets_hidden: self.secrets_hidden,
@@ -209,10 +212,10 @@ impl Diff {
             Some(patch) => {
                 let sealed = latch_crypto::blob::seal(patch.as_bytes());
                 Delivery::Blob(PendingBlob {
-                    ciphertext: sealed.ciphertext,
                     ciphertext_sha256: sealed.ciphertext_sha256,
-                    key: sealed.key,
+                    key: *sealed.key(),
                     counts,
+                    ciphertext: sealed.into_ciphertext(),
                 })
             }
         }

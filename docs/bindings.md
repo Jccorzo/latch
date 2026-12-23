@@ -39,6 +39,12 @@ your app.
 - **The decision key never enters the library.** The library returns the bytes
   to sign, the phone's hardware keystore signs them, and the library checks the
   signature before it seals anything.
+- **A signature can always be made outside.** Every call that needs a
+  signature from the decision key or from the auth key has a form that
+  returns the bytes to sign and takes the signature back, and checks it. For
+  the decision key that is the only form. For the auth key there is also a
+  form that takes the private key, for apps that keep it in their own
+  storage. See [Keys the library never holds](#keys-the-library-never-holds).
 - **One error type.** `LatchError` in Swift, `LatchException` in Kotlin. See
   [Errors](#errors). A bug inside the library is reported as `Internal`; it
   does not crash the app.
@@ -75,7 +81,8 @@ These calls return a new state:
 | `openEnvelope` | show or act on the message |
 | `finishDecision` | send the decision request |
 
-`prepareDecision` and `sessionInfo` read the state and do not change it.
+`prepareDecision`, `sessionInfo`, `checkSessionBroken` and
+`sessionBrokenRequest` read the state and do not change it.
 
 What goes wrong otherwise:
 
@@ -136,6 +143,63 @@ accepts a pairing (`latch_crypto::decision::validate_decision_key`), run on
 the phone first. The key is stored inside the session state, and every
 decision is checked against it before it is sealed.
 
+### Keys the library never holds
+
+In a browser the decision key and the auth key are made as keys that page
+code cannot read (`extractable: false`), and the browser signs. A phone app
+may keep its auth key in a hardware keystore in the same way. For that, no
+exported function needs the private half of either key:
+
+| What is signed | Key | Bytes to sign from | Signature goes to |
+|:--|:--|:--|:--|
+| A decision | Decision key, ECDSA P-256 with SHA-256 | `prepareDecision` | `finishDecision` |
+| A request to the relay, the push registration included | Auth key, Ed25519 | `requestSigningInput` | `finishRequest` |
+| The "session broken" notice | Auth key, Ed25519 | `prepareSessionBroken` | `finishSessionBroken`, whose request is then signed like any other |
+| Pairing | none: the auth key signs nothing at pairing | | `respondToPairingWithPublicAuthKey` takes the public key |
+
+`DeviceInfo.platform` is `ios`, `android` or `web`; a browser says `web`.
+
+Each finishing call verifies the signature against the public key before it
+returns anything, so a wrong key or wrong bytes is `InvalidSignature` on the
+device and not a 401 from the relay. An Ed25519 signature is 64 bytes; the
+bytes to sign are given to the signer as they are, with no hashing first.
+
+The functions that take or return a private key, and what to use instead:
+
+| Function | Private key | Without it |
+|:--|:--|:--|
+| `createDeviceKeys` | returns the auth key and the agreement key | make the auth key where it will live; make the agreement key any way that gives 32 random bytes (see below) |
+| `respondToPairing` | takes both, in `DeviceKeys` | `respondToPairingWithPublicAuthKey` |
+| `signRequest` | takes the auth key | `requestSigningInput`, `finishRequest` |
+| `sessionBrokenRequest` | takes the auth key | `prepareSessionBroken`, `finishSessionBroken` |
+
+The agreement key is the one secret the library must be given: the handshake
+computes with it. It is an X25519 secret key of 32 bytes, it is used by one
+call (`respondToPairingWithPublicAuthKey` or `respondToPairing`), and nothing
+needs it afterwards. Make a new one for every pairing and do not store it.
+
+The time of a request is an argument of `requestSigningInput` and
+`finishRequest`: these two calls do not read the clock. Give both the same
+value, the device's clock in milliseconds, new for every request and every
+retry.
+
+**P-256 signatures come in two forms.** A browser's `crypto.subtle.sign`
+with ECDSA gives the raw form, `r || s`, 64 bytes. `finishDecision` takes
+either form with `encoding` saying which. The conversion itself is two Rust
+functions of this crate, `p256_signature_raw_to_der` and
+`p256_signature_der_to_raw`. They are strict in both directions: a raw
+signature is exactly 64 bytes with both integers between 1 and the group
+order minus 1, and DER is accepted only when it is the one encoding of the
+signature (no bytes after the end, no long-form length where the short one
+fits, no unneeded leading zero, no negative integer). Both values of `s` are
+accepted: there is no low-S rule, as decision verification accepts both.
+These two are not exported to Swift and Kotlin, which do not need them; they
+are for the JavaScript binding.
+
+To verify: that a browser can make an Ed25519 key that is not extractable
+and sign with it (`crypto.subtle.generateKey("Ed25519", false, ["sign"])`)
+was not run here; nothing in this crate has run in a browser.
+
 ## Storage
 
 | What | Secret | Where | When readable | Backups and sync |
@@ -149,7 +213,7 @@ decision is checked against it before it is sealed.
 | Prepared decision (`PreparedDecision.prepared`) | no more than the event | Memory only | | |
 | A decision request that waits for the relay's answer (`SealedDecision.request`) | no: it is ciphertext | App storage, so that it can be sent again after a restart | | **Excluded** |
 | The state from before that seal | yes | Same as the session state. Delete it when the relay has answered | Same | **Excluded** |
-| Device identifier, workstation identifier and label, relay URL, the relay's last `seq` | no | Ordinary app storage | | Delete them with the session |
+| Device identifier, workstation identifier and label, relay URL, the relay's last `seq`, whether the pairing is marked as broken, when the last "session broken" notice was sent | no | Ordinary app storage | | Delete them with the session |
 
 On iOS, "after first unlock, this device only" is
 `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, with
@@ -237,11 +301,23 @@ let pairing = try respondToPairing(
     keys: keys,
     decisionPublicKey: decisionKey.publicKey.x963Representation,      // 65 bytes
     device: DeviceInfo(label: UIDevice.current.name, platform: .ios, appVersion: "1.0"),
-    push: PushRegistration(service: .apns, token: apnsToken, environment: .production))
+    push: .apns(token: apnsToken, liveActivityToken: nil, environment: .production))
 
 try store(keys: keys, state: pairing.state, deviceId: pairing.deviceId, relayUrl: pairing.relayUrl)  // first
 try await http.send(pairing.request)                                                                  // then
-show(code: pairing.code)
+// No code yet. Ask for events until the workstation's value is there.
+var reveal: Data? = nil
+while reveal == nil {
+    let answer = try parseEventsResponse(body: try await http.send(signedEventsRequest(after: 0)))
+    reveal = answer.pairingReveal
+    if reveal == nil { try await Task.sleep(nanoseconds: 300_000_000) }   // and give up after a while
+}
+do {
+    show(code: try pairingCode(pendingCode: pairing.pendingCode, pairingReveal: reveal!))
+} catch LatchError.PairingRevealMismatch {
+    try deleteEverythingOfThisPairing()
+    tellUser("Pairing was stopped: somebody may be interfering with it.")
+}
 ```
 
 ```kotlin
@@ -250,10 +326,21 @@ val keys = createDeviceKeys()
 val pairing = respondToPairing(
     scanned, keys, decisionKey.public.encoded,   // 91 bytes of X.509
     DeviceInfo(label = "Pixel", platform = Platform.ANDROID),
-    PushRegistration(service = PushService.FCM, token = fcmToken))
+    PushRegistration.Fcm(token = fcmToken))
 store(keys, pairing.state, pairing.deviceId, pairing.relayUrl)   // first
 http.send(pairing.request)                                         // then
-show(pairing.code)
+// No code yet. Ask for events until the workstation's value is there.
+var reveal: ByteArray? = null
+while (reveal == null) {
+    reveal = parseEventsResponse(http.send(signedEventsRequest(after = 0u))).pairingReveal
+    if (reveal == null) delay(300)                                 // and give up after a while
+}
+try {
+    show(pairingCode(pairing.pendingCode, reveal))
+} catch (e: LatchException.PairingRevealMismatch) {
+    deleteEverythingOfThisPairing()
+    tellUser("Pairing was stopped: somebody may be interfering with it.")
+}
 ```
 
 - `parsePairingLink` is for showing the user what they are about to pair
@@ -274,8 +361,29 @@ show(pairing.code)
   up. To verify: the specification does not say what to do when no answer
   arrives. By its rules, the same request sent again gets 204 if the first
   copy was lost and 410 if it arrived.
+- **There is no code until `pairingCode` returns one.** `respondToPairing`
+  gives `pendingCode`, which is not a code and cannot be shown. The
+  workstation committed to a random value in its link; it reveals the value
+  only after it has read this phone's pairing message, and the relay hands
+  it over as `EventsResponse.pairingReveal`. `pairingCode` checks the value
+  against the link and only then works out the six digits
+  (`docs/protocol/01-pairing.md`, "The six-digit code"). An app has no other
+  way to get a code, so it cannot show one too early.
+  - Poll `events` with `after = 0` every few hundred milliseconds. The value
+    normally arrives within a second. If none has come after about 30
+    seconds, stop: tell the user that the workstation did not answer, and
+    delete the keys and the state of this attempt.
+  - `PairingRevealMismatch` means that the value is not the one the link
+    committed to. The relay, or somebody on the way, changed it. Stop the
+    pairing, show no code, delete the keys and the state of this attempt,
+    and tell the user. Do not ask for the value again and do not try a
+    second one. This is one of the two places where the app reports a
+    possible attack to its user.
+  - Keep `pendingCode` in memory only. It is of no use after the code was
+    shown or the attempt was abandoned.
 - The user compares the six digits with the ones on the workstation and
-  confirms there. The phone learns that it was accepted from the `Paired`
+  confirms there. This comparison is still what makes the pairing safe: the
+  value check does not replace it. The phone learns that it was accepted from the `Paired`
   message (flow 2). Until then `EventsResponse.paired` is false. Signed
   requests already work in that time.
 - The workstation checks the phone's identifier and both public keys when it
@@ -284,6 +392,21 @@ show(pairing.code)
   QR code, and the phone with new keys.
 - `pairing.handshake` is the handshake message on its own, for an app that
   builds the request itself. `pairing.request` already holds it.
+- **New keys for every pairing.** Call `createDeviceKeys` each time, also
+  when pairing again with a workstation the phone was paired with before.
+  `pairing.deviceId` is derived from the auth key (`dev_` and 40 hexadecimal
+  characters); the app cannot choose it, and the relay refuses an identifier
+  it already has. A phone paired with two workstations stores two sets of
+  keys, two states and two device identifiers, and reads two queues.
+  `signRequest` refuses (`InvalidArgument`) a device identifier that is not
+  the one its auth key gives, which is what happens when the keys of one
+  pairing are used with the identifier of another.
+- **Pairing again.** When the app still knows the device identifier of its
+  earlier pairing with the same workstation, pass it as
+  `DeviceInfo.replacesDeviceId`. The workstation shows its user which device
+  will be replaced, and removes it once the new pairing is confirmed. Keep
+  the earlier keys and state until the new pairing's `Paired` message has
+  arrived, then delete them.
 
 ### 2. Fetch and open
 
@@ -311,12 +434,26 @@ for queued in response.envelopes {                       // lowest seq first
             }
         } catch LatchError.Replay {
             // Already opened, for example by the notification extension.
+        } catch LatchError.UnknownSession, LatchError.TooFarAhead {
+            // This phone cannot use the session the envelope names.
+            // The library decides whether the workstation is told.
+            if let notice = try sessionBrokenRequest(
+                state: state, authKey: authKey, envelope: queued.envelope,
+                lastNoticeUnixMs: loadLastNotice(), nowUnixMs: now()) {
+                sendLater(notice, thenStoreLastNotice: now())    // signRequest, then send; store on 204
+            }
         }
         // Any other error: this envelope will never open. Log it and move on.
         storeLastSeq(queued.seq)
     }
 }
 response.resolved.forEach(clear)
+if let notice = response.sessionBroken {
+    // Counts only if this pairing's workstation signed it for this session.
+    if let broken = try? checkSessionBroken(state: try loadState(), notice: notice) {
+        markBroken(broken)                               // tell the user to pair again; nothing else
+    }
+}
 ```
 
 ```kotlin
@@ -352,6 +489,43 @@ when (val message = opened.message) {
 - `QueuedEnvelope.eventId` and `expiresAtUnixMs` come from the relay and are
   not authenticated. Trust the values inside the opened event.
 - An envelope that fails will fail every time. Move `lastSeq` past it.
+- **A session that is broken** (`docs/protocol/03-envelope.md`, "A session
+  that is broken"). Either side can find that it cannot use the session the
+  other one writes to, for example after one of them was restored from a
+  backup. Each tells the other with a signed notice, so that the user is not
+  left with a phone that shows nothing.
+  - *From the workstation.* `EventsResponse.sessionBroken` holds the notice
+    while the relay has one; the relay repeats it in every answer. Pass it to
+    `checkSessionBroken` with the state of the pairing the answer is for. A
+    value means: the workstation of this pairing signed, with its identity
+    key, that it cannot use the session this phone holds. The app then does
+    exactly one thing: it marks the pairing as broken and tells the user to
+    pair again. It deletes no key, revokes nothing and sends nothing because
+    of a notice. `NoticeIgnored` means what it says: anyone can write a
+    notice, and one that does not verify changes nothing and is not shown.
+  - *To the workstation.* When `openEnvelope` fails with `UnknownSession` or
+    `TooFarAhead`, pass the same envelope to `sessionBrokenRequest`. It
+    returns a request, or nothing. Nothing is the usual answer: at most one
+    notice goes out per pairing in ten minutes, because anyone who can reach
+    the relay's queue can write an envelope that fails this way. The app
+    stores when it last sent one (`lastNoticeUnixMs`) and passes that in.
+    Sign the request with `signRequest` and send it; the relay answers 204.
+  - No other error says anything about the session. `AuthenticationFailed`
+    in particular is what a damaged envelope, or one made without the
+    session's keys, gives, and never leads to a notice.
+- `openEnvelope` returns a message only when the workstation signed it.
+  Every message from the workstation carries a signature of the
+  workstation's identity key (the key in the pairing link, which the state
+  keeps) over the message and its place: this workstation, this device,
+  this session and this sequence number. The library verifies it before it
+  reads the message and before the session moves. `ForgedMessage` means the
+  envelope decrypted with this pairing's keys and the signature is missing
+  or wrong, so the workstation did not send it and somebody else holds the
+  session's keys. The app shows nothing from that envelope (it gets nothing:
+  no message is returned), keeps its state, drops the envelope, and reports
+  a possible attack to its user, with the advice to pair again. This is the
+  second place where an app reports a possible attack; the first is
+  `PairingRevealMismatch`.
 - `unsupported` means the envelope was authentic but this version cannot use
   what was inside: a message type or an enumeration value from a later
   version, an event that names another workstation, or an identifier that
@@ -427,7 +601,8 @@ http.send(signRequest(keys.authKey, deviceId, relayUrl, sealed.request))
   nothing run.
 - `prepareDecision` refuses what the workstation would refuse, before the
   user is asked for a fingerprint or face: a decision the event does not take,
-  a missing field, a field the kind does not take, a grant outside its limits,
+  a missing field, a field the kind does not take, a grant the event did not
+  suggest,
   a user presence that is too weak, an expired event. It runs the protocol's own
   check without the signature (`latch_crypto::decision::check_unsigned`), not
   a copy of the rules.
@@ -446,26 +621,76 @@ http.send(signRequest(keys.authKey, deviceId, relayUrl, sealed.request))
 
 **Fields by kind.** `DecisionOptions` has three optional fields. For each
 kind, each of them is either needed or refused; none is merely allowed
-(`docs/protocol/04-decisions.md`, "Fields by kind").
+(`docs/protocol/04-decisions.md`, "Fields by kind"). `comments` is a list,
+allowed on two kinds and refused, unless empty, on the others.
 
-| Kind | `steerText` | `patternGrant` | `editedArgsJson` |
-|:--|:--|:--|:--|
-| `steer`, `requestChanges` | needed, not blank | refused | refused |
-| `approvePattern` | refused | needed | refused |
-| `editArgs` | refused | refused | needed |
-| every other kind | refused | refused | refused |
+| Kind | `steerText` | `patternGrant` | `editedArgsJson` | `comments` |
+|:--|:--|:--|:--|:--|
+| `steer`, `requestChanges` | needed, not blank | refused | refused | allowed |
+| `approvePattern` | refused | needed | refused | refused |
+| `editArgs` | refused | refused | needed | refused |
+| every other kind | refused | refused | refused | refused |
+
+**Line comments.** A `steer` or a `requestChanges` may carry comments on
+lines of the event's diff (`docs/protocol/04-decisions.md`, "Line
+comments"). The workstation gives them to the agent after `steerText`.
+
+- Offer line comments only when `summary.commentDecisions` is not empty, and
+  only on the files in `summary.commentPaths`. `LineComment.path` must be
+  one of those strings exactly as given; do not build a path from the patch
+  text. A file of the patch that matches none of them takes no comments.
+- `side` is `.old` for a removed line or a line counted in the file before
+  the change, `.new` for an added line or one counted in the file after it.
+  `line` is the line's number in that file, from 1: the numbers the
+  `@@ -old +new @@` headers of the patch count.
+- `steerText` is still needed. Ask the user for it; do not fill one in.
+- `commentLimits()` gives the limits: 32 comments, 2048 bytes of UTF-8 in
+  one text, 8192 in all. A text must not be blank and must hold no control
+  characters but tab and line ends. Check while the user types.
+- Anything else is `InvalidComments` from `prepareDecision`, before the user
+  is asked for a fingerprint. Comments on another kind are
+  `DecisionUnexpectedField`.
+- The comments are inside the bytes that are signed. Show the user every
+  comment that will be sent on the screen where they confirm.
 
 - A needed field that is missing is `DecisionIncomplete`. Text that is empty
   or only white space counts as missing.
 - A refused field that is present is `DecisionUnexpectedField`, an empty
   string and an empty object included. Leave the field out; do not send a
   placeholder. A denial with a message for the agent is a `steer`.
-- `editedArgsJson` is any JSON value except `null`. The text `null` counts as
-  left out.
-- A `PatternGrant` needs a pattern that is not blank and a lifetime from 1
-  second to `maxGrantTtlSeconds()`, which is eight hours. Anything else is
-  `InvalidGrant`. The workstation does not shorten a grant; it refuses the
-  decision. Do not offer the user a longer lifetime.
+- `editedArgsJson` is any JSON value except `null`, as text. The text `null`
+  counts as left out.
+- **Arguments are JSON carried as text, and the text is what is hashed and
+  signed** (`docs/protocol/00-conventions.md`, "JSON text").
+  - In the event's JSON, `action.args` is a **string** that holds JSON text,
+    not an object. Parse that string to show the arguments. For a number the
+    platform's parser cannot hold exactly (an integer of more than 15
+    digits), show the text itself, not the parsed value.
+  - `editedArgsJson` is sent and signed exactly as the app passes it. Write
+    it once, with any JSON encoder, and do not expect the workstation to see
+    anything but those bytes. If the user edited one field, show them the
+    final text, or a view of it parsed again, before they confirm: what they
+    confirm is that text.
+  - Text that is not JSON, that has the same key twice in one object (also
+    when one key is written with an escape), that is nested deeper than 64
+    levels or that holds a number too large for a double is
+    `InvalidArgument`. Two parsers can disagree on which of two equal keys
+    counts, so such text is never signed.
+- A `PatternGrant` comes from the workstation. The app never builds one.
+  `summary.suggestedGrants` lists the grants the user may give for this
+  event, narrowest first: show each with its pattern, its lifetime and its
+  scope (`session`, `worktree` or `repository`), and pass the chosen one
+  back unchanged in `DecisionOptions.patternGrant`.
+  - A grant with anything changed is `InvalidGrant`: another pattern, a
+    longer or a shorter lifetime, another scope. Do not offer the user a
+    way to edit one.
+  - When `suggestedGrants` is empty, `acceptedDecisions` has no
+    `approvePattern`: show no "allow similar" button. Sending the kind
+    anyway is `DecisionNotAccepted`.
+  - `maxGrantTtlSeconds()` is the longest lifetime any grant can have. It
+    is not something to offer: the lifetime to show is the one in the
+    suggestion, 900 seconds or less unless the workstation's owner
+    configured more.
 
 #### When the relay does not take a decision
 
@@ -562,13 +787,47 @@ workstation this phone is not paired with is 404, `notFound`.
 ### 5. Register push tokens later
 
 ```kotlin
-val request = pushTokenRequest(deviceId, PushRegistration(service = PushService.FCM, token = newToken))
+val request = pushTokenRequest(deviceId, PushRegistration.Fcm(token = newToken))
 http.send(signRequest(keys.authKey, deviceId, relayUrl, request))
 ```
+
+`PushRegistration` is one of four forms, each with the fields of its service
+and no others:
+
+| Form | Fields |
+|:--|:--|
+| `apns` | `token`, `liveActivityToken`, `environment` (`sandbox` or `production`) |
+| `fcm` | `token` |
+| `webPush` | `endpoint`, `p256dh` (65 bytes), `auth` (16 bytes): the browser's `PushSubscription` |
+| `noPush` | none. The device polls |
+
+For a browser, `endpoint` is `subscription.endpoint`, and the two keys are
+the bytes of `subscription.getKey("p256dh")` and `subscription.getKey("auth")`.
+The library checks them as the relay does (`InvalidArgument` otherwise): the
+endpoint is an `https://` URL of a named host with no port, user name or
+fragment, at most 2048 bytes; `p256dh` is 65 bytes that start with `0x04`;
+`auth` is 16 bytes.
 
 `PUT /v1/devices/{device_id}/push-token` replaces the whole registration: a
 field left out is cleared, not kept. The relay answers 204 with no body. The
 first registration travels in the pairing request.
+
+**The relay keeps the newest registration, not the last one to arrive.** It
+orders registrations by the timestamp of the signed request. A request older
+than the one it holds changes nothing and is answered 410, `expired`. For
+this request alone, 410 means "the relay already holds a newer registration":
+do not send that request again. So:
+
+- sign a registration when it is sent, not when it is made, and sign again
+  for every retry, as for any request;
+- when the registration changes while an older request is still being
+  retried, drop the old request and send the new registration;
+- the same signed request sent twice is answered 204 both times.
+
+A device whose clock was ahead when it registered, and was then corrected, is
+answered 410 until its clock passes the earlier time: at most five minutes,
+because the relay refuses requests further off than that. Try again after
+that time.
 
 ### Requests to the relay
 
@@ -581,7 +840,8 @@ relay's base URL), the timestamp, the device identifier and the body.
 
 `signRequest` reads the device's clock. The relay refuses a request more than
 five minutes off its own clock, so sign just before sending and sign again for
-each retry.
+each retry. `requestSigningInput` and `finishRequest` build the same request
+with a signature made outside the library, and take the time as an argument.
 
 The relay URL has to pass the protocol's rule
 (`latch_proto::pairing::validate_relay_url`): `https`, or `http` for a host on
@@ -594,7 +854,7 @@ The requests, as `docs/protocol/05-phone-api.md` defines them:
 
 | Request | Built by | Signed | Answer on success |
 |:--|:--|:--|:--|
-| `POST /v1/pair/{slot_id}/complete` | `respondToPairing` | no | 204, no body |
+| `POST /v1/pair/{slot_id}/complete` | `respondToPairing`, `respondToPairingWithPublicAuthKey` | no | 204, no body |
 | `PUT /v1/devices/{device_id}/push-token` | `pushTokenRequest` | yes | 204, no body |
 | `GET /v1/devices/{device_id}/events?after={seq}` | `eventsRequest` | yes | 200, read with `parseEventsResponse` |
 | `POST /v1/events/{event_id}/decision` | `finishDecision` | yes | 204, no body |
@@ -640,20 +900,29 @@ Names are as Swift and Kotlin spell them.
 | `versions` | binding, protocol and schema versions | none |
 | `createDeviceKeys` | the auth key and the agreement key | `Internal` |
 | `parsePairingLink` | what the link says, without its secret | `InvalidPairingLink` |
-| `respondToPairing` | device identifier, six-digit code, first state, handshake, the pairing request | `InvalidPairingLink`, `InvalidKey`, `PairingFailed` |
+| `respondToPairing` | device identifier, the pending code (not a code), first state, handshake, the pairing request | `InvalidPairingLink`, `InvalidKey`, `PairingFailed`, `InvalidArgument` |
+| `respondToPairingWithPublicAuthKey` | the same, for an auth key the library is given only the public half of | `InvalidPairingLink`, `InvalidKey`, `PairingFailed`, `InvalidArgument` |
+| `pairingCode` | the six-digit code, once the workstation's revealed value has been checked against the link | `PairingRevealMismatch`, `InvalidArgument` |
 | `eventsRequest` | the request that fetches waiting envelopes | `InvalidArgument` |
-| `pushTokenRequest` | the request that sets push tokens | `InvalidArgument` |
+| `pushTokenRequest` | the request that sets or replaces the push registration | `InvalidArgument` |
 | `signRequest` | the request with URL and signature headers | `InvalidKey`, `InvalidArgument` |
-| `parseEventsResponse` | waiting envelopes in order, resolved events, whether paired | `InvalidArgument` |
+| `requestSigningInput` | the bytes the auth key signs for a request at a given time | `InvalidArgument` |
+| `finishRequest` | the request with URL and signature headers, once the signature made outside is verified | `InvalidKey`, `InvalidSignature`, `InvalidArgument` |
+| `parseEventsResponse` | waiting envelopes in order, resolved events, whether paired, the workstation's revealed value during pairing | `InvalidArgument` |
 | `parseErrorResponse` | the code of a refused request, the relay's log text, and what to do with a sealed envelope | none in normal use |
 | `decodeBase64url` | bytes | `InvalidArgument` |
-| `openEnvelope` | **new state**, and the message: the pairing confirmation, an event, a refused decision, or something this version cannot use | `InvalidState`, `MalformedEnvelope`, `WrongSession`, `AuthenticationFailed`, `Replay`, `TooOld`, `TooFarAhead`, `TooLarge` |
+| `openEnvelope` | **new state**, and the message: the pairing confirmation, an event, a refused decision, or something this version cannot use | `InvalidState`, `MalformedEnvelope`, `WrongSession`, `UnknownSession`, `AuthenticationFailed`, `ForgedMessage`, `Replay`, `TooOld`, `TooFarAhead`, `TooLarge` |
 | `eventSummary` | the summary of stored event JSON | `InvalidArgument` |
-| `prepareDecision` | the bytes to sign, and the prepared decision | `InvalidState`, `InvalidArgument`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant` |
-| `finishDecision` | **new state**, the envelope, the decision request | `InvalidState`, `InvalidArgument`, `InvalidSignature`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `TooLarge` |
+| `prepareDecision` | the bytes to sign, and the prepared decision | `InvalidState`, `InvalidArgument`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `InvalidComments` |
+| `finishDecision` | **new state**, the envelope, the decision request | `InvalidState`, `InvalidArgument`, `InvalidSignature`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `InvalidComments`, `TooLarge` |
 | `maxGrantTtlSeconds` | the longest lifetime of a pattern grant, 28800 | none |
+| `commentLimits` | the limits on line comments: 32 comments, 2048 bytes each, 8192 in all | none |
 | `openBlob` | the decrypted diff | `InvalidArgument`, `BlobMismatch`, `InvalidKey`, `MalformedEnvelope`, `AuthenticationFailed` |
-| `sessionInfo` | device and workstation identifiers, decision public key, generation | `InvalidState` |
+| `sessionInfo` | device and workstation identifiers, session identifier, the workstation's identity key, decision public key, generation | `InvalidState` |
+| `checkSessionBroken` | who sent a "session broken" notice and when, once it is verified against the state | `NoticeIgnored`, `InvalidState` |
+| `sessionBrokenRequest` | the request that tells the workstation the phone cannot use an envelope's session, or nothing | `InvalidState`, `InvalidKey`, `InvalidArgument` |
+| `prepareSessionBroken` | the bytes the auth key signs for that notice, or nothing | `InvalidState` |
+| `finishSessionBroken` | the request that carries the notice, once the signature made outside is verified | `InvalidState`, `InvalidKey`, `InvalidSignature`, `InvalidArgument` |
 
 ## Errors
 
@@ -668,21 +937,26 @@ the current one.
 |:--|:--|:--|
 | `InvalidPairingLink` | Not a Latch pairing link, a version this library does not read, or a link that breaks a rule of the protocol: the relay URL, an identifier, a key | Ask the user to scan again. Do not contact the relay the link names |
 | `InvalidKey` | A key has the wrong length or is not a valid key of its kind | A bug in the app, or damaged storage |
-| `InvalidState` | The session state is damaged, was written by another version (the session inside a state of protocol version 0 is not read), or is not a phone's state | Pair again |
+| `InvalidState` | The session state is damaged, was written by another version (a state that starts with `LPS1`, or whose session has no identifier, is not read), or is not a phone's state | Pair again |
 | `InvalidArgument` | Another argument is malformed: event JSON, edited arguments, a relay URL, an identifier, a prepared decision, a response body | A bug in the app, or a relay that answers wrongly |
 | `PairingFailed` | The handshake could not be built. The device label and app version together must stay under about 3 KB | Shorten the label |
+| `PairingRevealMismatch` | The value handed over as the workstation's reveal is not the one the pairing link committed to. Somebody changed it on the way | Stop the pairing. Show no code, delete the keys and the state of this attempt, and tell the user that somebody may be interfering. Do not try another value |
 | `MalformedEnvelope` | The envelope is too short or of a version this library does not read | Drop the envelope |
 | `WrongSession` | The envelope travels the other way, or the event or prepared decision belongs to another session | Use the state of the right session |
 | `AuthenticationFailed` | The envelope or blob was changed, or was made with another key | Drop it |
+| `ForgedMessage` | The envelope decrypted with this pairing's keys, and the message inside is not signed by the workstation's identity key for this place in the session. The workstation did not send it | Show nothing from it and drop it. The state is unchanged. Tell the user that this pairing's keys may have been copied and that pairing again gives new ones |
 | `Replay` | The envelope was opened before | Drop it. Normal when the app and its extension both fetch |
 | `TooOld` | The envelope is older than the keys the session keeps: more than 256 later envelopes were skipped after it, or it was opened long ago | Drop it. Its content is lost; the session works as before |
-| `TooFarAhead` | More than 65536 envelopes before this one never arrived | Drop it. If every new envelope fails this way, the session cannot catch up: pair again |
+| `TooFarAhead` | More than 65536 envelopes before this one never arrived | Drop it, and pass it to `sessionBrokenRequest`. If every new envelope fails this way, the session cannot catch up: pair again |
+| `UnknownSession` | The envelope names a session this phone does not hold for this pairing: the workstation writes to a session the phone lost or never had | Drop it, and pass it to `sessionBrokenRequest`. If it keeps happening, pair again |
+| `NoticeIgnored` | A "session broken" notice is not signed by this pairing's workstation, is about another pairing or another session, or cannot be read | Ignore the notice. Mark nothing and show nothing |
 | `TooLarge` | The message does not fit in one envelope, which holds 64 KB | Shorten the text |
 | `EventExpired` | The event's time to answer is over | Tell the user |
 | `DecisionNotAccepted` | The event does not take this kind of decision | Offer only `acceptedDecisions` |
 | `DecisionIncomplete` | `steer` and `requestChanges` need text that is not blank, `approvePattern` needs a grant, `editArgs` needs arguments | Ask the user for the missing part |
 | `DecisionUnexpectedField` | The decision carries steer text, a grant or edited arguments, and its kind does not take that field. An empty text counts | A bug in the app: leave the field out |
-| `InvalidGrant` | The pattern grant has a blank pattern, or a lifetime of zero or of more than `maxGrantTtlSeconds()` | Ask the user for a pattern, or a shorter time |
+| `InvalidGrant` | The pattern grant is not one of `summary.suggestedGrants`, unchanged | A bug in the app: pass a suggested grant back as it is |
+| `InvalidComments` | A line comment names a path that is not in `commentPaths`, has line 0, has a text that is blank, too long or holds a control character, or the comments are over a limit of `commentLimits()` | Fix the comment the user wrote, or remove it |
 | `PresenceRequired` | The decision's user presence is too weak: `notVerified` for any decision, or less than `biometric` for one of `biometricDecisions` | Unlock, or ask for biometrics, then prepare again |
 | `InvalidSignature` | The signature is not in the stated encoding, or was not made by the decision key given at pairing over `signingInput` | Check the key and the encoding. If the hardware key was replaced, pair again |
 | `BlobMismatch` | The downloaded bytes are not the blob the event names | Download again |
@@ -806,7 +1080,8 @@ SDK or run on Android.
 ### The software signer
 
 `latch-crypto` has a feature, `software-signer`, that holds a decision key in
-process memory for tests. This crate builds `latch-crypto` without it. Build
+process memory for tests. It is off unless a crate asks for it, and this
+crate does not. Build
 the phone libraries with `-p latch-crypto-ffi`, as above, and not with
 `--workspace`: in a workspace-wide build Cargo turns the feature on for every
 crate because other crates ask for it. The binding does not expose the
@@ -836,9 +1111,10 @@ The rules:
    After `1.0` such a change is a new major version.
 4. The session state has its own format version inside the blob. A later
    binding either reads an older state or answers `InvalidState`, and then
-   the user pairs again. It never guesses. A state starts with `LPS1`; the
-   session inside it has its own version, 2 since protocol version 1, and a
-   session of protocol version 0 is not read.
+   the user pairs again. It never guesses. A state starts with `LPS2` (it
+   holds the workstation's identity key, which `LPS1` did not); the session
+   inside it has its own version, 3, since it holds the session identifier.
+   No earlier form is read.
 5. A phone and a workstation must be on the same protocol version. The
    pairing link and every envelope carry a version, and a link or envelope of
    another version is refused (`InvalidPairingLink`, `MalformedEnvelope`).
@@ -866,6 +1142,14 @@ Run on Linux, x86-64:
   is opened and accepted by the workstation; a blob is downloaded and
   opened. This checks the library against that relay, not against the hosted
   one.
+- The forms for a key the library never holds (`tests/flow.rs`,
+  `tests/relay.rs`): pairing with the public half of an auth key and the
+  platform `web`; a request and a "session broken" notice signed outside,
+  with the notice equal byte for byte to the one the private-key form
+  builds; wrong, short and foreign signatures refused; a browser's push
+  registration sent to the reference relay, and an older one answered 410.
+- The two P-256 signature conversions, with every malformed form refused
+  (`src/signature.rs`).
 - The specification's own vectors for pairing links and identifiers
   (`docs/protocol/vectors/`): the library accepts and refuses the same ones.
 - Swift and Kotlin sources generate from the built library, and name every
@@ -888,6 +1172,11 @@ Not run:
   unlocked device. No Kotlin or Swift
   compiler was available for that change, so neither file has been compiled
   since. Run `scripts/check-bindings.sh`.
+- **The smoke tests since the push registration became a tagged form.**
+  `Smoke.kt` and `main.swift` now write `PushRegistration.NoPush` and
+  `PushRegistration.noPush`. Neither was compiled.
+- **A browser.** Nothing here has been built for WebAssembly or run in a
+  browser, and no JavaScript binding exists yet.
 - **Swift.** No Swift compiler was available. The generated Swift source and
   `scripts/smoke/swift/main.swift` have not been compiled. Run
   `scripts/check-bindings.sh` on a Mac to do both.

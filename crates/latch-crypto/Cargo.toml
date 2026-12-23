@@ -8,9 +8,11 @@ license.workspace = true
 repository.workspace = true
 
 [features]
-default = ["software-signer"]
+default = []
 # Signs decisions with a P-256 key held in process memory. For tests and the
 # command-line test phone only; real phones sign in the platform keystore.
+# Off unless a crate asks for it, so that a workstation or an app does not
+# get a way to hold a decision key in memory by accident.
 software-signer = []
 
 [dependencies]
@@ -30,3 +32,7 @@ x25519-dalek.workspace = true
 ed25519-dalek.workspace = true
 p256.workspace = true
 snow.workspace = true
+
+[dev-dependencies]
+# This crate's own tests sign decisions with the software key.
+latch-crypto = { path = ".", features = ["software-signer"] }

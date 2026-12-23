@@ -1,0 +1,71 @@
+{
+  "$defs": {
+    "NoticeSender": {
+      "description": "Which side of a pairing sent a notice. A closed enumeration: a notice\nwith any other value is refused.",
+      "oneOf": [
+        {
+          "const": "workstation",
+          "description": "Signed with the workstation's identity key.",
+          "type": "string"
+        },
+        {
+          "const": "phone",
+          "description": "Signed with the phone's request key (`auth_key`).",
+          "type": "string"
+        }
+      ]
+    },
+    "SessionBrokenNotice": {
+      "description": "\"I received an envelope of this session and cannot use it.\"",
+      "properties": {
+        "device_id": {
+          "description": "The device of the pairing.",
+          "type": "string"
+        },
+        "sender": {
+          "$ref": "#/$defs/NoticeSender",
+          "description": "Who sends the notice and signed it."
+        },
+        "sent_at_unix_ms": {
+          "description": "The sender's clock when it signed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "description": "The session identifier in the header of the envelope the sender could\nnot use: 16 bytes, as 32 lowercase hex characters.",
+          "type": "string"
+        },
+        "signature": {
+          "description": "Ed25519 signature over [`SessionBrokenNotice::signing_input`], 64\nbytes, base64url.",
+          "type": "string"
+        },
+        "workstation_id": {
+          "description": "The workstation of the pairing.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "workstation_id",
+        "device_id",
+        "sender",
+        "session_id",
+        "sent_at_unix_ms",
+        "signature"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Body of `POST /v1/devices/{device_id}/session-broken`: the phone tells\nthe workstation that it cannot use the session the workstation's\nenvelopes name.",
+  "properties": {
+    "notice": {
+      "$ref": "#/$defs/SessionBrokenNotice"
+    }
+  },
+  "required": [
+    "notice"
+  ],
+  "title": "SessionBrokenRequest",
+  "type": "object"
+}

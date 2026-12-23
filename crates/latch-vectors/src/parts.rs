@@ -116,6 +116,8 @@ pub fn crypto_error_name(error: &CryptoError) -> String {
         CryptoError::PairingPayload => "pairing_payload".into(),
         CryptoError::Envelope(detail) => format!("envelope: {detail}"),
         CryptoError::WrongSession => "wrong_session".into(),
+        CryptoError::MessageSignature => "message_signature".into(),
+        CryptoError::SignatureRequired => "signature_required".into(),
         CryptoError::Authentication => "authentication".into(),
         CryptoError::Replay(seq) => format!("replay: {seq}"),
         CryptoError::TooOld(seq) => format!("too_old: {seq}"),
@@ -123,6 +125,10 @@ pub fn crypto_error_name(error: &CryptoError) -> String {
         CryptoError::NotNext => "not_next".into(),
         CryptoError::TooLarge => "too_large".into(),
         CryptoError::DeviceKey(which) => format!("device_key: {which}"),
+        CryptoError::UnknownSession => "unknown_session".into(),
+        CryptoError::Notice(_) => "notice".into(),
+        CryptoError::DeviceId => "device_id".into(),
+        CryptoError::RevealMismatch => "reveal_mismatch".into(),
         CryptoError::Key => "key".into(),
         CryptoError::Signature => "signature".into(),
         CryptoError::State => "state".into(),
@@ -142,6 +148,7 @@ pub fn decision_error_name(error: &DecisionError) -> &'static str {
         DecisionError::Incomplete => "incomplete",
         DecisionError::UnexpectedField => "unexpected_field",
         DecisionError::InvalidGrant => "invalid_grant",
+        DecisionError::InvalidComments => "invalid_comments",
     }
 }
 
@@ -151,6 +158,8 @@ pub fn proto_error_name(error: &ProtoError) -> String {
         ProtoError::PairingLink(detail) => format!("pairing_link: {detail}"),
         ProtoError::Encoding(_) => "encoding".into(),
         ProtoError::RelayUrl(detail) => format!("relay_url: {detail}"),
+        ProtoError::WebSocketAddress(detail) => format!("websocket_address: {detail}"),
+        ProtoError::PushRegistration(detail) => format!("push_registration: {detail}"),
     }
 }
 

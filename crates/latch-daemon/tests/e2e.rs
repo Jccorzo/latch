@@ -185,8 +185,11 @@ async fn the_phone_decides_and_the_hook_gets_the_answer() {
     // Edited arguments come back to the hook.
     let gate = world.gate(Gate::bash(MEDIUM));
     let event = phone.next_event().await;
-    let edited = json!({"command": "npm install left-pad@1.3.0"});
-    let edit = DecideOptions { edited_args: Some(edited.clone()), ..DecideOptions::default() };
+    // The phone signs a text; the hook is handed the value it stands for.
+    let text = "{ \"command\": \"npm install left-pad@1.3.0\", \"retries\": 3 }";
+    let edited = json!({"command": "npm install left-pad@1.3.0", "retries": 3});
+    let edit =
+        DecideOptions { edited_args: latch_proto::json_text::JsonText::new(text).ok(), ..DecideOptions::default() };
     phone.decide(&event, DecisionKind::EditArgs, edit).await.unwrap();
     let outcome = answer(gate).await;
     assert_eq!(verdict(&outcome), (Verdict::Allow, DecidedBy::Phone));
@@ -196,22 +199,104 @@ async fn the_phone_decides_and_the_hook_gets_the_answer() {
     // is allowed by the grant without a push.
     let gate = world.gate(Gate::bash(MEDIUM));
     let event = phone.next_event().await;
-    let grant = PatternGrant { pattern: "npm install *".into(), ttl_seconds: 600, scope: GrantScope::Session };
-    let with_grant = DecideOptions { pattern_grant: Some(grant), ..DecideOptions::default() };
+    // The workstation suggests the command itself, for fifteen minutes,
+    // and nothing wider. There is no repository here, so the grant is for
+    // the session.
+    let suggested = PatternGrant { pattern: MEDIUM.into(), ttl_seconds: 900, scope: GrantScope::Session };
+    assert_eq!(event.suggested_grants, std::slice::from_ref(&suggested));
+    assert!(event.accepted_decisions().contains(&DecisionKind::ApprovePattern));
+    // A grant the phone made up, and the suggestion made wider or longer,
+    // are refused, and the request keeps waiting.
+    for invented in [
+        PatternGrant { pattern: "npm install *".into(), ..suggested.clone() },
+        PatternGrant { pattern: "npm".into(), ..suggested.clone() },
+        PatternGrant { ttl_seconds: 28_800, ..suggested.clone() },
+        PatternGrant { scope: GrantScope::Repository, ..suggested.clone() },
+    ] {
+        let options = DecideOptions { pattern_grant: Some(invented), ..DecideOptions::default() };
+        phone.decide(&event, DecisionKind::ApprovePattern, options).await.unwrap();
+        assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::InvalidGrant);
+    }
+    assert!(!world.home.path().join("grants.json").exists());
+    let with_grant = DecideOptions { pattern_grant: Some(suggested), ..DecideOptions::default() };
     phone.decide(&event, DecisionKind::ApprovePattern, with_grant).await.unwrap();
     assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
     let pushes_before = pushes(&world);
-    let granted = answer(world.gate(Gate::bash("npm install is-odd"))).await;
+    let granted = answer(world.gate(Gate::bash(MEDIUM))).await;
     assert_eq!(verdict(&granted), (Verdict::Allow, DecidedBy::Policy));
     assert_eq!(pushes(&world), pushes_before);
     // The grant is for that session only.
-    let mut other_session = Gate::bash("npm install is-odd").max_wait(300);
+    let mut other_session = Gate::bash(MEDIUM).max_wait(300);
     other_session.session_id = "session-2".into();
     assert_eq!(verdict(&answer(world.gate(other_session)).await), (Verdict::Ask, DecidedBy::Timeout));
-    // And it is on disk, with nothing but the pattern and where it applies.
+    // And for that command only: another package is asked about again.
+    let other_command = Gate::bash("npm install is-odd").max_wait(300);
+    assert_eq!(verdict(&answer(world.gate(other_command)).await), (Verdict::Ask, DecidedBy::Timeout));
+    // And it is on disk, with nothing but the pattern, where it applies and
+    // the risk it was given for.
     let stored = std::fs::read_to_string(world.home.path().join("grants.json")).unwrap();
-    assert!(stored.contains("npm install *") && stored.contains("session-1"), "{stored}");
+    assert!(stored.contains(MEDIUM) && stored.contains("session-1") && stored.contains("MEDIUM"), "{stored}");
 
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_grant_does_not_reach_an_action_of_higher_risk() {
+    // One form of the command is of high risk on this workstation.
+    let wider = format!("{MEDIUM} --global");
+    let rules = format!("[rules]\nhigh_risk_bash_patterns = [\"{wider}\"]\n");
+    let world = World::start_with(latch_dev_relay::Config::default(), |settings| {
+        std::fs::write(settings.home.join("config.toml"), rules).unwrap();
+    })
+    .await;
+    let phone = world.pair("Test phone").await;
+
+    // The user takes the grant a medium-risk request suggests.
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = phone.next_event().await;
+    assert_eq!(event.risk_level(), RiskLevel::Medium);
+    let suggested = event.suggested_grants[0].clone();
+    assert_eq!(suggested.pattern, MEDIUM);
+    let with_grant = DecideOptions { pattern_grant: Some(suggested.clone()), ..DecideOptions::default() };
+    phone.decide(&event, DecisionKind::ApprovePattern, with_grant).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    assert_eq!(verdict(&answer(world.gate(Gate::bash(MEDIUM))).await), (Verdict::Allow, DecidedBy::Policy));
+
+    // The high-risk form matches the grant's pattern, word for word. The
+    // grant does not cover it: the user is asked again.
+    let gate = world.gate(Gate::bash(&wider).max_wait(2_000));
+    let event = phone.next_event().await;
+    assert_eq!(event.risk_level(), RiskLevel::High);
+    assert_eq!(event.action.as_ref().unwrap().command.as_deref(), Some(wider.as_str()));
+    // And nothing is suggested for it, so no grant can come from it:
+    // not the one the user holds, and not one made up.
+    assert!(event.suggested_grants.is_empty());
+    assert!(!event.accepted_decisions().contains(&DecisionKind::ApprovePattern));
+    let again =
+        DecideOptions { pattern_grant: Some(suggested), presence: UserPresence::Biometric, ..DecideOptions::default() };
+    phone.decide(&event, DecisionKind::ApprovePattern, again).await.unwrap();
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::NotAccepted);
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Ask, DecidedBy::Timeout));
+
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workstation_set_to_give_no_grants_suggests_none() {
+    let world = World::start_with(latch_dev_relay::Config::default(), |settings| settings.grant_ttl_seconds = 0).await;
+    let phone = world.pair("Test phone").await;
+    let gate = world.gate(Gate::bash(MEDIUM).max_wait(2_000));
+    let event = phone.next_event().await;
+    assert!(event.suggested_grants.is_empty());
+    assert!(!event.accepted_decisions().contains(&DecisionKind::ApprovePattern));
+    let grant = PatternGrant { pattern: MEDIUM.into(), ttl_seconds: 900, scope: GrantScope::Session };
+    let options = DecideOptions { pattern_grant: Some(grant), ..DecideOptions::default() };
+    phone.decide(&event, DecisionKind::ApprovePattern, options).await.unwrap();
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::NotAccepted);
+    // A plain approval still works.
+    phone.decide(&event, DecisionKind::Approve, DecideOptions::default()).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    assert!(!world.home.path().join("grants.json").exists());
     world.stop().await;
 }
 
@@ -393,6 +478,98 @@ async fn a_revoked_device_gets_nothing_more() {
     world.stop().await;
 }
 
+/// Runs one pairing in which the phone says it replaces `earlier`, up to the
+/// six-digit code. Returns the connection, the slot, the phone and the device
+/// the daemon says will be replaced.
+async fn pair_again_until_code(
+    world: &World,
+    dir: &str,
+    earlier: &str,
+) -> (Conn, String, latch_testphone::TestPhone, Option<latch_proto::local::DeviceSummary>) {
+    let conn = Conn::open(&world.socket()).await;
+    let (slot_id, app_url) = match conn.call(Operation::PairStart { referrer: None }).await {
+        Outcome::PairStarted { slot_id, app_url, .. } => (slot_id, app_url),
+        other => panic!("{other:?}"),
+    };
+    let (dir, earlier) = (world.phones.path().join(dir), earlier.to_owned());
+    let (phone, phone_code) =
+        blocking(move || latch_testphone::TestPhone::pair_again(&app_url, &dir, "New phone", &earlier).unwrap()).await;
+    match conn.call(Operation::PairWait { slot_id: slot_id.clone() }).await {
+        Outcome::PairCode { code, replaces, .. } => {
+            assert_eq!(code, phone_code);
+            (conn, slot_id, phone, replaces)
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_that_pairs_again_replaces_its_earlier_device_only_when_confirmed() {
+    let world = World::start().await;
+    let old = world.pair("Old phone").await;
+    let other = world.pair("Other phone").await;
+    let old_file = world.home.path().join("devices").join(format!("{}.json", old.device_id));
+    let paired = |devices: Vec<latch_proto::local::DeviceSummary>| {
+        let mut ids: Vec<String> = devices.into_iter().map(|d| d.device_id).collect();
+        ids.sort();
+        ids
+    };
+    let mut both = vec![old.device_id.clone(), other.device_id.clone()];
+    both.sort();
+
+    // The new pairing has new keys, and so a new identifier, derived from
+    // its request key.
+    let (conn, slot_id, declined, replaces) = pair_again_until_code(&world, "declined-again", &old.device_id).await;
+    assert_ne!(declined.device_id(), old.device_id);
+    let replaces = replaces.expect("the daemon names the device that would be replaced");
+    assert_eq!((replaces.device_id.as_str(), replaces.label.as_str()), (old.device_id.as_str(), "Old phone"));
+    // The user does not confirm: nothing is removed.
+    assert_eq!(conn.call(Operation::PairConfirm { slot_id, accept: false }).await, Outcome::Ok);
+    assert_eq!(paired(world.status().await.devices), both);
+    assert!(old_file.exists());
+    assert!(old.poll().await.is_ok(), "the earlier device still reaches the relay");
+
+    // A phone that names a device this workstation does not have replaces
+    // nothing, and that is not an error.
+    let unknown = latch_proto::ids::device_id_for_key(&[7; 32]);
+    let (conn, slot_id, _stranger, replaces) = pair_again_until_code(&world, "names-a-stranger", &unknown).await;
+    assert_eq!(replaces, None);
+    match conn.call(Operation::PairConfirm { slot_id, accept: true }).await {
+        Outcome::PairDone { replaced_device_id: None, .. } => {}
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(world.status().await.devices.len(), 3);
+    assert!(old_file.exists());
+
+    // Confirmed: the earlier device goes, here and on the relay, and the
+    // other devices stay.
+    let (conn, slot_id, new, replaces) = pair_again_until_code(&world, "confirmed-again", &old.device_id).await;
+    assert_eq!(replaces.map(|d| d.device_id), Some(old.device_id.clone()));
+    let new_id = new.device_id().to_owned();
+    match conn.call(Operation::PairConfirm { slot_id, accept: true }).await {
+        Outcome::PairDone { device, replaced_device_id } => {
+            assert_eq!(device.device_id, new_id);
+            assert_eq!(replaced_device_id.as_deref(), Some(old.device_id.as_str()));
+        }
+        other => panic!("{other:?}"),
+    }
+    let left = paired(world.status().await.devices);
+    assert_eq!(left.len(), 3);
+    assert!(left.contains(&new_id) && left.contains(&other.device_id) && !left.contains(&old.device_id));
+    assert!(!old_file.exists(), "the earlier device's keys and session are deleted");
+    world.wait_for_log(&["pair.replaced", &old.device_id]).await;
+    world.wait_for_log(&["relay.device_revoked", &old.device_id, "\"asked_by_us\":true"]).await;
+    assert!(old.poll().await.is_err(), "the relay no longer serves the earlier device");
+
+    // The next event goes to the devices that are left.
+    let new = common::Phone::new(new);
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = new.next_event().await;
+    new.approve(&event).await;
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    world.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_relay_connection_does_not_lose_the_event_or_the_decision() {
     // The daemon reaches the relay through a forwarder that can cut the
@@ -449,6 +626,158 @@ async fn a_lost_relay_connection_does_not_lose_the_event_or_the_decision() {
     let event = phone.next_event().await;
     phone.approve(&event).await;
     assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+
+    world.stop().await;
+}
+
+/// An envelope from the phone's side that names `session_id` and a sequence
+/// number far past anything the workstation expects. Nobody needs a key to
+/// build it: the header is not secret.
+fn far_ahead_envelope(session_id: [u8; 16]) -> Vec<u8> {
+    let mut envelope = vec![2u8, 1, 1];
+    envelope.extend_from_slice(&session_id);
+    envelope.extend_from_slice(&0u32.to_be_bytes());
+    envelope.extend_from_slice(&1_000_000u64.to_be_bytes());
+    envelope.extend_from_slice(&[7u8; 24 + 512 + 16]);
+    envelope
+}
+
+fn count_in_log(world: &World, name: &str) -> usize {
+    world.log().lines().filter(|line| line.contains(name)).count()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_envelope_the_workstation_cannot_use_is_answered_with_one_signed_notice() {
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = phone.next_event().await;
+    let session_id = phone.with(|p| p.session_id()).await;
+
+    // A damaged envelope says nothing about the session: no notice.
+    let mut damaged = far_ahead_envelope(session_id);
+    damaged[23..31].copy_from_slice(&0u64.to_be_bytes());
+    let id = event.event_id.clone();
+    phone.with(move |p| p.send_envelope(&id, damaged)).await.unwrap();
+    world.wait_for_log(&["open.failed", "authenticated"]).await;
+    assert_eq!(count_in_log(&world, "session.broken.sent"), 0);
+
+    // An envelope the workstation can never open: it tells the phone, once.
+    for round in 1..=3 {
+        let id = event.event_id.clone();
+        phone.with(move |p| p.send_envelope(&id, far_ahead_envelope(session_id))).await.unwrap();
+        let give_up = Instant::now() + STEP;
+        while count_in_log(&world, "too far ahead") < round {
+            assert!(Instant::now() < give_up, "the daemon did not look at envelope {round}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+    let sent = world.wait_for_log(&["session.broken.sent", &phone.device_id]).await;
+    let hex: String = session_id.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(sent.contains(&hex), "{sent}");
+    assert_eq!(count_in_log(&world, "session.broken.sent"), 1, "one notice in ten minutes");
+
+    // The phone checks the notice with the workstation's identity key and
+    // marks the pairing. Nothing else changes on either side.
+    let item = phone.wait_for(|item| matches!(item, Item::SessionBroken { .. })).await;
+    assert!(matches!(item, Item::SessionBroken { .. }));
+    assert!(phone.with(|p| p.broken_since()).await.is_some());
+    assert_eq!(world.status().await.devices[0].broken_since_unix_ms, None);
+    phone.approve(&event).await;
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phones_notice_marks_the_pairing_as_broken_and_does_nothing_else() {
+    let mut world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let other = world.pair("Other phone").await;
+    let session_id = phone.with(|p| p.session_id()).await;
+    let now = latch_proto::ids::unix_ms();
+    let broken = |status: latch_proto::local::DaemonStatus, id: &str| {
+        status.devices.iter().find(|d| d.device_id == id).expect("the device is listed").broken_since_unix_ms
+    };
+
+    // A genuine signature over another session identifier: ignored.
+    let mut other_session = session_id;
+    other_session[0] ^= 1;
+    phone.with(move |p| p.send_session_broken(other_session, now)).await.unwrap();
+    let ignored = world.wait_for_log(&["session.broken.ignored", &phone.device_id]).await;
+    assert!(ignored.contains("another session"), "{ignored}");
+    assert_eq!(broken(world.status().await, &phone.device_id), None);
+
+    // The real one.
+    phone.with(move |p| p.send_session_broken(session_id, now)).await.unwrap();
+    world.wait_for_log(&["\"session.broken\"", &phone.device_id]).await;
+    let since = broken(world.status().await, &phone.device_id).expect("the pairing is marked as broken");
+    assert!(since >= now);
+    // Only that pairing.
+    assert_eq!(broken(world.status().await, &other.device_id), None);
+    match world.call(Operation::DevicesList).await {
+        Outcome::Devices { devices } => {
+            assert_eq!(devices.len(), 2);
+            assert!(devices.iter().any(|d| d.device_id == phone.device_id && d.broken_since_unix_ms == Some(since)));
+        }
+        other => panic!("{other:?}"),
+    }
+    // A second notice does not move the mark.
+    phone.with(move |p| p.send_session_broken(session_id, now + 1)).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(broken(world.status().await, &phone.device_id), Some(since));
+
+    // No key was deleted and nothing was revoked: the device is still
+    // served, and its session still works in both directions.
+    let file = world.home.path().join("devices").join(format!("{}.json", phone.device_id));
+    assert!(file.exists());
+    assert_eq!(count_in_log(&world, "device.revoked"), 0);
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = phone.next_event().await;
+    other.next_event().await;
+    phone.approve(&event).await;
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    // The workstation sent no notice in return.
+    assert_eq!(count_in_log(&world, "session.broken.sent"), 0);
+
+    // The mark is on disk and survives a restart.
+    world.stop_daemon().await;
+    let settings = common::settings(world.home.path(), Some(&world.relay.base_url));
+    world.daemon = Some(Daemon::start(settings).await.unwrap());
+    world.wait_connected(true).await;
+    assert_eq!(broken(world.status().await, &phone.device_id), Some(since));
+    assert_eq!(broken(world.status().await, &other.device_id), None);
+
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_decision_from_a_device_the_workstation_no_longer_holds_is_answered_with_a_notice() {
+    let relay = latch_dev_relay::Relay::spawn(latch_dev_relay::Config::default()).await.unwrap();
+    let proxy = Proxy::start(relay.local_addr).await;
+    let home = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(common::settings(home.path(), Some(&proxy.base_url))).await.unwrap();
+    let world = World { relay, home, daemon: Some(daemon), phones: tempfile::tempdir().unwrap() };
+    world.wait_connected(true).await;
+    let phone = world.pair("Test phone").await;
+    let session_id = phone.with(|p| p.session_id()).await;
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = phone.next_event().await;
+
+    // The workstation forgets the device while the relay cannot be told.
+    proxy.cut_and_block();
+    world.wait_connected(false).await;
+    world.call(Operation::DevicesRevoke { device_id: phone.device_id.clone() }).await;
+    answer(gate).await;
+    // The phone knows nothing of that and answers. The relay holds it.
+    phone.approve(&event).await;
+    proxy.unblock();
+    world.wait_connected(true).await;
+
+    world.wait_for_log(&["decision.unknown_device", &phone.device_id]).await;
+    let sent = world.wait_for_log(&["session.broken.sent", &phone.device_id]).await;
+    let hex: String = session_id.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(sent.contains(&hex), "the notice names the session of the phone's envelope: {sent}");
 
     world.stop().await;
 }
@@ -604,8 +933,8 @@ async fn secrets_in_a_command_do_not_leave_the_workstation() {
     assert!(!seen.contains(&secret), "{seen}");
     let action = event.action.as_ref().unwrap();
     assert_eq!(action.command.as_deref(), Some("DB_PASSWORD=[REDACTED:password] ./scripts/zebra-migrate.sh --apply"));
-    assert_eq!(action.args.as_ref().unwrap()["env"]["MODE"], "full");
-    assert_ne!(action.args.as_ref().unwrap()["env"]["API_TOKEN"], json!(secret));
+    assert_eq!(action.args.as_ref().unwrap().to_value()["env"]["MODE"], "full");
+    assert_ne!(action.args.as_ref().unwrap().to_value()["env"]["API_TOKEN"], json!(secret));
     // The phone was not shown the real arguments, so it may not edit them,
     // and the event says that what it shows is not what runs.
     assert!(!event.capabilities.can_edit_args);
@@ -617,7 +946,10 @@ async fn secrets_in_a_command_do_not_leave_the_workstation() {
     assert!(!serde_json::to_string(&status).unwrap().contains(&secret));
 
     // An edit is not accepted for this event, even if a phone sends one.
-    let edit = DecideOptions { edited_args: Some(json!({"command": "true"})), ..DecideOptions::default() };
+    let edit = DecideOptions {
+        edited_args: latch_proto::json_text::JsonText::new(r#"{"command":"true"}"#).ok(),
+        ..DecideOptions::default()
+    };
     phone.decide(&event, DecisionKind::EditArgs, edit).await.unwrap();
     world.wait_for_log(&["decision.refused", &event.event_id, "EDIT_ARGS"]).await;
     phone.decide(&event, DecisionKind::Approve, biometric()).await.unwrap();
@@ -735,6 +1067,51 @@ fn agent() -> AgentInfo {
         agent_id: None,
         agent_type: None,
     }
+}
+
+/// Comments on lines of a diff reach the agent after the text, in the
+/// protocol's fixed form; a comment on a file the event did not list is
+/// refused and the request keeps waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn line_comments_reach_the_hook_with_the_steering_text() {
+    use latch_proto::decision::{DiffSide, LineComment};
+    use latch_proto::event::DiffSummary;
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let mut request = Gate::bash(MEDIUM);
+    request.diff = Some(DiffSummary {
+        files_changed: 2,
+        insertions: 3,
+        deletions: 1,
+        paths: vec!["src/db/pool.rs".into(), "src/odd\nname.rs".into()],
+        ..DiffSummary::default()
+    });
+    let gate = world.gate(request);
+    let event = phone.next_event().await;
+    // The path that cannot be shown on one line was not sent.
+    assert_eq!(event.diff_summary.as_ref().unwrap().paths, ["src/db/pool.rs"]);
+    let comment =
+        |path: &str, text: &str| LineComment { path: path.into(), side: DiffSide::New, line: 42, text: text.into() };
+    let steer = |comments: Vec<LineComment>| DecideOptions {
+        steer_text: Some("Not like this.".into()),
+        comments,
+        ..DecideOptions::default()
+    };
+    let unlisted = steer(vec![comment("src/main.rs", "Delete this file.")]);
+    phone.decide(&event, DecisionKind::Steer, unlisted).await.unwrap();
+    let refusal = phone.wait_refused(&event.event_id).await;
+    assert_eq!(refusal, latch_proto::phone::RefusalReason::InvalidComments);
+    let listed = steer(vec![comment("src/db/pool.rs", "Take the connection from the pool.\nNot a new one.")]);
+    phone.decide(&event, DecisionKind::Steer, listed).await.unwrap();
+    let outcome = answer(gate).await;
+    assert_eq!(verdict(&outcome), (Verdict::Deny, DecidedBy::Phone));
+    assert_eq!(
+        outcome.reason.as_deref(),
+        Some(
+            "Not like this.\n\nComments on lines of the diff (\"old\" is the file before the change, \"new\" is the \
+             file after it):\n\nsrc/db/pool.rs:42 (new)\n    Take the connection from the pool.\n    Not a new one."
+        )
+    );
 }
 
 /// The diff an adapter sends with a gate reaches the phone within the
@@ -999,8 +1376,9 @@ async fn a_pairing_the_daemon_refuses_has_its_own_error_code() {
     blocking(move || {
         use std::io::Read;
         let body = serde_json::to_vec(&latch_proto::phone::PairCompleteRequest {
+            // An identifier the relay accepts: the one this key gives.
             device: latch_proto::relay::RelayDevice {
-                device_id: latch_proto::ids::new_id(latch_proto::ids::DEVICE_PREFIX),
+                device_id: latch_proto::ids::device_id_for_key(&[9; 32]),
                 auth_key: vec![9; 32],
             },
             handshake: vec![7; 200],
@@ -1034,6 +1412,46 @@ async fn a_pairing_the_daemon_refuses_has_its_own_error_code() {
         other => panic!("{other:?}"),
     }
     assert!(world.status().await.devices.is_empty());
+    // The value the link committed to was not revealed for an answer the
+    // daemon refused: whoever sent those bytes learns nothing to search a
+    // code with. The relay's log shows the rejection and no reveal.
+    let deadline = Instant::now() + STEP;
+    while !world.relay.log_lines().iter().any(|line| line.contains("rejected")) {
+        assert!(Instant::now() < deadline, "the relay was not told to drop the slot: {:?}", world.relay.log_lines());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !world.relay.log_lines().iter().any(|line| line.contains("revealed")),
+        "the daemon revealed its value for a handshake it refused: {:?}",
+        world.relay.log_lines()
+    );
+    world.stop().await;
+}
+
+/// The daemon reveals the value its link committed to once it has read a
+/// sound handshake, and the phone has no code before that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_daemon_reveals_its_value_only_after_the_phones_handshake() {
+    let world = World::start().await;
+    let conn = Conn::open(&world.socket()).await;
+    let app_url = match conn.call(Operation::PairStart { referrer: None }).await {
+        Outcome::PairStarted { app_url, .. } => app_url,
+        other => panic!("{other:?}"),
+    };
+    // A link is out, and nothing was revealed.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!world.relay.log_lines().iter().any(|line| line.contains("revealed")), "{:?}", world.relay.log_lines());
+
+    let link = latch_proto::pairing::PairingLink::parse(&app_url).unwrap();
+    let dir = world.phones.path().join("reveal");
+    let (_phone, phone_code) =
+        blocking(move || latch_testphone::TestPhone::pair(&app_url, &dir, "reveal").expect("the phone gets a code"))
+            .await;
+    assert!(world.relay.log_lines().iter().any(|line| line.contains("revealed")), "{:?}", world.relay.log_lines());
+    match conn.call(Operation::PairWait { slot_id: link.slot_id.clone() }).await {
+        Outcome::PairCode { code, .. } => assert_eq!(code, phone_code),
+        other => panic!("{other:?}"),
+    }
     world.stop().await;
 }
 

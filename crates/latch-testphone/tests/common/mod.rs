@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use latch_crypto::decision::DecisionError;
 use latch_crypto::keys::{verify_signature, SigningIdentity};
-use latch_crypto::pairing::PairingOffer;
+use latch_crypto::pairing::{AcceptedPairing, PairingOffer};
 use latch_crypto::session::Session;
-use latch_proto::decision::SignedDecision;
+use latch_proto::decision::{GrantScope, PatternGrant, SignedDecision};
 use latch_proto::encoding::b64_decode;
 use latch_proto::event::*;
 use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX};
@@ -24,12 +24,23 @@ use latch_proto::relay::DeliveryKind;
 pub struct Inner {
     /// Open slots, and the answer once a phone gave one.
     slots: HashMap<String, Option<PairCompleteRequest>>,
+    /// The workstation's offer for a slot. The workstation of these tests
+    /// has no connection of its own, so the relay double reads the
+    /// handshake for it the moment the phone's request arrives, as a
+    /// connected workstation would.
+    offers: HashMap<String, PairingOffer>,
+    /// What reading the handshake gave, by slot.
+    accepted: HashMap<String, AcceptedPairing>,
+    /// What to hand the phone as the workstation's revealed value.
+    pub reveal: Reveal,
     devices: HashMap<String, Device>,
     blobs: HashMap<String, Vec<u8>>,
     /// Events a decision may name.
     events: HashSet<String>,
     /// Decisions accepted: event, device, envelope.
     pub decisions: Vec<(String, String, Vec<u8>)>,
+    /// "Session broken" notices devices posted: device, notice.
+    pub notices: Vec<(String, latch_proto::notice::SessionBrokenNotice)>,
     /// Why requests were refused.
     pub refused: Vec<String>,
     /// Answer this many requests with status 500.
@@ -39,11 +50,25 @@ pub struct Inner {
     pub state_snapshots: Vec<Vec<u8>>,
 }
 
+/// What the relay double does with the workstation's revealed value.
+#[derive(Default, Clone)]
+pub enum Reveal {
+    /// Passes it on.
+    #[default]
+    Honest,
+    /// Never passes anything on.
+    Withheld,
+    /// Passes these bytes on in its place.
+    Replaced(Vec<u8>),
+}
+
 struct Device {
     auth_key: Vec<u8>,
     paired: bool,
+    pairing_reveal: Option<Vec<u8>>,
     queue: Vec<QueuedEvent>,
     resolved: Vec<String>,
+    session_broken: Option<latch_proto::notice::SessionBrokenNotice>,
 }
 
 pub struct Relay {
@@ -88,6 +113,11 @@ impl Relay {
         seq
     }
 
+    /// Hands `notice` out with the device's events from now on.
+    pub fn set_session_broken(&self, device_id: &str, notice: Option<latch_proto::notice::SessionBrokenNotice>) {
+        self.inner().devices.get_mut(device_id).unwrap().session_broken = notice;
+    }
+
     pub fn resolve(&self, device_id: &str, event_id: &str) {
         self.inner().devices.get_mut(device_id).unwrap().resolved.push(event_id.to_owned());
     }
@@ -121,11 +151,24 @@ impl Inner {
             let parsed: PairCompleteRequest = serde_json::from_slice(&body).unwrap();
             return match self.slots.get_mut(*slot) {
                 Some(answer @ None) => {
+                    // The workstation reads the handshake, and only then
+                    // lets go of its value.
+                    let accepted = self.offers.remove(*slot).and_then(|offer| offer.accept(&parsed.handshake).ok());
+                    let pairing_reveal = match (&self.reveal, &accepted) {
+                        (Reveal::Honest, Some(accepted)) => Some(accepted.reveal.to_vec()),
+                        (Reveal::Replaced(other), Some(_)) => Some(other.clone()),
+                        _ => None,
+                    };
+                    if let Some(accepted) = accepted {
+                        self.accepted.insert((*slot).to_owned(), accepted);
+                    }
                     let device = Device {
                         auth_key: parsed.device.auth_key.clone(),
+                        pairing_reveal,
                         paired: false,
                         queue: vec![],
                         resolved: vec![],
+                        session_broken: None,
                     };
                     self.devices.insert(parsed.device.device_id.clone(), device);
                     *answer = Some(parsed);
@@ -149,9 +192,19 @@ impl Inner {
                 let mut events: Vec<QueuedEvent> = device.queue.iter().filter(|e| e.seq > after).cloned().collect();
                 // The protocol does not promise an order inside a response.
                 events.reverse();
-                let response =
-                    DeviceEventsResponse { events, resolved: device.resolved.clone(), paired: device.paired };
+                let response = DeviceEventsResponse {
+                    events,
+                    resolved: device.resolved.clone(),
+                    paired: device.paired,
+                    pairing_reveal: device.pairing_reveal.clone(),
+                    session_broken: device.session_broken.clone(),
+                };
                 (200, serde_json::to_vec(&response).unwrap())
+            }
+            ("POST", ["v1", "devices", id, "session-broken"]) if *id == device_id => {
+                let parsed: SessionBrokenRequest = serde_json::from_slice(&body).unwrap();
+                self.notices.push((device_id, parsed.notice));
+                (204, vec![])
             }
             ("POST", ["v1", "events", event_id, "decision"]) if self.events.contains(*event_id) => {
                 let parsed: DecisionRequest = serde_json::from_slice(&body).unwrap();
@@ -200,10 +253,10 @@ pub struct Workstation {
     pub relay: Relay,
     /// The link to show to the phone.
     pub link: PairingLink,
-    /// The offer behind the link. It answers one handshake and is then gone.
-    offer: Option<PairingOffer>,
     slot: String,
     pub peer: Option<Peer>,
+    /// The workstation's identity key, whose public half is in the link.
+    pub identity: SigningIdentity,
 }
 
 pub struct Peer {
@@ -221,17 +274,21 @@ impl Workstation {
         relay.inner().slots.insert(slot.clone(), None);
         let identity = SigningIdentity::generate();
         let offer = PairingOffer::new(&relay.url, &slot, WORKSTATION, "laptop", identity.public(), None);
-        Workstation { relay, link: offer.link().clone(), offer: Some(offer), slot, peer: None }
+        let link = offer.link().clone();
+        // The offer answers one handshake, when the phone's request comes.
+        relay.inner().offers.insert(slot.clone(), offer);
+        Workstation { relay, link, slot, peer: None, identity }
     }
 
-    /// Reads the phone's handshake. The user has not confirmed the code yet.
+    /// Takes what reading the phone's handshake gave. The user has not
+    /// confirmed the code yet.
     pub fn read_handshake(&mut self) {
         let answer = self.relay.inner().slots[&self.slot].clone().expect("no phone answered the slot");
-        let offer = self.offer.take().expect("the offer was already used: an offer answers one handshake");
-        let accepted = offer.accept(&answer.handshake).unwrap();
+        let accepted =
+            self.relay.inner().accepted.remove(&self.slot).expect("the handshake was refused, or was already taken");
         assert_eq!(accepted.device.device_id, answer.device.device_id);
         assert_eq!(accepted.device.auth_key, answer.device.auth_key);
-        assert_eq!(answer.push.unwrap().service, PushService::None);
+        assert_eq!(answer.push, Some(PushRegistration::None));
         self.peer = Some(Peer { device: accepted.device, session: accepted.session, code: accepted.code });
     }
 
@@ -255,7 +312,20 @@ impl Workstation {
     }
 
     pub fn seal(&mut self, message: &WorkstationMessage) -> Vec<u8> {
-        self.peer.as_mut().unwrap().session.seal(&serde_json::to_vec(message).unwrap()).unwrap()
+        self.seal_text(&serde_json::to_vec(message).unwrap())
+    }
+
+    /// Signs `message` with the identity key and seals it.
+    pub fn seal_text(&mut self, message: &[u8]) -> Vec<u8> {
+        let identity = &self.identity;
+        self.peer.as_mut().unwrap().session.seal_signed(message, &|input| identity.sign(input)).unwrap()
+    }
+
+    /// What someone can send who has the session's keys and not the
+    /// workstation's identity key: an envelope that opens, with `payload`
+    /// inside. The workstation's own session does not move.
+    pub fn seal_without_identity(&self, payload: &[u8]) -> Vec<u8> {
+        self.peer.as_ref().unwrap().session.clone().seal_with_nonce(payload, [7; 24]).unwrap()
     }
 
     pub fn seal_event(&mut self, event: &Event) -> Vec<u8> {
@@ -300,12 +370,18 @@ pub fn event(event_type: EventType, command: &str, risk: RiskLevel) -> Event {
     let action = (event_type == EventType::ApprovalRequest).then(|| Action {
         tool: "bash".into(),
         command: Some(command.into()),
-        args: Some(serde_json::json!({"timeout": 60})),
+        args: latch_proto::json_text::JsonText::new(r#"{"timeout":60}"#).ok(),
         cwd: Some("/src/app".into()),
         risk_level: risk,
         risk_reasons: vec![],
         redacted: false,
     });
+    // What a workstation suggests for a command: the command itself.
+    let suggested_grants = if event_type == EventType::ApprovalRequest {
+        vec![PatternGrant { pattern: command.into(), ttl_seconds: 900, scope: GrantScope::Session }]
+    } else {
+        Vec::new()
+    };
     Event {
         schema_version: latch_proto::SCHEMA_VERSION.into(),
         event_id: new_id(EVENT_PREFIX),
@@ -323,6 +399,8 @@ pub fn event(event_type: EventType, command: &str, risk: RiskLevel) -> Event {
         loop_info: None,
         run_summary: None,
         resolves_event_id: None,
+        // What a workstation suggests for a command: the command itself.
+        suggested_grants,
         capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: true },
         attention: None,
         redacted: false,

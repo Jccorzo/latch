@@ -37,7 +37,9 @@ event the workstation issued.
 
 - the workstation's identifier, identity public key and client name, and when
   it is connected;
-- each device's identifier, Ed25519 request key and push tokens;
+- each device's identifier, Ed25519 request key and push registration: its
+  push tokens or, for a browser, its push endpoint and the two keys of the
+  subscription;
 - for each event: its identifier, delivery kind, urgency, expiry time, which
   devices it goes to, and the size of the ciphertext rounded up to 512 bytes;
 - the cleartext envelope header: direction, epoch and sequence number, so it
@@ -67,7 +69,7 @@ The rest is a limit of the design, listed in [open-items.md](open-items.md).
 
 | File | Contents |
 |:--|:--|
-| [00-conventions.md](00-conventions.md) | Encodings used everywhere: JSON rules, byte strings, length-prefixed fields, canonical JSON, identifiers, version numbers |
+| [00-conventions.md](00-conventions.md) | Encodings used everywhere: JSON rules, byte strings, length-prefixed fields, JSON text, identifiers, version numbers |
 | [01-pairing.md](01-pairing.md) | The pairing link, the Noise handshake, key derivation, the six-digit code |
 | [02-relay.md](02-relay.md) | The workstation's WebSocket: every frame, the login signature, error codes, quotas |
 | [03-envelope.md](03-envelope.md) | Envelope layout, the ratchet, sequence numbers, stored session state, blobs |
@@ -121,13 +123,15 @@ with no pattern or length, and no schema forbids extra properties.
 | File | Covers |
 |:--|:--|
 | `vectors/pairing.json` | Link text in both forms, the handshake message, the code, the first envelopes of the session; refused handshakes, among them device descriptions with unusable public keys; accepted and refused links |
-| `vectors/envelope.json` | Sealing in both directions with every intermediate value; out-of-order delivery; the skip limit; refused envelopes |
-| `vectors/decision.json` | Signing inputs, signatures that verify, and a decision refused by each check |
-| `vectors/action-digest.json` | Canonical JSON and action digests |
+| `vectors/envelope.json` | Sealing in both directions with every intermediate value; out-of-order delivery; the skip limit; refused envelopes, each with whether it is answered with a "session broken" notice |
+| `vectors/notice.json` | "Session broken" notices from both sides with their signing inputs; notices that do not count, each with the reason; when the sending limit allows a notice |
+| `vectors/decision.json` | Signing inputs, signatures that verify, and a decision refused by each check; edited arguments signed as text, the same arguments written again under the old signature, and texts that are not read as a decision |
+| `vectors/action-digest.json` | JSON text: texts that are accepted and kept byte for byte, and texts that are refused (`not_json`, `duplicate_key`, `too_deep`). Action digests, with one value of the arguments written in several ways and a different digest for each; actions that are not read |
 | `vectors/relay-hello.json` | The workstation login signature; relay URLs and the host that is signed for each |
 | `vectors/phone-request.json` | The phone request signature; accepted and refused texts of the timestamp header |
+| `vectors/push-registration.json` | Push registrations of each service, and ones that must be refused; accepted and refused push endpoints of a browser; the rule that orders registrations, case by case |
 | `vectors/blob.json` | Blob encryption |
-| `vectors/identifiers.json` | Identifiers built from stated inputs; texts that are and are not identifiers |
+| `vectors/identifiers.json` | Identifiers built from stated inputs; texts that are and are not identifiers; device identifiers with the key each comes from, and pairs of identifier and key that must be refused |
 | `vectors/unknown-values.json` | One text for each open enumeration with a value this version does not know, which a receiver must read and write back unchanged; a decision of an unknown kind, which must be refused |
 
 In every file, binary values are lowercase hex in fields whose name ends in
@@ -139,10 +143,16 @@ vector must fail, using the names in the table below.
 |:--|:--|
 | `handshake` | The pairing handshake message was not accepted |
 | `pairing_payload` | The handshake was sound but the device description inside it could not be read, or its device identifier is not a valid identifier |
+| `reveal_mismatch` | The value handed to the phone as the workstation's reveal is not the one the pairing link committed to. The phone shows no code and stops the pairing ([01-pairing.md](01-pairing.md#the-order-of-the-messages)) |
+| `device_id` | The handshake was sound but the device identifier is not the one the device's `auth_key` gives ([00-conventions.md](00-conventions.md#device-identifiers)) |
 | `device_key: decision_key`, `device_key: auth_key` | The handshake was sound but that public key in the device description cannot be used ([01-pairing.md](01-pairing.md#what-the-workstation-checks-in-the-payload)) |
 | `envelope: <detail>` | The envelope or its plaintext framing is malformed |
 | `wrong_session` | The envelope's direction or epoch does not fit the receiving session |
+| `unknown_session` | The envelope names a session identifier the receiver does not hold for this pairing |
+| `notice` | A "session broken" notice is about another pairing or another session, or names the wrong sender ([03-envelope.md](03-envelope.md#when-a-notice-counts)) |
 | `authentication` | The AEAD tag did not verify |
+| `message_signature` | The envelope opened, and its payload is not a message signed by the workstation's identity key for that sequence number of that session. The phone shows nothing, keeps its session as it was, and reports a possible attack ([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)) |
+| `signature_required` | Not a wire error: the reference crate refuses to seal a workstation's message without a signature, and to open one on a phone without verifying it |
 | `replay: <n>` | Sequence number `n` was opened before |
 | `too_far_ahead` | The sequence number is more than 65536 past the next expected one |
 | `too_old: <n>` | Sequence number `n` is below the receiver's floor: its key was discarded, or it was opened long ago |
@@ -152,10 +162,13 @@ vector must fail, using the names in the table below.
 | `signature` | An Ed25519 signature did not verify |
 | `pairing_link: <detail>`, `encoding` | The pairing link was refused |
 | `relay_url: <detail>` | A relay URL has no host that can be signed ([02-relay.md](02-relay.md#the-relay-host)) |
-| `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant` | The decision check that failed ([04-decisions.md](04-decisions.md)) |
+| `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant`, `invalid_comments` | The decision check that failed ([04-decisions.md](04-decisions.md)) |
+| `push_registration` | The JSON is not a push registration: no service or an unknown one, a member of another service, a browser's registration without one of its three members, or a value that is not in its exact form ([05-phone-api.md](05-phone-api.md#pushregistration)) |
+| `not_json`, `duplicate_key`, `too_deep` | Why a text is not JSON text ([00-conventions.md](00-conventions.md#json-text)) |
 
 Lists of texts that must be accepted or refused (`link_acceptances`,
-`signing_hosts`, `timestamps`, `accepted` and their counterparts) need no
+`signing_hosts`, `timestamps`, `accepted`, `endpoints` and their
+counterparts) need no
 error name: an implementation passes when it accepts every text in the first
 list, with the stated result, and refuses every text in the second.
 

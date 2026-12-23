@@ -1,0 +1,404 @@
+{
+  "description": "Push registrations: the body of PUT /v1/devices/{device_id}/push-token and the push member of the pairing request (docs/protocol/05-phone-api.md).",
+  "notes": [
+    "A registration is one JSON object. `service` says which form it is; a member that belongs to another service is refused, not ignored.",
+    "`p256dh` is 65 bytes and `auth` is 16 bytes, both base64url without padding. The keys here are fake: the `p256dh` values are not points anyone holds a key for.",
+    "`order` is the rule for a signed request. The registration in a pairing request has no timestamp and counts as 0."
+  ],
+  "registrations": [
+    {
+      "name": "apns",
+      "description": "Apple's push service, with all three fields.",
+      "json": "{\"environment\":\"production\",\"live_activity_token\":\"1111111111111111111111111111111111111111111111111111111111111111\",\"service\":\"apns\",\"token\":\"0000000000000000000000000000000000000000000000000000000000000000\"}",
+      "service": "apns"
+    },
+    {
+      "name": "apns_token_only",
+      "description": "Each field of apns may be left out.",
+      "json": "{\"service\":\"apns\",\"token\":\"0000000000000000000000000000000000000000000000000000000000000000\"}",
+      "service": "apns"
+    },
+    {
+      "name": "fcm",
+      "description": "Firebase Cloud Messaging.",
+      "json": "{\"service\":\"fcm\",\"token\":\"example-fcm-registration-token\"}",
+      "service": "fcm"
+    },
+    {
+      "name": "web_push",
+      "description": "A browser's push subscription.",
+      "json": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "service": "web_push"
+    },
+    {
+      "name": "web_push_with_query",
+      "description": "An endpoint may have a query.",
+      "json": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"endpoint\":\"https://updates.push.example.org/wpush/v1/abc?c=1\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "service": "web_push"
+    },
+    {
+      "name": "none",
+      "description": "No push: the device polls.",
+      "json": "{\"service\":\"none\"}",
+      "service": "none"
+    },
+    {
+      "name": "unknown_member",
+      "description": "A member this version does not know is ignored, as everywhere in the protocol.",
+      "json": "{\"added_later\":1,\"service\":\"fcm\",\"token\":\"example-fcm-registration-token\"}",
+      "service": "fcm"
+    },
+    {
+      "name": "null_member",
+      "description": "A member whose value is null counts as left out.",
+      "json": "{\"endpoint\":null,\"service\":\"fcm\",\"token\":\"example-fcm-registration-token\"}",
+      "service": "fcm"
+    }
+  ],
+  "rejections": [
+    {
+      "name": "no_service",
+      "description": "No service is named.",
+      "json": "{\"token\":\"t\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "unknown_service",
+      "description": "A service this version does not know. A relay cannot deliver to it.",
+      "json": "{\"service\":\"carrier_pigeon\",\"token\":\"t\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "apns_with_endpoint",
+      "description": "A browser's field in an apns registration.",
+      "json": "{\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"service\":\"apns\",\"token\":\"t\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "apns_with_keys",
+      "description": "A browser's keys in an apns registration.",
+      "json": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"apns\",\"token\":\"t\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "fcm_with_environment",
+      "description": "An apns field in an fcm registration.",
+      "json": "{\"environment\":\"production\",\"service\":\"fcm\",\"token\":\"t\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "fcm_with_live_activity_token",
+      "description": "An apns field in an fcm registration.",
+      "json": "{\"live_activity_token\":\"l\",\"service\":\"fcm\",\"token\":\"t\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "fcm_with_endpoint",
+      "description": "A browser's field in an fcm registration.",
+      "json": "{\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"service\":\"fcm\",\"token\":\"t\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "none_with_token",
+      "description": "A token with no service to use it.",
+      "json": "{\"service\":\"none\",\"token\":\"t\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "web_push_with_token",
+      "description": "A token in a browser's registration.",
+      "json": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\",\"token\":\"t\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "web_push_with_environment",
+      "description": "An apns field in a browser's registration.",
+      "json": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"environment\":\"sandbox\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "web_push_without_endpoint",
+      "description": "No endpoint.",
+      "json": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "web_push_without_p256dh",
+      "description": "No key.",
+      "json": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "web_push_without_auth",
+      "description": "No authentication secret.",
+      "json": "{\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "web_push_http",
+      "description": "The endpoint is not https.",
+      "json": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"endpoint\":\"http://push.example.net/x\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "web_push_address",
+      "description": "The endpoint's host is an address.",
+      "json": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"endpoint\":\"https://169.254.169.254/x\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "p256dh_64_bytes",
+      "description": "The key is one byte short.",
+      "json": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"BAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "p256dh_66_bytes",
+      "description": "The key is one byte long.",
+      "json": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"BAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "p256dh_compressed",
+      "description": "The key is a compressed point (33 bytes).",
+      "json": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"AgcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "p256dh_wrong_first_byte",
+      "description": "65 bytes that do not start with 04.",
+      "json": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "auth_15_bytes",
+      "description": "The secret is one byte short.",
+      "json": "{\"auth\":\"CQkJCQkJCQkJCQkJCQkJ\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "auth_17_bytes",
+      "description": "The secret is one byte long.",
+      "json": "{\"auth\":\"CQkJCQkJCQkJCQkJCQkJCQk\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "auth_padded",
+      "description": "Base64 with padding.",
+      "json": "{\"auth\":\"CQkJCQkJCQkJCQkJCQkJCQ==\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "auth_standard_alphabet",
+      "description": "Base64 with + and /, not base64url.",
+      "json": "{\"auth\":\"/+kJCQkJCQkJCQkJCQkJCQ\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "auth_spare_bits",
+      "description": "Base64url whose last character has bits that belong to no byte. One value has one spelling.",
+      "json": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urx\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    },
+    {
+      "name": "auth_hex",
+      "description": "Hex, not base64url.",
+      "json": "{\"auth\":\"09090909090909090909090909090909\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "expected_error": "push_registration"
+    }
+  ],
+  "endpoints": [
+    "https://push.example.net/wpush/v2/example-subscription-0123456789",
+    "https://updates.push.example.org/wpush/v1/abc?c=1",
+    "https://a.b/c",
+    "https://PUSH.Example.net/x"
+  ],
+  "endpoint_rejections": [
+    {
+      "description": "Empty.",
+      "text": ""
+    },
+    {
+      "description": "No scheme.",
+      "text": "push.example.net/x"
+    },
+    {
+      "description": "Not https.",
+      "text": "http://push.example.net/x"
+    },
+    {
+      "description": "The scheme in upper case.",
+      "text": "HTTPS://push.example.net/x"
+    },
+    {
+      "description": "Another scheme.",
+      "text": "wss://push.example.net/x"
+    },
+    {
+      "description": "No host.",
+      "text": "https:///x"
+    },
+    {
+      "description": "A user name.",
+      "text": "https://user@push.example.net/x"
+    },
+    {
+      "description": "A port, even the default one.",
+      "text": "https://push.example.net:443/x"
+    },
+    {
+      "description": "Another port.",
+      "text": "https://push.example.net:8443/x"
+    },
+    {
+      "description": "A fragment.",
+      "text": "https://push.example.net/x#frag"
+    },
+    {
+      "description": "A name of this machine.",
+      "text": "https://localhost/x"
+    },
+    {
+      "description": "A name with one label.",
+      "text": "https://relay/x"
+    },
+    {
+      "description": "An IPv4 address.",
+      "text": "https://127.0.0.1/x"
+    },
+    {
+      "description": "A private IPv4 address.",
+      "text": "https://10.0.0.1/x"
+    },
+    {
+      "description": "A link-local IPv4 address.",
+      "text": "https://169.254.169.254/latest/meta-data"
+    },
+    {
+      "description": "An IPv6 address.",
+      "text": "https://[::1]/x"
+    },
+    {
+      "description": "A name that ends in a number, which some resolvers read as an address.",
+      "text": "https://1.2.3/x"
+    },
+    {
+      "description": "A name that ends in a hex number.",
+      "text": "https://push.example.0x7f/x"
+    },
+    {
+      "description": "A label that starts with a hyphen.",
+      "text": "https://-push.example.net/x"
+    },
+    {
+      "description": "An underscore in the host.",
+      "text": "https://push_1.example.net/x"
+    },
+    {
+      "description": "An empty label.",
+      "text": "https://push..example.net/x"
+    },
+    {
+      "description": "A character a URL does not hold raw.",
+      "text": "https://push.example.net/a|b"
+    },
+    {
+      "description": "A space.",
+      "text": "https://push.example.net/a b"
+    },
+    {
+      "description": "A character outside ASCII.",
+      "text": "https://push.example.net/é"
+    },
+    {
+      "description": "A line break.",
+      "text": "https://push.example.net/x\n"
+    },
+    {
+      "description": "One byte over the longest endpoint (2048 bytes).",
+      "text": "https://push.example.net/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ],
+  "order": [
+    {
+      "description": "The first signed request after pairing replaces what the pairing request registered.",
+      "held_timestamp_unix_ms": 0,
+      "held": "{\"service\":\"none\"}",
+      "timestamp_unix_ms": 1800000031000,
+      "registration": "{\"service\":\"fcm\",\"token\":\"first\"}",
+      "expected": "newer"
+    },
+    {
+      "description": "A device with no registration.",
+      "held_timestamp_unix_ms": 0,
+      "held": null,
+      "timestamp_unix_ms": 1800000031000,
+      "registration": "{\"service\":\"fcm\",\"token\":\"first\"}",
+      "expected": "newer"
+    },
+    {
+      "description": "A later request replaces an earlier one.",
+      "held_timestamp_unix_ms": 1800000031000,
+      "held": "{\"service\":\"fcm\",\"token\":\"first\"}",
+      "timestamp_unix_ms": 1800000031001,
+      "registration": "{\"auth\":\"oKGio6SlpqeoqaqrrK2urw\",\"endpoint\":\"https://push.example.net/wpush/v2/example-subscription-0123456789\",\"p256dh\":\"BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8\",\"service\":\"web_push\"}",
+      "expected": "newer"
+    },
+    {
+      "description": "A request that arrives late: the relay holds a registration from a later request.",
+      "held_timestamp_unix_ms": 1800000091000,
+      "held": "{\"service\":\"fcm\",\"token\":\"second\"}",
+      "timestamp_unix_ms": 1800000031000,
+      "registration": "{\"service\":\"fcm\",\"token\":\"first\"}",
+      "expected": "stale"
+    },
+    {
+      "description": "One millisecond older is older.",
+      "held_timestamp_unix_ms": 1800000031001,
+      "held": "{\"service\":\"fcm\",\"token\":\"second\"}",
+      "timestamp_unix_ms": 1800000031000,
+      "registration": "{\"service\":\"fcm\",\"token\":\"first\"}",
+      "expected": "stale"
+    },
+    {
+      "description": "The same request again: nothing changes, and it is not an error.",
+      "held_timestamp_unix_ms": 1800000031000,
+      "held": "{\"service\":\"fcm\",\"token\":\"first\"}",
+      "timestamp_unix_ms": 1800000031000,
+      "registration": "{\"service\":\"fcm\",\"token\":\"first\"}",
+      "expected": "same"
+    },
+    {
+      "description": "Another registration under the same timestamp is not taken.",
+      "held_timestamp_unix_ms": 1800000031000,
+      "held": "{\"service\":\"fcm\",\"token\":\"first\"}",
+      "timestamp_unix_ms": 1800000031000,
+      "registration": "{\"service\":\"fcm\",\"token\":\"other\"}",
+      "expected": "stale"
+    },
+    {
+      "description": "Push was turned off. An older request does not turn it on again.",
+      "held_timestamp_unix_ms": 1800000036000,
+      "held": "{\"service\":\"none\"}",
+      "timestamp_unix_ms": 1800000031000,
+      "registration": "{\"service\":\"fcm\",\"token\":\"first\"}",
+      "expected": "stale"
+    },
+    {
+      "description": "Turning push off again with the same request.",
+      "held_timestamp_unix_ms": 1800000036000,
+      "held": "{\"service\":\"none\"}",
+      "timestamp_unix_ms": 1800000036000,
+      "registration": "{\"service\":\"none\"}",
+      "expected": "same"
+    },
+    {
+      "description": "A later request turns it on again.",
+      "held_timestamp_unix_ms": 1800000036000,
+      "held": "{\"service\":\"none\"}",
+      "timestamp_unix_ms": 1800000036001,
+      "registration": "{\"service\":\"fcm\",\"token\":\"third\"}",
+      "expected": "newer"
+    }
+  ]
+}

@@ -9,7 +9,9 @@ pub mod decision;
 pub mod encoding;
 pub mod event;
 pub mod ids;
+pub mod json_text;
 pub mod local;
+pub mod notice;
 pub mod pairing;
 pub mod phone;
 pub mod relay;
@@ -32,4 +34,13 @@ pub enum ProtoError {
     /// A relay URL that [`relay::signing_host`] cannot use.
     #[error("invalid relay URL: {0}")]
     RelayUrl(String),
+    /// A WebSocket address that does not name one workstation
+    /// ([`relay::workstation_id_from_query`]).
+    #[error("invalid WebSocket address: {0}")]
+    WebSocketAddress(&'static str),
+    /// A push registration that mixes the fields of two services, lacks a
+    /// field its service needs, or holds a value that is not valid
+    /// ([`phone::PushRegistration::check`]).
+    #[error("invalid push registration: {0}")]
+    PushRegistration(&'static str),
 }

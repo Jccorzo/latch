@@ -9,7 +9,7 @@ Schemas: `schemas/pair-complete-request.json`, `schemas/push-registration.json`,
 `schemas/device-events-response.json`, `schemas/decision-request.json`,
 `schemas/workstation-message.json`, `schemas/phone-message.json`,
 `schemas/live-activity-state.json`, `schemas/error-body.json`. Vectors:
-`vectors/phone-request.json`.
+`vectors/phone-request.json`, `vectors/push-registration.json`.
 
 ## Endpoints
 
@@ -19,8 +19,9 @@ pairing link (parameter `r`).
 | Request | Signed | Body | Answer on success | Purpose |
 |:--|:--|:--|:--|:--|
 | `POST /v1/pair/{slot_id}/complete` | no | `PairCompleteRequest` | 204, no body | Finish pairing: hand the handshake message to the workstation |
-| `PUT /v1/devices/{device_id}/push-token` | yes | `PushRegistration` | 204, no body | Replace the device's push registration |
-| `GET /v1/devices/{device_id}/events?after={seq}` | yes | none | 200, `DeviceEventsResponse` | Fetch events that a push did not deliver; learn whether pairing was accepted |
+| `PUT /v1/devices/{device_id}/push-token` | yes | `PushRegistration` | 204, no body | Replace the device's push registration, unless the relay holds a newer one |
+| `GET /v1/devices/{device_id}/events?after={seq}` | yes | none | 200, `DeviceEventsResponse` | Fetch events that a push did not deliver; learn whether pairing was accepted; receive the workstation's "session broken" notice |
+| `POST /v1/devices/{device_id}/session-broken` | yes | `SessionBrokenRequest` | 204, no body | Tell the workstation that the phone cannot use the session |
 | `POST /v1/events/{event_id}/decision` | yes | `DecisionRequest` | 204, no body | Return a sealed decision |
 | `GET /v1/blobs/{blob_id}` | yes | none | 200, the stored blob | Download an encrypted diff |
 
@@ -92,7 +93,7 @@ What each one means for a phone request:
 | **Not authenticated**: a signed request without its three headers, a `Latch-Timestamp` that is not plain digits or is more than five minutes off, a signature that does not verify, a `Latch-Device` that differs from the device in the path | 401 | `unauthorized` |
 | **Not allowed, or revoked**: the device is unknown to the relay, was revoked, or its pairing was rejected | 401 | `unauthorized` |
 | **Unknown**: the slot, event or blob named in the path does not exist for this caller. This includes an event that was resolved, an event that was not delivered to this device, a blob of a workstation the device is not paired with, and a blob that has not been uploaded | 404 | `not_found` |
-| **Gone**: the slot was already answered | 410 | `expired` |
+| **Gone**: the slot was already answered; or a push registration older than the one the relay holds ([below](#a-late-request-does-not-put-an-old-registration-back)) | 410 | `expired` |
 | **Too large**: the body is over the relay's limit for the request | 413 | `too_large` |
 | **Rate limited**: too many requests, or the relay cannot hold another decision for a workstation that is not connected | 429 | `rate_limited` |
 | **Quota**: the account's quota is used up. No phone request of the reference relay gives this answer today; the status is fixed so that one can | 429 | `quota_exceeded` |
@@ -113,7 +114,9 @@ Rules that follow from the table:
   device". Both are 404 `not_found`.
 - **An expired slot or event is 404, not 410.** The relay forgets expired
   things, so it cannot tell them from things that never existed. 410 is used
-  only for a slot that is still remembered and was already answered.
+  for a slot that is still remembered and was already answered, and for a
+  push registration that is older than the one the relay holds. In both the
+  request was sound and came too late, and sending it again does not help.
 - **The two 429 codes differ in what the phone does.** After `rate_limited`
   it tries again later. After `quota_exceeded` trying again does not help
   until the period ends.
@@ -207,9 +210,9 @@ The headers and signing input of the example decision request:
 ```text
 POST /v1/events/evt_00000000000000000000000004/decision HTTP/1.1
 content-type: application/json
-latch-device: dev_00000000000000000000000002
+latch-device: dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8
 latch-timestamp: 1800000032000
-latch-signature: O_5hKmqEfrO-EOTviquLsdBd7KxRnp21R7BM_6P033epMxvhfN3junjzMdFduP71WPY0VKzj-iXqZ9czJU1ZBA
+latch-signature: SeKSbSr0ELPhyJ-NV9pCbu8mbRW0iTsX5ukg4VayDe1piR3rIgcPdZ1V7ptyi6IXHeU4V0KV7QxCEY8ioBSbAA
 ```
 
 <!-- include: examples/phone/request-signing-input.txt -->
@@ -225,12 +228,13 @@ offset  length  field                        bytes
                                              30 30 30 30 30 30 30 30 34 2f 64 65 63 69 73 69
                                              6f 6e
     86       8  timestamp_unix_ms            00 00 01 a3 18 5c cd 00
-    94       4  device_id: length            00 00 00 1e
-    98      30  device_id                    64 65 76 5f 30 30 30 30 30 30 30 30 30 30 30 30
-                                             30 30 30 30 30 30 30 30 30 30 30 30 30 32
-   128      32  sha256(body)                 b5 1c 01 39 f7 66 c8 1b dd 0a cd de e3 7e 2a 6c
-                                             6f ed 35 af bf a5 da 0b 92 51 78 15 a7 92 11 da
-   160          (end)
+    94       4  device_id: length            00 00 00 2c
+    98      44  device_id                    64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
+                                             66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
+                                             33 61 65 30 37 65 30 61 34 34 62 38
+   142      32  sha256(body)                 95 41 99 c8 ea 1e 56 74 75 31 8d a3 18 72 ed b3
+                                             e6 c8 d3 d8 e1 59 52 39 7c d9 ca 44 7f c1 a1 a5
+   174          (end)
 ```
 
 ### What the relay checks
@@ -250,7 +254,7 @@ per-request nonce: a request captured in transit could be sent again within
 the five-minute window. TLS is what prevents the capture
 ([open-items.md](open-items.md#r-6-signed-requests-can-be-repeated-for-five-minutes)).
 
-`vectors/phone-request.json` holds three signed requests and seven that MUST
+`vectors/phone-request.json` holds four signed requests and seven that MUST
 be refused, and two lists of `Latch-Timestamp` texts: `timestamps`, which a
 relay accepts with the stated value, and `timestamp_rejections`, which it
 refuses.
@@ -265,10 +269,10 @@ the relay.
 ```json
 {
   "device": {
-    "device_id": "dev_00000000000000000000000002",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
     "auth_key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc"
   },
-  "handshake": "UKYUCbHd0DJemxa3AOcZ6XcsBwALG9d4bpB8ZT0gSV3Q8bLKnS01daW9NOo7ugykUfjuPsMXjycg7WTSfhwt7QXxQVXIqCSysIa5kI5hmEFdinjqDvL4SvA5-OVqD22MMEccU9uZZVJ2WLflZ2Tu1ORzIVunFlm6MqScgJx5tkG7bq3umxD35ErMcu57We9FlLS-EGk7U6GRY09drMJGE_Dqjn_44OtAXKcMbj_Gf0futJl7fAKvmRT6UNewYDJonOmgRb6_-T0dbaVqOQakBdIT5fh3J54nYGjDQzIGELYiyI1yWiLHTUw6zsQ57yVcd7QqakLn7PdCD13toUItkrKWa3mfV5gEjmlOEWuXJxICe6kV3iUiIBFi7-uGrLKmN7uX2iXGfLdO5EAG_EEwKosSXZcxRyfbSNIQpw6mELRkoMBhkPbKLTprMl14WgZaceG0GWP-ZzUbbh0rcsDladkbbSHxCmbAd9JQUxU",
+  "handshake": "UKYUCbHd0DJemxa3AOcZ6XcsBwALG9d4bpB8ZT0gSV3Q8bLKnS01daW9NOo7ugykUfjuPsMXjycg7WTSfhwt7awrLGn87d3r8h3Dg9Js2tZdinjqDvL4SvA5-OVqD22MMEcUUoqRZQN-X7PjZTe40bUmJ1ivQFC4NveYitpgp0y_PP_niUvhhE2HJOIpXeFJlPqwCDsDV6aDLE1Y4ZYBRbm7ijG1tulKTaNdPXLcRV__75djOiWOxD7GRua6bwJm_ev1Vpjl6DArQYp7KC7eWsQ6uaNvSZgYV27kcUcZKKJvjZozaybPClluw4864jp2ZPYncFKB_oN3Y2zkvmINw6ShTm-8dbUyp3ZwJj3fZhYHS4Yl7CkZdWANpKjAq5iqaZ6U-Rq8I-YW6nsV8n9UB7U7KJctfiLwVOAOhgqpMJMlyNdTx56lSBR8FFp4dwYZdva5GXX-NmtbH1psfbZtE2sK3tJrAll0FCh1k1AOQm-8P_WdO94QbgTHkw",
   "push": {
     "service": "apns",
     "token": "0000000000000000000000000000000000000000000000000000000000000000",
@@ -280,33 +284,166 @@ the relay.
 
 | Field | Required | Value |
 |:--|:--|:--|
-| `device.device_id` | yes | The device identifier, the same as in the handshake payload |
+| `device.device_id` | yes | The device identifier, the same as in the handshake payload: the identifier that `device.auth_key` gives ([00-conventions.md](00-conventions.md#device-identifiers)) |
 | `device.auth_key` | yes | The device's Ed25519 request key, 32 bytes, base64url; the same as in the handshake payload |
 | `handshake` | yes | The Noise handshake message ([01-pairing.md](01-pairing.md)), base64url |
-| `push` | no | A `PushRegistration` |
+| `push` | no | A [`PushRegistration`](#pushregistration). It is checked as in the push-token request: one that is not valid makes the whole request 400 `bad_request`. It has no timestamp and counts as registered at time 0, so the device's first signed registration replaces it. Left out, the device has no registration, as with `service: none` |
+
+The relay MUST check the two values against each other before it does
+anything else with the request: it computes the device identifier from
+`device.auth_key` and compares it, byte for byte, with `device.device_id`. A
+request in which they differ is 400 `bad_request` and changes nothing: no
+device is stored, nothing is forwarded, and the slot stays open. A device can
+therefore not register under an identifier that somebody chose, and nobody
+can register a second key under an identifier that exists.
+
+A device identifier belongs to one pairing. A request whose `device_id` the
+relay already has, waiting on another slot or paired, with this workstation
+or with any other, is 400 `bad_request`: a phone makes a new key, and so a
+new identifier, for every pairing. The queue, the event counter and the push
+registration of a device identifier therefore belong to exactly one
+workstation.
 
 The relay forwards `device` and `handshake` to the workstation in
 `pair.completed`. It cannot read the handshake payload, so it cannot check
-that `device` matches it; the workstation can
+that `device` matches it; the workstation does
 ([01-pairing.md](01-pairing.md#the-relays-part)).
 
-Answers: 204 when the relay took the answer. The phone then learns whether
-the workstation accepted by polling `events` until `paired` is `true`. A slot
+Answers: 204 when the relay took the answer. The phone then polls `events`
+twice over: first until `pairing_reveal` is there, which it checks before it
+shows the six-digit code
+([01-pairing.md](01-pairing.md#the-order-of-the-messages)), and then until
+`paired` is `true`, which says that the workstation accepted. A slot
 that is unknown or past its time is 404 `not_found`; a slot that was already
 answered is 410 `expired`; a body that is not a `PairCompleteRequest`, or
-whose `device_id` is not a valid identifier, is 400 `bad_request`. A slot is
+whose `device_id` is not a valid identifier, is not the identifier its
+`auth_key` gives, or is already registered, is 400 `bad_request`. A slot is
 answered once: after a 204 the same slot gives 410, so a phone MUST NOT send
 the request twice for one handshake. An answer the relay refuses does not use
 the slot up.
 
 ## `PUT /v1/devices/{device_id}/push-token`
 
-Signed. The body is a `PushRegistration`, described next. It replaces the
-whole registration of the device: a field left out is cleared, not kept. The
-answer is 204 with no body. The first registration travels in the pairing
-request (`push`); this request is for a token that changed later.
+Signed. The body is a `PushRegistration`, described below. It replaces the
+whole registration of the device: nothing of the earlier one is kept. The
+first registration travels in the pairing request (`push`); this request is
+for one that changed later, and for turning push off (`service: none`).
+
+### A late request does not put an old registration back
+
+Requests can arrive in another order than they were made: a retry that was
+held up, a request from an app extension that runs next to the app, a page
+and its service worker. Without a rule, the last one to arrive would win,
+and a device could end up registered under a token or a subscription that no
+longer works. A captured request sent again within five minutes would do the
+same.
+
+The relay therefore orders registrations by the time in the signed request,
+and keeps the newest.
+
+- With a device's registration the relay keeps the `Latch-Timestamp` of the
+  request that set it. For the registration that came in the pairing request,
+  and for a device that has none, that value is 0.
+- The relay verifies the request as it verifies every signed request, and
+  reads the body. A body that is not a valid `PushRegistration` is 400
+  `bad_request`, whatever its timestamp, and changes nothing: neither the
+  registration nor the timestamp kept with it.
+- Then, with `t` the request's `Latch-Timestamp` and `held` the kept value:
+
+| Case | The relay | Answer |
+|:--|:--|:--|
+| `t` is greater than `held` | replaces the registration and keeps `t` | 204 |
+| `t` equals `held`, and the body is the registration the relay holds | changes nothing | 204 |
+| anything else: `t` is less than `held`, or `t` equals `held` with another registration | changes nothing | 410 `expired` |
+
+Two registrations are the same when they name the same service and hold the
+same values; how the JSON was written does not matter. The timestamp is
+compared as a number, in milliseconds. The relay MUST apply the comparison
+and the replacement as one step, so that two requests that arrive together
+cannot both be taken as the newer one.
+
+What a device does:
+
+- It signs each registration when it sends it, with its clock at that
+  moment, and signs again for a retry, as for every request.
+- When its registration changes while an earlier request is still being
+  retried, it stops retrying the earlier one.
+- **410 for this request means "the relay holds a newer registration from
+  this device".** The device MUST NOT send that request again. If what it
+  holds now differs from what it last had confirmed with 204, it sends its
+  current registration in a new request.
+- The same request sent twice is answered 204 twice.
+
+A device whose clock was ahead when it registered and was corrected
+afterwards is answered 410 until its clock passes the kept time. That is at
+most five minutes, because the relay refuses a request whose time is further
+than that from its own ([What the relay checks](#what-the-relay-checks)).
+
+Reference: `latch_proto::phone::push_registration_order`.
+`vectors/push-registration.json` (`order`) holds one case for each row of
+the table, and `vectors/phone-request.json` a signed request of this kind.
+
+Notes on the choice.
+
+- *Why the request's time and not a counter in the body.* The time is
+  already signed and already checked, so nothing is added to the request and
+  no signing input changes. A counter would have to be stored by the device
+  and shared by every process that can register (an app and its
+  notification extension, a page and its service worker), and a device
+  restored from a backup would come back with an old counter and be refused
+  until it was paired again. A clock needs none of that.
+- *Why 410.* The request is correctly signed and well formed, so it is not
+  401 or 400, and it is not a conflict to retry. It is out of date, which is
+  what `expired` says. No new error code is needed
+  ([open-items.md](open-items.md#c-10-to-confirm-the-details-of-push-registration)).
+- *What this does not cover.* The other signed requests can still be sent
+  again within five minutes
+  ([open-items.md](open-items.md#r-6-signed-requests-can-be-repeated-for-five-minutes)).
+  A registration with a time up to five minutes ahead of the relay's clock
+  is taken, as any request is.
 
 ### `PushRegistration`
+
+A registration is one JSON object. `service` says which of four forms it is,
+and each form has its own members:
+
+| `service` | Members | Meaning |
+|:--|:--|:--|
+| `apns` | `token`, `live_activity_token`, `environment` | Apple Push Notification service |
+| `fcm` | `token` | Firebase Cloud Messaging |
+| `web_push` | `endpoint`, `p256dh`, `auth` | A browser's push subscription (RFC 8030) |
+| `none` | none | No push. The device polls |
+
+**A member of another form is refused, not ignored.** An `apns` registration
+with an `endpoint`, an `fcm` registration with an `environment`, a `none`
+registration with a `token`: each is 400 `bad_request`. A registration is
+then exactly one way to reach the device, and a relay never has to choose
+between two. A member this version does not define at all is ignored, as
+everywhere in the protocol, and a member whose value is `null` counts as
+left out. `service` is a closed enumeration
+([00-conventions.md](00-conventions.md#open-enumerations)): a relay cannot
+deliver to a service it does not know, so a registration that names one is
+refused.
+
+`apns`:
+
+<!-- include: examples/phone/push-registration-apns.json -->
+```json
+{
+  "service": "apns",
+  "token": "0000000000000000000000000000000000000000000000000000000000000000",
+  "live_activity_token": "1111111111111111111111111111111111111111111111111111111111111111",
+  "environment": "production"
+}
+```
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `token` | no | The device token for alerts and background pushes |
+| `live_activity_token` | no | The token for Live Activity updates |
+| `environment` | no | `sandbox` or `production`: which of Apple's two services the tokens belong to |
+
+`fcm`:
 
 <!-- include: examples/phone/push-registration.json -->
 ```json
@@ -318,10 +455,103 @@ request (`push`); this request is for a token that changed later.
 
 | Field | Required | Value |
 |:--|:--|:--|
-| `service` | yes | `apns`, `fcm`, or `none` (no push; the device polls. Used by the test phone) |
-| `token` | no | The push token for alerts and background pushes |
-| `live_activity_token` | no | The token for Live Activity updates |
-| `environment` | no | `sandbox` or `production` |
+| `token` | no | The registration token |
+
+A registration of these two services with no token is valid and reaches
+nothing. What the tokens look like is the service's business; the relay
+passes them on and does not check their form.
+
+`web_push`:
+
+<!-- include: examples/phone/push-registration-web-push.json -->
+```json
+{
+  "service": "web_push",
+  "endpoint": "https://push.example.net/wpush/v2/example-subscription-0123456789",
+  "p256dh": "BBAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0-P0BBQkNERUZHSElKS0xNTk8",
+  "auth": "oKGio6SlpqeoqaqrrK2urw"
+}
+```
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `endpoint` | yes | The subscription's push endpoint: the URL the relay sends to. See the rule below |
+| `p256dh` | yes | The subscription's public key: a P-256 point in uncompressed form, **65 bytes of which the first is `0x04`**, as base64url without padding (87 characters). RFC 8291 names it `p256dh` |
+| `auth` | yes | The subscription's authentication secret: **16 bytes**, as base64url without padding (22 characters). RFC 8291 |
+
+All three are required. A browser gives them as the `endpoint` of its
+`PushSubscription` and as `getKey("p256dh")` and `getKey("auth")`, which
+are bytes, or through `toJSON()`, whose `keys` are already base64url without
+padding. Padding (`=`), the standard alphabet (`+`, `/`), hex, another
+length, or a compressed key is 400 `bad_request`.
+
+To verify: that every browser's `toJSON()` writes the keys without padding
+was not checked here. A web app that encodes the bytes of `getKey` itself
+does not depend on it.
+
+`none`:
+
+<!-- include: examples/phone/push-registration-none.json -->
+```json
+{
+  "service": "none"
+}
+```
+
+#### The endpoint
+
+The relay will send HTTPS requests to `endpoint`, and the device chose it.
+The rule is therefore narrow. An endpoint MUST be:
+
+- at most 2048 bytes, all of them printable ASCII (`0x21` to `0x7e`) and
+  none of them one of ``" < > \ ^ ` { | }``;
+- a URL that starts with `https://` in lower case;
+- with a host that is a DNS name of two labels or more. Each label is 1 to
+  63 letters, digits and hyphens and does not start or end with a hyphen;
+  the whole name is at most 253 characters; the last label is not a
+  number (all digits, or `0x` and then hex digits). This leaves out IPv4 and IPv6 addresses, `localhost` and other
+  single names, and names that some resolvers read as numbers;
+- without a port (not even `:443`), without a user name or password, and
+  without a fragment. A path and a query are allowed and are kept as they
+  are.
+
+Anything else is 400 `bad_request`. Reference:
+`latch_proto::phone::validate_push_endpoint`; accepted and refused texts are
+in `vectors/push-registration.json` (`endpoints`, `endpoint_rejections`).
+
+This rule makes an endpoint well formed. It does not make it safe to call:
+a name can resolve to an address inside the relay's own network. A relay
+that sends Web Push:
+
+- MUST NOT follow a redirect from a push endpoint;
+- MUST NOT send to an address that is loopback, private, link-local or
+  otherwise not public, checked on the address it actually connects to and
+  not only on a lookup made before;
+- SHOULD send only to hosts it has listed as push services of browsers. To
+  verify: this specification holds no such list; which hosts the browsers
+  use was not checked here;
+- MUST NOT put anything in the request but what RFC 8030, RFC 8291 and RFC
+  8292 define, and treats the answer as untrusted.
+
+The endpoint is a capability: whoever knows it can send requests to the
+push service for that subscription, though not readable ones without the
+keys. A relay keeps all three values out of its logs.
+
+What the relay sends to the endpoint (the payload inside the RFC 8291
+encryption, and the application server key a browser needs before it can
+subscribe at all, RFC 8292) is not defined here
+([open-items.md](open-items.md#n-7-the-push-payload)).
+
+`p256dh` is checked for its length and first byte only. Whether the 65
+bytes are a point on the curve is found by whoever encrypts to it; a relay
+that cannot use the key treats the registration as one that reaches
+nothing.
+
+Reference type: `latch_proto::phone::PushRegistration`, with
+`PushRegistration::check`, which a relay and a device both apply. Schema:
+`schemas/push-registration.json`. `vectors/push-registration.json` holds
+registrations a relay MUST read (`registrations`) and ones it MUST refuse
+(`rejections`).
 
 ## `GET /v1/devices/{device_id}/events?after={seq}`
 
@@ -336,7 +566,7 @@ Signed. Returns what the relay holds for the device.
       "event_id": "evt_00000000000000000000000004",
       "kind": "alert",
       "expires_at_unix_ms": 1800001800000,
-      "ciphertext": "AQEAAAAAAAAAAAAAAAABcHFyc3R1dnd4eXp7fH1-f4CBgoOEhYaHqLyIYclUeCD3XWkqI8ECERTwnTFWa5lODqoOo4ZNaHyYl4sqzkBasePMsy_piSfxoa3iyO5W8LLf82jus5qf5O_4gWU5oGvGI2D-7HhA9ja1N3v61bNlg9b6mL8gZwbspguFUXmwkMa_hAz8nX7N1ApfaHSQZjgtOJtXLlrUswCUCtzBGAVfYvkP8UZHZuLNZ1XsjB7oj1c54HtTZc2DhQ9N-xvPpW7mBV2dSBqe69seEmsbrjK2dzhxiYeRpjCc8I0n7IS7osexe8SwVu0YGopwdpY3bxZDMH5U8IFBEw3hLLtdgZufpywzTQJAVV1edNQGq3pbZGuH5U3i14bLjK3pwSdhdtlAmAxdK_dQWvoA9UR_x5yFHSkSgmYHRpgY6jPUfGyLjAfcA5CTk12P-7TLsalXajTUT9fArbgS8o4QbtO2rpLufDu7dv74sdq36O2kyWw6Fx0EdxFM719pLe0Cfta7GQF6ixVhiAZpCAnoVhmT0bvAZk6dP53QugTstBg37erLPAySQgtITSS7cWC2x9Q1J0ixUaJjmUfk6E4Q7ASwA2NAbydubWYb0mgT-v-SXki4PqkbbBmh95IZ14U7S0byMuTa6svj4Xt_sF2dMl-JmKVOISsYowvtDhriY4NmXd_7Q2YQgXKbhk7PSlSSUd5iKpApds2EQFOrfxeTWNWgmd2WY8TIRfB2GvwZHJnXMxVBen5thV6mnF5s8MizWkdZFpUhR9pZJNcOzSZSWOrOQobrxjbveC2yMUmS86GS-q0drmKe6GCFRX4dVhqzm4L4BkxrGnBQvTTryRLkWdyACwUxPT5yCYBQV61brAPP_Dmwjf3Pqi3fZtJNHVR60_PtwfmnuzNAc6V6YJ8ANFAOHaGfZ_iAaShNYzPVbzayND-kcyledKBQc6WhClskW57mu1dY5nZrk5lwWa1QT4bUXNk0051vLxkoLtOV_Kg7ypOr5fhYluJHDd1uGiyB_pW2E7h6wvCtZwLgzVqeJst0rmC5yoz-xKHn04rqXBNN7dewnTY0ZcoapybbDKIXv97rBDW99FXHU-pPR_R8GaqSahC_4OFC7yhu3ZnJm_c2xCoEGEnrLMdyc5Y-0tsGIfWcY5-r_42mDgXQqpPzHjPFf4-45B7a2Q5sTU5U8B_0vZlSU7mRQuzKy9dQXRGuhan2KMuB4W3j8kkNkRbk56L1It2G7bdoA7omutoI6mU7Gev7VLQxhVdJBdHJyjcYdhJHSmk2UWjF-asLs_i53Yscbsx7gJQMVCki6UnmRs6hNbjeTiLU2Tk7MliNNShboRT_wfY6NTro9Ia9fCYQu-tswr8R7hFP4ZbU1l5wLAs7RH_HDRCHWSSBxzMtODNaEVX-KGJo6lgH79wP0zY"
+      "ciphertext": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U"
     }
   ],
   "resolved": [
@@ -351,6 +581,8 @@ Signed. Returns what the relay holds for the device.
 | `events` | Events waiting for the device, each as below |
 | `resolved` | Identifiers of events that were resolved since `after`. The phone clears them |
 | `paired` | `false` until the workstation accepts the pairing; `true` afterwards |
+| `pairing_reveal` | Absent, or the value the workstation sent in `pair.reveal` for this device's pairing ([02-relay.md](02-relay.md#pairreveal-workstation-to-relay)): 32 bytes, base64url. Present in every answer, whatever `after` is, from the moment the relay has it and at least until the pairing is accepted or rejected. Not authenticated by the relay: the phone checks it against the commitment in its pairing link and stops the pairing if it does not match ([01-pairing.md](01-pairing.md#the-order-of-the-messages)). A phone that is already paired ignores it |
+| `session_broken` | Absent, or the newest "session broken" notice the workstation sent for this device ([below](#session-broken-notices)). The relay repeats it in every answer, whatever `after` is |
 
 Each entry of `events`:
 
@@ -370,6 +602,106 @@ This request is also how a phone without push learns that pairing was
 accepted: `paired` turns `true`, and the workstation's first envelope holds a
 `paired` message.
 
+While a pairing waits for the user, the answer looks like this:
+
+<!-- include: examples/phone/device-events-response-pairing.json -->
+```json
+{
+  "events": [],
+  "resolved": [],
+  "paired": false,
+  "pairing_reveal": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws"
+}
+```
+
+No push is sent for `pairing_reveal`. A phone in the middle of pairing asks
+every few hundred milliseconds; the value is normally there within a second
+of the pairing request.
+
+## Session broken notices
+
+A workstation and a phone tell each other when one of them cannot use the
+session the other writes to. The notice, when it is sent, how it is checked
+and the one thing it does are in
+[03-envelope.md](03-envelope.md#a-session-that-is-broken). The relay only
+carries it.
+
+### From the workstation: `session_broken` in the events answer
+
+<!-- include: examples/phone/device-events-response-session-broken.json -->
+```json
+{
+  "events": [],
+  "resolved": [],
+  "paired": true,
+  "session_broken": {
+    "workstation_id": "wks_00000000000000000000000001",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+    "sender": "workstation",
+    "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+    "sent_at_unix_ms": 1800000000000,
+    "signature": "2WIft6VMEIf4cy_n3d0PetVMkZgusiEA_9W9_8az2lYXPwTmJpkHseKPxEAFXE3KX_euJrYwrgB-G3ef2HSTAg"
+  }
+}
+```
+
+The relay returns the newest notice the workstation sent for the device
+([02-relay.md](02-relay.md#sessionbrokensend-workstation-to-relay)) in every
+answer, until the device is revoked. It does not depend on `after`, and
+fetching it does not remove it: a phone that lost its state, or an app and
+its notification extension that both fetch, all see it.
+
+The phone checks the notice itself
+([03-envelope.md](03-envelope.md#when-a-notice-counts)): the relay's word is
+not enough, and a relay that returns a notice the workstation never signed
+achieves nothing. A notice that does not verify, or that names a session the
+phone does not hold now, is ignored. The second case is ordinary: after the
+phone paired again, the relay may still hold the notice about the earlier
+device, under the earlier device identifier.
+
+### From the phone: `POST /v1/devices/{device_id}/session-broken`
+
+Signed. The body is one notice.
+
+<!-- include: examples/phone/session-broken-request.json -->
+```json
+{
+  "notice": {
+    "workstation_id": "wks_00000000000000000000000001",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+    "sender": "phone",
+    "session_id": "5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e",
+    "sent_at_unix_ms": 1800000000000,
+    "signature": "5BZgXtY8p8BRS7OwdnbJlTEzU0ePDQhxxUPyq5DTiu-dKUeSAgoaE8wgf8dZM8YlzXs0DGrPF4Xdojan8t9tAA"
+  }
+}
+```
+
+The relay checks, after the request's signature
+([What the relay checks](#what-the-relay-checks)):
+
+| Check | Code and status |
+|:--|:--|
+| The device is paired (its pairing was accepted and it was not revoked) | `not_found`, 404 |
+| `notice.device_id` is the device that signed the request, and `notice.workstation_id` is the workstation it is paired with | `bad_request`, 400 |
+| `notice.sender` is `phone` | `bad_request`, 400 |
+| `notice.signature` verifies under the device's request key over the notice's signing input | `bad_request`, 400 |
+
+It answers 204 and passes the notice to the workstation in a `session.broken`
+frame ([02-relay.md](02-relay.md#sessionbroken-relay-to-workstation)): at
+once, or right after the workstation's next login. It keeps only the newest
+notice of each device for a workstation that is not connected.
+
+The notice is signed twice with the same key: once as a notice, which the
+workstation verifies, and once as part of the request, which only the relay
+verifies. The two signing inputs start with different labels, so neither
+signature can be taken for the other.
+
+A phone sends at most one notice for a pairing in 10 minutes
+([03-envelope.md](03-envelope.md#when-a-notice-is-sent)). A relay MAY limit
+the endpoint further and answer `rate_limited`; the phone then does not try
+again for that envelope.
+
 ## `POST /v1/events/{event_id}/decision`
 
 Signed. The body holds one envelope.
@@ -377,7 +709,7 @@ Signed. The body holds one envelope.
 <!-- include: examples/phone/decision-request.json -->
 ```json
 {
-  "ciphertext": "AQEBAAAAAAAAAAAAAAAAkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanmMP22k1fiJgMKRDJ46apUEgo4eiilrmbdzfniJbsXHrsQKOwXvqOh7sNqgmujibOuyi_ef5DhMlk4c3zuWp_9pEPxDfKR16_eBg2F6NKS9foZNViE14XFoobHQ9svqjVvVqfY43hrt63fh8N3aVE5oWfu6TDE18u3OcsQtMtP7fuL_qwVGXmkfRIAuUQj2L0bl140WCtrq353OPwS6KNP7uuLWU0jaNj02xfOcxg_cAS-ki_vCYMhkkjYv50jlOfr-bFPNMRR-E-sdckVaAQeVrqwbjsTClYmaUERYNW1D52cVnn4R1--FppUuObeddLHdJ-EnLnwLvV-BkW_VIoyXpX9p8ED1SpRMKvSMspVtAQbf_E7Zl_Jmolff5fk9T8-oqQL9UXM8bQHYP1IIykInoMN6oBJkOzQVI0XkZ609wV1aOiy8WvLyhrZeLwupOzasC49vavx2DnxLRcBAXBKSgb2wsVJvUibPxlrMfBKn18hO32hHzbn-y9LFGsdNsE8wNzvadgiY48X_zxlrNUOv5kBnXYV-VSChTHqjeJ7T10u7tpLYVKo9i361QqfpRQRHdvakjjSB8SG-Zio5j2ZSi5LUB7O3WASMQ3_V45dCoauG0xbOg3IZhTfnWwbjwbpVg7XUbyS-7jzXLTubGuDC2-9ElYhbcs0mV44E2W-1NC_t7v0KBBVQj4N4ILhuQrqbhqiw8uze5YEGc6nQERUvb5wldDntLbFVuQ45NcbNL363E9ZA4kgAgcEEfo8CpO6efkP5S1EHILRF1KrocCDy1ayQGj_Qct7MfevBF03Qo6UeVmBMEYXLYWstEMMZBcpwDbS19bhz6wIwMm7VZL344qXkFT80dlW6VjGQPrOxE66k-zW4EkmKeMgh7Y112lv-L9mCpXwaOz7mfTqjTMssM-w-3haWfWwUtFhkZ1aG-p2-sTHlh0W6G9rGQdauftlzj_AxMeQ68MJTQz9ZCEkiYfn3BkfR1yPGf8jZ2FT18nAZtySKXBRjzxw5wB7YvexvDw5QJXGe_qoBeLPxYq9zgdOtGMBbzUqEUdE0piRHWPMbThJ-A_Fi-SAUUksA1hPwufmUOJom_dcuEOZQfD0mbmSg2dv12FO-cATm_4vgTq87Gui7C8DZLpIjeHvTzM1NoIjZILtu1qn6rUlUTg4CwlMSJ6r2qfIJayze0yGLH66xECqGHBWPXm2szLgnDChxJ13Yimn6WkTqte09GuArlRksrPzQgyhQGgC1YbJrtMcsBWEtb90Aj0TVk_KlkmrSrYwNqXKVCuJ_DBDUVdL_p8cos7fVTgDH0B09JlsEAm6cxn_3BxMH1ey501HnvF12cKFH9aMFFrABX3tGnoW8eN7FgQ-BlBh4aZb1fppBo"
+  "ciphertext": "AgEBUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAJCRkpOUlZaXmJmam5ydnp-goaKjpKWmp4nRqbZzFFYgY-Nv6ld3-NgwbDBNM2D42laMKNnZFqOoXPQyRXnbB7FGMZ56UPHmZHQfOp362ZHCuVROq-D3YEpa7UaOg3A3vKTFI-boDnvKufluRI_neOcUWIM-P-YqKd91m6NG_aC6VCH64ldYdVxnp_7OupBP2L-fBhdq47h_zNecFGE52xYFWmPbJ_qlKrEhicW2ufzViLhy96F1hbonTHTAXDWt_1HdJLTZsvrnCK-Ku6yMG_VQwRQoB1IDVLk0HggNu8LldtpRddnm41KFcKJb_v4Jxj6T6nSp-NEzD7W44xzZkoyiWGkHJyI_t3lYgnYU6z4QLJG3tfEhNADbcsoky8QL5B4mWWNKUyHmDFXuqestjpWRmf1u1m22RUsCPCUM3j2oi1PeX8qRZCn5QfTwNuhhJ2qOCOvwkrXgMYpSSAarto_sZdmrwCOJrhijHNnBxGl0TOTfuwuhCj76CzmxHI7-1hEsHlJv8mqcphywt17-x7qBP5bIUFh7hztsW_xIMuqMoBiLO3upsQxjNwTCWEQTIWO6WX33MredBmh9MJ8M1QXqbFTQSXXLX2EGGiMO80a4UmeoJNhECwHgtnYo8hAlZAxmr2c5dXUJa06xOierGXOoErYdAUcG3fFegI61BB89nmWTPsRsydBVJTzkfo9QXCc0c9FrCnINeHSptysaQUCMatp_pUV2BdJdwCdg59iRLm7NS2NaGbexFNSHuMUzo_GRwg2p4GpCm39fAA2XKpqXAVFpQETB2k8nMpufOtguIvqfPvjPwAXIOhGVEShw0CxXPUmw93V84bgjSFufDZa6uZa2xbDTayxzjJmQLsl3ZDgvUf_I5VzJPGu8yjZIGFoyz6f48eyxSYUeRk-yRDGxu35xIZpWBe2xxLh53BNaKgsYsTQiBdetlIcdZ1D-DsYxQKJVxDIxS5sc5m9PriNmHPmq6SuML4Q_fc9qVhXh2DkCmibe1xtkkYQ6bg8rgI7sgwu8zEDNIQ8sFFO9JrF17wM5dri97qeB0YfnHiaoqENny_WYyiQarfxrbMvtkoNrreR7EISfn97sP2H5693BlgMs5AkX92Vn1PWiqJ4XuSSqQsXCw90NXn-1mQ5bGnX-EivdQgqOm5UZ8plFyFDXUBTKdBISELxJ81f3lHS2tjOxbd7L9zG3fDa_L-k9mWCL776_YuTmn8b2ybIlhBZW1DRvttsit_LQgS3D-8Ms6cwGgOMpzG5h5n56ulxzZ_neCjg3mlwTrvNqEbHM5Y51xIx_hIY9OQZNf-lSwx-DvbPiKGWmiv26ClLGJ9Z_DCXmb3xPpKy4tSXFHSXnAOG30iQe2KML2j6spki4-MfPS9JP3NGQdIQT_POKMDs4TLhCAPgE53EU"
 }
 ```
 
@@ -425,9 +757,18 @@ it is defined
 
 ## Messages inside envelopes
 
-The plaintext of an envelope is one JSON object with a `type` field. The
-reference implementation writes it compactly; white space and field order do
-not matter to the reader.
+A message is one JSON object with a `type` field. The reference
+implementation writes it compactly; white space and field order do not
+matter to the reader.
+
+From the phone, the payload of an envelope is the message. **From the
+workstation, the payload is a 64-byte signature of the workstation's
+identity key followed by the message**, and a phone verifies the signature
+before it reads the message
+([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)).
+That holds for every type below and for types this version does not know. A
+payload that does not verify is not a message: the phone shows nothing from
+it, keeps its session as it was, and reports a possible attack to its user.
 
 ### From workstation to phone: `WorkstationMessage`
 
@@ -435,11 +776,12 @@ not matter to the reader.
 |:--|:--|:--|
 | `paired` | `workstation_id`, `workstation_label` | The first message of a session. Confirms that the workstation accepted the pairing |
 | `event` | `event` | An event ([07-events.md](07-events.md)) |
-| `decision_refused` | `event_id`, `reason` | The workstation read a decision from this device and did not accept it. `reason` is one of `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant` ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)) |
+| `decision_refused` | `event_id`, `reason` | The workstation read a decision from this device and did not accept it. `reason` is one of `wrong_target`, `bad_signature`, `action_changed`, `files_changed`, `expired`, `not_accepted`, `presence_required`, `incomplete`, `unexpected_field`, `invalid_grant`, `invalid_comments` ([04-decisions.md](04-decisions.md#telling-the-phone-that-a-decision-was-refused)) |
 
 The message types are an open enumeration
 ([00-conventions.md](00-conventions.md#open-enumerations)). A phone that
-opens an envelope and finds a `type` it does not know ignores the message.
+opens an envelope, verifies the signature and finds a `type` it does not
+know ignores the message.
 It MUST keep the session state as it is after the opening: the sequence
 number is used.
 
@@ -476,10 +818,7 @@ number is used.
     "action": {
       "tool": "bash",
       "command": "pnpm prisma migrate deploy",
-      "args": {
-        "background": false,
-        "timeout": 60
-      },
+      "args": "{\"background\":false,\"timeout\":60}",
       "cwd": "/src/billing-service",
       "risk_level": "MEDIUM",
       "risk_reasons": []
@@ -490,8 +829,15 @@ number is used.
       "can_edit_args": true,
       "can_cancel": true
     },
+    "suggested_grants": [
+      {
+        "pattern": "pnpm prisma migrate deploy",
+        "ttl_seconds": 900,
+        "scope": "worktree"
+      }
+    ],
     "integrity": {
-      "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+      "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
       "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
       "issued_at_unix_ms": 1800000000000,
       "expires_at_unix_ms": 1800001800000
@@ -534,16 +880,16 @@ whole and never applied ([04-decisions.md](04-decisions.md#decision-kinds)).
   "decision": {
     "event_id": "evt_00000000000000000000000004",
     "workstation_id": "wks_00000000000000000000000001",
-    "device_id": "dev_00000000000000000000000002",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
     "decision": "APPROVE",
-    "action_sha256": "82ea9c978cec5c9ea0ff99a918b6afeba0b6278120ce40a57e9be96e2b96cf50",
+    "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
     "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
     "decided_at_unix_ms": 1800000031000,
     "nonce": "oKGio6SlpqeoqaqrrK2urw",
     "user_presence": "device_unlocked",
     "signature": {
       "alg": "ES256",
-      "sig": "MEUCIQCx-M4EpMZzqfcNypNb9rClDcJ00dTk1Kx5mT8YjBp8KwIgJ1VerWbXp6m5sznhlbunxF2rqrKgKTxYDl2DkIkmjiI"
+      "sig": "MEYCIQCo_n8gUoL46k0njsR25DP9Luv2cGj1NhJ1WRS6788T7gIhANpZzTRYI18aqnYBklVb-9KQmuC772gUoYSOJWDIKaGh"
     }
   }
 }
@@ -570,20 +916,20 @@ base64url adds a third:
 <!-- include: examples/phone/envelope-sizes.txt -->
 ```text
 blocks  largest payload  envelope bytes  base64url characters
-     1              507             567                   756
-     2             1019            1079                  1439
-     3             1531            1591                  2122
-     4             2043            2103                  2804
-     5             2555            2615                  3487
-     6             3067            3127                  4170
-     7             3579            3639                  4852
-     8             4091            4151                  5535
+     1              507             583                   778
+     2             1019            1095                  1460
+     3             1531            1607                  2143
+     4             2043            2119                  2826
+     5             2555            2631                  3508
+     6             3067            3143                  4191
+     7             3579            3655                  4874
+     8             4091            4167                  5556
 
 example message                                            payload bytes  blocks  base64url characters
-paired                                                               109       1                   756
-event (the approval request example)                                 910       2                  1439
-decision (the approve example)                                       600       2                  1439
-event (that request with a 1024-byte inline diff)                   2405       5                  3487
+paired                                                               173       1                   778
+event (the approval request example)                                1079       3                  2143
+decision (the approve example)                                       615       2                  1460
+event (that request with a 896-byte inline diff)                    2428       5                  3508
 ```
 
 To verify: APNs and FCM limit a payload to about 4 kilobytes (4096 bytes for
@@ -600,26 +946,32 @@ an envelope of more than five blocks will not fit. So:
   envelope, so each byte of diff costs about 1.8 bytes of push payload.
 
 **The inline diff limit comes from this table.** An event may carry at most
-`INLINE_PATCH_MAX_BYTES` = 1,024 bytes of patch inline
+`INLINE_PATCH_MAX_BYTES` = 896 bytes of patch inline
 ([07-events.md](07-events.md#diff_summary)). The arithmetic, for the largest
 envelope that fits in a push:
 
 ```text
 five blocks hold a payload of                              2555 bytes
-  1,024 bytes of patch as base64url, no padding            1366
+  the workstation's signature                                64
+  896 bytes of patch as base64url, no padding              1195
   the diff_summary object around it, with its counts       about 130
-  left for the rest of the message                         about 1060
-    (the approval request example takes                     910)
+  left for the rest of the message                         about 1165
+    (the approval request example takes                    about 1040)
 
-five blocks as base64url in the push                       3487 characters
-  left under APNs' 4096                                     609
-  left under FCM's 4000                                     513
+five blocks as base64url in the push                       3508 characters
+  left under APNs' 4096                                     588
+  left under FCM's 4000                                     492
     for the routing fields and the wrapper
 ```
 
+(The header of an envelope carries the 16-byte session identifier. That is 21
+characters of every push, whatever the envelope holds.)
+
 The last row of the table above is that case, built from the real types: the
-approval request example with a 1,024-byte patch is 2,405 bytes and takes
-five blocks. `latch-vectors` has a test that fails if it stops fitting.
+approval request example with an 896-byte patch, signed, is a payload of
+2,428 bytes and takes five blocks. `latch-vectors` has a test that fails if
+it stops fitting. (The limit was 1,024 bytes before messages were signed;
+the signature's 64 bytes took the room.)
 
 This holds for an event of about the example's size. An event with a long
 command or large arguments and a full inline diff can still need a sixth

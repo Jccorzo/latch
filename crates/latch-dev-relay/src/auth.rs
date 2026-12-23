@@ -23,6 +23,12 @@ pub(crate) fn check_hello(
         .map_err(|_| Refusal::new(ErrorCode::Unauthorized, "hello signature does not verify"))
 }
 
+/// Verifies an Ed25519 signature. Used for "session broken" notices, which
+/// the relay checks before it stores or forwards them.
+pub(crate) fn verify(key: &[u8], message: &[u8], signature: &[u8]) -> Result<(), ()> {
+    verify_signature(key, message, signature).map_err(|_| ())
+}
+
 /// The three `Latch-*` headers of a phone request, as text.
 pub(crate) struct SignedHeaders<'a> {
     pub device_id: &'a str,
@@ -31,7 +37,8 @@ pub(crate) struct SignedHeaders<'a> {
 }
 
 /// Checks the timestamp and signature of a phone request against the
-/// device's registered key.
+/// device's registered key. Returns the timestamp, which is then known to
+/// be the one the device signed.
 pub(crate) fn check_device_request(
     headers: &SignedHeaders<'_>,
     auth_key: &[u8],
@@ -39,7 +46,7 @@ pub(crate) fn check_device_request(
     path_and_query: &str,
     body: &[u8],
     now_unix_ms: u64,
-) -> Result<(), Refusal> {
+) -> Result<u64, Refusal> {
     let unauthorized = |message: &str| Refusal::new(ErrorCode::Unauthorized, message);
     // Plain decimal digits only: `+17` and `017` are refused before the
     // signature is looked at.
@@ -51,7 +58,8 @@ pub(crate) fn check_device_request(
     let signature =
         latch_proto::encoding::b64_decode(headers.signature).map_err(|_| unauthorized("signature is not base64url"))?;
     let input = request_signing_input(method, path_and_query, timestamp, headers.device_id, body);
-    verify_signature(auth_key, &input, &signature).map_err(|_| unauthorized("request signature does not verify"))
+    verify_signature(auth_key, &input, &signature).map_err(|_| unauthorized("request signature does not verify"))?;
+    Ok(timestamp)
 }
 
 #[cfg(test)]

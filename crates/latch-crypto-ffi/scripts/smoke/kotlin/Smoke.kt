@@ -78,11 +78,18 @@ fun main(args: Array<String>) {
             keys,
             decisionKey.public.encoded,
             DeviceInfo(label = "Kotlin smoke test", platform = Platform.ANDROID),
-            PushRegistration(service = PushService.NO_PUSH),
+            PushRegistration.NoPush,
         )
     check(pairing.request.url == "${info.relayUrl}/v1/pair/${info.slotId}/complete")
     val accepted = workstation.ask("accept ${hex(pairing.handshake)}", "code").split(" ")
-    check(accepted[0] == pairing.code) { "the two sides show different codes" }
+    // No code before the workstation's value has been checked against the link.
+    try {
+        pairingCode(pairing.pendingCode, ByteArray(32) { 7 })
+        error("a value the link did not commit to gave a code")
+    } catch (e: LatchException.PairingRevealMismatch) {
+    }
+    val code = pairingCode(pairing.pendingCode, unhex(accepted[3]))
+    check(accepted[0] == code) { "the two sides show different codes" }
     check(accepted[1] == pairing.deviceId)
     var state = pairing.state
     check(accepted[2] == hex(sessionInfo(state).decisionPublicKey)) { "the workstation got another decision key" }
