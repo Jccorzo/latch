@@ -910,6 +910,12 @@ showStopSent(sealed.commandId, until: sealed.expiresAtUnixMs)
 send(sealed.request)                                      // signRequest, then send
 ```
 
+After an answer and after a stop, **ask for the list by yourself**
+(`eventsRequest`): most results come without a push. The times are in
+`docs/protocol/05-phone-api.md`, "When a phone asks after an answer or a
+stop": first after 250 milliseconds, then less and less often, up to two
+minutes, while the app is in front.
+
 - `EventSummary.agentSession` names the agent. The app keeps it from any
   event of that agent, also from one that is over, and passes it unchanged.
   It is absent for an event that names no session: offer no stop there.

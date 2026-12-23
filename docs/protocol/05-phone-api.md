@@ -795,6 +795,33 @@ No push is sent for `pairing_reveal`. A phone in the middle of pairing asks
 every few hundred milliseconds; the value is normally there within a second
 of the pairing request.
 
+### When a phone asks after an answer or a stop
+
+The user has just answered an event or stopped an agent, and waits for what
+became of it. No push may come for that: a relay sends none for most messages
+([02-relay.md](02-relay.md#messagesend-workstation-to-relay)), and
+[a `clear` may never arrive](#a-clear-may-never-arrive). So the phone asks for
+the list by itself, from the moment the relay has taken the answer or the
+stop:
+
+| While the app is in front | Wait before asking |
+|:--|:--|
+| The first six times | 250 milliseconds, then 0.5, 1, 2, 4 and 8 seconds |
+| After that | 15 seconds each time, until two minutes after the relay took it |
+
+- Each wait begins when the answer to the last request is there.
+- The phone stops as soon as it has the result of everything it sent. A new
+  answer or a new stop starts the table from the beginning.
+- After the two minutes, and while the app is not in front, it asks no more by
+  itself. It asks once when the app comes to the front again, and when a push
+  arrives. Until then it shows the answer as sent. The second result of a stop
+  that is `kept` can come an hour later, and is found in this way.
+- A relay may answer `rate_limited`. The phone then waits as it does before it
+  sends a refused message again
+  ([03-envelope.md](03-envelope.md#when-the-relay-refuses)).
+- When the time of the event or the command is over, the rule for silence
+  holds ([04-decisions.md](04-decisions.md#when-no-result-comes)).
+
 ## `GET /v1/events/{event_id}`
 
 Signed. Returns one event the relay holds for the device that signed the

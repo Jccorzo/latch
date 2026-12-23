@@ -834,7 +834,8 @@ on it. It saves its session first, so the decision that the relay delivers
 again is a repeat: it is acknowledged, and nothing is done with it. The events
 that waited were in the memory of the workstation, and nobody is told that
 they are over. So a phone needs a rule for silence, and it is the same for a
-decision and for a stop:
+decision and for a stop (how often it asks until then is in
+[05-phone-api.md](05-phone-api.md#when-a-phone-asks-after-an-answer-or-a-stop)):
 
 - **No `decision_result` about a decision by the event's `expires_at_unix_ms`
   plus five minutes** (`MAX_CLOCK_SKEW_MS`): the phone says that it is **not
@@ -1184,7 +1185,9 @@ harness that gives Latch no way to end a run is only told
 The answer of the relay to the phone's request, 204, says that the relay
 holds the command. **It does not say that anything was stopped**, and a phone
 MUST NOT show it as that. The workstation says what happened, in a
-`command_result` to the device that sent the command:
+`command_result` to the device that sent the command. No push comes with it
+unless the command was refused, so the phone asks for it
+([when](05-phone-api.md#when-a-phone-asks-after-an-answer-or-a-stop)):
 
 | Field | Required | Value |
 |:--|:--|:--|
