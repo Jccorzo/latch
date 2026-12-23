@@ -14,13 +14,20 @@ name = "latch_crypto_ffi"
 crate-type = ["lib", "cdylib", "staticlib"]
 
 [features]
-default = []
+default = ["uniffi"]
+# What Swift and Kotlin need: UniFFI's exported symbols and the description
+# of the surface that the generator reads from the built library. On by
+# default, so every build for a phone has it. The JavaScript binding
+# (`crates/latch-crypto-web`) turns it off: it calls the same Rust functions
+# through its own glue, and a WebAssembly module should not also export
+# UniFFI's symbols.
+uniffi = ["dep:uniffi"]
 # Builds the `uniffi-bindgen` programs that write the Swift and Kotlin
 # sources. The library itself does not need it. UniFFI's `cargo-metadata`
 # feature is left out on purpose: it needs a newer Rust than this workspace
 # asks for, and `scripts/bindgen.toml` tells the generator what it would
 # have looked up.
-bindgen = ["uniffi/cli"]
+bindgen = ["uniffi", "uniffi/cli"]
 
 [[bin]]
 name = "uniffi-bindgen"
@@ -31,6 +38,13 @@ required-features = ["bindgen"]
 name = "uniffi-bindgen-swift"
 path = "src/bin/uniffi-bindgen-swift.rs"
 required-features = ["bindgen"]
+
+# This test reads the surface from the built library, which holds it only
+# with the `uniffi` feature.
+[[test]]
+name = "bindings"
+path = "tests/bindings.rs"
+required-features = ["uniffi"]
 
 [dependencies]
 latch-proto.workspace = true
@@ -44,7 +58,7 @@ thiserror.workspace = true
 sha2.workspace = true
 zeroize.workspace = true
 p256.workspace = true
-uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"] }
+uniffi = { version = "0.33", default-features = false, features = ["macro-scaffolding"], optional = true }
 
 [dev-dependencies]
 # The tests and the example play the workstation and a second, software

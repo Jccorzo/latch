@@ -17,7 +17,8 @@ use crate::state::PhoneState;
 ///
 /// The link's secret is not here. To pair, give the link text itself to
 /// [`respond_to_pairing`].
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PairingLinkInfo {
     /// Base URL of the relay. It is `https://`, or `http://` only when the
     /// host is the phone itself (`localhost`, `127.x.x.x`, `[::1]`), which
@@ -52,7 +53,7 @@ fn parse_link(text: &str) -> Result<PairingLink, LatchError> {
 /// not removed, and makes the link invalid.
 ///
 /// Errors: `InvalidPairingLink`.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn parse_pairing_link(link: String) -> Result<PairingLinkInfo, LatchError> {
     guard(|| {
         let text = Zeroizing::new(link);
@@ -71,7 +72,8 @@ pub fn parse_pairing_link(link: String) -> Result<PairingLinkInfo, LatchError> {
 }
 
 /// The phone's operating system.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum Platform {
     /// iOS and iPadOS.
     Ios,
@@ -83,25 +85,27 @@ pub enum Platform {
 
 /// What the phone tells the workstation about itself. It travels encrypted
 /// inside the handshake; the relay cannot read it.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DeviceInfo {
     /// A name the user will recognise, such as the phone's name.
     pub label: String,
     /// The phone's operating system.
     pub platform: Platform,
     /// The app's version, for the workstation's device list.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub app_version: Option<String>,
     /// When this phone pairs again with a workstation it was paired with
     /// before: the `device_id` it had in that earlier pairing, if the app
     /// still knows it. The workstation removes the earlier device once its
     /// user has confirmed the new pairing. Leave it out for a first pairing.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub replaces_device_id: Option<String>,
 }
 
 /// Which side of Apple's push service a token belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PushEnvironment {
     /// The development side.
     Sandbox,
@@ -115,7 +119,8 @@ pub enum PushEnvironment {
 ///
 /// A registration replaces the one the relay holds, as a whole. To turn
 /// push off, register `NoPush`.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum PushRegistration {
     /// Apple Push Notification service.
     Apns {
@@ -173,7 +178,7 @@ impl PushRegistration {
 }
 
 /// The phone's answer to a pairing link.
-#[derive(uniffi::Record)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PairingResponse {
     /// This phone's identifier in this pairing, made here. Not secret.
     pub device_id: String,
@@ -218,7 +223,7 @@ pub struct PairingResponse {
 ///
 /// Errors: `InvalidPairingLink`, `InvalidKey`, `PairingFailed`,
 /// `InvalidArgument` (the push registration is not valid).
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn respond_to_pairing(
     link: String,
     keys: DeviceKeys,
@@ -252,7 +257,7 @@ pub fn respond_to_pairing(
 /// Errors: `InvalidPairingLink`, `InvalidKey` (a key has the wrong length,
 /// or the auth public key is not a usable Ed25519 key), `PairingFailed`,
 /// `InvalidArgument`.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn respond_to_pairing_with_public_auth_key(
     link: String,
     agreement_key: Vec<u8>,
@@ -342,7 +347,7 @@ fn respond(
 /// stopped because somebody may be interfering with it. Do not try another
 /// value. `InvalidArgument` when `pending_code` is not what
 /// [`respond_to_pairing`] returned.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn pairing_code(pending_code: Vec<u8>, pairing_reveal: Vec<u8>) -> Result<String, LatchError> {
     guard(|| {
         let bytes = Zeroizing::new(pending_code);

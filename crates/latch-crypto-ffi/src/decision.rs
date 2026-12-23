@@ -15,7 +15,6 @@ use latch_proto::decision::{
     MAX_GRANT_TTL_SECONDS,
 };
 use latch_proto::event::Event;
-use latch_proto::ids::unix_ms;
 use latch_proto::json_text::JsonText;
 use latch_proto::phone::{DecisionRequest, PhoneMessage};
 use serde::{Deserialize, Serialize};
@@ -37,7 +36,8 @@ const PREPARED_VERSION: u8 = 1;
 /// event. Every other decision needs `DeviceUnlocked` or more. The rule is
 /// `latch_proto::event::required_presence`, the same function the
 /// workstation uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum UserPresence {
     /// Nothing was checked: decided from a notification without unlocking.
     NotVerified,
@@ -49,7 +49,8 @@ pub enum UserPresence {
 }
 
 /// How far a pattern grant reaches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum GrantScope {
     /// The agent session that raised the event.
     Session,
@@ -83,7 +84,8 @@ impl GrantScope {
 /// value from `EventSummary.suggested_grants` and pass it back unchanged
 /// in `DecisionOptions.pattern_grant`. A grant with any part changed is
 /// refused with `InvalidGrant`.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PatternGrant {
     /// Command pattern, in the syntax of the workstation's allow rules.
     /// Show it to the user as it is.
@@ -97,7 +99,8 @@ pub struct PatternGrant {
 }
 
 /// Which side of a diff a line number counts in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum DiffSide {
     /// The file before the change: a removed line, or context counted in
     /// the old file.
@@ -108,7 +111,8 @@ pub enum DiffSide {
 }
 
 /// Words for the agent about one line of the event's diff.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct LineComment {
     /// One of `EventSummary.comment_paths`, exactly as given there.
     pub path: String,
@@ -122,7 +126,8 @@ pub struct LineComment {
 }
 
 /// The limits on the line comments of one decision.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CommentLimits {
     /// Most comments in one decision.
     pub max_comments: u32,
@@ -135,7 +140,7 @@ pub struct CommentLimits {
 
 /// The limits on line comments. Check them while the user types;
 /// `prepare_decision` refuses a decision that is over one.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn comment_limits() -> CommentLimits {
     CommentLimits {
         max_comments: MAX_COMMENTS as u32,
@@ -150,16 +155,17 @@ pub fn comment_limits() -> CommentLimits {
 /// kind needs the field it takes, and every other kind must leave it out: a
 /// field that is present on the wrong kind is refused, even an empty text.
 /// `comments` may be given or left empty on the kinds that take it.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct DecisionOptions {
     /// What the app checked before this decision.
     pub user_presence: UserPresence,
     /// Text for the agent, not blank. For `Steer` and `RequestChanges` only.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub steer_text: Option<String>,
     /// For `ApprovePattern` only: one of `EventSummary.suggested_grants`,
     /// unchanged.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub pattern_grant: Option<PatternGrant>,
     /// Replacement tool arguments as JSON text: any JSON value except
     /// `null`, which counts as left out. For `EditArgs` only.
@@ -168,26 +174,27 @@ pub struct DecisionOptions {
     /// bytes, so write it once and pass it as it is. Text that is not JSON,
     /// that has the same key twice in one object, or that is nested deeper
     /// than 64 levels is refused with `InvalidArgument`.
-    #[uniffi(default = None)]
+    #[cfg_attr(feature = "uniffi", uniffi(default = None))]
     pub edited_args_json: Option<String>,
     /// Comments on lines of the event's diff, for the agent. For `Steer`
     /// and `RequestChanges` only, next to `steer_text`, which is still
     /// needed. Empty for none. Each must name one of
     /// `EventSummary.comment_paths`; see [`comment_limits`].
-    #[uniffi(default = [])]
+    #[cfg_attr(feature = "uniffi", uniffi(default = []))]
     pub comments: Vec<LineComment>,
 }
 
 /// The longest lifetime a pattern grant can have, in seconds: eight hours.
 /// A workstation suggests less: the lifetime to show is the one in the
 /// suggested grant.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn max_grant_ttl_seconds() -> u32 {
     MAX_GRANT_TTL_SECONDS
 }
 
 /// A decision that waits for its signature.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct PreparedDecision {
     /// Sign exactly these bytes with the decision key: ECDSA over P-256 with
     /// SHA-256. Give the keystore the message, not a hash of it.
@@ -198,7 +205,8 @@ pub struct PreparedDecision {
 }
 
 /// Which form the signature is in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SignatureEncoding {
     /// ASN.1 DER, also called X9.62: a sequence of the two integers. About
     /// 70 to 72 bytes.
@@ -209,7 +217,7 @@ pub enum SignatureEncoding {
 }
 
 /// A sealed decision.
-#[derive(uniffi::Record)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SealedDecision {
     /// **Store this in place of the state passed in, before sending
     /// `request`.**
@@ -270,12 +278,33 @@ fn refusal(error: DecisionError) -> LatchError {
 /// workstation), `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`,
 /// `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`,
 /// `InvalidComments`.
-#[uniffi::export]
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn prepare_decision(
     state: Vec<u8>,
     event_json: String,
     kind: DecisionKind,
     options: DecisionOptions,
+) -> Result<PreparedDecision, LatchError> {
+    prepare_decision_at(state, event_json, kind, options, crate::clock::now_unix_ms())
+}
+
+/// As [`prepare_decision`], with the time given by the caller instead of
+/// read from the system clock: `now_unix_ms` is the device's clock now. It
+/// becomes the decision's `decided_at_unix_ms`, and the event's expiry is
+/// judged by it.
+///
+/// [`prepare_decision`] is this call with the system clock. This form is not
+/// exported to Swift and Kotlin. It is what the JavaScript binding calls,
+/// with the browser's clock: `wasm32-unknown-unknown` has no system clock.
+///
+/// Errors: as [`prepare_decision`].
+pub fn prepare_decision_at(
+    state: Vec<u8>,
+    event_json: String,
+    kind: DecisionKind,
+    options: DecisionOptions,
+    now_unix_ms: u64,
 ) -> Result<PreparedDecision, LatchError> {
     guard(|| {
         let state = PhoneState::from_bytes(state)?;
@@ -324,7 +353,7 @@ pub fn prepare_decision(
                 .collect(),
             action_sha256: event.integrity.action_sha256,
             pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
-            decided_at_unix_ms: unix_ms(),
+            decided_at_unix_ms: now_unix_ms,
             nonce: random_bytes::<16>().to_vec(),
             user_presence: match options.user_presence {
                 UserPresence::NotVerified => ProtoUserPresence::None,
@@ -372,12 +401,32 @@ fn signature_to_der(signature: &[u8], encoding: SignatureEncoding) -> Result<Vec
 /// `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`,
 /// `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`,
 /// `TooLarge`.
-#[uniffi::export]
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn finish_decision(
     state: Vec<u8>,
     prepared: Vec<u8>,
     signature: Vec<u8>,
     encoding: SignatureEncoding,
+) -> Result<SealedDecision, LatchError> {
+    finish_decision_at(state, prepared, signature, encoding, crate::clock::now_unix_ms())
+}
+
+/// As [`finish_decision`], with the time given by the caller instead of
+/// read from the system clock: `now_unix_ms` is the device's clock now, by
+/// which the event's expiry is judged once more.
+///
+/// [`finish_decision`] is this call with the system clock. This form is not
+/// exported to Swift and Kotlin. It is what the JavaScript binding calls,
+/// with the browser's clock: `wasm32-unknown-unknown` has no system clock.
+///
+/// Errors: as [`finish_decision`].
+pub fn finish_decision_at(
+    state: Vec<u8>,
+    prepared: Vec<u8>,
+    signature: Vec<u8>,
+    encoding: SignatureEncoding,
+    now_unix_ms: u64,
 ) -> Result<SealedDecision, LatchError> {
     guard(|| {
         let mut state = PhoneState::from_bytes(state)?;
@@ -395,7 +444,7 @@ pub fn finish_decision(
             decision,
             signature: DecisionSignature { alg: SignatureAlg::Es256, sig: signature_to_der(&signature, encoding)? },
         };
-        check(&event, &signed, state.session.device_id(), &state.decision_public_key, unix_ms()).map_err(refusal)?;
+        check(&event, &signed, state.session.device_id(), &state.decision_public_key, now_unix_ms).map_err(refusal)?;
 
         let message = PhoneMessage::Decision { decision: Box::new(signed) };
         let plaintext = serde_json::to_vec(&message).map_err(|_| LatchError::Internal)?;

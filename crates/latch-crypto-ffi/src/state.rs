@@ -78,7 +78,8 @@ impl PhoneState {
 }
 
 /// What a session state says about itself. Nothing here is secret.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SessionInfo {
     /// This phone's identifier in this pairing.
     pub device_id: String,
@@ -103,7 +104,7 @@ pub struct SessionInfo {
 /// can be loaded.
 ///
 /// Errors: `InvalidState`.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn session_info(state: Vec<u8>) -> Result<SessionInfo, LatchError> {
     guard(|| {
         let state = PhoneState::from_bytes(state)?;

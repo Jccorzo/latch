@@ -18,7 +18,8 @@ use crate::relay::{path_segment, RelayRequest};
 use crate::state::PhoneState;
 
 /// What an event is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum EventType {
     /// A tool call needs a decision.
     ApprovalRequest,
@@ -41,7 +42,8 @@ pub enum EventType {
 }
 
 /// How risky the pending action is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RiskLevel {
     /// Low.
     Low,
@@ -58,7 +60,8 @@ pub enum RiskLevel {
 }
 
 /// What the user can answer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum DecisionKind {
     /// Let the action run, or accept the diff. On an event that is
     /// `acknowledge_only` it means "seen".
@@ -118,7 +121,8 @@ impl DecisionKind {
 }
 
 /// A diff stored encrypted on the relay.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct BlobSummary {
     /// The blob's identifier on the relay.
     pub blob_id: String,
@@ -130,7 +134,8 @@ pub struct BlobSummary {
 }
 
 /// The fields of an event that the app's logic depends on.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct EventSummary {
     /// The event's identifier.
     pub event_id: String,
@@ -269,14 +274,15 @@ pub(crate) fn parse_event(event_json: &str) -> Result<Event, LatchError> {
 /// stored earlier.
 ///
 /// Errors: `InvalidArgument` (the text is not an event this library reads).
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn event_summary(event_json: String) -> Result<EventSummary, LatchError> {
     guard(|| summarize(&parse_event(&event_json)?).map_err(LatchError::InvalidArgument))
 }
 
 /// Why the workstation refused a decision this phone sent. The values are
 /// the protocol's; see `docs/protocol/04-decisions.md`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RefusalReason {
     /// The decision names another event, workstation or device.
     WrongTarget,
@@ -328,7 +334,8 @@ impl RefusalReason {
 // One value is made per envelope and handed straight to the caller, so the
 // size difference between the cases costs nothing worth a `Box`.
 #[allow(clippy::large_enum_variant)]
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum IncomingMessage {
     /// The workstation accepted the pairing. The first message of a session.
     Paired {
@@ -363,7 +370,7 @@ pub enum IncomingMessage {
 }
 
 /// The result of opening an envelope.
-#[derive(uniffi::Record)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct OpenedEnvelope {
     /// **Store this in place of the state passed in, before using
     /// `message`.**
@@ -426,7 +433,7 @@ fn read_message(plaintext: &[u8], workstation_id: &str) -> IncomingMessage {
 /// Errors: `InvalidState`, `MalformedEnvelope`, `WrongSession`,
 /// `UnknownSession`, `AuthenticationFailed`, `ForgedMessage`, `Replay`,
 /// `TooOld`, `TooFarAhead`, `TooLarge`.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn open_envelope(state: Vec<u8>, envelope: Vec<u8>) -> Result<OpenedEnvelope, LatchError> {
     guard(|| {
         let mut state = PhoneState::from_bytes(state)?;

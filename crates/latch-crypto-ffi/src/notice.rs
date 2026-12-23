@@ -19,7 +19,8 @@ use crate::relay::{path_segment, RelayRequest};
 use crate::state::PhoneState;
 
 /// A notice that counts.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct SessionBroken {
     /// The workstation that sent it: the one of this pairing.
     pub workstation_id: String,
@@ -41,7 +42,7 @@ pub struct SessionBroken {
 /// Errors: `NoticeIgnored` (the notice is not signed by this workstation, or
 /// is about another pairing or another session, or cannot be read: ignore
 /// it, mark nothing, show nothing), `InvalidState`.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn check_session_broken(state: Vec<u8>, notice: Vec<u8>) -> Result<SessionBroken, LatchError> {
     guard(|| {
         let state = PhoneState::from_bytes(state)?;
@@ -82,7 +83,7 @@ pub fn check_session_broken(state: Vec<u8>, notice: Vec<u8>) -> Result<SessionBr
 ///
 /// Errors: `InvalidState`, `InvalidKey`, `InvalidArgument` (the auth key is
 /// not the key of this pairing's device identifier).
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn session_broken_request(
     state: Vec<u8>,
     auth_key: Vec<u8>,
@@ -149,7 +150,7 @@ fn notice_request(state: &PhoneState, notice: SessionBrokenNotice) -> Result<Rel
 /// and `now_unix_ms`.
 ///
 /// Errors: `InvalidState`.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn prepare_session_broken(
     state: Vec<u8>,
     envelope: Vec<u8>,
@@ -179,7 +180,7 @@ pub fn prepare_session_broken(
 /// the key of this pairing, or this envelope calls for no notice),
 /// `InvalidSignature` (the signature was not made by this key over the
 /// prepared bytes).
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn finish_session_broken(
     state: Vec<u8>,
     auth_public_key: Vec<u8>,

@@ -4,7 +4,7 @@
 //! it with its own HTTP client.
 
 use latch_proto::encoding::{b64_decode, b64_encode};
-use latch_proto::ids::{is_valid_id, unix_ms};
+use latch_proto::ids::is_valid_id;
 use latch_proto::pairing::validate_relay_url;
 use latch_proto::phone::{
     request_signing_input as proto_signing_input, DeviceEventsResponse, ErrorBody, HEADER_DEVICE, HEADER_SIGNATURE,
@@ -21,7 +21,8 @@ use crate::pairing::PushRegistration;
 /// A request stays valid for as long as its content does, so the app can
 /// store it and send it again later. Each attempt needs a fresh signature
 /// from [`sign_request`].
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RelayRequest {
     /// `GET`, `POST` or `PUT`.
     pub method: String,
@@ -32,7 +33,8 @@ pub struct RelayRequest {
 }
 
 /// One HTTP header.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HttpHeader {
     /// The header's name, in lower case.
     pub name: String,
@@ -41,7 +43,8 @@ pub struct HttpHeader {
 }
 
 /// A request ready to send. Send every part unchanged.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct HttpRequest {
     /// `GET`, `POST` or `PUT`.
     pub method: String,
@@ -130,14 +133,24 @@ fn assemble(target: Target, request: &RelayRequest, signed: Option<Signed<'_>>) 
     HttpRequest { method: target.method, url: target.url, headers, body: request.body.clone() }
 }
 
+/// Who signs a request, and when: the auth key, the device identifier and
+/// the time that goes into the signature.
+pub(crate) struct Signer<'a> {
+    pub auth_key: &'a [u8],
+    pub device_id: &'a str,
+    pub timestamp_unix_ms: u64,
+}
+
 /// Joins a request to the relay's base URL and, given a signer, signs it.
 pub(crate) fn http_request(
     relay_url: &str,
     request: &RelayRequest,
-    signer: Option<(&[u8], &str)>,
+    signer: Option<Signer<'_>>,
 ) -> Result<HttpRequest, LatchError> {
     let target = target(relay_url, request)?;
-    let Some((auth_key, device_id)) = signer else { return Ok(assemble(target, request, None)) };
+    let Some(Signer { auth_key, device_id, timestamp_unix_ms }) = signer else {
+        return Ok(assemble(target, request, None));
+    };
     if path_segment(device_id).is_none() {
         return Err(LatchError::InvalidArgument("the device identifier is not valid"));
     }
@@ -148,7 +161,6 @@ pub(crate) fn http_request(
     if !latch_proto::ids::device_id_matches_key(device_id, &key.public()) {
         return Err(LatchError::InvalidArgument("the device identifier is not the one this auth key gives"));
     }
-    let timestamp_unix_ms = unix_ms();
     let input = request_signing_input_bytes(&target, device_id, timestamp_unix_ms, request);
     let signature = key.sign(&input);
     Ok(assemble(target, request, Some(Signed { device_id, timestamp_unix_ms, signature })))
@@ -175,16 +187,36 @@ pub(crate) fn http_request(
 /// Errors: `InvalidKey` (the auth key is not 32 bytes), `InvalidArgument`
 /// (the relay URL, the device identifier or the request is malformed, or the
 /// device identifier is not the one the auth key gives).
-#[uniffi::export]
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn sign_request(
     auth_key: Vec<u8>,
     device_id: String,
     relay_url: String,
     request: RelayRequest,
 ) -> Result<HttpRequest, LatchError> {
+    sign_request_at(auth_key, device_id, relay_url, request, crate::clock::now_unix_ms())
+}
+
+/// As [`sign_request`], with the time given by the caller instead of read
+/// from the system clock: `timestamp_unix_ms` is the device's clock now.
+///
+/// [`sign_request`] is this call with the system clock. This form is not
+/// exported to Swift and Kotlin. It is what the JavaScript binding calls,
+/// with the browser's clock: `wasm32-unknown-unknown` has no system clock.
+///
+/// Errors: as [`sign_request`].
+pub fn sign_request_at(
+    auth_key: Vec<u8>,
+    device_id: String,
+    relay_url: String,
+    request: RelayRequest,
+    timestamp_unix_ms: u64,
+) -> Result<HttpRequest, LatchError> {
     guard(|| {
         let auth_key = zeroize::Zeroizing::new(auth_key);
-        http_request(&relay_url, &request, Some((&auth_key, &device_id)))
+        let signer = Signer { auth_key: &auth_key, device_id: &device_id, timestamp_unix_ms };
+        http_request(&relay_url, &request, Some(signer))
     })
 }
 
@@ -204,7 +236,7 @@ pub fn sign_request(
 ///
 /// Errors: `InvalidArgument` (the relay URL, the device identifier or the
 /// request is malformed).
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn request_signing_input(
     device_id: String,
     relay_url: String,
@@ -245,7 +277,7 @@ fn request_signing_input_bytes(
 /// Errors: `InvalidKey` (the public key is not a usable Ed25519 key),
 /// `InvalidSignature` (the signature is not 64 bytes, or was not made by
 /// this key over these bytes), `InvalidArgument`.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn finish_request(
     auth_public_key: Vec<u8>,
     relay_url: String,
@@ -269,7 +301,7 @@ pub fn finish_request(
 /// or 0. Read the answer with [`parse_events_response`].
 ///
 /// Errors: `InvalidArgument` (the device identifier is malformed).
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn events_request(device_id: String, after_seq: u64) -> Result<RelayRequest, LatchError> {
     guard(|| {
         let id = path_segment(&device_id).ok_or(LatchError::InvalidArgument("the device identifier is not valid"))?;
@@ -296,7 +328,7 @@ pub fn events_request(device_id: String, after_seq: u64) -> Result<RelayRequest,
 /// registration is not valid: for a browser, the endpoint is not an
 /// `https://` URL of a named host, `p256dh` is not 65 bytes starting with
 /// `0x04`, or `auth` is not 16 bytes).
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn push_token_request(device_id: String, push: PushRegistration) -> Result<RelayRequest, LatchError> {
     guard(|| {
         let id = path_segment(&device_id).ok_or(LatchError::InvalidArgument("the device identifier is not valid"))?;
@@ -306,7 +338,8 @@ pub fn push_token_request(device_id: String, push: PushRegistration) -> Result<R
 }
 
 /// How the relay delivered an envelope.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum DeliveryKind {
     /// A visible notification.
     Alert,
@@ -317,7 +350,8 @@ pub enum DeliveryKind {
 }
 
 /// One envelope waiting for this phone.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct QueuedEnvelope {
     /// The relay's delivery counter for this phone, starting at 1. Pass the
     /// highest one handled as `after_seq` next time. It is not the
@@ -336,7 +370,8 @@ pub struct QueuedEnvelope {
 }
 
 /// The relay's answer to [`events_request`].
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct EventsResponse {
     /// False until the workstation accepts the pairing. This is the relay's
     /// word; the workstation's own is the `Paired` message.
@@ -360,7 +395,7 @@ pub struct EventsResponse {
 ///
 /// Errors: `InvalidArgument` (the body is not the JSON the protocol
 /// defines).
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn parse_events_response(body: Vec<u8>) -> Result<EventsResponse, LatchError> {
     guard(|| {
         let response: DeviceEventsResponse = serde_json::from_slice(&body)
@@ -396,7 +431,8 @@ pub fn parse_events_response(body: Vec<u8>) -> Result<EventsResponse, LatchError
 }
 
 /// Why the relay refused a request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum RelayErrorCode {
     /// The request is malformed. A bug in the app or in this library.
     BadRequest,
@@ -430,7 +466,8 @@ pub enum RelayErrorCode {
 
 /// What to do with an envelope that was sealed for a request the relay
 /// refused. Today that is the decision request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum SealedEnvelopeRule {
     /// Keep the sealed request and send the same one again later, with a
     /// fresh signature. Do not seal the message a second time and do not go
@@ -444,7 +481,8 @@ pub enum SealedEnvelopeRule {
 }
 
 /// A refused request, read from the relay's answer.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct RelayRefusal {
     /// Why. From the answer's body when it is the protocol's error body,
     /// otherwise from the status alone.
@@ -527,7 +565,7 @@ const MAX_REFUSAL_MESSAGE: usize = 256;
 /// relay answers.
 ///
 /// Errors: none in normal use (`Internal` on a bug in this library).
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn parse_error_response(status: u16, body: Vec<u8>) -> Result<RelayRefusal, LatchError> {
     guard(|| {
         let (code, message) = match serde_json::from_slice::<ErrorBody>(&body) {
@@ -546,7 +584,7 @@ pub fn parse_error_response(status: u16, body: Vec<u8>) -> Result<RelayRefusal, 
 /// ciphertext in JSON. For an envelope that arrives in a push payload.
 ///
 /// Errors: `InvalidArgument`.
-#[uniffi::export]
+#[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn decode_base64url(text: String) -> Result<Vec<u8>, LatchError> {
     guard(|| b64_decode(&text).map_err(|_| LatchError::InvalidArgument("the text is not base64url without padding")))
 }
