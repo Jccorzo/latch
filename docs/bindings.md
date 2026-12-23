@@ -797,13 +797,14 @@ workstation this phone is not paired with is 404, `notFound`.
 ### When a push arrives
 
 `docs/protocol/05-phone-api.md`, "Push payloads", says where the body of a
-push sits in each service: in APNs the member `latch` of the payload, in
-Firebase the data of the message, in a browser the text of the push.
-`parsePushBody` takes that object as JSON bytes.
+push sits in each service. `parsePushBody` takes it as the bytes of one JSON
+object: for APNs the whole payload (the body's members sit beside `aps`,
+which is ignored), for Firebase the message's data, for a browser the text of
+the push.
 
 ```swift
 // Sketch, not compiled. In the notification service extension.
-let push = try parsePushBody(body: JSONSerialization.data(withJSONObject: userInfo["latch"]!))
+let push = try parsePushBody(body: JSONSerialization.data(withJSONObject: userInfo))
 let pairing = try loadPairing(deviceId: push.deviceId)          // which session: no other field says it
 if push.kind == .clear { return removeNotification(push.eventId) }
 var envelope = push.envelope

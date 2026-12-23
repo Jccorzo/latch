@@ -378,9 +378,7 @@ impl TestPhone {
 
         let now = unix_ms();
         let mut state = self.state.clone();
-        state
-            .pending
-            .retain(|p| !resolved.contains(&p.event.event_id) && now <= p.event.integrity.expires_at_unix_ms);
+        state.pending.retain(|p| !resolved.contains(&p.event.event_id) && now <= p.event.integrity.expires_at_unix_ms);
         if state.pending.len() != self.state.pending.len() {
             self.commit(state, self.session.clone())?;
         }

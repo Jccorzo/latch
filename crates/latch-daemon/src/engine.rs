@@ -736,7 +736,8 @@ impl Engine {
         }
         let before = chain.session.clone();
         let mut next = before.clone();
-        let envelope = match push_fit::seal(&mut next, plaintext, self.settings.compress_events, &|i| self.identity.key.sign(i)) {
+        let sign = |input: &[u8]| self.identity.key.sign(input);
+        let envelope = match push_fit::seal(&mut next, plaintext, self.settings.compress_events, &sign) {
             Ok(envelope) => envelope,
             Err(e) => {
                 let id = &device.record.device_id;

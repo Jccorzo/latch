@@ -153,8 +153,7 @@ fn case(name: &str) -> Out {
 
 impl FromJs for PushRegistration {
     fn from_js(value: &Value) -> Option<Self> {
-        let every =
-            [TYPE, "token", "appId", "liveActivity", "environment", "endpoint", "p256dh", "auth", "keyId"];
+        let every = [TYPE, "token", "appId", "liveActivity", "environment", "endpoint", "p256dh", "auth", "keyId"];
         let case: String = In::new(value, &[], &every)?.get(TYPE)?;
         // Each case takes its own fields and no others, as the protocol
         // has it: a field of another service is refused.

@@ -895,20 +895,14 @@ impl State {
     ///
     /// One answer for an event that is unknown, resolved, expired or another
     /// device's, so a device learns nothing about other devices' events.
-    pub(crate) fn device_event(
-        &mut self,
-        now: u64,
-        device_id: &str,
-        event_id: &str,
-    ) -> Result<QueuedEvent, Refusal> {
+    pub(crate) fn device_event(&mut self, now: u64, device_id: &str, event_id: &str) -> Result<QueuedEvent, Refusal> {
         self.prune(now);
         let device = self.device_mut(device_id)?;
         if !is_valid_id(event_id) {
             return Err(Refusal::new(ErrorCode::BadRequest, "event_id is not a valid identifier"));
         }
         let held = device.queue.iter().find(|q| q.event.event_id == event_id);
-        held.map(|q| q.event.clone())
-            .ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no such event for this device"))
+        held.map(|q| q.event.clone()).ok_or_else(|| Refusal::new(ErrorCode::NotFound, "no such event for this device"))
     }
 
     /// Passes a sealed decision to the workstation that sent the event.
@@ -1350,8 +1344,7 @@ mod tests {
         // With its own key, at the same workstation and at another one: a
         // key is for one pairing.
         let mut with_push = complete(DEV_A.as_str(), 7);
-        with_push.push =
-            Some(PushRegistration::Fcm { token: Some("other".into()), app_id: None });
+        with_push.push = Some(PushRegistration::Fcm { token: Some("other".into()), app_id: None });
         assert_eq!(state.pair_complete(T0, &slot, with_push.clone()).unwrap_err().code, ErrorCode::BadRequest);
         let other = open_slot(&mut state, T0, "wks_2");
         assert_eq!(state.pair_complete(T0, &other, with_push).unwrap_err().code, ErrorCode::BadRequest);
@@ -1890,16 +1883,15 @@ mod tests {
         let line = describe_push("dev_1", &web);
         assert!(line.contains("service=web_push") && line.contains("push.example.net"), "{line}");
         assert!(!line.contains("capability-part") && !line.contains("x=1"), "{line}");
-        let apns =
-            PushRegistration::Apns {
-                token: Some("secret-token".into()),
-                app_id: Some("com.example.app".into()),
-                live_activity: LiveActivityTokens {
-                    start_token: Some("secret-start".into()),
-                    updates: vec![LiveActivityUpdate { activity_id: "act_1".into(), token: "secret-update".into() }],
-                },
-                environment: None,
-            };
+        let apns = PushRegistration::Apns {
+            token: Some("secret-token".into()),
+            app_id: Some("com.example.app".into()),
+            live_activity: LiveActivityTokens {
+                start_token: Some("secret-start".into()),
+                updates: vec![LiveActivityUpdate { activity_id: "act_1".into(), token: "secret-update".into() }],
+            },
+            environment: None,
+        };
         let line = describe_push("dev_1", &apns);
         assert!(line.contains("token=present") && line.contains("com.example.app"), "{line}");
         assert!(line.contains("start_token=present") && line.contains("updates=1"), "{line}");

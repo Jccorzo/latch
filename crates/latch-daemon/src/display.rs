@@ -554,10 +554,7 @@ mod tests {
         let older = DiffSummary { inline_hunks: Some(InlineHunks::Plain(hunk.into_bytes())), ..diff.clone() };
         assert_eq!(show_diff(&older, Some(&options())), shown);
 
-        let binary = DiffSummary {
-            inline_hunks: Some(InlineHunks::Plain(vec![0xff, 0xfe, 0x00])),
-            ..diff.clone()
-        };
+        let binary = DiffSummary { inline_hunks: Some(InlineHunks::Plain(vec![0xff, 0xfe, 0x00])), ..diff.clone() };
         let shown = show_diff(&binary, Some(&options()));
         assert_eq!(shown.inline_hunks, None);
         // The reader is told that there was a patch.
@@ -566,10 +563,7 @@ mod tests {
         let unknown = DiffSummary { inline_hunks: serde_json::from_value(later).unwrap(), ..diff.clone() };
         let shown = show_diff(&unknown, Some(&options()));
         assert!(shown.inline_hunks.is_none() && shown.patch_omitted);
-        let large = DiffSummary {
-            inline_hunks: Some(InlineHunks::Text("+".repeat(MAX_HUNK_BYTES + 1))),
-            ..diff
-        };
+        let large = DiffSummary { inline_hunks: Some(InlineHunks::Text("+".repeat(MAX_HUNK_BYTES + 1))), ..diff };
         let shown = show_diff(&large, Some(&options()));
         assert_eq!(shown.inline_hunks, None);
         assert!(shown.patch_omitted && diff_is_redacted(&shown));

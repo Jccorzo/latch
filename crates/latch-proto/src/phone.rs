@@ -1040,7 +1040,8 @@ mod tests {
             for good in ["a", "com.example.app", "com.example.my-app_2", &"a".repeat(PUSH_APP_ID_MAX_BYTES)] {
                 assert!(read(serde_json::json!({"service": service, "app_id": good})).is_ok(), "{good}");
             }
-            for bad in ["", "com.example/app", "a b", "a\r\nx: y", "caf\u{e9}", &"a".repeat(PUSH_APP_ID_MAX_BYTES + 1)] {
+            for bad in ["", "com.example/app", "a b", "a\r\nx: y", "caf\u{e9}", &"a".repeat(PUSH_APP_ID_MAX_BYTES + 1)]
+            {
                 assert!(read(serde_json::json!({"service": service, "app_id": bad})).is_err(), "{bad:?}");
             }
         }

@@ -618,7 +618,10 @@ fn a_push_is_read_and_its_event_fetched() {
     let clear = body(Kind::Clear, PushSubject::Event(id), None);
     assert_eq!((clear.kind, clear.event_id.as_deref(), clear.envelope), (PushKind::Clear, Some(id), None));
     let message = body(Kind::Background, PushSubject::Message("msg_1"), None);
-    assert_eq!((message.kind, message.event_id, message.message_id.as_deref()), (PushKind::Background, None, Some("msg_1")));
+    assert_eq!(
+        (message.kind, message.event_id, message.message_id.as_deref()),
+        (PushKind::Background, None, Some("msg_1"))
+    );
     let later = body(Kind::Unknown("digest".into()), PushSubject::Event(id), None);
     assert_eq!(later.kind, PushKind::Unknown);
 

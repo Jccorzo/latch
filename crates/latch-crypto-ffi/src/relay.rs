@@ -372,8 +372,8 @@ pub struct WebPushKey {
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn parse_web_push_key(body: Vec<u8>) -> Result<WebPushKey, LatchError> {
     guard(|| {
-        let key: ProtoWebPushKey = serde_json::from_slice(&body)
-            .map_err(|_| LatchError::InvalidArgument("the body is not a Web Push key"))?;
+        let key: ProtoWebPushKey =
+            serde_json::from_slice(&body).map_err(|_| LatchError::InvalidArgument("the body is not a Web Push key"))?;
         Ok(WebPushKey { key_id: key.key_id, public_key: key.public_key })
     })
 }
@@ -567,11 +567,11 @@ pub struct PushBody {
     pub envelope: Option<Vec<u8>>,
 }
 
-/// Reads what a push carries: one JSON object whose members are all
-/// strings.
+/// Reads what a push carries: the members of one JSON object, all of them
+/// strings. Members this version does not know are ignored.
 ///
-/// - Apple: the member of the notification's payload that is not `aps`, as
-///   JSON.
+/// - Apple: the whole payload (`userInfo`), as JSON. The members sit beside
+///   `aps`, which is ignored.
 /// - Firebase: the message's data, as a JSON object.
 /// - A browser: the bytes of the push message (`event.data`).
 ///

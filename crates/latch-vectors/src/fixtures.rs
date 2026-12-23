@@ -7,8 +7,8 @@ use latch_crypto::decision::SoftwareDecisionKey;
 use latch_crypto::keys::{AgreementKeypair, SigningIdentity};
 use latch_proto::decision::{Decision, DecisionKind, GrantScope, PatternGrant, UserPresence};
 use latch_proto::event::{
-    Action, AgentInfo, Attention, BlobRef, Capabilities, DiffSummary, Event, EventType, InlineHunks,
-    Integrity, LoopInfo, LoopKind, RiskLevel, RunSummary, WorkstationRef, INLINE_PATCH_MAX_BYTES,
+    Action, AgentInfo, Attention, BlobRef, Capabilities, DiffSummary, Event, EventType, InlineHunks, Integrity,
+    LoopInfo, LoopKind, RiskLevel, RunSummary, WorkstationRef, INLINE_PATCH_MAX_BYTES,
 };
 use latch_proto::json_text::JsonText;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform};

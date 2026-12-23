@@ -410,7 +410,8 @@ fn one_poll_takes_everything_the_relay_holds() {
     events.iter().for_each(|event| wks.send(event));
     wks.relay.resolve(&wks.device_id(), &events[4].event_id);
     let items = phone.poll().unwrap().items;
-    let ids: Vec<&str> = items.iter().filter_map(|i| if let Item::Event(e) = i { Some(&*e.event_id) } else { None }).collect();
+    let ids: Vec<&str> =
+        items.iter().filter_map(|i| if let Item::Event(e) = i { Some(&*e.event_id) } else { None }).collect();
     assert_eq!(ids, events.iter().map(|e| e.event_id.as_str()).collect::<Vec<_>>());
     // Each answer lists the resolved event; it is reported once.
     assert_eq!(items.iter().filter(|i| matches!(i, Item::Resolved(_))).count(), 1);

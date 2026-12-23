@@ -7,9 +7,7 @@ use latch_crypto::session::{deflate_for_vectors, deflated_envelope_len, Role};
 use latch_proto::decision::{
     DecisionKind, SignedDecision, MAX_COMMENTS, MAX_COMMENTS_TEXT_BYTES, MAX_COMMENT_TEXT_BYTES, MAX_GRANT_TTL_SECONDS,
 };
-use latch_proto::event::{
-    Capabilities, Event, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary,
-};
+use latch_proto::event::{Capabilities, Event, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary};
 use latch_proto::local::{
     ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, DeviceSummary, GateMode, GateOutcome, LocalErrorCode,
     Notice, Operation, Outcome, PendingSummary, QuotaStatus, RelayDisconnectReason, Request, Response, Verdict,
@@ -724,11 +722,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     // Phone API.
     out.json(
         "phone/pair-complete-request.json",
-        &PairCompleteRequest {
-            device: relay_device(),
-            handshake,
-            push: Some(apns_registration()),
-        },
+        &PairCompleteRequest { device: relay_device(), handshake, push: Some(apns_registration()) },
     );
     out.json(
         "phone/push-registration.json",

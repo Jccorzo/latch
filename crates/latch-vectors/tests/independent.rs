@@ -645,7 +645,15 @@ fn b64url(text: &str) -> Option<Vec<u8>> {
 fn registration_is_valid(json: &str) -> bool {
     let Ok(serde_json::Value::Object(object)) = serde_json::from_str::<serde_json::Value>(json) else { return false };
     let known = [
-        "token", "app_id", "live_activity", "live_activity_token", "environment", "endpoint", "p256dh", "auth", "key_id",
+        "token",
+        "app_id",
+        "live_activity",
+        "live_activity_token",
+        "environment",
+        "endpoint",
+        "p256dh",
+        "auth",
+        "key_id",
     ];
     let present: Vec<&str> =
         known.into_iter().filter(|name| object.get(*name).is_some_and(|value| !value.is_null())).collect();
