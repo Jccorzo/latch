@@ -13,7 +13,7 @@
 mod common;
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -71,8 +71,8 @@ struct ScriptedRelay {
     clock_ahead_ms: Arc<AtomicU64>,
     /// The `backlog` of its next `hello_ack`.
     backlog: Arc<AtomicU32>,
-    /// How many more `pair.init` frames get "later" for an answer.
-    slots_put_off: Arc<AtomicU32>,
+    /// Whether the next `pair.init` gets "later" for an answer.
+    next_slot_put_off: Arc<AtomicBool>,
     orders: mpsc::UnboundedSender<Order>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -101,8 +101,8 @@ impl ScriptedRelay {
         let clock_ahead_ms = Arc::new(AtomicU64::new(0));
         let backlog = Arc::new(AtomicU32::new(backlog));
         let (ahead, announced) = (clock_ahead_ms.clone(), backlog.clone());
-        let slots_put_off = Arc::new(AtomicU32::new(0));
-        let no_slot = slots_put_off.clone();
+        let next_slot_put_off = Arc::new(AtomicBool::new(false));
+        let no_slot = next_slot_put_off.clone();
         let (orders, mut ordered) = mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
             let mut messages = messages.into_iter();
@@ -177,11 +177,7 @@ impl ScriptedRelay {
                     };
                     let answer = match &frame {
                         WorkstationFrame::Ping { t } => Some(json!({"type": "pong", "t": t})),
-                        WorkstationFrame::PairInit { request_id }
-                            if no_slot
-                                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
-                                .is_ok() =>
-                        {
+                        WorkstationFrame::PairInit { request_id } if no_slot.swap(false, Ordering::SeqCst) => {
                             Some(json!({
                                 "type": "error", "code": "rate_limited", "message": "scripted", "reference": request_id,
                             }))
@@ -230,7 +226,7 @@ impl ScriptedRelay {
                 }
             }
         });
-        ScriptedRelay { address, received, logins, clock_ahead_ms, backlog, slots_put_off, orders, task }
+        ScriptedRelay { address, received, logins, clock_ahead_ms, backlog, next_slot_put_off, orders, task }
     }
 
     /// The identifier of every `event.send` so far, copies included.
@@ -804,7 +800,7 @@ async fn a_relay_that_puts_off_a_pairing_frame_does_not_end_the_pairing() {
     let mut world = World::start().await;
     world.stop_daemon().await;
     let scripted = ScriptedRelay::start(Vec::new(), Vec::new()).await;
-    scripted.slots_put_off.store(1, Ordering::SeqCst);
+    scripted.next_slot_put_off.store(true, Ordering::SeqCst);
     let settings = common::settings(world.home.path(), Some(&format!("http://{}", scripted.address)));
     world.daemon = Some(Daemon::start(settings).await.unwrap());
     world.wait_connected(true).await;

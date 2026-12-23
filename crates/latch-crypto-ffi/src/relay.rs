@@ -867,22 +867,18 @@ mod tests {
         for code in ErrorCode::ALL {
             let status = http_status(&code);
             let read = code_for_status(status);
-            let same_status: Vec<ErrorCode> = ErrorCode::ALL.into_iter().filter(|c| http_status(c) == status).collect();
-            assert!(
-                same_status.into_iter().any(|c| RelayErrorCode::from_proto(c) == read),
-                "{status} is read as {read:?}, which the protocol answers with another status"
-            );
+            assert_eq!(read.as_ref().map(http_status), Some(status), "{code:?} is read as {read:?}");
         }
         // The two statuses that stand for two codes each.
-        assert_eq!(code_for_status(400), RelayErrorCode::BadRequest);
-        assert_eq!(code_for_status(429), RelayErrorCode::RateLimited);
+        assert_eq!(code_for_status(400), Some(ErrorCode::BadRequest));
+        assert_eq!(code_for_status(429), Some(ErrorCode::RateLimited));
         // A proxy's 403 is a 401.
-        assert_eq!(code_for_status(403), RelayErrorCode::Unauthorized);
+        assert_eq!(code_for_status(403), Some(ErrorCode::Unauthorized));
         for status in [502, 503, 599] {
-            assert_eq!(code_for_status(status), RelayErrorCode::Internal);
+            assert_eq!(code_for_status(status), Some(ErrorCode::Internal));
         }
         for status in [0, 200, 204, 301, 302, 307, 405, 418, 600] {
-            assert_eq!(code_for_status(status), RelayErrorCode::Unrecognized, "{status}");
+            assert_eq!(code_for_status(status), None, "{status}");
         }
     }
 }
