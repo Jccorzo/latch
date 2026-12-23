@@ -1315,10 +1315,17 @@ So is a `command` of a kind the workstation does not know.
 
 ## Push payloads
 
-For each delivery the relay sends at most one push, through the service the
-device registered with. This section defines what the push carries, where it
-sits in the message of each service, what the relay sets next to it, and
-which envelopes fit in it.
+For each delivery the relay sends one push, through the service the device
+registered with. A relay MAY send the same push again when it does not know
+whether the service took it (no answer, or a failure on the service's side),
+a few times, with growing pauses, and with the same collapse identifier or
+`Topic`, so that a repeat replaces the push before it. It MUST NOT send it
+again once the service took it or refused it for good, after the time in `x`,
+or when the event is over or answered by that device. A phone may therefore
+get one push twice, and that harms nothing.
+
+This section defines what the push carries, where it sits in the message of
+each service, what the relay sets next to it, and which envelopes fit in it.
 
 **A push carries ciphertext, not content.** It holds the envelope and enough
 cleartext routing data for the app to find the session. The visible title and
