@@ -1104,8 +1104,8 @@ from the description UniFFI puts into the built library, the one the Swift
 and Kotlin sources are generated from. `cargo test -p latch-crypto-web`
 fails when a function that Swift and Kotlin have is not exported to
 JavaScript with the same arguments in the same order, or is not on the list
-of functions that are left out on purpose. That list is empty: all 26
-functions are there. A record or an enumeration that gains a field or a case
+of functions that are left out on purpose. That list is empty: every
+function is there. A record or an enumeration that gains a field or a case
 does not compile until the JavaScript side has it too.
 
 ### Loading

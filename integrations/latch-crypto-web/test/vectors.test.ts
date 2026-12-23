@@ -911,7 +911,7 @@ test("one event is fetched by its identifier, and the relay's key without signin
   }
   const entry = { seq: 7, event_id: "evt_1", kind: "alert", expires_at_unix_ms: 1800000000000, ciphertext: base64url(Uint8Array.of(1, 2, 3)) };
   const queued = latch.parseEventResponse(utf8(JSON.stringify(entry)));
-  assert.deepEqual([queued.seq, queued.eventId, queued.kind, toHex(queued.envelope)], [7n, "evt_1", "alert", "010203"]);
+  assert.deepEqual([queued.seq, queued.entryType, queued.eventId, queued.kind, toHex(queued.envelope!)], [7n, "event", "evt_1", "alert", "010203"]);
   // The answer to the other request is a list, and not one entry.
   throwsCode(() => latch.parseEventResponse(utf8(JSON.stringify({ paired: true, events: [entry] }))), "InvalidArgument", "a list");
   const key = latch.webPushKeyRequest(RELAY);

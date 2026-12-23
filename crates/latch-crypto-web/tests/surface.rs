@@ -131,7 +131,7 @@ fn the_typescript_is_complete_and_has_no_untyped_part() {
         };
         assert!(types.contains(&declaration), "{name} is not declared");
     }
-    assert_eq!(surface.errors.len(), 26, "the errors: {:?}", surface.errors);
+    assert_eq!(surface.errors.len(), 28, "the errors: {:?}", surface.errors);
     for error in &surface.errors {
         assert!(types.contains(&format!("  | \"{}\"", error.code)), "{} is not an error code", error.code);
     }
@@ -167,5 +167,5 @@ fn the_typescript_is_complete_and_has_no_untyped_part() {
     }
     let list: serde_json::Value = serde_json::from_str(&surface.json()).expect("the list is JSON");
     assert_eq!(list["functions"].as_array().map(Vec::len), Some(surface.functions.len()));
-    assert_eq!(list["errors"].as_array().map(Vec::len), Some(26));
+    assert_eq!(list["errors"].as_array().map(Vec::len), Some(28));
 }

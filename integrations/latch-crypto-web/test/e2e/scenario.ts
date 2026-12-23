@@ -370,7 +370,7 @@ async function wrongKey(env: Environment): Promise<Facts> {
   await phone.store.update(async (state) => ({ state: withDecisionKey(state!, phone.keys.decisionPublicKey), result: undefined }));
   await phone.decide(event.eventJson, "approve", approve);
   equal((await gateResult(env, gateId)).verdict, "allow", "the daemon's verdict");
-  return { refusedByModule: "InvalidSignature", refusedByDaemon: refused.reason };
+  return { refusedByModule: "InvalidSignature", refusedByDaemon: refused.reason ?? "no reason" };
 }
 
 /** A phone that holds another session than the workstation writes to. */
