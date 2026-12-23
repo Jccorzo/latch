@@ -316,6 +316,34 @@ crate::unknown::unknown_typed!(
     WORKSTATION_FRAME_TYPES
 );
 
+impl WorkstationFrame {
+    /// What an `error` about this frame names in `reference`. `None` for a
+    /// frame that carries no identifier.
+    pub fn reference(&self) -> Option<&str> {
+        match self {
+            WorkstationFrame::PairInit { request_id } | WorkstationFrame::BlobRequest { request_id, .. } => {
+                Some(request_id)
+            }
+            WorkstationFrame::PairAccept { slot_id, .. }
+            | WorkstationFrame::PairReject { slot_id }
+            | WorkstationFrame::PairReveal { slot_id, .. } => Some(slot_id),
+            WorkstationFrame::MessageSend { message_id, .. } | WorkstationFrame::MessageAck { message_id, .. } => {
+                Some(message_id)
+            }
+            WorkstationFrame::EventSend { event_id, .. } | WorkstationFrame::EventResolved { event_id, .. } => {
+                Some(event_id)
+            }
+            WorkstationFrame::DeviceRevoke { device_id } | WorkstationFrame::SessionBrokenSend { device_id, .. } => {
+                Some(device_id)
+            }
+            WorkstationFrame::Hello { .. }
+            | WorkstationFrame::DecisionAck { .. }
+            | WorkstationFrame::Ping { .. }
+            | WorkstationFrame::Unknown(_) => None,
+        }
+    }
+}
+
 /// Frames the relay sends.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type")]

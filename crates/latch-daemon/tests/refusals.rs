@@ -20,9 +20,10 @@ use common::{Conn, Gate, Phone, World, STEP};
 use futures_util::{SinkExt, StreamExt};
 use latch_daemon::Daemon;
 use latch_proto::decision::{DecisionKind, UserPresence};
+use latch_proto::ids::unix_ms;
 use latch_proto::local::{DecidedBy, GateOutcome, Operation, Outcome, Verdict};
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
-use latch_proto::relay::{hello_signing_input, Quota, RelayDevice, RelayFrame, WorkstationFrame};
+use latch_proto::relay::{hello_signing_input, ErrorCode, Quota, RelayDevice, RelayFrame, WorkstationFrame};
 use latch_testphone::{AgentSession, DecideOptions};
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -471,6 +472,65 @@ async fn a_result_the_relay_puts_off_goes_out_again_and_is_not_told_twice() {
     // `tell_commands` runs once a second.
     tokio::time::sleep(Duration::from_millis(1500)).await;
     assert_eq!(scripted.messages().len(), 2);
+    world.stop().await;
+}
+
+/// A relay that says nothing at all about a message has lost it, or the
+/// connection: the daemon starts a new one and sends the same bytes again.
+/// Nothing else would bring them out before the connection breaks by itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_result_the_relay_does_not_answer_goes_out_again_on_a_new_connection() {
+    let mut world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let device = paired_device(&world, &phone);
+    world.stop_daemon().await;
+    // A stop whose phone has not been told what became of it.
+    let wish = json!({
+        "session": {"harness": "claude-code", "session_id": "session-9"}, "device_id": phone.device_id,
+        "stop_run": true, "reason": "stop", "stage": "given", "at_unix_ms": unix_ms(), "ends_run": true,
+        "command": {"command_id": "cmd_1", "counts_until_unix_ms": unix_ms() + 600_000, "told": false},
+    });
+    std::fs::write(world.home.path().join("stops.json"), json!({"version": 1, "wishes": [wish]}).to_string()).unwrap();
+
+    let answers = vec![Reply::Silence, Reply::Silence, Reply::Accept];
+    let scripted = ScriptedRelay::start_with(vec![device], Vec::new(), &["messages", "commands"], answers, 0).await;
+    let mut settings = common::settings(world.home.path(), Some(&format!("http://{}", scripted.address)));
+    settings.relay_accept_wait = Duration::from_millis(300);
+    world.daemon = Some(Daemon::start(settings).await.unwrap());
+    scripted.wait_until("a third copy after two without an answer", |relay| relay.messages().len() == 3).await;
+    let copies = scripted.messages();
+    assert!(copies[0] == copies[1] && copies[1] == copies[2], "the result was sealed again");
+    assert_eq!(scripted.logins.lock().unwrap().len(), 3, "one login for each copy");
+    // Taken: it does not go out a fourth time.
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    assert_eq!(scripted.messages().len(), 3);
+    assert_eq!(scripted.logins.lock().unwrap().len(), 3);
+    world.stop().await;
+}
+
+/// `event.resolved` has no answer. A relay that dropped it says "later" and
+/// names the event, and the same frame goes out again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_of_an_event_that_the_relay_dropped_goes_out_again() {
+    let mut world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let device = paired_device(&world, &phone);
+    world.stop_daemon().await;
+    let script = vec![vec![Reply::Accept]];
+    let scripted = ScriptedRelay::start_with(vec![device], script, &["results"], Vec::new(), 0).await;
+    let settings = common::settings(world.home.path(), Some(&format!("http://{}", scripted.address)));
+    world.daemon = Some(Daemon::start(settings).await.unwrap());
+    world.wait_connected(true).await;
+    let (outcome, _) = answer(&world, Gate::bash("npm install left-pad").max_wait(500)).await;
+    let event_id = outcome.event_id.expect("the relay took the event");
+    scripted.wait_until("the end of the event", |relay| relay.resolved(&event_id) == 1).await;
+    scripted.order(Order::Send(RelayFrame::Error {
+        code: ErrorCode::RateLimited,
+        message: "too many frames; this one was dropped".into(),
+        reference: Some(event_id.clone()),
+    }));
+    scripted.wait_until("the end of the event again", |relay| relay.resolved(&event_id) == 2).await;
+    assert_eq!(scripted.logins.lock().unwrap().len(), 1, "on the same connection");
     world.stop().await;
 }
 

@@ -27,6 +27,17 @@ async fn send_error(socket: &mut WebSocket, code: ErrorCode, message: &str) {
     send(socket, &RelayFrame::Error { code, message: message.to_owned(), reference: None }).await;
 }
 
+/// The answer to a frame over the rate limit. It names the frame:
+/// `event.resolved` has no answer when all is well, so the workstation could
+/// not know otherwise that this one was dropped.
+fn dropped(frame: &WorkstationFrame) -> RelayFrame {
+    RelayFrame::Error {
+        code: ErrorCode::RateLimited,
+        message: "too many frames; this one was dropped".into(),
+        reference: frame.reference().map(str::to_owned),
+    }
+}
+
 /// What the next message from the workstation turned out to be.
 enum Incoming {
     Frame(WorkstationFrame),
@@ -208,7 +219,7 @@ async fn login_and_serve(
                 }
                 Incoming::Frame(frame) => {
                     if !bucket.take(Instant::now()) {
-                        send_error(socket, ErrorCode::RateLimited, "too many frames; this one was dropped").await;
+                        alive = send(socket, &dropped(&frame)).await;
                         continue;
                     }
                     let replies = shared.state().handle_frame(unix_ms(), &workstation_id, frame, upload_base);

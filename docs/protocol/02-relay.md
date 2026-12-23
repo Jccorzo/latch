@@ -775,7 +775,10 @@ What a relay does with it:
 
 The frame has no answer, so a workstation keeps it and sends it again after
 every login: until the event's expiry or for ten minutes after the event
-ended, whichever is later.
+ended, whichever is later. When the relay says that it did not take the frame
+now (`rate_limited` or `internal`, with the event in `reference`), the
+workstation sends it again on the same connection, after two seconds and then
+after twice as long each time, up to a minute.
 
 ## Message frames
 
@@ -849,7 +852,11 @@ the same frame again after a login. A `message_id` the relay has taken is
 accepted again and stored once, whatever the rest of the frame says. After
 `rate_limited` and `internal` the reference workstation sends the frame again
 on the same connection: after two seconds, then after twice as long each
-time, up to ten minutes apart. Every other code is final.
+time, up to ten minutes apart. Every other code is final. When the relay
+gives no answer at all, the connection is not to be trusted: the reference
+workstation starts a new one after three seconds and sends the frame again,
+and waits twice as long after each further try, up to five minutes. It does
+the same for an `event.send` without an answer.
 
 ### `message` (relay to workstation)
 
@@ -1136,7 +1143,15 @@ relay policy
 |:--|:--|:--|
 | `code` | yes | One of the codes below |
 | `message` | yes | Text for logs. Not for parsing |
-| `reference` | no | The `request_id`, `event_id`, `slot_id`, `message_id` or `device_id` the error is about |
+| `reference` | no | The `request_id`, `event_id`, `slot_id`, `message_id` or `device_id` the error is about. Left out when the frame has none (`decision.ack`), or could not be read |
+
+**A relay MUST NOT drop a frame in silence.** When it does not act on a frame
+it could read, over a rate limit for example, it answers with an `error` that
+names the frame in `reference`, or it closes the connection. `event.resolved`
+and the acknowledgements have no answer when all is well, so a workstation
+cannot notice such a loss by itself. The identifier that names a frame is the
+first of these it has: `request_id`, `slot_id`, `message_id`, `event_id`,
+`device_id`.
 
 | Code | Meaning |
 |:--|:--|

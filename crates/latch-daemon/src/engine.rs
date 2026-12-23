@@ -272,14 +272,20 @@ struct Outgoing {
     retry_at: Option<Instant>,
 }
 
-impl Outgoing {
-    /// How long the relay gets to answer this frame before the connection
-    /// is started over. It grows with each try.
-    fn patience(&self, accept_wait: Duration) -> Duration {
-        let doubled = accept_wait.saturating_mul(1 << self.sends.saturating_sub(1).min(8));
-        doubled.min(MAX_ACCEPT_PATIENCE).max(accept_wait)
-    }
+/// How long the relay gets to answer a frame that was sent `sends` times
+/// before the connection is started over. It grows with each try.
+fn patience(sends: u32, accept_wait: Duration) -> Duration {
+    let doubled = accept_wait.saturating_mul(1 << sends.saturating_sub(1).min(8));
+    doubled.min(MAX_ACCEPT_PATIENCE).max(accept_wait)
+}
 
+/// How long after the `times`th "later" of the relay the same frame goes
+/// out again.
+fn later(times: u32, longest: Duration) -> Duration {
+    RETRY_MIN.saturating_mul(1 << times.saturating_sub(1).min(16)).min(longest)
+}
+
+impl Outgoing {
     fn sent_again(&mut self) {
         self.sends += 1;
         self.accepted = false;
@@ -293,6 +299,25 @@ impl Outgoing {
 struct Resolved {
     frame: WorkstationFrame,
     keep_until_unix_ms: u64,
+    /// How often the relay answered "later".
+    put_off: u32,
+    /// When to send the frame again on this connection. The frame has no
+    /// answer when all is well, so nothing else brings it out again before
+    /// the next login.
+    retry_at: Option<Instant>,
+}
+
+impl Resolved {
+    /// The frame as this relay takes it: one that does not carry results
+    /// hears only that the event is over.
+    fn frame_for(&self, relay_can: RelayCan) -> WorkstationFrame {
+        match &self.frame {
+            WorkstationFrame::EventResolved { event_id, .. } if !relay_can.results => {
+                WorkstationFrame::EventResolved { event_id: event_id.clone(), deliveries: Vec::new() }
+            }
+            frame => frame.clone(),
+        }
+    }
 }
 
 /// What the relay of the current connection said it can do
@@ -322,6 +347,18 @@ struct OutMessage {
     put_off: u32,
     /// When to send the frame again on this connection.
     retry_at: Option<Instant>,
+    /// How often it was sent, and when last. A relay that gives no answer
+    /// at all gets a new connection.
+    sends: u32,
+    last_sent: Instant,
+}
+
+impl OutMessage {
+    fn sent_again(&mut self) {
+        self.sends += 1;
+        self.last_sent = Instant::now();
+        self.retry_at = None;
+    }
 }
 
 /// A `decision` frame.
@@ -1242,9 +1279,40 @@ impl Engine {
             if state.resolved.len() >= MAX_RESOLVED_KEPT {
                 state.resolved.pop_first();
             }
-            state.resolved.insert(event_id.clone(), Resolved { frame: frame.clone(), keep_until_unix_ms });
+            let kept = Resolved { frame: frame.clone(), keep_until_unix_ms, put_off: 0, retry_at: None };
+            state.resolved.insert(event_id.clone(), kept);
         }
-        let _ = self.link.send(&frame);
+        self.send_kept(&frame);
+    }
+
+    /// Sends a frame that is kept until the relay has it. When too many
+    /// frames wait for the connection already, this one goes out a little
+    /// later.
+    fn send_kept(&self, frame: &WorkstationFrame) {
+        if self.link.send(frame) != Err(SendError::Busy) {
+            return;
+        }
+        let at = Some(Instant::now() + RETRY_MIN);
+        let mut state = self.state();
+        match frame {
+            WorkstationFrame::EventSend { event_id, .. } => {
+                if let Some(sent) = state.outbox.get_mut(event_id) {
+                    sent.retry_at = at;
+                }
+            }
+            WorkstationFrame::EventResolved { event_id, .. } => {
+                if let Some(kept) = state.resolved.get_mut(event_id) {
+                    kept.retry_at = at;
+                }
+            }
+            WorkstationFrame::MessageSend { message_id, .. } => {
+                if let Some(kept) = state.messages.get_mut(message_id) {
+                    kept.retry_at = at;
+                }
+            }
+            // The others go out after the next login.
+            _ => {}
+        }
     }
 
     /// Seals a message that is not an event for one device and hands it to
@@ -1306,11 +1374,19 @@ impl Engine {
             if state.messages.len() >= MAX_MESSAGES_KEPT {
                 state.messages.pop_first();
             }
-            let kept =
-                OutMessage { frame: frame.clone(), device_id, keep_until_unix_ms, about, put_off: 0, retry_at: None };
+            let kept = OutMessage {
+                frame: frame.clone(),
+                device_id,
+                keep_until_unix_ms,
+                about,
+                put_off: 0,
+                retry_at: None,
+                sends: 1,
+                last_sent: Instant::now(),
+            };
             state.messages.insert(message_id, kept);
         }
-        let _ = self.link.send(&frame);
+        self.send_kept(&frame);
         true
     }
 
@@ -2607,17 +2683,31 @@ impl Engine {
                         // No answer at all: the connection is not to be
                         // trusted. After the next login everything that is
                         // unanswered goes out again.
-                        None if sent.last_sent.elapsed() >= sent.patience(accept_wait) => {
+                        None if sent.last_sent.elapsed() >= patience(sent.sends, accept_wait) => {
                             sent.unanswered = true;
                             restart = true;
                         }
                         None => {}
                     }
                 }
-                for kept in state.messages.values_mut() {
+                if state.relay_can.messages {
+                    for kept in state.messages.values_mut() {
+                        match kept.retry_at {
+                            Some(at) if at <= Instant::now() => {
+                                kept.sent_again();
+                                resend.push(kept.frame.clone());
+                            }
+                            Some(_) => {}
+                            None if kept.last_sent.elapsed() >= patience(kept.sends, accept_wait) => restart = true,
+                            None => {}
+                        }
+                    }
+                }
+                let can = state.relay_can;
+                for kept in state.resolved.values_mut() {
                     if kept.retry_at.is_some_and(|at| at <= Instant::now()) {
                         kept.retry_at = None;
-                        resend.push(kept.frame.clone());
+                        resend.push(kept.frame_for(can));
                     }
                 }
                 // The relay stopped in the middle of what it said it sends
@@ -2648,7 +2738,7 @@ impl Engine {
             self.link.restart();
         } else {
             for frame in resend {
-                let _ = self.link.send(&frame);
+                self.send_kept(&frame);
             }
         }
         for resolution in overdue {
@@ -2704,9 +2794,12 @@ impl Engine {
                         // frame is the one that was kept, with its results;
                         // when they are still being sealed, the frame goes
                         // out as soon as they are.
-                        let frame = self.state().resolved.get(&event_id).map(|kept| kept.frame.clone());
+                        let frame = {
+                            let state = self.state();
+                            state.resolved.get(&event_id).map(|kept| kept.frame_for(state.relay_can))
+                        };
                         if let Some(frame) = frame {
-                            let _ = self.link.send(&frame);
+                            self.send_kept(&frame);
                         }
                     }
                 }
@@ -2823,15 +2916,13 @@ impl Engine {
             // What was made for a relay that could take it is not sent to
             // one that cannot.
             let can = state.relay_can;
-            frames.extend(state.resolved.values().map(|kept| match &kept.frame {
-                WorkstationFrame::EventResolved { event_id, .. } if !can.results => {
-                    WorkstationFrame::EventResolved { event_id: event_id.clone(), deliveries: Vec::new() }
-                }
-                frame => frame.clone(),
+            frames.extend(state.resolved.values_mut().map(|kept| {
+                kept.retry_at = None;
+                kept.frame_for(can)
             }));
             if can.messages {
                 frames.extend(state.messages.values_mut().map(|kept| {
-                    kept.retry_at = None;
+                    kept.sent_again();
                     kept.frame.clone()
                 }));
             }
@@ -2842,9 +2933,7 @@ impl Engine {
         }
         let resent = frames.len();
         for frame in frames {
-            if self.link.send(&frame).is_err() {
-                break;
-            }
+            self.send_kept(&frame);
         }
         for resolution in orphaned {
             self.settle(resolution);
@@ -3135,8 +3224,8 @@ impl Engine {
         }
         // "Later". It can be a long while, when the day's messages are used
         // up.
-        let wait = RETRY_MIN.saturating_mul(1 << kept.put_off.min(16)).min(MESSAGE_RETRY_MAX);
         kept.put_off = kept.put_off.saturating_add(1);
+        let wait = later(kept.put_off, MESSAGE_RETRY_MAX);
         kept.retry_at = Some(Instant::now() + wait);
         Some(Some(wait))
     }
@@ -3176,6 +3265,14 @@ impl Engine {
                 }
                 return;
             }
+            // "Later" can be about the `event.resolved` as well: it names
+            // the same event.
+            if matches!(code, Some(ErrorCode::RateLimited | ErrorCode::Internal)) {
+                if let Some(kept) = state.resolved.get_mut(&reference) {
+                    kept.put_off = kept.put_off.saturating_add(1);
+                    kept.retry_at = Some(Instant::now() + later(kept.put_off, RETRY_MAX));
+                }
+            }
             // An error about an event the relay had accepted is about
             // something else, such as an `event.resolved` for an event the
             // relay already dropped.
@@ -3186,7 +3283,7 @@ impl Engine {
             // took the frame: the sealed bytes are kept and sent again. The
             // sequence number is not taken back, and nothing is sealed anew.
             if matches!(code, Some(ErrorCode::RateLimited | ErrorCode::Internal)) {
-                let wait = RETRY_MIN.saturating_mul(1 << waiting.sends.saturating_sub(1).min(8)).min(RETRY_MAX);
+                let wait = later(waiting.sends, RETRY_MAX);
                 waiting.unanswered = true;
                 waiting.retry_at = Some(Instant::now() + wait);
                 self.log.warn(

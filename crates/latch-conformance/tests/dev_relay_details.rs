@@ -170,6 +170,18 @@ async fn frames_on_one_socket_are_rate_limited() {
     // The burst is five. The rest were dropped, each with an error frame,
     // and the connection stayed open to deliver those.
     assert_eq!((pongs, limited), (5, 7));
+
+    // `event.resolved` has no answer, so only the name in the error tells
+    // the workstation that this one was lost.
+    let event_id = new_id(EVENT_PREFIX);
+    let frame = WorkstationFrame::EventResolved { event_id: event_id.clone(), deliveries: Vec::new() };
+    workstation.send(&frame).await.unwrap();
+    match workstation.recv().await.unwrap() {
+        Received::Frame(RelayFrame::Error { code: ErrorCode::RateLimited, reference, .. }) => {
+            assert_eq!(reference, Some(event_id));
+        }
+        other => panic!("unexpected: {other:?}"),
+    }
     relay.shutdown().await;
 }
 
