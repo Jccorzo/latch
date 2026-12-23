@@ -567,10 +567,23 @@ Signed. Returns what the relay holds for the device.
       "kind": "alert",
       "expires_at_unix_ms": 1800001800000,
       "ciphertext": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U"
+    },
+    {
+      "seq": 5,
+      "type": "message",
+      "message_id": "msg_00000000000000000000000021",
+      "kind": "alert",
+      "expires_at_unix_ms": 1800003631000,
+      "ciphertext": "AgEAXl5eXl5eXl5eXl5eXl5eXgAAAAAAAAAAAAAAAjIyMjIyMjIyMjIyMjIyMjIAAAAAAAAAAu6nz7DQMPTToTI07SEOhUHLY0P3W36GDdXW8iUJrhF1UmcuLfNqxlsGTqwYJVUOc6CugNKrndWsGicNBKo2u06znbA48bVXoMKWdBt2YymTrsnavgzRLmLfHGH8L6lbi4tSs4DP6pUht6lnzMHu1GKnLzxyMi2IdU5VOR29MfpJyiyFIqvGwGwR6FARtn84agA7kxj0yexgta7LFkj_ZgT18rHOi8aCUrCIswV8cwZepAym_-7krkkqpXWNn8UJ87j3imMTXFrq9QHRiD3DRcO-PbKNPFssYAPkQbq4izuKwg2Gokn3F87ub7RDZ2jSHNuX7h9jc9IxcYsyuCJu79w5upJ_hjSjNCAP6IYCn2J4ivzjac6GJDyed0Q1zFQ4aVvjzAs0-JegXh9Ry6EwQW3E57uua_JM0KXNCb04FuADQF9t__5vWsg5vyvJ4TRK0dtb17havu_0u7FAgNYjohWkR8zZAnd0dK2jjSAzjbUkOy-9F80kQQuV_4Ej9oM0ToPvgy9uz_e-zQf5nClgY9L_IpZgrZLTrF_Ky2blpijuYK43GhZdq9wRBqPD1MGiym_EzwoeBMQ9WBpF8HOleZiHyx2A20zAULaKx2zfciiVE7YjHCTHO5Nu6p8EA6tApSarsTzTHePyOuzEy-BMk-2W3f-mi1pOyk8ahW-SLFUygJ4YKOTq7PEvFsUd3nPrVg"
+    },
+    {
+      "seq": 7,
+      "type": "resolved",
+      "event_id": "evt_00000000000000000000000004",
+      "kind": "background",
+      "expires_at_unix_ms": 1800086431000,
+      "ciphertext": "AgEAXl5eXl5eXl5eXl5eXl5eXgAAAAAAAAAAAAAAAzIyMjIyMjIyMjIyMjIyMjIAAAAAAAAAA3jRYcG_Z-P4e-XBQERTP7PdZPA6veT-KF0KnDk5eekyY73cr50ttD1glEviaBgO21qK0M66jX3oFoBVUCtXLsltzWayYIJITh3O4fnKZnD4QNjw5qaPPVR_Hn9UcNMvMjzFIWJ0m4fxOZPu7B9Tbf5j_v1UDlIFBtb_f_OkfAIpoNz-V7jJvmp3FAjbJe52AaUBMW4RWeXW2McSEcZIZNDolQrou95192woJYpeLKEFp1Hqa6UJqMpmnFWYZCIpg2mpBDWmUm3cQJh1TzLbFhsNOVKd21kUhgD21qa5aaqW9ev5oPjOXc1pmHrMLD2uAM167wpKoLVY-cruKPW_sy5pMZdulmhVQ-mn1y8jDO0E9vKX-_ApHy-L4V678e38jIOdJZbkhH2q1o3g1Q1043QQzKuPj9A6Mit5a1gOUa3qkex1GqBQOukcho8KI_fg6-8_fr8fQXkbkUibTOKds_WswK82GLWw7ugzXEHyL8aESnCIRJ9NBePPtrEXznUrXyHvkdcBJnThj3ahxDuIHp8GMlLNbQJz0PzQI8Fci5v2Kb3hbe3e8j2pSLdV2A3WOsvddqVnwmAxXyLlxF54ApmR6AzsK_FNniW39xb4bJOlgv1eurHiofxoP2VhMuTA79A737aMefRJQ2zoMSkcUyMfOc6NHMBZfv5WsZWLpbcSjC8kbtBxeyR3MvTBUX0X1Q"
     }
-  ],
-  "resolved": [
-    "evt_00000000000000000000000012"
   ],
   "paired": true
 }
@@ -608,7 +621,6 @@ While a pairing waits for the user, the answer looks like this:
 ```json
 {
   "events": [],
-  "resolved": [],
   "paired": false,
   "pairing_reveal": "CwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCwsLCws"
 }
@@ -632,7 +644,6 @@ carries it.
 ```json
 {
   "events": [],
-  "resolved": [],
   "paired": true,
   "session_broken": {
     "workstation_id": "wks_00000000000000000000000001",

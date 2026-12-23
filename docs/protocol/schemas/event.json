@@ -272,11 +272,6 @@
           "type": "string"
         },
         {
-          "const": "EVENT_RESOLVED",
-          "description": "An earlier event was decided elsewhere. Clears it on other devices.",
-          "type": "string"
-        },
-        {
           "const": "ATTENTION",
           "description": "The agent needs its user: it waits for input, or has something to\nsay. Informational; the text is in [`Event::attention`].",
           "type": "string"
@@ -573,13 +568,6 @@
     "redacted": {
       "description": "True when the phone sees a scrubbed form of this event: somewhere in\nit the workstation replaced a secret with a marker, cut long text, or\nleft a part out. For the action alone see [`Action::redacted`].",
       "type": "boolean"
-    },
-    "resolves_event_id": {
-      "description": "For `EVENT_RESOLVED`: the event that was decided elsewhere.",
-      "type": [
-        "string",
-        "null"
-      ]
     },
     "run_summary": {
       "anyOf": [

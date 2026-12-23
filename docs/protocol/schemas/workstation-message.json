@@ -174,6 +174,35 @@
       },
       "type": "object"
     },
+    "DecisionOutcome": {
+      "anyOf": [
+        {
+          "const": "accepted",
+          "description": "The decision this device sent passed every check and was carried\nout.",
+          "type": "string"
+        },
+        {
+          "const": "refused",
+          "description": "The decision this device sent was not carried out. `reason` says\nwhy.",
+          "type": "string"
+        },
+        {
+          "const": "too_late",
+          "description": "The decision this device sent came for an event that was not\nwaiting: it had its answer, it had ended, or the workstation no\nlonger knows it. The decision was not looked at further.",
+          "type": "string"
+        },
+        {
+          "const": "resolved",
+          "description": "The event is over, and no decision of this device ended it.",
+          "type": "string"
+        },
+        {
+          "description": "A value this version does not know, kept as it was read.",
+          "type": "string"
+        }
+      ],
+      "description": "What became of a decision, or of an event, as one device is told it in a\n[`WorkstationMessage::DecisionResult`]. An open enumeration."
+    },
     "DiffSummary": {
       "properties": {
         "deletions": {
@@ -248,6 +277,45 @@
         "deletions"
       ],
       "type": "object"
+    },
+    "EndedBy": {
+      "anyOf": [
+        {
+          "const": "this_device",
+          "description": "A decision of the device that reads the message.",
+          "type": "string"
+        },
+        {
+          "const": "other_device",
+          "description": "A decision of another device paired with the workstation.",
+          "type": "string"
+        },
+        {
+          "const": "workstation",
+          "description": "The user answered on the workstation itself.",
+          "type": "string"
+        },
+        {
+          "const": "policy",
+          "description": "A rule on the workstation.",
+          "type": "string"
+        },
+        {
+          "const": "timeout",
+          "description": "Nobody answered before the event's time ran out.",
+          "type": "string"
+        },
+        {
+          "const": "withdrawn",
+          "description": "The request was taken back, or could no longer be answered: the\nagent got its answer some other way, the program that asked went\naway, or the workstation stopped. Nobody decided.",
+          "type": "string"
+        },
+        {
+          "description": "A value this version does not know, kept as it was read.",
+          "type": "string"
+        }
+      ],
+      "description": "Who or what ended an event, as a device is told it in a\n[`WorkstationMessage::DecisionResult`]. An open enumeration."
     },
     "Event": {
       "properties": {
@@ -324,13 +392,6 @@
           "description": "True when the phone sees a scrubbed form of this event: somewhere in\nit the workstation replaced a secret with a marker, cut long text, or\nleft a part out. For the action alone see [`Action::redacted`].",
           "type": "boolean"
         },
-        "resolves_event_id": {
-          "description": "For `EVENT_RESOLVED`: the event that was decided elsewhere.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
         "run_summary": {
           "anyOf": [
             {
@@ -384,11 +445,6 @@
         {
           "const": "RUN_COMPLETE",
           "description": "The agent stopped. Informational.",
-          "type": "string"
-        },
-        {
-          "const": "EVENT_RESOLVED",
-          "description": "An earlier event was decided elsewhere. Clears it on other devices.",
           "type": "string"
         },
         {
@@ -555,8 +611,7 @@
       "type": "object"
     },
     "RefusalReason": {
-      "description": "Why a workstation did not accept a decision. One value for each check of\n`latch_crypto::decision::check`, in the order the checks run.",
-      "oneOf": [
+      "anyOf": [
         {
           "const": "wrong_target",
           "description": "The decision names another event, workstation or device.",
@@ -611,8 +666,23 @@
           "const": "invalid_comments",
           "description": "A line comment names a path the event does not list, has no line or\nno text, or the comments are over a limit.",
           "type": "string"
+        },
+        {
+          "const": "decided_before_issued",
+          "description": "The decision says it was made more than [`MAX_CLOCK_SKEW_MS`] before\nthe event was issued. The device's clock is behind the\nworkstation's by more than the allowance.",
+          "type": "string"
+        },
+        {
+          "const": "denied_by_policy",
+          "description": "The decision passed every check, and a rule on the workstation\ndenies the action with the arguments the phone edited. The event is\nover: the action was denied.",
+          "type": "string"
+        },
+        {
+          "description": "A value this version does not know, kept as it was read.",
+          "type": "string"
         }
-      ]
+      ],
+      "description": "Why a workstation did not accept a decision.\n\nAn open enumeration: a phone that meets a reason it does not know shows\nthe decision as refused without saying why."
     },
     "RiskLevel": {
       "anyOf": [
@@ -666,7 +736,7 @@
             "enum": [
               "paired",
               "event",
-              "decision_refused"
+              "decision_result"
             ]
           },
           "type": "string"
@@ -733,25 +803,52 @@
       "type": "object"
     },
     {
-      "description": "The workstation read a decision from this device and did not accept\nit. The event is still waiting unless something else ended it; the\nphone may send another decision.",
+      "description": "The result of a decision, or the end of an event.\n\nA workstation sends it in two cases. When an event is over, every\ndevice the event was sent to gets one, so that each can clear the\nevent and say how it ended. And when a decision was not carried out,\nthe device that sent it gets one, alone.",
       "properties": {
+        "decided_by": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EndedBy"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Who or what ended the event. Absent while the event is not over,\nand when the workstation does not know."
+        },
         "event_id": {
-          "description": "The event the refused decision named.",
+          "description": "The event.",
           "type": "string"
         },
+        "event_over": {
+          "description": "Whether the event is over. While it is not, the phone may send\nanother decision. A phone goes by this field and not by\n`outcome`: an accepted decision need not end an event.",
+          "type": "boolean"
+        },
+        "outcome": {
+          "$ref": "#/$defs/DecisionOutcome",
+          "description": "What became of this device's decision, or of the event."
+        },
         "reason": {
-          "$ref": "#/$defs/RefusalReason",
-          "description": "Why. One of a fixed list; there is no free text."
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RefusalReason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Why, for `refused`. Absent otherwise."
         },
         "type": {
-          "const": "decision_refused",
+          "const": "decision_result",
           "type": "string"
         }
       },
       "required": [
         "type",
         "event_id",
-        "reason"
+        "outcome",
+        "event_over"
       ],
       "type": "object"
     },

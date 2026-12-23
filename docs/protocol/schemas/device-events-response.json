@@ -20,6 +20,30 @@
         }
       ]
     },
+    "EntryType": {
+      "anyOf": [
+        {
+          "const": "event",
+          "description": "An event. An entry without `type` is one.",
+          "type": "string"
+        },
+        {
+          "const": "message",
+          "description": "An envelope that is not an event: the workstation sent it with\n`message.send`.",
+          "type": "string"
+        },
+        {
+          "const": "resolved",
+          "description": "An event is over. The entry may carry the result for this device.",
+          "type": "string"
+        },
+        {
+          "description": "A type this version does not know.",
+          "type": "string"
+        }
+      ],
+      "description": "What an entry of the events answer is.\n\nAn open enumeration: a phone skips an entry of a type it does not know,\nand still counts its `seq` as read."
+    },
     "NoticeSender": {
       "description": "Which side of a pairing sent a notice. A closed enumeration: a notice\nwith any other value is refused.",
       "oneOf": [
@@ -36,35 +60,51 @@
       ]
     },
     "QueuedEvent": {
-      "description": "One event waiting for a device.",
+      "description": "One entry of the events answer: an event waiting for a device, a message\nthat is not an event, or the word that an event is over.",
       "properties": {
         "ciphertext": {
-          "type": "string"
+          "description": "The envelope. Left out for an event that is over when the\nworkstation gave no result for this device.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "event_id": {
+          "description": "The event, or the event that is over. Left out for a message.",
           "type": "string"
         },
         "expires_at_unix_ms": {
+          "description": "When the relay drops the entry.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
         "kind": {
-          "$ref": "#/$defs/DeliveryKind"
+          "$ref": "#/$defs/DeliveryKind",
+          "description": "How the relay announced the entry. `background` for an entry that\nwas not announced as an alert."
+        },
+        "message_id": {
+          "description": "The message's identifier, for a message only.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "seq": {
           "description": "The relay's delivery counter for this device, starting at 1. It is not\nthe envelope's sequence number.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "type": {
+          "$ref": "#/$defs/EntryType",
+          "description": "What the entry is. Left out for an event."
         }
       },
       "required": [
         "seq",
-        "event_id",
         "kind",
-        "expires_at_unix_ms",
-        "ciphertext"
+        "expires_at_unix_ms"
       ],
       "type": "object"
     },
@@ -113,6 +153,7 @@
   "description": "Response of `GET /v1/devices/{device_id}/events?after={seq}`.",
   "properties": {
     "events": {
+      "description": "The entries with a counter above `after`, at most a page of them,\nlowest first is not promised: a phone sorts by `seq`.",
       "items": {
         "$ref": "#/$defs/QueuedEvent"
       },
@@ -129,13 +170,6 @@
         "null"
       ]
     },
-    "resolved": {
-      "description": "Event identifiers resolved since `after`; the phone clears them.",
-      "items": {
-        "type": "string"
-      },
-      "type": "array"
-    },
     "session_broken": {
       "anyOf": [
         {
@@ -150,7 +184,6 @@
   },
   "required": [
     "events",
-    "resolved",
     "paired"
   ],
   "title": "DeviceEventsResponse",

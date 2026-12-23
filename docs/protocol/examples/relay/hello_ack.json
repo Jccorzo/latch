@@ -8,6 +8,9 @@
     "period_ends_unix_ms": 1801440000000
   },
   "features": [
+    "decision_ack",
+    "results",
+    "messages",
     "example_feature"
   ],
   "server_time_unix_ms": 1800000000000,
@@ -16,5 +19,6 @@
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
       "auth_key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc"
     }
-  ]
+  ],
+  "backlog": 1
 }

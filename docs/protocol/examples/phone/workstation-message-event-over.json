@@ -1,0 +1,7 @@
+{
+  "type": "decision_result",
+  "event_id": "evt_00000000000000000000000004",
+  "outcome": "resolved",
+  "event_over": true,
+  "decided_by": "other_device"
+}

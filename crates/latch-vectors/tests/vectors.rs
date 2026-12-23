@@ -107,12 +107,13 @@ fn decision_vectors_hold() {
         "incomplete",
         "unexpected_field",
         "invalid_grant",
+        "decided_before_issued",
     ] {
         assert!(errors.contains(required), "no rejection with {required}");
     }
     // The names are the wire names of the refusal a phone is sent.
     let reasons: std::collections::BTreeSet<&str> =
-        latch_proto::phone::RefusalReason::ALL.iter().map(|r| r.as_wire()).collect();
+        latch_proto::phone::RefusalReason::CHECKS.iter().map(|r| r.as_wire()).collect();
     assert_eq!(errors, reasons);
     // The presence rule is shown from each side, and the notice exception.
     let names: Vec<&str> = file.rejections.iter().map(|r| r.name.as_str()).collect();
