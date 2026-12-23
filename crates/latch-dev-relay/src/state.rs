@@ -1284,12 +1284,7 @@ impl State {
     /// socket, and delivered again after every login until the workstation
     /// acknowledges it (`message.ack`), its time is over, or the device is
     /// revoked. It counts against no push quota: it causes no push.
-    pub(crate) fn phone_message(
-        &mut self,
-        now: u64,
-        device_id: &str,
-        request: MessageRequest,
-    ) -> Result<(), Refusal> {
+    pub(crate) fn phone_message(&mut self, now: u64, device_id: &str, request: MessageRequest) -> Result<(), Refusal> {
         self.prune(now);
         if !self.settings.new_frames {
             return Err(Refusal::new(ErrorCode::NotFound, "no such route"));
@@ -1303,8 +1298,7 @@ impl State {
         let (message_id, seq) = (request.message_id.clone(), self.next_arrival);
         let (counts, limit) = (&mut self.messages_today, self.settings.limits.max_messages_per_day);
         let may_pass = || counts.take(now, device_id, Direction::ToWorkstation, limit);
-        let Taking::New(frame) =
-            self.phone_messages.take(now, seq, &workstation_id, device_id, request, may_pass)?
+        let Taking::New(frame) = self.phone_messages.take(now, seq, &workstation_id, device_id, request, may_pass)?
         else {
             return Ok(());
         };

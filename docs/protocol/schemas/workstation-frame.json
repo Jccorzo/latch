@@ -165,6 +165,7 @@
               "event.resolved",
               "decision.ack",
               "message.send",
+              "message.ack",
               "blob.request",
               "device.revoke",
               "session.broken.send",
@@ -427,6 +428,27 @@
         "device_id",
         "expires_at_unix_ms",
         "ciphertext"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The workstation is done with the message of a phone that the relay\npassed it in a `message` frame: the relay stops delivering it. It\nsays nothing about what became of the message.",
+      "properties": {
+        "device_id": {
+          "type": "string"
+        },
+        "message_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "message.ack",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "device_id",
+        "message_id"
       ],
       "type": "object"
     },

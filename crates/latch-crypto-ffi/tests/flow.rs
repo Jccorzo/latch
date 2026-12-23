@@ -14,8 +14,8 @@ use latch_proto::ids::unix_ms;
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
     http_status, parse_timestamp, request_signing_input as proto_request_signing_input, DecisionRequest,
-    DeviceEventsResponse, EntryType as ProtoEntryType, ErrorBody, PairCompleteRequest, PhoneMessage, PushRegistration as ProtoPushRegistration,
-    QueuedEvent, WorkstationMessage,
+    DeviceEventsResponse, EntryType as ProtoEntryType, ErrorBody, PairCompleteRequest, PhoneMessage,
+    PushRegistration as ProtoPushRegistration, QueuedEvent, WorkstationMessage,
 };
 use latch_proto::relay::{DeliveryKind as ProtoDeliveryKind, ErrorCode};
 use p256::ecdsa::Signature;
@@ -637,7 +637,10 @@ fn a_stop_that_does_not_count_is_not_sealed() {
         Some(LatchError::InvalidSignature)
     );
     // What was prepared as a decision does not finish as a command.
-    assert!(matches!(finish(state.clone(), decision.prepared, signed.clone(), der), Some(LatchError::InvalidArgument(_))));
+    assert!(matches!(
+        finish(state.clone(), decision.prepared, signed.clone(), der),
+        Some(LatchError::InvalidArgument(_))
+    ));
     // The state of another pairing.
     let (_, stranger) = pair();
     assert_eq!(finish(stranger.state, prepared.prepared.clone(), signed.clone(), der), Some(LatchError::WrongSession));

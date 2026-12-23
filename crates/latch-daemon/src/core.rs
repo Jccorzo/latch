@@ -581,9 +581,7 @@ impl Core {
     ///
     /// The caller has checked the command.
     pub fn stop_session(&mut self, session: &SessionName, device_id: &str) -> Stopped {
-        let answers = |pending: &Pending| {
-            pending.has_waiter || pending.event.event_type == EventType::LoopDetected
-        };
+        let answers = |pending: &Pending| pending.has_waiter || pending.event.event_type == EventType::LoopDetected;
         let of_session = |pending: &Pending| {
             // The event holds the names as the phone was shown them.
             let agent = pending.event.agent.as_ref();

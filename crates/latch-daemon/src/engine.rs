@@ -69,6 +69,7 @@ use std::time::Duration;
 use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowed, sign_session_broken};
 use latch_crypto::session::{EnvelopeHeader, Role, Session};
 use latch_policy::{Config as PolicyConfig, Context, Feature, General, GrantStore, Policy, PolicyDecision};
+use latch_proto::command::{CommandOutcome, CommandRefusal, SignedCommand};
 use latch_proto::decision::PatternGrant;
 use latch_proto::event::{
     Action, AgentInfo, Attention, Capabilities, DiffSummary, Event, EventType, Integrity, RiskLevel, RunSummary,
@@ -79,7 +80,6 @@ use latch_proto::local::{
     ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, GateMode, GateOutcome, LocalErrorCode, Notice,
     Operation, Outcome, QuotaStatus, Verdict, LOCAL_PROTOCOL_VERSION,
 };
-use latch_proto::command::{CommandOutcome, CommandRefusal, SignedCommand};
 use latch_proto::notice::SessionBrokenNotice;
 use latch_proto::phone::{PhoneMessage, WorkstationMessage};
 use latch_proto::relay::{
@@ -1804,8 +1804,7 @@ impl Engine {
         let asker = Asker {
             session: SessionName::of(&call.agent.harness, &call.agent.session_id),
             // A caller that only observes carries out nothing.
-            obeys: call.mode != GateMode::ObserveOnly
-                && (call.capabilities.can_block || call.capabilities.can_cancel),
+            obeys: call.mode != GateMode::ObserveOnly && (call.capabilities.can_block || call.capabilities.can_cancel),
             ends_run: call.capabilities.can_cancel,
         };
         let mut outcome = self.decide(call, &asker, &mut unrecorded.entry).await;
@@ -2910,8 +2909,7 @@ impl Engine {
         if !known {
             let (workstation_id, key) = (&self.identity.workstation_id, &device.record.decision_key);
             if let Err(why) = latch_crypto::command::check(signed, workstation_id, device_id, key, now) {
-                self.log
-                    .warn("command.refused", &[ids[0].clone(), ids[1].clone(), ("why", json!(why.as_wire()))]);
+                self.log.warn("command.refused", &[ids[0].clone(), ids[1].clone(), ("why", json!(why.as_wire()))]);
                 return Some(Some(refused_command(command.command_id.clone(), why)));
             }
             let stopped = {
@@ -2921,8 +2919,7 @@ impl Engine {
                 if !state.devices.contains_key(device_id) {
                     return Some(None);
                 }
-                let session =
-                    SessionName { harness: command.harness.clone(), session_id: command.session_id.clone() };
+                let session = SessionName { harness: command.harness.clone(), session_id: command.session_id.clone() };
                 let stopped = state.core.stop_session(&session, device_id);
                 state.wishes.take_stop(signed, KILL_TEXT.to_owned(), stopped.given, now);
                 stopped

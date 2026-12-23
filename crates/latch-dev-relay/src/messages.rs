@@ -126,9 +126,10 @@ impl PhoneMessages {
     /// The workstation is done with a message. Returns whether the relay
     /// was still waiting for that.
     pub(crate) fn acknowledge(&mut self, workstation_id: &str, device_id: &str, message_id: &str) -> bool {
-        let named = self.0.values_mut().find(|m| {
-            m.workstation_id == workstation_id && m.device_id == device_id && m.message_id == message_id
-        });
+        let named = self
+            .0
+            .values_mut()
+            .find(|m| m.workstation_id == workstation_id && m.device_id == device_id && m.message_id == message_id);
         match named {
             Some(message) if matches!(message.stage, Stage::Waiting(_)) => {
                 message.stage = Stage::Done;

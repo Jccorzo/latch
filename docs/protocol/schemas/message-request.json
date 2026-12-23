@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Body of `POST /v1/devices/{device_id}/messages`: a message from a phone\nthat answers no event.\n\nThe relay stores it, passes it to the workstation and answers 204. That\nsays the relay holds the message, not that the workstation has it.",
+  "properties": {
+    "ciphertext": {
+      "description": "An envelope holding a [`PhoneMessage`], base64url.",
+      "type": "string"
+    },
+    "expires_at_unix_ms": {
+      "description": "When the relay drops the message: for a command, the command's own\n`expires_at_unix_ms`. Not later than\n[`crate::relay::MAX_MESSAGE_LIFETIME_MS`] from now.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "message_id": {
+      "description": "Chosen by the phone. The same request sent again is stored once.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "message_id",
+    "expires_at_unix_ms",
+    "ciphertext"
+  ],
+  "title": "MessageRequest",
+  "type": "object"
+}

@@ -135,6 +135,7 @@
               "pair.completed",
               "event.accepted",
               "decision",
+              "message",
               "blob.ticket",
               "quota.update",
               "device.revoked",
@@ -336,6 +337,33 @@
         "type",
         "event_id",
         "device_id",
+        "ciphertext"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "A message of a phone that is not a decision\n(`POST /v1/devices/{device_id}/messages`). The relay sends it again\nafter every `hello_ack` until `message.ack`, the end of the message's\ntime, or the revocation of the device.",
+      "properties": {
+        "ciphertext": {
+          "description": "An envelope, base64url.",
+          "type": "string"
+        },
+        "device_id": {
+          "type": "string"
+        },
+        "message_id": {
+          "description": "The phone's identifier for the message, unique for the device;\n`message.ack` names it.",
+          "type": "string"
+        },
+        "type": {
+          "const": "message",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "device_id",
+        "message_id",
         "ciphertext"
       ],
       "type": "object"

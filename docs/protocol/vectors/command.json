@@ -1,0 +1,1096 @@
+{
+  "description": "Stopping an agent: the signing input, the signature and the checks. See docs/protocol/04-decisions.md, \"Stopping an agent at any time\".",
+  "notes": [
+    "The keys are fake: each is one byte repeated.",
+    "The signatures are deterministic (RFC 6979), so that the file is the same each time. A phone's keystore gives another valid signature each time.",
+    "`now_unix_ms` is the workstation's clock.",
+    "A workstation carries out a command with the same `command_id` once. That rule needs what the workstation remembers, so it is not in this file."
+  ],
+  "decision_secret_hex": "0707070707070707070707070707070707070707070707070707070707070707",
+  "decision_public_sec1_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+  "workstation_id": "wks_00000000000000000000000001",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "vectors": [
+    {
+      "name": "stop",
+      "description": "The user stops the agent of the example event, from an unlocked phone.",
+      "now_unix_ms": 1800000032000,
+      "signing_input_parts": [
+        {
+          "field": "label",
+          "hex": "6c617463682f76312f636f6d6d616e6400"
+        },
+        {
+          "field": "command_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "command_id",
+          "hex": "636d645f3030303030303030303030303030303030303030303030303232"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "command: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "command",
+          "hex": "53544f50"
+        },
+        {
+          "field": "harness: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "harness",
+          "hex": "6578616d706c652d6861726e657373"
+        },
+        {
+          "field": "session_id: length",
+          "hex": "0000000b"
+        },
+        {
+          "field": "session_id",
+          "hex": "7365735f6578616d706c65"
+        },
+        {
+          "field": "issued_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "expires_at_unix_ms",
+          "hex": "000001a31865f0d8"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f636f6d6d616e64000000001e636d645f30303030303030303030303030303030303030303030303032320000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000453544f500000000f6578616d706c652d6861726e6573730000000b7365735f6578616d706c65000001a3185cc918000001a31865f0d8000000100c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3045022100d6c68e5090f280833dbdabb9a90f9ccfa4b81239fc90ea3497405ba54417ca50022046f906feb7d9e7339e9d3198b910eef8288792e42d7e0e627b75e85e9a645a56",
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+        }
+      }
+    },
+    {
+      "name": "stop_with_biometric",
+      "description": "A biometric check is more than a stop needs.",
+      "now_unix_ms": 1800000032000,
+      "signing_input_parts": [
+        {
+          "field": "label",
+          "hex": "6c617463682f76312f636f6d6d616e6400"
+        },
+        {
+          "field": "command_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "command_id",
+          "hex": "636d645f3030303030303030303030303030303030303030303030303232"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "command: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "command",
+          "hex": "53544f50"
+        },
+        {
+          "field": "harness: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "harness",
+          "hex": "6578616d706c652d6861726e657373"
+        },
+        {
+          "field": "session_id: length",
+          "hex": "0000000b"
+        },
+        {
+          "field": "session_id",
+          "hex": "7365735f6578616d706c65"
+        },
+        {
+          "field": "issued_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "expires_at_unix_ms",
+          "hex": "000001a31865f0d8"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "00000009"
+        },
+        {
+          "field": "user_presence",
+          "hex": "62696f6d6574726963"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f636f6d6d616e64000000001e636d645f30303030303030303030303030303030303030303030303032320000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000453544f500000000f6578616d706c652d6861726e6573730000000b7365735f6578616d706c65000001a3185cc918000001a31865f0d8000000100c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000962696f6d6574726963",
+      "signature_der_hex": "3046022100d7ee92edb57bb4c02ffa8f627ffdd04cf395dfcaf0e3ac74cb1b512fd734f070022100e1691341ff2e3f014978f383c17530b07ad4c88dcdd5c197d3b36cde8b29d968",
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "biometric",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQDX7pLttXu0wC_6j2J__dBM85XfyvDjrHTLG1Ev1zTwcAIhAOFpE0H_Lj8BSXjzg8F1MLB61MiNzdXBl9OzbN6LKdlo"
+        }
+      }
+    },
+    {
+      "name": "stop_names_other_than_ascii",
+      "description": "The names are signed as the bytes of their UTF-8, and compared as they are.",
+      "now_unix_ms": 1800000032000,
+      "signing_input_parts": [
+        {
+          "field": "label",
+          "hex": "6c617463682f76312f636f6d6d616e6400"
+        },
+        {
+          "field": "command_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "command_id",
+          "hex": "636d645f3030303030303030303030303030303030303030303030303232"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "command: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "command",
+          "hex": "53544f50"
+        },
+        {
+          "field": "harness: length",
+          "hex": "00000005"
+        },
+        {
+          "field": "harness",
+          "hex": "636166c3a9"
+        },
+        {
+          "field": "session_id: length",
+          "hex": "00000011"
+        },
+        {
+          "field": "session_id",
+          "hex": "e382bbe38383e382b7e383a7e383b32031"
+        },
+        {
+          "field": "issued_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "expires_at_unix_ms",
+          "hex": "000001a31865f0d8"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f636f6d6d616e64000000001e636d645f30303030303030303030303030303030303030303030303032320000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000453544f5000000005636166c3a900000011e382bbe38383e382b7e383a7e383b32031000001a3185cc918000001a31865f0d8000000100c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "304402206a0f01b87b94379353f1983b63448c425b2f937661f2fd2fd83a5f6b32da7374022006520e290376812410fd2cd49b0ac7b5b5d5a605b3058a9c6639c5288299fff3",
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "café",
+        "session_id": "セッション 1",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIGoPAbh7lDeTU_GYO2NEjEJbL5N2YfL9L9g6X2sy2nN0AiAGUg4pA3aBJBD9LNSbCse1tdWmBbMFipxmOcUogpn_8w"
+        }
+      }
+    },
+    {
+      "name": "stop_from_a_clock_ahead",
+      "description": "Given five minutes in the future, by the workstation's clock: the allowance for clocks that differ.",
+      "now_unix_ms": 1799999731000,
+      "signing_input_parts": [
+        {
+          "field": "label",
+          "hex": "6c617463682f76312f636f6d6d616e6400"
+        },
+        {
+          "field": "command_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "command_id",
+          "hex": "636d645f3030303030303030303030303030303030303030303030303232"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "command: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "command",
+          "hex": "53544f50"
+        },
+        {
+          "field": "harness: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "harness",
+          "hex": "6578616d706c652d6861726e657373"
+        },
+        {
+          "field": "session_id: length",
+          "hex": "0000000b"
+        },
+        {
+          "field": "session_id",
+          "hex": "7365735f6578616d706c65"
+        },
+        {
+          "field": "issued_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "expires_at_unix_ms",
+          "hex": "000001a31865f0d8"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f636f6d6d616e64000000001e636d645f30303030303030303030303030303030303030303030303032320000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000453544f500000000f6578616d706c652d6861726e6573730000000b7365735f6578616d706c65000001a3185cc918000001a31865f0d8000000100c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3045022100d6c68e5090f280833dbdabb9a90f9ccfa4b81239fc90ea3497405ba54417ca50022046f906feb7d9e7339e9d3198b910eef8288792e42d7e0e627b75e85e9a645a56",
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+        }
+      }
+    },
+    {
+      "name": "stop_in_its_last_moment",
+      "description": "Five minutes after `expires_at_unix_ms`: the same allowance, at the other end.",
+      "now_unix_ms": 1800000931000,
+      "signing_input_parts": [
+        {
+          "field": "label",
+          "hex": "6c617463682f76312f636f6d6d616e6400"
+        },
+        {
+          "field": "command_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "command_id",
+          "hex": "636d645f3030303030303030303030303030303030303030303030303232"
+        },
+        {
+          "field": "workstation_id: length",
+          "hex": "0000001e"
+        },
+        {
+          "field": "workstation_id",
+          "hex": "776b735f3030303030303030303030303030303030303030303030303031"
+        },
+        {
+          "field": "device_id: length",
+          "hex": "0000002c"
+        },
+        {
+          "field": "device_id",
+          "hex": "6465765f38316138306138373436326366356165363338663932346334386435336165303765306134346238"
+        },
+        {
+          "field": "command: length",
+          "hex": "00000004"
+        },
+        {
+          "field": "command",
+          "hex": "53544f50"
+        },
+        {
+          "field": "harness: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "harness",
+          "hex": "6578616d706c652d6861726e657373"
+        },
+        {
+          "field": "session_id: length",
+          "hex": "0000000b"
+        },
+        {
+          "field": "session_id",
+          "hex": "7365735f6578616d706c65"
+        },
+        {
+          "field": "issued_at_unix_ms",
+          "hex": "000001a3185cc918"
+        },
+        {
+          "field": "expires_at_unix_ms",
+          "hex": "000001a31865f0d8"
+        },
+        {
+          "field": "nonce: length",
+          "hex": "00000010"
+        },
+        {
+          "field": "nonce",
+          "hex": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c"
+        },
+        {
+          "field": "user_presence: length",
+          "hex": "0000000f"
+        },
+        {
+          "field": "user_presence",
+          "hex": "6465766963655f756e6c6f636b6564"
+        }
+      ],
+      "signing_input_hex": "6c617463682f76312f636f6d6d616e64000000001e636d645f30303030303030303030303030303030303030303030303032320000001e776b735f30303030303030303030303030303030303030303030303030310000002c6465765f383161383061383734363263663561653633386639323463343864353361653037653061343462380000000453544f500000000f6578616d706c652d6861726e6573730000000b7365735f6578616d706c65000001a3185cc918000001a31865f0d8000000100c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0000000f6465766963655f756e6c6f636b6564",
+      "signature_der_hex": "3045022100d6c68e5090f280833dbdabb9a90f9ccfa4b81239fc90ea3497405ba54417ca50022046f906feb7d9e7339e9d3198b910eef8288792e42d7e0e627b75e85e9a645a56",
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+        }
+      }
+    }
+  ],
+  "rejections": [
+    {
+      "name": "other_workstation",
+      "description": "Signed for another workstation.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000009",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCICl2xdXUbRIfHEJr3woKpUYCnLhZ96z-ZQmqSwmpYxGdAiEA9bU2eborpGVlqA98ekntqxaYa-nN_i0QiB5b_bJyCl8"
+        }
+      },
+      "expected_error": "wrong_target"
+    },
+    {
+      "name": "other_device",
+      "description": "Names another device than the one whose session it came in.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_22f2a1cdaf3ceb36496a0fdba841cbb5b3d58084",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIF4MXMhVGt_PG71-vdBa4Btv3fvkNhKE2oYpTIt1SrcfAiBkD9d98rXrd_te-UoeL6_jj4loBpIA1eOi623mFoOKVg"
+        }
+      },
+      "expected_error": "wrong_target"
+    },
+    {
+      "name": "another_key",
+      "description": "Signed by a key that is not the device's decision key.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQCNGFGy4PEg1cIHmZgk6LtrFc8lAltVW2YBvDd3GWyTcwIhAN3JnnqXB1emPYzInqMv5qe9u22bTH2Q7GHFh6hOpZXR"
+        }
+      },
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "signature_bit",
+      "description": "One bit of the signature is flipped.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlc"
+        }
+      },
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "signature_empty",
+      "description": "The signature is empty.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": ""
+        }
+      },
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "altered_command_id",
+      "description": "The identifier was changed after signing: the same stop, a second time.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000009",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+        }
+      },
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "altered_session",
+      "description": "The session was changed after signing: another agent would stop.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_examplex",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+        }
+      },
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "altered_harness",
+      "description": "The harness was changed after signing.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harnessx",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+        }
+      },
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "moved_boundary",
+      "description": "A character moved from the harness to the session. Each field is signed with its length.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harnes",
+        "session_id": "sses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+        }
+      },
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "altered_expiry",
+      "description": "The life was made longer after signing.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631001,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+        }
+      },
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "altered_time",
+      "description": "The time it was given was changed after signing.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031001,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+        }
+      },
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "altered_presence",
+      "description": "The user presence was changed after signing.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "biometric",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+        }
+      },
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "expired",
+      "description": "One millisecond after the allowance for clocks.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000931001,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+        }
+      },
+      "expected_error": "expired"
+    },
+    {
+      "name": "expired_and_altered",
+      "description": "Both too old and changed. The signature is looked at first.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000931001,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_examplex",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+        }
+      },
+      "expected_error": "bad_signature"
+    },
+    {
+      "name": "given_in_the_future",
+      "description": "Given one millisecond further in the future than the allowance for clocks.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1799999730999,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+        }
+      },
+      "expected_error": "issued_in_future"
+    },
+    {
+      "name": "lives_too_long",
+      "description": "One millisecond longer than ten minutes.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631001,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIEe6a1-Elt52H_AlBZ_Afu4TSgv1r4K-7jL2qdKMvSfDAiBiRyr_eyxbDqx9fX9Us0Yvu7ILEOK7tOXk6W25tfCxtQ"
+        }
+      },
+      "expected_error": "invalid_lifetime"
+    },
+    {
+      "name": "ends_when_it_begins",
+      "description": "`expires_at_unix_ms` is `issued_at_unix_ms`.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000031000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIDQYb2k9sRooQGrM9VtDSh_97Zm1GNs_toU9r31fwPHkAiEAiyFZSSlewiuMBJAa5TSVsEucZBBxhn87gH-ksJsxFwo"
+        }
+      },
+      "expected_error": "invalid_lifetime"
+    },
+    {
+      "name": "ends_before_it_begins",
+      "description": "`expires_at_unix_ms` is before `issued_at_unix_ms`.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000030999,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQCalysa2NT25Xspitu-_ohvRAggAMZfZB-mJg1jALfSfAIhAKtFtFBy3BC64Bxrj0l8T0gO3pEfzyidlYoUS2CyvOB2"
+        }
+      },
+      "expected_error": "invalid_lifetime"
+    },
+    {
+      "name": "from_a_locked_device",
+      "description": "Nobody unlocked the phone.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "none",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEYCIQCMzIGapRZDFU-DtrgWZIczBBrEmgLsDbpTzv04wmvGQQIhALn5PZjlGlUZKa8q7zFhvov1JsZ4OiMJ3VDMMr2YoCQb"
+        }
+      },
+      "expected_error": "presence_required"
+    },
+    {
+      "name": "nonce_too_short",
+      "description": "A nonce of 15 bytes.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwM",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIBiOFa4gfYU-BQq9BuDlBFN_xaDmFeDU0GCeH8pU_9cAAiBRNzlKs_AB0kO2w0HzNauAYzwwa_dBXgxCnii56Duaag"
+        }
+      },
+      "expected_error": "incomplete"
+    },
+    {
+      "name": "no_session",
+      "description": "It names no session.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQD1uu6FV4ZXeG0eB_wlwjMPvbA-SdB2iQjb9hyq5M-7jAIgCmCPifUZx-QPkeyrA4B76agIp5g0v9XI_xzgYBvhaRY"
+        }
+      },
+      "expected_error": "incomplete"
+    },
+    {
+      "name": "no_harness",
+      "description": "It names no harness.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQDarBKKz-YMEngrKvrDgQ3LkR1NQrbd6ql9n2YvCjllLQIgE4RfSj0Xw3DoO2mHhrs4eaWkDtNFdWsQy7x5YIeZ5iQ"
+        }
+      },
+      "expected_error": "incomplete"
+    },
+    {
+      "name": "session_name_too_long",
+      "description": "A session name one byte over the limit.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd_00000000000000000000000022",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "sssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIHBPRQ75Yp5bmg3ZkCVyezqjEe3TRdHXoFtuUxpqlEXkAiAkBOI7Pe52qClDZ85B9X8Cm6fhlS7NaANhnqdiz2I2gA"
+        }
+      },
+      "expected_error": "incomplete"
+    },
+    {
+      "name": "identifier_not_valid",
+      "description": "An identifier with a character identifiers do not have.",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000032000,
+      "signed": {
+        "command_id": "cmd/1",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "command": "STOP",
+        "harness": "example-harness",
+        "session_id": "ses_example",
+        "issued_at_unix_ms": 1800000031000,
+        "expires_at_unix_ms": 1800000631000,
+        "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEUCIQCHcnzO-vqmyvzzLMz4duWxUcr2Bjzyqmg3ReENzPB5-QIgXKtCP4N9P2185CCBj1KslUf9RFjEJg-LQ1azrCdfhVg"
+        }
+      },
+      "expected_error": "incomplete"
+    }
+  ],
+  "unreadable": [
+    {
+      "name": "another_command",
+      "description": "A command this version does not know. It is refused as `unsupported`, not guessed at.",
+      "input": "{\"command\":\"START\",\"command_id\":\"cmd_00000000000000000000000022\",\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"expires_at_unix_ms\":1800000631000,\"harness\":\"example-harness\",\"issued_at_unix_ms\":1800000031000,\"nonce\":\"DAwMDAwMDAwMDAwMDAwMDA\",\"session_id\":\"ses_example\",\"signature\":{\"alg\":\"ES256\",\"sig\":\"MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY\"},\"user_presence\":\"device_unlocked\",\"workstation_id\":\"wks_00000000000000000000000001\"}"
+    },
+    {
+      "name": "no_signature",
+      "description": "A command without a signature.",
+      "input": "{\"command\":\"STOP\",\"command_id\":\"cmd_00000000000000000000000022\",\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"expires_at_unix_ms\":1800000631000,\"harness\":\"example-harness\",\"issued_at_unix_ms\":1800000031000,\"nonce\":\"DAwMDAwMDAwMDAwMDAwMDA\",\"session_id\":\"ses_example\",\"user_presence\":\"device_unlocked\",\"workstation_id\":\"wks_00000000000000000000000001\"}"
+    },
+    {
+      "name": "no_expiry",
+      "description": "A command that does not say when it stops counting.",
+      "input": "{\"command\":\"STOP\",\"command_id\":\"cmd_00000000000000000000000022\",\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"harness\":\"example-harness\",\"issued_at_unix_ms\":1800000031000,\"nonce\":\"DAwMDAwMDAwMDAwMDAwMDA\",\"session_id\":\"ses_example\",\"signature\":{\"alg\":\"ES256\",\"sig\":\"MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY\"},\"user_presence\":\"device_unlocked\",\"workstation_id\":\"wks_00000000000000000000000001\"}"
+    },
+    {
+      "name": "nonce_with_padding",
+      "description": "The nonce as base64url with padding.",
+      "input": "{\"command\":\"STOP\",\"command_id\":\"cmd_00000000000000000000000022\",\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"expires_at_unix_ms\":1800000631000,\"harness\":\"example-harness\",\"issued_at_unix_ms\":1800000031000,\"nonce\":\"DAwMDAwMDAwMDAwMDAwMDA==\",\"session_id\":\"ses_example\",\"signature\":{\"alg\":\"ES256\",\"sig\":\"MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY\"},\"user_presence\":\"device_unlocked\",\"workstation_id\":\"wks_00000000000000000000000001\"}"
+    }
+  ]
+}

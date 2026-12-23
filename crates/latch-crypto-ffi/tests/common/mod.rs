@@ -10,7 +10,8 @@ use latch_crypto_ffi::*;
 use latch_proto::command::SignedCommand;
 use latch_proto::decision::SignedDecision;
 use latch_proto::event::{
-    Action, AgentInfo, Capabilities, Event, EventType as ProtoEventType, Integrity, RiskLevel as ProtoRiskLevel, WorkstationRef,
+    Action, AgentInfo, Capabilities, Event, EventType as ProtoEventType, Integrity, RiskLevel as ProtoRiskLevel,
+    WorkstationRef,
 };
 use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
 use latch_proto::pairing::DeviceDescription;

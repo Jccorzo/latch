@@ -96,6 +96,33 @@
       "input": "{\"type\":\"settings_changed\",\"settings\":{\"quiet_hours\":{\"from\":22,\"to\":7}}}"
     },
     {
+      "name": "entry_type",
+      "enumeration": "EntryType, in `type` of an entry of the events answer",
+      "unknown_value": "receipt",
+      "reader": "The phone skips the entry and counts its `seq` as read.",
+      "read_as": "device_events_response",
+      "expect": "kept",
+      "input": "{\"events\":[{\"seq\":9,\"type\":\"receipt\",\"event_id\":\"evt_00000000000000000000000004\",\"kind\":\"background\",\"expires_at_unix_ms\":1800000060000}],\"paired\":true}"
+    },
+    {
+      "name": "decision_result",
+      "enumeration": "DecisionOutcome, RefusalReason and EndedBy, in `outcome`, `reason` and `decided_by` of a `decision_result` message",
+      "unknown_value": "held_for_review",
+      "reader": "The message is read. The phone goes by `event_over`: this event still waits. It says nothing about why.",
+      "read_as": "workstation_message",
+      "expect": "kept",
+      "input": "{\"type\":\"decision_result\",\"event_id\":\"evt_00000000000000000000000004\",\"outcome\":\"held_for_review\",\"reason\":\"second_person_needed\",\"event_over\":false,\"decided_by\":\"nobody_yet\"}"
+    },
+    {
+      "name": "command_result",
+      "enumeration": "CommandOutcome and CommandRefusal, in `outcome` and `reason` of a `command_result` message",
+      "unknown_value": "paused",
+      "reader": "The message is read. The phone does not say that the agent was stopped.",
+      "read_as": "workstation_message",
+      "expect": "kept",
+      "input": "{\"type\":\"command_result\",\"command_id\":\"cmd_00000000000000000000000022\",\"outcome\":\"paused\",\"reason\":\"second_person_needed\"}"
+    },
+    {
       "name": "phone_message",
       "enumeration": "PhoneMessage, in `type` of the plaintext of an envelope to a workstation",
       "unknown_value": "stop_request",
@@ -112,6 +139,15 @@
       "read_as": "phone_message",
       "expect": "refused",
       "input": "{\"decision\":{\"action_sha256\":\"a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96\",\"decided_at_unix_ms\":1800000031000,\"decision\":\"APPROVE_FOREVER\",\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"event_id\":\"evt_00000000000000000000000004\",\"nonce\":\"oKGio6SlpqeoqaqrrK2urw\",\"pre_image_tree_sha256\":\"2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c\",\"signature\":{\"alg\":\"ES256\",\"sig\":\"MEYCIQCo_n8gUoL46k0njsR25DP9Luv2cGj1NhJ1WRS6788T7gIhANpZzTRYI18aqnYBklVb-9KQmuC772gUoYSOJWDIKaGh\"},\"user_presence\":\"device_unlocked\",\"workstation_id\":\"wks_00000000000000000000000001\"},\"type\":\"decision\"}"
+    },
+    {
+      "name": "command_kind",
+      "enumeration": "CommandKind, in `command.command` of a `command` message. A closed enumeration",
+      "unknown_value": "REWIND",
+      "reader": "The message is refused as a whole. The workstation carries out nothing, and answers with the reason `unsupported` when it can read the `command_id`.",
+      "read_as": "phone_message",
+      "expect": "refused",
+      "input": "{\"command\":{\"command\":\"REWIND\",\"command_id\":\"cmd_00000000000000000000000022\",\"device_id\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"expires_at_unix_ms\":1800000631000,\"harness\":\"example-harness\",\"issued_at_unix_ms\":1800000031000,\"nonce\":\"DAwMDAwMDAwMDAwMDAwMDA\",\"session_id\":\"ses_example\",\"signature\":{\"alg\":\"ES256\",\"sig\":\"MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY\"},\"user_presence\":\"device_unlocked\",\"workstation_id\":\"wks_00000000000000000000000001\"},\"type\":\"command\"}"
     },
     {
       "name": "known_type_with_a_missing_field",

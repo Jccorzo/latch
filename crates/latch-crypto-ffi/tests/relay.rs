@@ -316,7 +316,8 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     workstation.deliver(&phone.device_id, &review).await.unwrap();
     let queued = phone.poll(&net, seq).await;
     assert_eq!(queued.entries.len(), 1);
-    let IncomingMessage::Event { summary, event_json } = phone.open(queued.entries[0].envelope.as_ref().unwrap()) else {
+    let IncomingMessage::Event { summary, event_json } = phone.open(queued.entries[0].envelope.as_ref().unwrap())
+    else {
         panic!("the envelope holds an event");
     };
     let download = summary.blob.expect("the summary names the blob").request;

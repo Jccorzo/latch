@@ -1,0 +1,123 @@
+{
+  "$defs": {
+    "CommandKind": {
+      "description": "What the workstation is told to do.\n\nA closed enumeration, like [`crate::decision::DecisionKind`]: a\nworkstation does not guess at a command it does not know. It refuses it\nwith [`CommandRefusal::Unsupported`].",
+      "oneOf": [
+        {
+          "const": "STOP",
+          "description": "End the run of one agent session, now or at the next thing it asks\nLatch.",
+          "type": "string"
+        }
+      ]
+    },
+    "DecisionSignature": {
+      "properties": {
+        "alg": {
+          "$ref": "#/$defs/SignatureAlg"
+        },
+        "sig": {
+          "description": "ASN.1 DER signature as the platform keystore returns it, base64url.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "alg",
+        "sig"
+      ],
+      "type": "object"
+    },
+    "SignatureAlg": {
+      "description": "Signature algorithm of a decision. Only `ES256` is defined: ECDSA with\nP-256 and SHA-256, which both phone platforms can hold in hardware.",
+      "enum": [
+        "ES256"
+      ],
+      "type": "string"
+    },
+    "UserPresence": {
+      "description": "How the phone established that its owner made the decision.",
+      "oneOf": [
+        {
+          "const": "none",
+          "description": "Decided from a notification action without unlocking.",
+          "type": "string"
+        },
+        {
+          "const": "device_unlocked",
+          "description": "The device was unlocked.",
+          "type": "string"
+        },
+        {
+          "const": "biometric",
+          "description": "Face, fingerprint or device passcode was checked for this decision.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "A command with the phone's signature over [`Command::signing_input`],\nmade with the decision key: ES256, ASN.1 DER, as for a decision.",
+  "properties": {
+    "command": {
+      "$ref": "#/$defs/CommandKind",
+      "description": "What to do."
+    },
+    "command_id": {
+      "description": "Chosen by the phone, new for every command\n(`latch_proto::ids::is_valid_id`). A workstation carries out a\ncommand with the same identifier once.",
+      "type": "string"
+    },
+    "device_id": {
+      "description": "The device that sends it.",
+      "type": "string"
+    },
+    "expires_at_unix_ms": {
+      "description": "When the command stops counting: at most\n[`MAX_COMMAND_LIFETIME_MS`] after `issued_at_unix_ms`.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "harness": {
+      "description": "`agent.harness` of an event of the session, exactly as the event\ngave it.",
+      "type": "string"
+    },
+    "issued_at_unix_ms": {
+      "description": "The phone's clock when the user gave the command.",
+      "format": "uint64",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "nonce": {
+      "description": "At least 16 random bytes, base64url.",
+      "type": "string"
+    },
+    "session_id": {
+      "description": "`agent.session_id` of the same event, exactly as the event gave it.",
+      "type": "string"
+    },
+    "signature": {
+      "$ref": "#/$defs/DecisionSignature"
+    },
+    "user_presence": {
+      "$ref": "#/$defs/UserPresence",
+      "description": "`device_unlocked` is enough for a stop."
+    },
+    "workstation_id": {
+      "description": "The workstation the command is for.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "command_id",
+    "workstation_id",
+    "device_id",
+    "command",
+    "harness",
+    "session_id",
+    "issued_at_unix_ms",
+    "expires_at_unix_ms",
+    "nonce",
+    "user_presence",
+    "signature"
+  ],
+  "title": "SignedCommand",
+  "type": "object"
+}

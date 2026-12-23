@@ -322,6 +322,7 @@ addresses of [The WebSocket address](#the-websocket-address).
     "decision_ack",
     "results",
     "messages",
+    "commands",
     "example_feature"
   ],
   "server_time_unix_ms": 1800000000000,
@@ -331,7 +332,7 @@ addresses of [The WebSocket address](#the-websocket-address).
       "auth_key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc"
     }
   ],
-  "backlog": 1
+  "backlog": 2
 }
 ```
 
@@ -778,6 +779,16 @@ waiting, and the result of a command. Sent only to a relay that names the
 feature `messages`.
 
 <!-- include: examples/relay/message.send.json -->
+```json
+{
+  "type": "message.send",
+  "message_id": "msg_00000000000000000000000021",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "expires_at_unix_ms": 1800003631000,
+  "alert": true,
+  "ciphertext": "AgEAXl5eXl5eXl5eXl5eXl5eXgAAAAAAAAAAAAAAAjIyMjIyMjIyMjIyMjIyMjIAAAAAAAAAAu6nz7DQMPTToTI07SEOhUHLY0P3W36GDdXW8iUJrhF1UmcuLfNqxlsGTqwYJVUOc6CugNKrndWsGicNBKo2u06znbA48bVXoMKWdBt2YymTrsnavgzRLmLfHGH8L6lbi4tSs4DP6pUht6lnzMHu1GKnLzxyMi2IdU5VOR29MfpJyiyFIqvGwGwR6FARtn84agA7kxj0yexgta7LFkj_ZgT18rHOi8aCUrCIswV8cwZepAym_-7krkkqpXWNn8UJ87j3imMTXFrq9QHRiD3DRcO-PbKNPFssYAPkQbq4izuKwg2Gokn3F87ub7RDZ2jSHNuX7h9jc9IxcYsyuCJu79w5upJ_hjSjNCAP6IYCn2J4ivzjac6GJDyed0Q1zFQ4aVvjzAs0-JegXh9Ry6EwQW3E57uua_JM0KXNCb04FuADQF9t__5vWsg5vyvJ4TRK0dtb17havu_0u7FAgNYjohWkR8zZAnd0dK2jjSAzjbUkOy-9F80kQQuV_4Ej9oM0ToPvgy9uz_e-zQf5nClgY9L_IpZgrZLTrF_Ky2blpijuYK43GhZdq9wRBqPD1MGiym_EzwoeBMQ9WBpF8HOleZiHyx2A20zAULaKx2zfciiVE7YjHCTHO5Nu6p8EA6tApSarsTzTHePyOuzEy-BMk-2W3f-mi1pOyk8ahW-SLFUygJ4YKOTq7PEvFsUd3nPrVg"
+}
+```
 
 | Field | Required | Value |
 |:--|:--|:--|
@@ -804,6 +815,12 @@ user believes something that is not so.
 The relay holds the message.
 
 <!-- include: examples/relay/message.accepted.json -->
+```json
+{
+  "type": "message.accepted",
+  "message_id": "msg_00000000000000000000000021"
+}
+```
 
 A refusal is an `error` with the `message_id` in `reference`:
 
@@ -829,6 +846,14 @@ A phone sent a message that answers no event
 only by a relay that names the feature `commands`.
 
 <!-- include: examples/relay/message.json -->
+```json
+{
+  "type": "message",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "message_id": "msg_00000000000000000000000023",
+  "ciphertext": "AgEBUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAbCxsrO0tba3uLm6u7y9vr_AwcLDxMXGx33KyGWGF2-bwI_Lp5EC9dOid3ns2KQkkMKlYpa4z61EgD5Vl_lZKAnHyf-Oy3rKBFxEZbB4iRdFmdmfgZKJg4KSvkZ_SZ8SUSKn7NuUPeDajaV8-dYn8SsTBJDseswKrJEru7BOdRUsx7xahJPGBKBuQZPfoY0aOEOpwrrjyd3KvuIfQWA1_XDj5aYWsRXsg7m1NuY9AmKbOyKxPbYyDwjCTdzsDcj77fBfnPtaR2gbrJsKy7o4TM0G4MxqUhNrQxQdCwWX-w6SjMfnK0FO7ECo75DWAXrORHvMxr1mKpJ4eriK9m3Re9I7tAXDXb3gkZyH60dhG6BYRTrwatEvA8zfQoLJw8S9DRON_fjfyVbXcwzPEZq_QSL-k46ptNRg4fojblp7JaSyBxGk9hkm2DdE1zhuvMbjDWNovEOLNlq0stGMWkNWvWCUpgbA77wrYk-22_v3GmFS8qxg_p7p6g--FgSxqaod5uLh8li2SZSwoy24a3RvLVv_tovgr92HGkHrUxp3AkhzaVFWVoZ2YxDP_9YZxZkTJqG2wvUd7tQ94kI4fEffk7FCW98MbrjLbUnuhZWe__Ek5f2H6GwwdpBaaSSPOjBrrlMCXHF4BWiipBqYMhLEAR2DA6um2sdEVweVZzJ5a4y_KkNWMPnXY2po1fCV7keb2AxPCA298YdHd62hzYsiqnacXssPDwXVBeyzDJslbJ4cGYt0sVjPaHPRhk3hbWFeNKDmt3MyVVV5oP_S-yVu6wlI8rre-YvtA-lg6P5aE_0RdaitNhX-fNPQZNmjIHo-8ke-IT2h8a8B0cvqzfAzUjzY4mt--0YA6paUJAtj50ro3p5D7h4HP9r-XfPNEDsjQGYw8d0gElQ6mVoQqt57f_fQ0h8fnLC2TZLRT22Cq0gAcRmgjPmIlyGYn0FNBc7V0Jbf94BvIZpszKt1BhJqXOxDNk4h2K4VMC_lA8RJLXZYD0vMkqVvtt_9RBMloIbHHq6-tUuo8OCXBTI2N0lyqknBpHc4dKZqft5a0Ci2zJSwRJ0W3ewAqVSFtO0CSqM7YfHhWbpTKusIaY4YjNnO9NCnqIetriEGHPfxpLKVUmft6IilcgbtScrsA2kepSqPN53fArORf2iID6-qJJfkDOOuqwov9K-gqdnyqO31nJ9sK8Zo7bk5Fo-1_QRS6UgNwUPXT10ik4NGFG6cs-AHmvOnuikzWMzG-6pneHdmMjOdB6ESTfZgt003fPs0-5bB_MhT0LSfvv4QrZGg9V-kFDkRB1FzvhlhVTiREkC3TLZMbcYwpRiRAv6w9Bga1-w5cw32lCI5Mzn5eDV2vS6bmU-TW9zQBUCrLD_CLRfcWitCijdBk_E6ufnDSJ87rBI7XDbhv7SGD6mJ"
+}
+```
 
 | Field | Value |
 |:--|:--|
@@ -849,6 +874,13 @@ The workstation is done with a phone's message. The relay stops delivering
 it.
 
 <!-- include: examples/relay/message.ack.json -->
+```json
+{
+  "type": "message.ack",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "message_id": "msg_00000000000000000000000023"
+}
+```
 
 | Field | Value |
 |:--|:--|

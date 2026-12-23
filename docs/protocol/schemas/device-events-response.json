@@ -153,7 +153,7 @@
   "description": "Response of `GET /v1/devices/{device_id}/events?after={seq}`.",
   "properties": {
     "events": {
-      "description": "The entries with a counter above `after`, at most a page of them,\nlowest first is not promised: a phone sorts by `seq`.",
+      "description": "One page: the entries with the lowest counters above `after`. Their\norder inside the page is not promised, so a phone sorts by `seq`.",
       "items": {
         "$ref": "#/$defs/QueuedEvent"
       },

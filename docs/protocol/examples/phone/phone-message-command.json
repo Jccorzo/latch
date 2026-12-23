@@ -1,0 +1,19 @@
+{
+  "type": "command",
+  "command": {
+    "command_id": "cmd_00000000000000000000000022",
+    "workstation_id": "wks_00000000000000000000000001",
+    "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+    "command": "STOP",
+    "harness": "example-harness",
+    "session_id": "ses_example",
+    "issued_at_unix_ms": 1800000031000,
+    "expires_at_unix_ms": 1800000631000,
+    "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+    "user_presence": "device_unlocked",
+    "signature": {
+      "alg": "ES256",
+      "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+    }
+  }
+}

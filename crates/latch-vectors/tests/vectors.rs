@@ -4,7 +4,9 @@
 
 use latch_crypto::session::Role;
 use latch_crypto::CryptoError;
-use latch_vectors::vectors::{blob, command, decision, digest, envelope, identifiers, notice, pairing, signing, unknown};
+use latch_vectors::vectors::{
+    blob, command, decision, digest, envelope, identifiers, notice, pairing, signing, unknown,
+};
 use latch_vectors::{docs_dir, fixtures, manual, Vectors};
 
 fn committed() -> Vectors {

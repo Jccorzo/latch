@@ -218,10 +218,14 @@ pub fn generate() -> CommandFile {
             c.session_id.push('x');
         }),
         ("altered_harness", "The harness was changed after signing.", &|c| c.harness.push('x')),
-        ("moved_boundary", "A character moved from the harness to the session. Each field is signed with its length.", &|c| {
-            let last = c.harness.pop().expect("the harness has a name");
-            c.session_id.insert(0, last);
-        }),
+        (
+            "moved_boundary",
+            "A character moved from the harness to the session. Each field is signed with its length.",
+            &|c| {
+                let last = c.harness.pop().expect("the harness has a name");
+                c.session_id.insert(0, last);
+            },
+        ),
         ("altered_expiry", "The life was made longer after signing.", &|c| c.expires_at_unix_ms += 1),
         ("altered_time", "The time it was given was changed after signing.", &|c| c.issued_at_unix_ms += 1),
         ("altered_presence", "The user presence was changed after signing.", &|c| {
@@ -379,9 +383,7 @@ pub fn verify(file: &CommandFile) -> Result<(), String> {
         match &refused {
             Ok(()) => return Err(format!("{}: accepted, but must be refused", r.name)),
             Err(e) if e.as_wire() == r.expected_error => {}
-            Err(e) => {
-                return Err(format!("{}: refused with {}, expected {}", r.name, e.as_wire(), r.expected_error))
-            }
+            Err(e) => return Err(format!("{}: refused with {}, expected {}", r.name, e.as_wire(), r.expected_error)),
         }
         // Every other rule holds without the signature as well.
         if r.expected_error != "bad_signature" {

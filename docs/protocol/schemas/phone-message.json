@@ -1,5 +1,15 @@
 {
   "$defs": {
+    "CommandKind": {
+      "description": "What the workstation is told to do.\n\nA closed enumeration, like [`crate::decision::DecisionKind`]: a\nworkstation does not guess at a command it does not know. It refuses it\nwith [`CommandRefusal::Unsupported`].",
+      "oneOf": [
+        {
+          "const": "STOP",
+          "description": "End the run of one agent session, now or at the next thing it asks\nLatch.",
+          "type": "string"
+        }
+      ]
+    },
     "DecisionKind": {
       "oneOf": [
         {
@@ -143,6 +153,72 @@
       ],
       "type": "string"
     },
+    "SignedCommand": {
+      "description": "A command with the phone's signature over [`Command::signing_input`],\nmade with the decision key: ES256, ASN.1 DER, as for a decision.",
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/CommandKind",
+          "description": "What to do."
+        },
+        "command_id": {
+          "description": "Chosen by the phone, new for every command\n(`latch_proto::ids::is_valid_id`). A workstation carries out a\ncommand with the same identifier once.",
+          "type": "string"
+        },
+        "device_id": {
+          "description": "The device that sends it.",
+          "type": "string"
+        },
+        "expires_at_unix_ms": {
+          "description": "When the command stops counting: at most\n[`MAX_COMMAND_LIFETIME_MS`] after `issued_at_unix_ms`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "harness": {
+          "description": "`agent.harness` of an event of the session, exactly as the event\ngave it.",
+          "type": "string"
+        },
+        "issued_at_unix_ms": {
+          "description": "The phone's clock when the user gave the command.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "nonce": {
+          "description": "At least 16 random bytes, base64url.",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "`agent.session_id` of the same event, exactly as the event gave it.",
+          "type": "string"
+        },
+        "signature": {
+          "$ref": "#/$defs/DecisionSignature"
+        },
+        "user_presence": {
+          "$ref": "#/$defs/UserPresence",
+          "description": "`device_unlocked` is enough for a stop."
+        },
+        "workstation_id": {
+          "description": "The workstation the command is for.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "command_id",
+        "workstation_id",
+        "device_id",
+        "command",
+        "harness",
+        "session_id",
+        "issued_at_unix_ms",
+        "expires_at_unix_ms",
+        "nonce",
+        "user_presence",
+        "signature"
+      ],
+      "type": "object"
+    },
     "SignedDecision": {
       "description": "A decision with the phone's signature over [`Decision::signing_input`].",
       "properties": {
@@ -240,7 +316,8 @@
         "type": {
           "not": {
             "enum": [
-              "decision"
+              "decision",
+              "command"
             ]
           },
           "type": "string"
@@ -291,8 +368,25 @@
       "type": "object"
     },
     {
+      "description": "A command that answers no event: stop an agent\n([`crate::command`]).",
+      "properties": {
+        "command": {
+          "$ref": "#/$defs/SignedCommand"
+        },
+        "type": {
+          "const": "command",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "command"
+      ],
+      "type": "object"
+    },
+    {
       "$ref": "#/$defs/UnknownPhoneMessage",
-      "description": "A message of a type this version does not know. The workstation\nignores it and notes it in its log. The session has advanced all the\nsame: the envelope was opened.\n\nA `decision` this version cannot read is not this case: it is an\nerror, and the workstation does not act on it."
+      "description": "A message of a type this version does not know. The workstation\nignores it and notes it in its log. The session has advanced all the\nsame: the envelope was opened.\n\nA `decision` or a `command` this version cannot read is not this\ncase: it is an error, and the workstation does not act on it."
     }
   ],
   "description": "Plaintext of an envelope from phone to workstation.",

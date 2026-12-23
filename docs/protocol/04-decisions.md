@@ -704,10 +704,28 @@ each sealed with its own session. For the device whose decision ended the
 event it is `accepted`:
 
 <!-- include: examples/phone/workstation-message-decision-accepted.json -->
+```json
+{
+  "type": "decision_result",
+  "event_id": "evt_00000000000000000000000004",
+  "outcome": "accepted",
+  "event_over": true,
+  "decided_by": "this_device"
+}
+```
 
 and for the others `resolved`:
 
 <!-- include: examples/phone/workstation-message-event-over.json -->
+```json
+{
+  "type": "decision_result",
+  "event_id": "evt_00000000000000000000000004",
+  "outcome": "resolved",
+  "event_over": true,
+  "decided_by": "other_device"
+}
+```
 
 There is one exception to `accepted`. When the phone edited the arguments
 (`EDIT_ARGS`) and a rule on the workstation denies the edited action, the
@@ -724,6 +742,15 @@ that the answer counted and the agent still waits, so the workstation asks
 the relay for an alert push:
 
 <!-- include: examples/phone/workstation-message-decision-refused.json -->
+```json
+{
+  "type": "decision_result",
+  "event_id": "evt_00000000000000000000000004",
+  "outcome": "refused",
+  "reason": "presence_required",
+  "event_over": false
+}
+```
 
 It travels in `message.send` ([02-relay.md](02-relay.md#messagesend-workstation-to-relay)),
 as does `too_late`, which asks for no alert. The device may get two results
@@ -809,6 +836,24 @@ workstation is in
 A signed command is one flat JSON object, like a signed decision:
 
 <!-- include: examples/decisions/stop.json -->
+```json
+{
+  "command_id": "cmd_00000000000000000000000022",
+  "workstation_id": "wks_00000000000000000000000001",
+  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "command": "STOP",
+  "harness": "example-harness",
+  "session_id": "ses_example",
+  "issued_at_unix_ms": 1800000031000,
+  "expires_at_unix_ms": 1800000631000,
+  "nonce": "DAwMDAwMDAwMDAwMDAwMDA",
+  "user_presence": "device_unlocked",
+  "signature": {
+    "alg": "ES256",
+    "sig": "MEUCIQDWxo5QkPKAgz29q7mpD5zPpLgSOfyQ6jSXQFulRBfKUAIgRvkG_rfZ5zOenTGYuRDu-CiHkuQtfg5ie3XoXppkWlY"
+  }
+}
+```
 
 | Field | Required | Value |
 |:--|:--|:--|
@@ -860,6 +905,34 @@ command.
 For the command above:
 
 <!-- include: examples/decisions/stop-signing-input.txt -->
+```text
+offset  length  field                   bytes
+     0      17  label                   6c 61 74 63 68 2f 76 31 2f 63 6f 6d 6d 61 6e 64
+                                        00
+    17       4  command_id: length      00 00 00 1e
+    21      30  command_id              63 6d 64 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                        30 30 30 30 30 30 30 30 30 30 30 30 32 32
+    51       4  workstation_id: length  00 00 00 1e
+    55      30  workstation_id          77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                        30 30 30 30 30 30 30 30 30 30 30 30 30 31
+    85       4  device_id: length       00 00 00 2c
+    89      44  device_id               64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
+                                        66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
+                                        33 61 65 30 37 65 30 61 34 34 62 38
+   133       4  command: length         00 00 00 04
+   137       4  command                 53 54 4f 50
+   141       4  harness: length         00 00 00 0f
+   145      15  harness                 65 78 61 6d 70 6c 65 2d 68 61 72 6e 65 73 73
+   160       4  session_id: length      00 00 00 0b
+   164      11  session_id              73 65 73 5f 65 78 61 6d 70 6c 65
+   175       8  issued_at_unix_ms       00 00 01 a3 18 5c c9 18
+   183       8  expires_at_unix_ms      00 00 01 a3 18 65 f0 d8
+   191       4  nonce: length           00 00 00 10
+   195      16  nonce                   0c 0c 0c 0c 0c 0c 0c 0c 0c 0c 0c 0c 0c 0c 0c 0c
+   211       4  user_presence: length   00 00 00 0f
+   215      15  user_presence           64 65 76 69 63 65 5f 75 6e 6c 6f 63 6b 65 64
+   230          (end)
+```
 
 The key is the device's decision key and the signature is made as for a
 decision ([The signature](#the-signature)): ES256, in ASN.1 DER on the wire. A
@@ -954,10 +1027,33 @@ newest result counts, and `stopped` and `told` are final**: a `kept` that a
 phone reads after one of them is old.
 
 <!-- include: examples/phone/workstation-message-command-stopped.json -->
+```json
+{
+  "type": "command_result",
+  "command_id": "cmd_00000000000000000000000022",
+  "outcome": "stopped"
+}
+```
 
 <!-- include: examples/phone/workstation-message-command-kept.json -->
+```json
+{
+  "type": "command_result",
+  "command_id": "cmd_00000000000000000000000022",
+  "outcome": "kept",
+  "until_unix_ms": 1800003631000
+}
+```
 
 <!-- include: examples/phone/workstation-message-command-refused.json -->
+```json
+{
+  "type": "command_result",
+  "command_id": "cmd_00000000000000000000000022",
+  "outcome": "refused",
+  "reason": "expired"
+}
+```
 
 A result travels in `message.send`. `refused` asks for an alert push: the
 user believes that the agent stops. The others ask for none. The workstation
