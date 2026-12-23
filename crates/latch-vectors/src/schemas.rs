@@ -9,6 +9,7 @@ use latch_proto::phone::{
     DecisionRequest, DeviceEventsResponse, ErrorBody, PairCompleteRequest, PhoneMessage, PushRegistration,
     SessionBrokenRequest, WorkstationMessage,
 };
+use latch_proto::push::PushBody;
 use latch_proto::relay::{LiveActivityState, RelayFrame, WorkstationFrame};
 use schemars::{schema_for, Schema};
 
@@ -28,6 +29,7 @@ pub fn all() -> Vec<(&'static str, Schema)> {
         ("live-activity-state.json", schema_for!(LiveActivityState)),
         ("pair-complete-request.json", schema_for!(PairCompleteRequest)),
         ("push-registration.json", schema_for!(PushRegistration)),
+        ("push-body.json", schema_for!(PushBody)),
         ("device-events-response.json", schema_for!(DeviceEventsResponse)),
         ("decision-request.json", schema_for!(DecisionRequest)),
         ("session-broken-notice.json", schema_for!(SessionBrokenNotice)),

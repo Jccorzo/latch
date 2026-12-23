@@ -1,0 +1,7 @@
+kind        urgency   apns-push-type  apns-priority  interruption-level  sound    FCM priority  Web Push Urgency
+alert       low       alert                       5  passive             -        NORMAL        low
+alert       normal    alert                      10  active              default  HIGH          normal
+alert       high      alert                      10  time-sensitive      default  HIGH          high
+alert       critical  alert                      10  time-sensitive      default  HIGH          high
+background  (any)     background                  5  -                   -        NORMAL        low
+clear       (any)     background                  5  -                   -        NORMAL        normal

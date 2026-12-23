@@ -518,6 +518,7 @@ fn committed_vectors_equal_generated_vectors() {
     assert_eq!(committed.identifiers, generated.identifiers, "identifiers.json");
     assert_eq!(committed.notice, generated.notice, "notice.json");
     assert_eq!(committed.push, generated.push, "push-registration.json");
+    assert_eq!(committed.push_body, generated.push_body, "push-body.json");
 }
 
 /// A phone-side session at position 0 with the envelope file's chain keys.

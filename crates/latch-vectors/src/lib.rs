@@ -59,6 +59,8 @@ pub struct Vectors {
     pub notice: vectors::notice::NoticeFile,
     /// `vectors/push-registration.json`.
     pub push: vectors::push::PushFile,
+    /// `vectors/push-body.json`.
+    pub push_body: vectors::push_body::PushBodyFile,
 }
 
 impl Vectors {
@@ -79,6 +81,7 @@ impl Vectors {
             unknown: vectors::unknown::generate(),
             notice: vectors::notice::generate(),
             push: vectors::push::generate(),
+            push_body: vectors::push_body::generate(),
             phone_request,
             pairing,
         }
@@ -97,6 +100,7 @@ impl Vectors {
         vectors::unknown::verify(&self.unknown).map_err(|e| format!("unknown-values.json: {e}"))?;
         vectors::notice::verify(&self.notice).map_err(|e| format!("notice.json: {e}"))?;
         vectors::push::verify(&self.push).map_err(|e| format!("push-registration.json: {e}"))?;
+        vectors::push_body::verify(&self.push_body).map_err(|e| format!("push-body.json: {e}"))?;
         Ok(())
     }
 
@@ -119,6 +123,7 @@ impl Vectors {
             unknown: read(dir, "unknown-values.json")?,
             notice: read(dir, "notice.json")?,
             push: read(dir, "push-registration.json")?,
+            push_body: read(dir, "push-body.json")?,
         })
     }
 
@@ -135,6 +140,7 @@ impl Vectors {
             ("vectors/unknown-values.json".into(), json::pretty(&self.unknown)),
             ("vectors/notice.json".into(), json::pretty(&self.notice)),
             ("vectors/push-registration.json".into(), json::pretty(&self.push)),
+            ("vectors/push-body.json".into(), json::pretty(&self.push_body)),
         ]
     }
 }

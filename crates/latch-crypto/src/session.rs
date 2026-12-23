@@ -1360,4 +1360,62 @@ pub(crate) mod tests {
         assert_eq!(phone.open_signed(&late, &id.public()).unwrap(), b"late");
         assert_eq!(phone.open_signed(&forgery, &id.public()), Err(CryptoError::Replay(0)));
     }
+    #[test]
+    fn the_layout_numbers_of_the_push_limit_are_this_modules() {
+        use latch_proto::push;
+        assert_eq!(push::ENVELOPE_HEADER_LEN, HEADER_LEN);
+        assert_eq!(push::ENVELOPE_NONCE_LEN, NONCE_LEN);
+        assert_eq!(push::ENVELOPE_TAG_LEN, TAG_LEN);
+        assert_eq!(push::ENVELOPE_PAD_BLOCK, PAD_BLOCK);
+        assert_eq!(Some(push::ENVELOPE_FRAME_PREFIX_LEN), frame(b"x").iter().position(|b| *b == b'x'));
+        assert_eq!(push::envelope_len(1), HEADER_LEN + NONCE_LEN + PAD_BLOCK + TAG_LEN);
+    }
+
+    /// The whole APNs payload for `envelope`, with every other member of
+    /// the body at its longest and an `aps` object of the largest size a
+    /// relay may write.
+    fn longest_apns_payload(envelope: &[u8]) -> String {
+        use latch_proto::push::{PushBody, PushKind, PUSH_APS_MAX_BYTES, PUSH_KIND_MAX_LEN};
+        let body = PushBody {
+            version: "1".into(),
+            kind: PushKind::Unknown("k".repeat(PUSH_KIND_MAX_LEN)),
+            event_id: "e".repeat(latch_proto::ids::MAX_ID_LEN),
+            device_id: "d".repeat(latch_proto::ids::MAX_ID_LEN),
+            seq: u64::MAX,
+            expires_at_unix_ms: u64::MAX,
+            envelope: Some(envelope.to_vec()),
+        };
+        // An `aps` object of exactly the largest size: `{"alert":"…"}`.
+        let aps = format!(r#"{{"alert":"{}"}}"#, "t".repeat(PUSH_APS_MAX_BYTES - r#"{"alert":""}"#.len()));
+        assert_eq!(aps.len(), PUSH_APS_MAX_BYTES);
+        let body = body.to_json();
+        format!(r#"{{"aps":{aps},{}"#, &body[1..])
+    }
+
+    #[test]
+    fn a_message_of_exactly_the_push_limit_fits_a_push_and_one_byte_more_does_not() {
+        use latch_proto::push::{PushBody, PUSH_ENVELOPE_MAX_BYTES, PUSH_PAYLOAD_MAX_BYTES, PUSH_PLAINTEXT_MAX_BYTES};
+        let (wks, mut phone) = pair();
+        let id = identity();
+        let sign = |input: &[u8]| id.sign(input);
+
+        let fits = vec![b'm'; PUSH_PLAINTEXT_MAX_BYTES];
+        let envelope = wks.prepare_seal_signed(&fits, &sign).unwrap().envelope;
+        assert_eq!(envelope.len(), PUSH_ENVELOPE_MAX_BYTES);
+        let payload = longest_apns_payload(&envelope);
+        assert!(payload.len() <= PUSH_PAYLOAD_MAX_BYTES, "{} bytes", payload.len());
+        // What the phone reads from that payload opens to the message.
+        let read = PushBody::from_json(payload.as_bytes()).unwrap();
+        assert_eq!(phone.open_signed(&read.envelope.unwrap(), &id.public()).unwrap(), fits);
+
+        let over = vec![b'm'; PUSH_PLAINTEXT_MAX_BYTES + 1];
+        let envelope = wks.prepare_seal_signed(&over, &sign).unwrap().envelope;
+        assert_eq!(envelope.len(), PUSH_ENVELOPE_MAX_BYTES + PAD_BLOCK);
+        assert!(longest_apns_payload(&envelope).len() > PUSH_PAYLOAD_MAX_BYTES);
+        // A relay leaves such an envelope out of the body.
+        assert_eq!(
+            PushBody::new(latch_proto::push::PushKind::Alert, "evt_1", "dev_1", 1, 2, Some(&envelope)).envelope,
+            None
+        );
+    }
 }

@@ -14,6 +14,7 @@ pub mod local;
 pub mod notice;
 pub mod pairing;
 pub mod phone;
+pub mod push;
 pub mod relay;
 pub mod unknown;
 mod url;
@@ -43,4 +44,8 @@ pub enum ProtoError {
     /// ([`phone::PushRegistration::check`]).
     #[error("invalid push registration: {0}")]
     PushRegistration(&'static str),
+    /// A push whose body is not the layout this version reads
+    /// ([`push::PushBody::from_json`]).
+    #[error("invalid push body: {0}")]
+    PushBody(&'static str),
 }

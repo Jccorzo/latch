@@ -118,6 +118,159 @@ fn envelope_sizes(pairing: &PairingFile) -> String {
     out
 }
 
+/// Compact JSON text written over several lines, members in the order they
+/// have in the text. For examples whose order is part of what they show.
+fn indent_json(compact: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    let newline = |out: &mut String, depth: usize| {
+        out.push('\n');
+        out.push_str(&"  ".repeat(depth));
+    };
+    for c in compact.chars() {
+        if in_string {
+            out.push(c);
+            match c {
+                _ if escaped => escaped = false,
+                '\\' => escaped = true,
+                '"' => in_string = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => {
+                in_string = true;
+                out.push(c);
+            }
+            '{' | '[' => {
+                depth += 1;
+                out.push(c);
+                newline(&mut out, depth);
+            }
+            '}' | ']' => {
+                depth -= 1;
+                newline(&mut out, depth);
+                out.push(c);
+            }
+            ',' => {
+                out.push(c);
+                newline(&mut out, depth);
+            }
+            ':' => out.push_str(": "),
+            other => out.push(other),
+        }
+    }
+    out.push('\n');
+    out
+}
+
+/// The examples of the push body: the body, where it sits in each service's
+/// message, what a relay sets by urgency, and how the size limit is derived.
+fn push_examples(out: &mut Out, envelope: &[u8]) {
+    use crate::vectors::push_body::{service_case, NOW};
+    use latch_proto::push::{self, PushBody, PushKind};
+
+    let alert = PushBody::new(
+        PushKind::Alert,
+        &fixtures::event_id(),
+        &fixtures::device_id(),
+        4,
+        fixtures::EXPIRES_AT,
+        Some(envelope),
+    );
+    assert!(alert.envelope.is_some(), "the example envelope fits in a push");
+    let clear =
+        PushBody::new(PushKind::Clear, &fixtures::event_id(), &fixtures::device_id(), 5, fixtures::EXPIRES_AT, None);
+    out.json("phone/push-body.json", &alert);
+    out.json("phone/push-body-clear.json", &clear);
+
+    let sent = service_case("alert", &alert, Urgency::High);
+    let cleared = service_case("clear", &clear, Urgency::High);
+    let apns = |case: &crate::vectors::push_body::ServiceCase| {
+        format!(
+            "apns-push-type: {}\napns-priority: {}\napns-expiration: {}\napns-collapse-id: {}\n\n{}",
+            case.apns.push_type,
+            case.apns.priority,
+            case.apns.expiration,
+            case.apns.collapse_id,
+            indent_json(&case.apns.payload)
+        )
+    };
+    out.text("phone/push-apns-alert.txt", apns(&sent));
+    out.text("phone/push-apns-clear.txt", apns(&cleared));
+    out.text(
+        "phone/push-fcm.txt",
+        format!(
+            "priority: {}\nttl: {}s\n\ndata:\n{}",
+            sent.fcm.priority,
+            sent.fcm.ttl_seconds,
+            indent_json(&serde_json::to_string(&sent.fcm.data).expect("a data map serialises"))
+        ),
+    );
+    out.text(
+        "phone/push-web-push.txt",
+        format!(
+            "TTL: {}\nUrgency: {}\nTopic: {}\n\nthe text inside the RFC 8291 encryption:\n{}\n",
+            sent.web_push.ttl, sent.web_push.urgency, sent.web_push.topic, sent.web_push.plaintext
+        ),
+    );
+    assert_eq!(sent.fcm.ttl_seconds, (fixtures::EXPIRES_AT - NOW) / 1000);
+
+    // What a relay sets, by kind and urgency.
+    let mut table = String::from(
+        "kind        urgency   apns-push-type  apns-priority  interruption-level  sound    FCM priority  Web Push Urgency\n",
+    );
+    let mut row = |kind: PushKind, urgency: Option<Urgency>| {
+        let settings = push::service_settings(&kind, urgency.unwrap_or(Urgency::Normal));
+        table.push_str(&format!(
+            "{:<10}  {:<8}  {:<14}  {:>13}  {:<18}  {:<7}  {:<12}  {}\n",
+            kind.as_wire(),
+            urgency.map(|u| wire_name(&u)).unwrap_or_else(|| "(any)".into()),
+            settings.apns_push_type,
+            settings.apns_priority,
+            settings.apns_interruption_level.unwrap_or("-"),
+            if settings.apns_sound { "default" } else { "-" },
+            settings.fcm_priority,
+            settings.web_push_urgency,
+        ));
+    };
+    for urgency in [Urgency::Low, Urgency::Normal, Urgency::High, Urgency::Critical] {
+        row(PushKind::Alert, Some(urgency));
+    }
+    row(PushKind::Background, None);
+    row(PushKind::Clear, None);
+    out.text("phone/push-settings.txt", table);
+
+    // The derivation of the limit, from the constants.
+    let chars = push::base64url_len(push::PUSH_ENVELOPE_MAX_BYTES);
+    let next = push::envelope_len(push::PUSH_ENVELOPE_MAX_BLOCKS + 1);
+    let mut limit = String::new();
+    let mut line = |text: &str, number: usize| limit.push_str(&format!("{text:<67}{number:>6}\n"));
+    line("the assumed limit of an APNs payload, in bytes", push::PUSH_PAYLOAD_MAX_BYTES);
+    line("  less the `aps` object, at most", push::PUSH_APS_MAX_BYTES);
+    line("  less the other members, each at its longest, and the punctuation", push::PUSH_BODY_OVERHEAD_BYTES);
+    line("leaves, for the envelope as base64url, in characters", push::PUSH_ENVELOPE_MAX_CHARS);
+    line("", 0);
+    line("an envelope is 31 + 24 + 512 n + 16 bytes; the largest n that fits", push::PUSH_ENVELOPE_MAX_BLOCKS);
+    line("  that envelope, in bytes", push::PUSH_ENVELOPE_MAX_BYTES);
+    line("  as base64url without padding, in characters", chars);
+    line("  one block more, in bytes", next);
+    line("  as base64url, in characters: too many", push::base64url_len(next));
+    line("", 0);
+    line(
+        "the framed plaintext of the largest envelope, in bytes",
+        push::PUSH_ENVELOPE_MAX_BLOCKS * push::ENVELOPE_PAD_BLOCK,
+    );
+    line("  less the compression marker and the length", push::ENVELOPE_FRAME_PREFIX_LEN);
+    line("leaves, for the payload", push::PUSH_PAYLOAD_IN_ENVELOPE_MAX_BYTES);
+    line("  less the workstation's signature", latch_proto::phone::MESSAGE_SIGNATURE_LEN);
+    line("leaves, for the message: PUSH_PLAINTEXT_MAX_BYTES", push::PUSH_PLAINTEXT_MAX_BYTES);
+    out.text("phone/push-limit.txt", limit.replace(&format!("{:<67}{:>6}\n", "", 0), "\n"));
+}
+
 /// The wire name of an enumeration value: its JSON text without the quotes.
 fn wire_name<T: Serialize>(value: &T) -> String {
     serde_json::to_string(value).expect("enumeration serialises").trim_matches('"').to_owned()
@@ -626,6 +779,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     }
     out.text("phone/request-headers.txt", headers);
     out.text("phone/envelope-sizes.txt", envelope_sizes(src.pairing));
+    push_examples(&mut out, &envelope_bytes(1));
     out.json(
         "phone/error.json",
         &ErrorBody { code: ErrorCode::NotFound, message: "no pending event with this id for this device".into() },

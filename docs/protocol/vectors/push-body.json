@@ -1,0 +1,497 @@
+{
+  "description": "The body of a push: the seven members a relay sends through APNs, FCM and Web Push, and what it sets next to them.",
+  "notes": [
+    "Every member of a body is a JSON string. `s` and `x` are plain decimal digits, in the one form of the `Latch-Timestamp` header. `c` is base64url without padding.",
+    "The envelopes in `bodies` and `services` are short stand-ins, not real envelopes: these cases are about the layout of a push. Real envelopes are in envelope.json.",
+    "A phone that cannot read a body does not fail: it asks the relay for its deliveries. `expected_error` names the refusal of the reference reader, `PushBody::from_json`.",
+    "`limits.payload_max_bytes` is an assumption about APNs, not a measured fact, and the header names and values under `services` are what this specification asks a relay to set. What each push service accepts was not checked.",
+    "In `services`, the time to live is counted from `now_unix_ms`."
+  ],
+  "limits": {
+    "payload_max_bytes": 4096,
+    "aps_max_bytes": 256,
+    "body_overhead_bytes": 242,
+    "envelope_max_chars": 3598,
+    "envelope_max_blocks": 5,
+    "envelope_max_bytes": 2631,
+    "envelope_max_bytes_as_base64url": 3508,
+    "payload_in_envelope_max_bytes": 2555,
+    "plaintext_max_bytes": 2491
+  },
+  "bodies": [
+    {
+      "name": "alert",
+      "description": "A new event, with its envelope.",
+      "json": "{\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"4\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}",
+      "kind": "alert",
+      "kind_is_known": true,
+      "event_id": "evt_00000000000000000000000004",
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "seq": 4,
+      "expires_at_unix_ms": 1800001800000,
+      "envelope_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f"
+    },
+    {
+      "name": "alert_without_envelope",
+      "description": "A new event whose envelope did not fit: there is no `c`, and the phone fetches the delivery.",
+      "json": "{\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"5\",\"x\":\"1800001800000\"}",
+      "kind": "alert",
+      "kind_is_known": true,
+      "event_id": "evt_00000000000000000000000004",
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "seq": 5,
+      "expires_at_unix_ms": 1800001800000,
+      "envelope_hex": null
+    },
+    {
+      "name": "background",
+      "description": "A silent update.",
+      "json": "{\"v\":\"1\",\"k\":\"background\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"6\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}",
+      "kind": "background",
+      "kind_is_known": true,
+      "event_id": "evt_00000000000000000000000004",
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "seq": 6,
+      "expires_at_unix_ms": 1800001800000,
+      "envelope_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f"
+    },
+    {
+      "name": "clear",
+      "description": "The event is over. This one carries no envelope.",
+      "json": "{\"v\":\"1\",\"k\":\"clear\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"7\",\"x\":\"1800001800000\"}",
+      "kind": "clear",
+      "kind_is_known": true,
+      "event_id": "evt_00000000000000000000000004",
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "seq": 7,
+      "expires_at_unix_ms": 1800001800000,
+      "envelope_hex": null
+    },
+    {
+      "name": "unknown_kind",
+      "description": "A kind this version does not know. The body is read; the phone treats the push as a silent one.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"digest\",\"s\":\"4\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "kind": "digest",
+      "kind_is_known": false,
+      "event_id": "evt_00000000000000000000000004",
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "seq": 4,
+      "expires_at_unix_ms": 1800001800000,
+      "envelope_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f"
+    },
+    {
+      "name": "unknown_member",
+      "description": "A member this version does not define is ignored.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"later\":\"a value of a later version\",\"s\":\"4\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "kind": "alert",
+      "kind_is_known": true,
+      "event_id": "evt_00000000000000000000000004",
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "seq": 4,
+      "expires_at_unix_ms": 1800001800000,
+      "envelope_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f"
+    },
+    {
+      "name": "whole_apns_payload",
+      "description": "The whole payload of an APNs push: the members sit next to `aps`, which the reader ignores.",
+      "json": "{\"aps\":{\"alert\":{\"title\":\"Latch\",\"body\":\"Open Latch to see what is new.\"},\"mutable-content\":1,\"sound\":\"default\",\"interruption-level\":\"time-sensitive\"},\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"4\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}",
+      "kind": "alert",
+      "kind_is_known": true,
+      "event_id": "evt_00000000000000000000000004",
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "seq": 4,
+      "expires_at_unix_ms": 1800001800000,
+      "envelope_hex": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f"
+    },
+    {
+      "name": "largest_numbers",
+      "description": "`s` and `x` at the largest 64-bit value.",
+      "json": "{\"v\":\"1\",\"k\":\"clear\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"18446744073709551615\",\"x\":\"18446744073709551615\"}",
+      "kind": "clear",
+      "kind_is_known": true,
+      "event_id": "evt_00000000000000000000000004",
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "seq": 18446744073709551615,
+      "expires_at_unix_ms": 18446744073709551615,
+      "envelope_hex": null
+    }
+  ],
+  "rejections": [
+    {
+      "name": "another_version",
+      "description": "`v` is not `1`: the layout is not this one.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"s\":\"4\",\"v\":\"2\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "version_as_number",
+      "description": "`v` is a number. Every member is a string.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"s\":\"4\",\"v\":1,\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "no_version",
+      "description": "There is no `v`.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"s\":\"4\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "no_kind",
+      "description": "There is no `k`.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"s\":\"4\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "empty_kind",
+      "description": "`k` is empty.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"\",\"s\":\"4\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "long_kind",
+      "description": "`k` is longer than 16 bytes.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"kkkkkkkkkkkkkkkkk\",\"s\":\"4\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "no_event",
+      "description": "There is no `e`.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"k\":\"alert\",\"s\":\"4\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "event_not_an_identifier",
+      "description": "`e` is not an identifier.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt/4\",\"k\":\"alert\",\"s\":\"4\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "no_device",
+      "description": "There is no `d`.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"s\":\"4\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "device_not_an_identifier",
+      "description": "`d` is not an identifier.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"..\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"s\":\"4\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "counter_as_number",
+      "description": "`s` is a JSON number.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"s\":4,\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "counter_with_leading_zero",
+      "description": "`s` has a leading zero.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"s\":\"04\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "counter_too_large",
+      "description": "`s` is 2^64.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"s\":\"18446744073709551616\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "no_counter",
+      "description": "There is no `s`.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "expiry_with_a_sign",
+      "description": "`x` has a sign.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"s\":\"4\",\"v\":\"1\",\"x\":\"+1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "expiry_with_a_fraction",
+      "description": "`x` has a fraction.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"s\":\"4\",\"v\":\"1\",\"x\":\"1800001800000.0\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "no_expiry",
+      "description": "There is no `x`.",
+      "json": "{\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"s\":\"4\",\"v\":\"1\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "empty_envelope",
+      "description": "`c` is present and empty.",
+      "json": "{\"c\":\"\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"s\":\"4\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "padded_envelope",
+      "description": "`c` has base64 padding.",
+      "json": "{\"c\":\"QEFCQw==\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"s\":\"4\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "envelope_in_the_standard_alphabet",
+      "description": "`c` uses `+` and `/`.",
+      "json": "{\"c\":\"QEF+Q/8A\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"e\":\"evt_00000000000000000000000004\",\"k\":\"alert\",\"s\":\"4\",\"v\":\"1\",\"x\":\"1800001800000\"}",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "not_an_object",
+      "description": "The text is a JSON array.",
+      "json": "[]",
+      "expected_error": "push_body"
+    },
+    {
+      "name": "not_json",
+      "description": "The text is not JSON.",
+      "json": "v=1&k=alert",
+      "expected_error": "push_body"
+    }
+  ],
+  "fit": [
+    {
+      "description": "A short message: one padding block.",
+      "message_len": 100,
+      "payload_len": 164,
+      "envelope_len": 583,
+      "in_push": true,
+      "longest_apns_payload_len": 1276
+    },
+    {
+      "description": "A message of exactly the limit: the largest envelope that travels in a push.",
+      "message_len": 2491,
+      "payload_len": 2555,
+      "envelope_len": 2631,
+      "in_push": true,
+      "longest_apns_payload_len": 4006
+    },
+    {
+      "description": "One byte more: the envelope takes another block and is left out of the push.",
+      "message_len": 2492,
+      "payload_len": 2556,
+      "envelope_len": 3143,
+      "in_push": false,
+      "longest_apns_payload_len": 4689
+    }
+  ],
+  "now_unix_ms": 1800000031000,
+  "services": [
+    {
+      "name": "alert_low",
+      "urgency": "low",
+      "body": "{\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"4\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}",
+      "apns": {
+        "push_type": "alert",
+        "priority": 5,
+        "expiration": 1800001800,
+        "collapse_id": "evt_00000000000000000000000004",
+        "payload": "{\"aps\":{\"alert\":{\"title\":\"Latch\",\"body\":\"Open Latch to see what is new.\"},\"mutable-content\":1,\"interruption-level\":\"passive\"},\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"4\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}"
+      },
+      "fcm": {
+        "priority": "NORMAL",
+        "ttl_seconds": 1769,
+        "data": {
+          "c": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v",
+          "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+          "e": "evt_00000000000000000000000004",
+          "k": "alert",
+          "s": "4",
+          "v": "1",
+          "x": "1800001800000"
+        }
+      },
+      "web_push": {
+        "ttl": 1769,
+        "urgency": "low",
+        "topic": "7CfKIgfYxYm0xopmohrJwAmkyBEebTsa",
+        "plaintext": "{\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"4\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}"
+      }
+    },
+    {
+      "name": "alert_normal",
+      "urgency": "normal",
+      "body": "{\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"4\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}",
+      "apns": {
+        "push_type": "alert",
+        "priority": 10,
+        "expiration": 1800001800,
+        "collapse_id": "evt_00000000000000000000000004",
+        "payload": "{\"aps\":{\"alert\":{\"title\":\"Latch\",\"body\":\"Open Latch to see what is new.\"},\"mutable-content\":1,\"sound\":\"default\",\"interruption-level\":\"active\"},\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"4\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}"
+      },
+      "fcm": {
+        "priority": "HIGH",
+        "ttl_seconds": 1769,
+        "data": {
+          "c": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v",
+          "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+          "e": "evt_00000000000000000000000004",
+          "k": "alert",
+          "s": "4",
+          "v": "1",
+          "x": "1800001800000"
+        }
+      },
+      "web_push": {
+        "ttl": 1769,
+        "urgency": "normal",
+        "topic": "7CfKIgfYxYm0xopmohrJwAmkyBEebTsa",
+        "plaintext": "{\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"4\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}"
+      }
+    },
+    {
+      "name": "alert_high",
+      "urgency": "high",
+      "body": "{\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"4\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}",
+      "apns": {
+        "push_type": "alert",
+        "priority": 10,
+        "expiration": 1800001800,
+        "collapse_id": "evt_00000000000000000000000004",
+        "payload": "{\"aps\":{\"alert\":{\"title\":\"Latch\",\"body\":\"Open Latch to see what is new.\"},\"mutable-content\":1,\"sound\":\"default\",\"interruption-level\":\"time-sensitive\"},\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"4\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}"
+      },
+      "fcm": {
+        "priority": "HIGH",
+        "ttl_seconds": 1769,
+        "data": {
+          "c": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v",
+          "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+          "e": "evt_00000000000000000000000004",
+          "k": "alert",
+          "s": "4",
+          "v": "1",
+          "x": "1800001800000"
+        }
+      },
+      "web_push": {
+        "ttl": 1769,
+        "urgency": "high",
+        "topic": "7CfKIgfYxYm0xopmohrJwAmkyBEebTsa",
+        "plaintext": "{\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"4\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}"
+      }
+    },
+    {
+      "name": "alert_critical",
+      "urgency": "critical",
+      "body": "{\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"4\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}",
+      "apns": {
+        "push_type": "alert",
+        "priority": 10,
+        "expiration": 1800001800,
+        "collapse_id": "evt_00000000000000000000000004",
+        "payload": "{\"aps\":{\"alert\":{\"title\":\"Latch\",\"body\":\"Open Latch to see what is new.\"},\"mutable-content\":1,\"sound\":\"default\",\"interruption-level\":\"time-sensitive\"},\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"4\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}"
+      },
+      "fcm": {
+        "priority": "HIGH",
+        "ttl_seconds": 1769,
+        "data": {
+          "c": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v",
+          "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+          "e": "evt_00000000000000000000000004",
+          "k": "alert",
+          "s": "4",
+          "v": "1",
+          "x": "1800001800000"
+        }
+      },
+      "web_push": {
+        "ttl": 1769,
+        "urgency": "high",
+        "topic": "7CfKIgfYxYm0xopmohrJwAmkyBEebTsa",
+        "plaintext": "{\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"4\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}"
+      }
+    },
+    {
+      "name": "alert_without_envelope",
+      "urgency": "high",
+      "body": "{\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"5\",\"x\":\"1800001800000\"}",
+      "apns": {
+        "push_type": "alert",
+        "priority": 10,
+        "expiration": 1800001800,
+        "collapse_id": "evt_00000000000000000000000004",
+        "payload": "{\"aps\":{\"alert\":{\"title\":\"Latch\",\"body\":\"Open Latch to see what is new.\"},\"mutable-content\":1,\"sound\":\"default\",\"interruption-level\":\"time-sensitive\"},\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"5\",\"x\":\"1800001800000\"}"
+      },
+      "fcm": {
+        "priority": "HIGH",
+        "ttl_seconds": 1769,
+        "data": {
+          "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+          "e": "evt_00000000000000000000000004",
+          "k": "alert",
+          "s": "5",
+          "v": "1",
+          "x": "1800001800000"
+        }
+      },
+      "web_push": {
+        "ttl": 1769,
+        "urgency": "high",
+        "topic": "7CfKIgfYxYm0xopmohrJwAmkyBEebTsa",
+        "plaintext": "{\"v\":\"1\",\"k\":\"alert\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"5\",\"x\":\"1800001800000\"}"
+      }
+    },
+    {
+      "name": "background",
+      "urgency": "normal",
+      "body": "{\"v\":\"1\",\"k\":\"background\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"6\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}",
+      "apns": {
+        "push_type": "background",
+        "priority": 5,
+        "expiration": 1800001800,
+        "collapse_id": "evt_00000000000000000000000004",
+        "payload": "{\"aps\":{\"content-available\":1},\"v\":\"1\",\"k\":\"background\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"6\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}"
+      },
+      "fcm": {
+        "priority": "NORMAL",
+        "ttl_seconds": 1769,
+        "data": {
+          "c": "QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v",
+          "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+          "e": "evt_00000000000000000000000004",
+          "k": "background",
+          "s": "6",
+          "v": "1",
+          "x": "1800001800000"
+        }
+      },
+      "web_push": {
+        "ttl": 1769,
+        "urgency": "low",
+        "topic": "7CfKIgfYxYm0xopmohrJwAmkyBEebTsa",
+        "plaintext": "{\"v\":\"1\",\"k\":\"background\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"6\",\"x\":\"1800001800000\",\"c\":\"QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9gYWJjZGVmZ2hpamtsbW5v\"}"
+      }
+    },
+    {
+      "name": "clear",
+      "urgency": "normal",
+      "body": "{\"v\":\"1\",\"k\":\"clear\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"7\",\"x\":\"1800001800000\"}",
+      "apns": {
+        "push_type": "background",
+        "priority": 5,
+        "expiration": 1800001800,
+        "collapse_id": "evt_00000000000000000000000004",
+        "payload": "{\"aps\":{\"content-available\":1},\"v\":\"1\",\"k\":\"clear\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"7\",\"x\":\"1800001800000\"}"
+      },
+      "fcm": {
+        "priority": "NORMAL",
+        "ttl_seconds": 1769,
+        "data": {
+          "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+          "e": "evt_00000000000000000000000004",
+          "k": "clear",
+          "s": "7",
+          "v": "1",
+          "x": "1800001800000"
+        }
+      },
+      "web_push": {
+        "ttl": 1769,
+        "urgency": "normal",
+        "topic": "7CfKIgfYxYm0xopmohrJwAmkyBEebTsa",
+        "plaintext": "{\"v\":\"1\",\"k\":\"clear\",\"e\":\"evt_00000000000000000000000004\",\"d\":\"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8\",\"s\":\"7\",\"x\":\"1800001800000\"}"
+      }
+    }
+  ]
+}

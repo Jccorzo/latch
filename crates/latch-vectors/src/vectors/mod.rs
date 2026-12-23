@@ -10,5 +10,6 @@ pub mod identifiers;
 pub mod notice;
 pub mod pairing;
 pub mod push;
+pub mod push_body;
 pub mod signing;
 pub mod unknown;

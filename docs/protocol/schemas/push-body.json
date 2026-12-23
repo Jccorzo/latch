@@ -1,0 +1,73 @@
+{
+  "$defs": {
+    "PushKind": {
+      "anyOf": [
+        {
+          "const": "alert",
+          "description": "A new event that the user should see: the push is a visible\nnotification.",
+          "type": "string"
+        },
+        {
+          "const": "background",
+          "description": "Something for the app and not for the user's eyes: a silent push.",
+          "type": "string"
+        },
+        {
+          "const": "clear",
+          "description": "The event named by `e` is over. The phone removes its notification.\nWhen there is an envelope, it holds what the workstation says about\nhow the event ended.",
+          "type": "string"
+        },
+        {
+          "description": "A value this version does not know, kept as it was read.",
+          "type": "string"
+        }
+      ],
+      "description": "What a push is for: the value of `k`.\n\nAn open enumeration: a kind this version does not know is read as\n[`PushKind::Unknown`]. A phone handles such a push like\n[`PushKind::Background`]: it opens the envelope if there is one, asks\nthe relay for its deliveries, and shows nothing on the strength of the\npush alone."
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "The body of one push.\n\nOn the wire it is seven members with one-letter names, each a JSON\nstring, because an FCM data message holds strings only:\n\n| Member | Field | Value |\n|:--|:--|:--|\n| `v` | `version` | `\"1\"` |\n| `k` | `kind` | `alert`, `background` or `clear` |\n| `e` | `event_id` | The event's identifier |\n| `d` | `device_id` | The device the push is for: it selects the session |\n| `s` | `seq` | The relay's delivery counter for the device, in decimal |\n| `x` | `expires_at_unix_ms` | When the delivery expires, Unix milliseconds in decimal |\n| `c` | `envelope` | The envelope, base64url without padding. Left out when the body would not fit |\n\nNothing in it is authenticated but the envelope, which authenticates\nitself. The other members are the relay's word: a phone uses them to\nfind the session and to decide what to fetch, and takes everything it\nshows from the opened envelope.",
+  "properties": {
+    "c": {
+      "description": "The envelope. Absent when it is longer than\n[`PUSH_ENVELOPE_MAX_BYTES`], and for a push that has none; the phone\nthen fetches the delivery.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "d": {
+      "description": "The device the push is for. A phone has one device identifier for\neach pairing, so this names the session that opens the envelope.",
+      "type": "string"
+    },
+    "e": {
+      "description": "The event the push is about, as the relay knows it.",
+      "type": "string"
+    },
+    "k": {
+      "$ref": "#/$defs/PushKind",
+      "description": "What the push is for."
+    },
+    "s": {
+      "description": "The relay's delivery counter for this device: the `seq` the same\ndelivery has in the answer to the events request.",
+      "type": "string"
+    },
+    "v": {
+      "description": "The version of this layout: [`PUSH_BODY_VERSION`].",
+      "type": "string"
+    },
+    "x": {
+      "description": "When the relay stops holding the delivery, Unix milliseconds.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "v",
+    "k",
+    "e",
+    "d",
+    "s",
+    "x"
+  ],
+  "title": "PushBody",
+  "type": "object"
+}

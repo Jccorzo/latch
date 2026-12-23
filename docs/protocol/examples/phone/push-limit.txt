@@ -1,0 +1,16 @@
+the assumed limit of an APNs payload, in bytes                       4096
+  less the `aps` object, at most                                      256
+  less the other members, each at its longest, and the punctuation    242
+leaves, for the envelope as base64url, in characters                 3598
+
+an envelope is 31 + 24 + 512 n + 16 bytes; the largest n that fits      5
+  that envelope, in bytes                                            2631
+  as base64url without padding, in characters                        3508
+  one block more, in bytes                                           3143
+  as base64url, in characters: too many                              4191
+
+the framed plaintext of the largest envelope, in bytes               2560
+  less the compression marker and the length                            5
+leaves, for the payload                                              2555
+  less the workstation's signature                                     64
+leaves, for the message: PUSH_PLAINTEXT_MAX_BYTES                    2491
