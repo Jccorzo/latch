@@ -124,12 +124,35 @@ There is no boundary between Latch and other programs of the same user.
   ([R-8, settled](protocol/open-items.md#settled)).
 - **Hide a request, or call it answered.** The relay can tell a phone that a
   request is resolved when it is not.
+- **Choose what arrives, and when.** This matters most for stops and approvals:
+  see [below](#what-a-dishonest-relay-can-do-with-answers-and-stops).
 - **Claim that a phone is revoked, or that the quota is used up.** That stops
   delivery. It never adds a phone.
 - **See the metadata** in [privacy.md](privacy.md#what-the-relay-can-observe).
 - Keep the ciphertext. It becomes readable only with keys stolen from the
   workstation or phone, and then only messages from after the theft, unless old
   keys are recovered from a disk or a backup.
+
+### What a dishonest relay can do with answers and stops
+
+It cannot make, change or repeat one, and it cannot use an answer for another
+request. It carries them, so it decides which of them arrive, in what order and
+when. The third column says how the person at the phone or at the computer can
+tell.
+
+| The relay can | What follows | How a person notices |
+|:--|:--|:--|
+| Keep a stop back, alone, and pass on everything else | The agent goes on | The phone gets no result. Five minutes after the stop's ten minutes are over it says that it is not known whether the agent stopped. It never says "stopped" without the workstation's signed word |
+| Pass on an approval and keep back the stop that was sent after it | The approved action runs. This is possible until the request expires, which is up to its time limit after the approval | As above for the stop. For the approval the phone reads `accepted`, if the relay lets the result through |
+| Hold an approval, or a denial, and deliver it late | It counts until the request expires, also when the relay told the phone 404 or 410 in the meantime. After that it is refused | A phone does not take the relay's word for what became of an answer: it says "sent" until the workstation's result is there |
+| Announce no backlog, or put a stop behind an older approval | The approval is carried out before the stop is read. "Nothing that was approved before runs after the stop was read" holds, but the stop was read later | The results: `accepted` for the event, and a later time or none for the stop. The decision record (`latch log`) has the order |
+| Announce more than it sends | No approval is carried out. After two minutes the workstation refuses them, with the reason `backlog_unfinished` | `latch status` and `latch doctor` say so, and the phone gets the reason, if the relay lets it through |
+| Keep results back, or say `resolved`, 204 or `message.accepted` when it is not so | The phone knows less than the workstation. Nothing runs because of it | Five minutes after the time of the request the phone says "not known" ([the rule](protocol/04-decisions.md#when-no-result-comes)) |
+| Hide a feature, such as `results` or `messages` | The workstation does not send what the relay says it cannot carry | As for results that are kept back |
+
+So a stop from the phone is as good as the connection. **When it matters, and
+the phone does not say "stopped", stop the agent at the computer.** A relay that
+works honestly but goes down has the same effect as the first row.
 
 **What is left:** loss of service and a detailed record of activity. A relay
 that also has a phone's session keys can read that phone's requests. It still
@@ -500,7 +523,7 @@ limit of the approach, and the default only makes a person see it.
 | Item | Weakness | Status |
 |:--|:--|:--|
 | [R-9](protocol/open-items.md#r-9-no-recovery-after-a-key-is-copied), N-1 | No new key agreement during a pairing. Copied session keys open every later message | Open, and decided: this version has none ([re-keying](protocol/open-items.md#re-keying-with-an-asymmetric-ratchet) is not built). Revoke and pair again |
-| N-2 | A phone could not stop an agent when it wants to | [Closed](protocol/open-items.md#settled). A phone stops a session with a signed command. It takes effect when the agent next asks Latch; it does not interrupt an action that runs, and a relay can withhold it ([details](how-it-works.md#stopping-a-run)) |
+| N-2 | A phone could not stop an agent when it wants to | [Closed](protocol/open-items.md#settled). A phone stops a session with a signed command. It takes effect when the agent next asks Latch; it does not interrupt an action that runs, and a relay can withhold it ([what a person sees then](#what-a-dishonest-relay-can-do-with-answers-and-stops), [details](how-it-works.md#stopping-a-run)) |
 | N-3 | Compression leaks through sizes | Reduced ([details](protocol/03-envelope.md#when-a-workstation-compresses)). A request is compressed only when that makes it fit in a push message, sizes go in steps of 512 bytes, and `compress_events = false` turns it off |
 | N-4 | Events were not signed by the workstation | [Closed](protocol/open-items.md#settled). Every message to a phone is signed with the identity key and fits one place in one session. What is left: the key is a plain file |
 | [N-5](protocol/open-items.md#n-5-the-approval-gate-for-agents-that-run-in-the-cloud) | Nothing for agents that run in the cloud | Not built |
