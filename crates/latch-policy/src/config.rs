@@ -93,6 +93,11 @@ pub struct General {
     /// Actions at or above this level ask, unless a rule allows them.
     pub ask_threshold: RiskLevel,
     /// The same, when the harness runs without its own permission prompts.
+    ///
+    /// The default is medium, as with prompts. A session without prompts has
+    /// no second question to fall back on: a medium-risk action that policy
+    /// allows runs with nobody asked. Writing a script and running it is
+    /// medium risk, and the script can do what a direct command may not.
     pub bypass_ask_threshold: RiskLevel,
 }
 
@@ -105,7 +110,7 @@ impl Default for General {
             approval_timeout_min: 30,
             redact_secrets: true,
             ask_threshold: RiskLevel::Medium,
-            bypass_ask_threshold: RiskLevel::High,
+            bypass_ask_threshold: RiskLevel::Medium,
         }
     }
 }

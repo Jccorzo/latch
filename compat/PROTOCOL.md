@@ -19,9 +19,9 @@ you are here to find out.
    the `phone` field.
 6. Turn on away mode with `latch away on`, so that requests go to the phone.
 7. In your policy, make sure the command `touch latch-probe.txt` needs approval. It is harmless,
-   and the file shows whether it ran. For a tool that runs without its own prompts, set
-   `bypass_ask_threshold = "medium"` in `[general]`: by default only high risk is asked about there,
-   and this command has medium risk.
+   and the file shows whether it ran. It has medium risk, which the default policy asks about,
+   also for a tool that runs without its own prompts. If your policy raises `ask_threshold` or
+   `bypass_ask_threshold`, set both to `"medium"` in `[general]` for the test.
 8. Start recording the screen, or keep a full log.
 
 Rules for a fair test:

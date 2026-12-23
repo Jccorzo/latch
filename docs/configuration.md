@@ -99,7 +99,7 @@ Source: [`latch-policy/src/config.rs`](../crates/latch-policy/src/config.rs).
 | Key | Default | Meaning |
 |:--|:--|:--|
 | `ask_threshold` | `"medium"` | Actions of this risk or more need a person. `"low"`, `"medium"`, `"high"` or `"critical"` |
-| `bypass_ask_threshold` | `"high"` | The same, for a session that runs without permission prompts |
+| `bypass_ask_threshold` | `"medium"` | The same, for a session that runs without permission prompts. Such a session has no prompt of its own, so what policy allows there runs with nobody asked. If you raise this to `"high"`, medium risk runs unasked: that includes writing a script and running it, and Latch does not read what the script holds |
 | `approval_timeout_min` | `30` | How long a request stays open, in minutes. At least 1. The Claude Code and Codex hooks give up after just under 10 |
 | `default_timeout_action` | `"deny"` | What happens when `approval_timeout_min` ends: `"deny"`, or `"fallback_local"` for the harness's prompt. Used only when that limit is reached before the hook's own |
 | `redact_secrets` | `true` | Scrub commands, arguments and diffs before they are sent. With `false` they are only cut to size. End-of-run and attention texts are always scrubbed |

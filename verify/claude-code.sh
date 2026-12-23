@@ -675,8 +675,9 @@ on_bypass() {
 
 check_bypass_mode() {
     BYPASS_SEEN=""
-    # By default the policy lets medium risk run in bypass mode and asks from
-    # high risk up. The probe command is medium, so the line is moved.
+    # The probe command is medium risk. The default asks about that in bypass
+    # mode too; the setting is written out so that the check does not depend
+    # on the default.
     use_policy 'bypass_ask_threshold = "medium"' || { fail "latchd did not start with the changed policy"; return 1; }
     start_claude "bypass-mode-$1" "$(prompt_for 'touch latch-probe.txt')" --permission-mode bypassPermissions
     drive on_bypass 240

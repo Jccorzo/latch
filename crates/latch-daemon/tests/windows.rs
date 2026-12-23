@@ -137,8 +137,8 @@ async fn a_caller_that_breaks_the_rules_hurts_only_itself() {
         pipe.get_mut().write_all(b"{\"id\":\"1\",\"op\"").unwrap();
         drop(pipe);
 
-        // Over the limit: refused by its identifier, and the connection is
-        // still usable.
+        // Over the limit: a `gate` too large to judge is denied, by its
+        // identifier, and the connection is still usable.
         let mut pipe = open();
         let huge = format!("{{\"id\":\"big\",\"op\":\"gate\",\"pad\":\"{}\"}}\n", "x".repeat(200_000));
         let mut answer = |line: &[u8]| {
@@ -148,7 +148,7 @@ async fn a_caller_that_breaks_the_rules_hurts_only_itself() {
             serde_json::from_str::<serde_json::Value>(&answer).unwrap()
         };
         let refused = answer(huge.as_bytes());
-        assert_eq!((refused["id"].as_str(), refused["code"].as_str()), (Some("big"), Some("bad_request")));
+        assert_eq!((refused["id"].as_str(), refused["outcome"]["verdict"].as_str()), (Some("big"), Some("deny")));
         assert_eq!(answer(b"{\"id\":\"2\",\"op\":\"devices.list\"}\n")["result"], "devices");
     })
     .await;

@@ -43,13 +43,23 @@ fn the_threshold_is_configurable() {
 }
 
 #[test]
-fn bypass_mode_asks_from_high_risk() {
-    let policy = policy("[rules]\nask_bash_patterns = [\"cargo doc\"]\ndeny_bash_patterns = [\"cargo publish\"]");
+fn bypass_mode_asks_from_medium_risk_unless_the_user_raises_it() {
+    let rules = "[rules]\nask_bash_patterns = [\"cargo doc\"]\ndeny_bash_patterns = [\"cargo publish\"]";
     let bypass = Context { bypass_mode: true, ..context() };
+    // By default a session without prompts is asked about as much as one
+    // with them: it has no prompt of its own to fall back on.
+    let default = policy(rules);
+    for (command, expected) in
+        [("ls", "allow"), ("cargo build", "ask"), ("git push", "ask"), ("cargo doc", "ask"), ("cargo publish", "deny")]
+    {
+        assert_eq!(name(&default.evaluate(&shell(command), &bypass)), expected, "{command}");
+    }
+    // The user can raise it, and then medium risk runs unasked there.
+    let raised = policy(&format!("[general]\nbypass_ask_threshold = \"high\"\n{rules}"));
     for (command, expected) in
         [("cargo build", "allow"), ("git push", "ask"), ("cargo doc", "ask"), ("cargo publish", "deny")]
     {
-        assert_eq!(name(&policy.evaluate(&shell(command), &bypass)), expected, "{command}");
+        assert_eq!(name(&raised.evaluate(&shell(command), &bypass)), expected, "{command}");
     }
 }
 

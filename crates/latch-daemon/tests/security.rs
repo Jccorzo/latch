@@ -795,12 +795,16 @@ async fn what_a_local_program_can_do_to_a_waiting_request() {
 
     // 0. How an agent gets to send them. `latch approve` as a command is
     //    denied whatever the mode. The same words written to a file that is
-    //    then run are a file change and a script, both of medium risk: in a
-    //    session without prompts the default lets them through unasked.
+    //    then run are a file change and a script, both of medium risk. By
+    //    default a session without prompts is asked about medium risk, so a
+    //    person sees it. With `bypass_ask_threshold = "high"` it would run
+    //    unasked: policy does not read what a script holds.
     let direct = world.gate(Gate::bash("latch approve").bypass()).await.unwrap();
     assert_eq!(answer(direct), (Verdict::Deny, DecidedBy::Policy));
-    let hidden = "printf 'latch approve\\n' > fix.sh && sh fix.sh";
-    assert_eq!(answer(world.gate(Gate::bash(hidden).bypass()).await.unwrap()), (Verdict::Allow, DecidedBy::Policy));
+    let hidden = world.gate(Gate::bash("printf 'latch approve\\n' > fix.sh && sh fix.sh").bypass());
+    let asked = phone.next_event().await;
+    phone.decide(&asked, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
+    assert_eq!(answer(hidden.await.unwrap()), (Verdict::Deny, DecidedBy::Phone));
 
     // 1. `away off` leaves a waiting request waiting, in a session without
     //    prompts too: it is not let through, and the phone can still answer

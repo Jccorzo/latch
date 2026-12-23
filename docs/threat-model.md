@@ -305,9 +305,9 @@ the user itself.
 These calls are judged, and the judgement is the policy's:
 
 - A tool that Latch does not know is medium risk. With the default thresholds
-  it is asked about in a session with prompts and **allowed in bypass mode**
-  (`bypass_ask_threshold` is `high`). Lower the threshold, or write a rule, to
-  change that.
+  it is asked about, in a session with prompts and in bypass mode
+  (`bypass_ask_threshold` is `medium`). If you raise that threshold to `high`,
+  such a call is **allowed in bypass mode** with nobody asked.
 - A NUL byte, control characters, a command that is not text, or a `command`
   that differs from the one in the arguments are asked about.
 
@@ -468,8 +468,12 @@ Status: open. Details in
 
 It reads command text as POSIX shell or Bash. It does not see what a script,
 build or test does, and it does not know your shell's aliases. A command it
-does not know is medium risk, which bypass mode does not ask about. Status:
-open; this is a limit of the approach.
+does not know is medium risk. So is writing a file and so is running a script,
+and a script can do what a direct command may not, for example call
+`latch approve`. With the default thresholds a person is asked about medium
+risk, in bypass mode too. Whoever raises `bypass_ask_threshold` to `high`, or
+allows such commands by a rule, lets them run unasked. Status: open; this is a
+limit of the approach, and the default only makes a person see it.
 
 ### The adapters
 

@@ -68,9 +68,9 @@ async fn without_a_paired_device_the_answer_is_immediate() {
     assert!(bypass.reason.as_deref().unwrap().contains("no phone is paired"), "{:?}", bypass.reason);
     assert!(!bypass.stop_run);
 
-    // In bypass mode, policy asks only from high risk up.
+    // In bypass mode policy asks from medium risk up, as with prompts.
     let bypass_medium = answer(world.gate(Gate::bash(MEDIUM).bypass())).await;
-    assert_eq!(verdict(&bypass_medium), (Verdict::Allow, DecidedBy::Policy));
+    assert_eq!(verdict(&bypass_medium), (Verdict::Deny, DecidedBy::NoDevice));
 
     assert!(started.elapsed() < Duration::from_secs(5), "nothing here waits for anyone");
     assert_eq!(pushes(&world), 0);
