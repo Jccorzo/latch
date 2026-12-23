@@ -108,7 +108,7 @@ mod native {
             "parseWebPushKey" => answer(ffi::parse_web_push_key(arg(a, 0)?)),
             "pushTokenRequest" => answer(ffi::push_token_request(arg(a, 0)?, arg(a, 1)?)),
             "parseEventsResponse" => answer(ffi::parse_events_response(arg(a, 0)?)),
-            "parseErrorResponse" => answer(ffi::parse_error_response(arg(a, 0)?, arg(a, 1)?, arg(a, 2)?)),
+            "parseErrorResponse" => answer(ffi::parse_error_response(arg(a, 0)?, arg(a, 1)?)),
             "decodeBase64url" => answer(ffi::decode_base64url(arg(a, 0)?)),
             "openEnvelope" => answer(ffi::open_envelope(arg(a, 0)?, arg(a, 1)?)),
             "eventSummary" => answer(ffi::event_summary(arg(a, 0)?)),

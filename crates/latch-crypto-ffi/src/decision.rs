@@ -247,7 +247,8 @@ pub struct SealedDecision {
     /// and send it; the relay answers 204. If no answer comes, send this
     /// same request again with a fresh signature; do not seal the decision a
     /// second time. If the relay refuses it, `parse_error_response` says
-    /// whether to send it again or to take the seal back.
+    /// whether to send it again. When the user stops the agent or answers
+    /// the event again, this request is dropped and not sent again.
     pub request: RelayRequest,
 }
 

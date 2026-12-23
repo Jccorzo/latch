@@ -943,7 +943,7 @@ test("unknown-values.json: what a phone reads of a value it does not know", () =
       events += 1;
     }
     if (example.read_as === "error_body") {
-      const refusal = latch.parseErrorResponse(400, utf8(example.input), false);
+      const refusal = latch.parseErrorResponse(400, utf8(example.input));
       assert.equal(refusal.code, "badRequest", "the phone goes by the HTTP status");
     }
   }

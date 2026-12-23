@@ -67,7 +67,7 @@ pub struct SealedCommand {
     /// result arrives. If no answer comes, send this same request again with
     /// a fresh signature; do not seal the command a second time. If the
     /// relay refuses it, `parse_error_response` says whether to send it
-    /// again or to take the seal back.
+    /// again.
     pub request: RelayRequest,
 }
 

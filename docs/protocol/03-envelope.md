@@ -348,7 +348,11 @@ envelope: `event.accepted` for an `event.send`, `message.accepted` for a
    nothing. That is allowed, because a receiver tolerates gaps
    ([below](#sequence-numbers-late-messages-and-limits)), but each such
    number is one the receiver has to step over.
-   **A phone seals like this.** It MUST be able to send a stop
+   **A phone always seals like this**, and never takes a number back, whatever
+   the relay answered. "Refused" is the relay's word: a dishonest relay can
+   refuse an envelope and deliver it later, and an HTTP library may have sent
+   the request twice. The next message under the same number, which may be a
+   stop, would then be dropped as a replay. A phone MUST be able to send a stop
    ([04-decisions.md](04-decisions.md#stopping-an-agent-at-any-time)) while a
    decision has no answer yet, or is put off with `rate_limited` because the
    workstation is away. A stop that waited for an older envelope would come
@@ -374,7 +378,7 @@ is what they mean for the bytes that were refused:
 | `rate_limited` | Yes | The relay does not take it now; the phone tries again |
 | `internal` | Yes | The same |
 | `unauthorized` | Yes, in a request that is signed anew with the time of that moment. A workstation gets this answer to its login, and logs in again | The relay does not accept this phone. The user checks the phone's clock. When it is right, the pairing may have been ended: pair again |
-| `unsupported_version` | No | The app is too old for this relay |
+| `unsupported_version` | No | The relay did not take it, because the app is too old for this relay |
 | `bad_request` | No | The relay did not take it |
 | `not_found` | No | The same |
 | `expired` | No | The same |
@@ -389,6 +393,14 @@ is what they mean for the bytes that were refused:
   and 403 are `unauthorized`, 404 is `not_found`, 410 is `expired`, 413 is
   `too_large`, 429 is `rate_limited`. Every other status is `internal`, a
   redirect and an unexpected 2xx included.
+
+**"The relay did not take it" says no more than that.** It never means that
+the message did not arrive, that nothing ran, or that the agent goes on: an
+earlier try may have arrived, and the relay may not tell the truth. What
+became of the message is known from the workstation's result alone, so after
+a refusal the phone goes on waiting for it
+([04-decisions.md](04-decisions.md#when-no-result-comes)). The user may
+answer the event again, or stop the agent again, with a new message.
 
 **When a phone tries again.** Two seconds after the refusal, or after it gave
 up waiting for an answer, then after twice as long each time, up to one

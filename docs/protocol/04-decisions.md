@@ -695,7 +695,9 @@ over and how it ended, and that a decision was not carried out.
 an event twice before the workstation has read the first answer, and each
 answer gets a result of its own. The phone keeps the `nonce` of every decision
 it sends and compares it with `about.nonce`. What it shows as done is
-`about.decision`, whatever was tapped last. The case that matters:
+`about.decision`, whatever was tapped last. For a result whose `about.nonce`
+it does not know, for example after the app lost its list, it shows nothing
+about an answer; it still takes `event_over` from it. The case that matters:
 
 > The workstation is away. The user approves on phone A, thinks again, and
 > denies on phone A. Phone B has the event too.
@@ -838,9 +840,20 @@ decision and for a stop:
   minutes**: the phone says that it is not known whether the agent was
   stopped, and that the agent may go on.
 - A result that comes later still counts, and takes the place of "not known".
-- Until then a phone says that the answer was sent, whatever the relay says
-  about it. 404 or 410 to a request that is sent again does not end the wait
-  ([03-envelope.md](03-envelope.md#when-to-commit), rule 5).
+- Until then a phone says that the answer was sent and is not confirmed. When
+  the relay refused it, the phone says that **the relay did not take it**. It
+  never says "it did not arrive" or "nothing ran" on the relay's word, and
+  the refusal does not end the wait
+  ([03-envelope.md](03-envelope.md#when-the-relay-refuses)).
+- **The phone keeps the `nonce` of every decision it ever sent for an event**,
+  the refused ones and those it no longer sends included, and a result about
+  any of them counts. With it the phone keeps the event's
+  `expires_at_unix_ms`: the event may be gone from the relay's list when the
+  time is needed. (An entry of type `resolved` in that list has a field of the
+  same name with another meaning: when the relay drops the entry.) It keeps
+  both until the event is over and each of these decisions has its result, or
+  for a day after the event's expiry, which is as long as a relay keeps a
+  result.
 - An entry of type `resolved` without a result says that the event is over.
   It is the relay's word and says nothing about the decision.
 

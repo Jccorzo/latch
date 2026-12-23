@@ -1334,58 +1334,49 @@ fn an_event_that_cannot_be_held_back_is_only_acknowledged() {
 #[test]
 fn a_refused_answer_is_read_into_a_code() {
     use RelayErrorCode::*;
-    use SealedEnvelopeRule::{SendAgain, TakeBack};
-    // A failure does not say whether the relay took the request.
-    let open = |code| matches!(code, Internal | Unrecognized);
-
+    use SealedEnvelopeRule::{GiveUp, SendAgain};
     // Every code of the protocol, as the relay writes it, with the rule of
-    // `03-envelope.md` for an envelope sealed for the refused request: five
-    // codes mean the envelope is dead, `rate_limited` means later, and the
-    // specification names no rule for the other three.
+    // `03-envelope.md` ("When the relay refuses") for an envelope that was
+    // sealed for the refused request.
     let table = [
-        (ErrorCode::BadRequest, BadRequest, TakeBack),
+        (ErrorCode::BadRequest, BadRequest, GiveUp),
         (ErrorCode::Unauthorized, Unauthorized, SendAgain),
-        (ErrorCode::UnsupportedVersion, UnsupportedVersion, SendAgain),
-        (ErrorCode::NotFound, NotFound, TakeBack),
-        (ErrorCode::Expired, Expired, TakeBack),
-        (ErrorCode::QuotaExceeded, QuotaExceeded, TakeBack),
+        (ErrorCode::UnsupportedVersion, UnsupportedVersion, GiveUp),
+        (ErrorCode::NotFound, NotFound, GiveUp),
+        (ErrorCode::Expired, Expired, GiveUp),
+        (ErrorCode::QuotaExceeded, QuotaExceeded, GiveUp),
         (ErrorCode::RateLimited, RateLimited, SendAgain),
-        (ErrorCode::TooLarge, TooLarge, TakeBack),
+        (ErrorCode::TooLarge, TooLarge, GiveUp),
         (ErrorCode::Internal, Internal, SendAgain),
     ];
     assert_eq!(table.clone().map(|row| row.0), ErrorCode::ALL, "the table has every code");
     for (proto, code, rule) in table {
         let body = serde_json::to_vec(&ErrorBody { code: proto.clone(), message: "for the log".into() }).unwrap();
-        let refusal = parse_error_response(http_status(&proto), body.clone(), false).unwrap();
+        let refusal = parse_error_response(http_status(&proto), body.clone()).unwrap();
         assert_eq!(
             refusal,
-            RelayRefusal {
-                code,
-                message: Some("for the log".into()),
-                sealed_envelope: rule,
-                may_have_arrived: open(code)
-            },
+            RelayRefusal { code, message: Some("for the log".into()), sealed_envelope: rule },
             "{proto:?}"
         );
         // The body decides, whatever the status says.
-        assert_eq!(parse_error_response(200, body.clone(), false).unwrap(), refusal, "{proto:?}");
-        assert_eq!(parse_error_response(503, body, false).unwrap(), refusal, "{proto:?}");
+        assert_eq!(parse_error_response(200, body.clone()).unwrap(), refusal, "{proto:?}");
+        assert_eq!(parse_error_response(503, body).unwrap(), refusal, "{proto:?}");
     }
 
     // The specification's own example.
-    let refusal = parse_error_response(404, protocol_file("examples/phone/error.json"), false).unwrap();
+    let refusal = parse_error_response(404, protocol_file("examples/phone/error.json")).unwrap();
     assert_eq!(refusal.code, NotFound);
     assert_eq!(refusal.message.as_deref(), Some("no pending event with this id for this device"));
 
     // No body this library reads, as from a proxy: the status decides.
     for body in [&b""[..], b"<html>Bad gateway</html>", b"{}", br#"{"code":"teapot","message":"x"}"#, b"null"] {
         for (status, code, rule) in [
-            (400, BadRequest, TakeBack),
+            (400, BadRequest, GiveUp),
             (401, Unauthorized, SendAgain),
             (403, Unauthorized, SendAgain),
-            (404, NotFound, TakeBack),
-            (410, Expired, TakeBack),
-            (413, TooLarge, TakeBack),
+            (404, NotFound, GiveUp),
+            (410, Expired, GiveUp),
+            (413, TooLarge, GiveUp),
             (429, RateLimited, SendAgain),
             (500, Internal, SendAgain),
             (502, Internal, SendAgain),
@@ -1396,8 +1387,8 @@ fn a_refused_answer_is_read_into_a_code() {
             (409, Unrecognized, SendAgain),
         ] {
             assert_eq!(
-                parse_error_response(status, body.to_vec(), false).unwrap(),
-                RelayRefusal { code, message: None, sealed_envelope: rule, may_have_arrived: open(code) },
+                parse_error_response(status, body.to_vec()).unwrap(),
+                RelayRefusal { code, message: None, sealed_envelope: rule },
                 "{status} {:?}",
                 String::from_utf8_lossy(body)
             );
@@ -1406,71 +1397,35 @@ fn a_refused_answer_is_read_into_a_code() {
 
     // A long text from the relay is cut, on a character boundary.
     let long = ErrorBody { code: ErrorCode::Internal, message: "\u{e9}".repeat(5_000) };
-    let refusal = parse_error_response(500, serde_json::to_vec(&long).unwrap(), false).unwrap();
+    let refusal = parse_error_response(500, serde_json::to_vec(&long).unwrap()).unwrap();
     assert_eq!(refusal.message, Some("\u{e9}".repeat(256)));
 }
 
-/// `03-envelope.md`, "When to commit": the number of an envelope is free
-/// again only when every try to send it was refused.
+/// `03-envelope.md`, "When to commit": a phone keeps the state of a seal
+/// whatever the relay answered. The number of a refused envelope is used, and
+/// the workstation steps over it.
 #[test]
-fn a_seal_is_not_taken_back_once_a_try_may_have_arrived() {
-    use SealedEnvelopeRule::{GiveUp, SendAgain, TakeBack};
-    let answer = |status, earlier| {
-        let refusal = parse_error_response(status, Vec::new(), earlier).unwrap();
-        (refusal.sealed_envelope, refusal.may_have_arrived)
-    };
-    for status in [400, 404, 410, 413] {
-        assert_eq!(answer(status, false), (TakeBack, false), "{status}");
-        assert_eq!(answer(status, true), (GiveUp, true), "{status}");
-    }
-    // "Later" and a wrong clock are refusals of this try, and say nothing
-    // about an earlier one.
-    for status in [401, 429] {
-        assert_eq!(answer(status, false), (SendAgain, false), "{status}");
-        assert_eq!(answer(status, true), (SendAgain, true), "{status}");
-    }
-    // After a failure the next try cannot be sure.
-    for status in [500, 503, 302] {
-        assert_eq!(answer(status, false), (SendAgain, true), "{status}");
-    }
-}
-
-/// The rule of the guide for a decision the relay definitely refused: put the
-/// state from before the seal back, but only if nothing happened since.
-#[test]
-fn a_seal_is_taken_back_only_when_nothing_was_opened_since() {
+fn a_refused_envelope_leaves_a_gap_and_nothing_is_lost() {
     let (mut workstation, mut phone) = pair();
     let event = workstation.event(ProtoRiskLevel::Low);
     let (_, json) = phone.open_event(&workstation.seal_event(&event));
+    let prepared = phone.prepare(&json, DecisionKind::Approve, options(UserPresence::Biometric)).unwrap();
+
+    // Sealed, stored, sent, and refused for good, as the relay says.
+    let refused = phone.sign_and_finish(&prepared).unwrap();
+    assert_eq!(EnvelopeHeader::parse(&refused.envelope).unwrap().seq, 0);
+    assert_eq!(phone.state, refused.new_state);
+    assert_eq!(parse_error_response(404, Vec::new()).unwrap().sealed_envelope, SealedEnvelopeRule::GiveUp);
+
+    // The next message has a number of its own. So it counts whether or not
+    // the relay told the truth: here it kept the refused envelope, and
+    // delivers it first.
     let prepared = phone.prepare(&json, DecisionKind::Deny, options(UserPresence::DeviceUnlocked)).unwrap();
-
-    // Sealed, stored, sent, and refused for good by the relay.
-    let before = phone.state.clone();
-    let dead = phone.sign_and_finish(&prepared).unwrap();
-    assert_eq!(EnvelopeHeader::parse(&dead.envelope).unwrap().seq, 0);
-    // The stored state is still the one of that seal: go back.
-    assert_eq!(phone.state, dead.new_state);
-    phone.state = before.clone();
-    // The number was not used up: the next decision has it, and the
-    // workstation, which never saw the dead envelope, takes it.
-    let sealed = phone.sign_and_finish(&prepared).unwrap();
-    assert_eq!(EnvelopeHeader::parse(&sealed.envelope).unwrap().seq, 0);
-    let decision = workstation.open_decision(&sealed.request.body);
+    let next = phone.sign_and_finish(&prepared).unwrap();
+    assert_eq!(EnvelopeHeader::parse(&next.envelope).unwrap().seq, 1);
+    assert!(workstation.session.open(&refused.envelope).is_ok());
+    let decision = workstation.open_decision(&next.request.body);
     assert_eq!(workstation.check(&event, &decision), Ok(()));
-
-    // Why the condition: going back after an envelope was opened would undo
-    // that opening as well, and the same envelope would open a second time.
-    let before = phone.state.clone();
-    let dead = phone.sign_and_finish(&prepared).unwrap();
-    let arrived = workstation.seal_paired();
-    assert!(phone.open(&arrived).is_ok());
-    assert_ne!(phone.state, dead.new_state, "the stored state moved on: the seal must not be taken back");
-    assert_eq!(open_envelope(phone.state.clone(), arrived.clone()).err(), Some(LatchError::Replay));
-    assert!(open_envelope(before, arrived).is_ok(), "the earlier state has forgotten that the envelope was opened");
-    // Keeping the current state costs one sequence number and nothing else.
-    let sealed = phone.sign_and_finish(&prepared).unwrap();
-    assert_eq!(EnvelopeHeader::parse(&sealed.envelope).unwrap().seq, 2);
-    assert!(workstation.session.open(&sealed.envelope).is_ok());
 }
 
 /// The links and identifiers the specification lists, read through the

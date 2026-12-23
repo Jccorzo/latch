@@ -219,7 +219,7 @@ that was run.
 | Pairing link | yes, until used: it holds the pairing secret | Nowhere. Do not log it | | |
 | An answer that was signed and not sealed (`PreparedDecision.prepared` with its signature, or the same of a stop) | yes: what the event says, and a signature that counts | Same as the session state: [An answer given without a connection](#an-answer-given-without-a-connection). Without its signature, in memory only | Same | **Excluded** |
 | A decision request that waits for the relay's answer (`SealedDecision.request`) | no: it is ciphertext | App storage, so that it can be sent again after a restart | | **Excluded** |
-| The state from before that seal | yes | Same as the session state. Delete it when the relay has answered | Same | **Excluded** |
+| Of every answer that was sent: `decisionNonce`, the event's identifier and `expiresAtUnixMs`, the kind | no | App storage: [When no result comes](#when-no-result-comes) | | **Excluded** |
 | Device identifier, workstation identifier and label, relay URL, the relay's last `seq`, whether the pairing is marked as broken, when the last "session broken" notice was sent | no | Ordinary app storage | | Delete them with the session |
 
 On iOS, "after first unlock, this device only" is
@@ -424,7 +424,7 @@ let request = try signRequest(
     request: try eventsRequest(deviceId: deviceId, afterSeq: lastSeq))
 let answer = try await http.send(request)                // do not follow redirects
 guard answer.status == 200 else {
-    return handle(try parseErrorResponse(status: answer.status, body: answer.body, mayHaveArrived: false))
+    return handle(try parseErrorResponse(status: answer.status, body: answer.body))
 }
 let response = try parseEventsResponse(body: answer.body)
 
@@ -765,6 +765,14 @@ became of the answer. Never say "approved" or "denied" then, and never because
 the relay said 204, 404 or 410. A result that comes later takes the place of
 "not known". Judge the time at every start of the app too.
 
+For this the app keeps, for **every** answer it ever sent for an event, also
+one the relay refused: `sealed.decisionNonce`, the event's identifier, the
+kind, and the event's `expiresAtUnixMs`. The event may be gone from the
+relay's list when the time is needed. A `decisionResult` about any of these
+answers counts. One about a nonce the app does not know says nothing about an
+answer; take `eventOver` from it and no more. Delete the entries when the
+event is over and each has its result, or a day after the event's expiry.
+
 #### An answer given without a connection
 
 A user may answer while the phone has no connection, and the system may end
@@ -790,8 +798,7 @@ system's key store holds or that cannot be exported.
   from when the user answered. A prepared decision does not depend on the
   state: other envelopes may have been opened and sealed in between.
 - **Sealing moves the answer, in one write**: `sealed.newState`,
-  `sealed.request` and the state from before go in, and the stored answer
-  goes out. When the app ends before that write, nothing was sent and the
+  `sealed.request` and the nonce go in, and the stored answer goes out. When the app ends before that write, nothing was sent and the
   answer is sealed again. When it ends after it, the same request is sent
   again, by the rules below. If both were kept, one answer would be sealed
   twice, and the phone would be told `tooLate` about an answer that counted.
@@ -812,78 +819,43 @@ stopped.
 #### When the relay does not take a decision
 
 `finishDecision` has used up a number of the session before anyone knows
-whether the relay will take the envelope. What to do next is the protocol's
-rule (`docs/protocol/03-envelope.md`, "When to commit"), and
-`parseErrorResponse` gives it as `sealedEnvelope`:
+whether the relay will take the envelope. That is for good: **the app never
+goes back to a state from before a seal**, whatever the relay answers. The
+workstation steps over a gap of up to 65536 numbers.
+
+What to do with the request is the protocol's rule. For each code,
+`docs/protocol/03-envelope.md`, "When the relay refuses", says whether the
+same bytes go out again, when, and what to tell the user.
+`parseErrorResponse` gives the first of these as `sealedEnvelope`:
 
 | Answer | Do this |
 |:--|:--|
-| 204 | Done. Delete the pending request and the state kept from before the seal |
+| 204 | Done. Delete the pending request, and say "sent" |
 | No answer: a timeout, a broken connection, the app ended | Send `sealed.request` again later, with a new signature from `signRequest`. Do not call `finishDecision` again for the same decision: if both copies arrive, the second is refused as a replay, which is harmless |
 | A refusal with `sealedEnvelope` = `sendAgain` | The same |
-| A refusal with `sealedEnvelope` = `takeBack` | The relay refused every try: the decision was not delivered. Delete the pending request and take the seal back, as below |
-| A refusal with `sealedEnvelope` = `giveUp` | The relay takes the request no more, and an earlier try may have arrived. Delete the pending request and **leave the state as it is**. Do not say that the decision was not delivered: say that it is not known yet, and wait for its result ([below](#when-no-result-comes)) |
+| A refusal with `sealedEnvelope` = `giveUp` | The relay does not take the request, now or later. Delete it. Say that the relay did not take the answer. **Do not say that it did not arrive, or that nothing ran** |
 
-**One value tells the last two apart: whether an earlier try may have
-arrived.** The app stores it with the pending request and gives it to
-`parseErrorResponse` as `mayHaveArrived`. It is false in the beginning, it is
-set to true *before* each try, and after an answer it is what the refusal's
-`mayHaveArrived` says. So an app that ends while it waits for the answer
-counts that try as one without an answer. For a request that carries no
-sealed envelope, give `false`.
+In each case the app goes on waiting for the result
+([below](#when-no-result-comes)). A relay can refuse an answer and deliver it
+all the same, and an earlier try may have arrived.
 
-Why it matters: the number of an envelope that arrived is used. If the seal
-were taken back, the next message, which may be a stop, would get the same
-number, and the workstation would drop it as a repeat without a word.
-
-To take a seal back, under the session lock: load the stored state. **If it is
-still exactly `sealed.newState`, byte for byte, store the state that was
-passed to `finishDecision` in its place. If it is not, leave it.** Then tell
-the user the decision was not delivered.
-
-The condition matters. The earlier state also holds the receiving side of the
-session as it was before the seal. If an envelope was opened since, going back
-would undo that opening, and the same envelope would be accepted a second
-time. Leaving the state costs one number of the session; the workstation
-steps over a gap of up to 65536 numbers, so taking a seal back is a courtesy
-and never a need. The library cannot check the condition for the app, because
-it keeps nothing between calls.
-
-So the app keeps three things from before each `finishDecision` until the
-relay has answered: the request, to send it again, the earlier state, to go
-back to, and `mayHaveArrived`.
+Wait two seconds before the second try, then twice as long each time, up to
+one minute. Try at once when the network is back or the app comes to the
+front. Stop at the event's `expiresAtUnixMs`.
 
 ```swift
-// Sketch, not compiled.
-let earlier = pending.mayHaveArrived
-try store(pending, mayHaveArrived: true)      // before the request goes out
+// Sketch, not compiled. `pending` was stored with the new session state.
 let answer = try await send(pending.request)  // no answer: try again later, from here
 if answer.status == 204 { try delete(pending); return }
-let refusal = try parseErrorResponse(
-    status: answer.status, body: answer.body, mayHaveArrived: earlier)
+let refusal = try parseErrorResponse(status: answer.status, body: answer.body)
 switch refusal.sealedEnvelope {
 case .sendAgain:
-    try store(pending, mayHaveArrived: refusal.mayHaveArrived)
     retryLater(pending)                       // the same request, signed again
-case .takeBack:
-    try sessionLock.withLock {
-        if try loadState() == sealed.newState { try storeState(stateBeforeSeal) }
-        try delete(pending)
-    }
-    tellUser(notDelivered: refusal.code)
 case .giveUp:
-    try delete(pending)
-    tellUser(notKnownYet: pending.eventId)    // the result says it, or its time runs out
+    try delete(pending)                       // its nonce stays: a result may come
+    tellUser(notTakenByRelay: refusal.code)
 }
 ```
-
-`takeBack` and `giveUp` are given for the five codes the specification names:
-`badRequest`, `notFound` (the event is unknown, resolved or expired),
-`expired`, `quotaExceeded` and `tooLarge`. For `unauthorized`,
-`unsupportedVersion`, `internal` and an answer the protocol does not define
-the library answers `sendAgain`, because sending the same bytes twice is
-harmless and going back when the relay did take the envelope is not. An app
-may give up on such a request; it then leaves the state as it is.
 
 **A stop is never held up by a decision.** The app may have a decision that
 the relay puts off (`rateLimited`, while the workstation is away) and a stop
@@ -1136,9 +1108,9 @@ The requests, as `docs/protocol/05-phone-api.md` defines them:
 | `code` | Status | Meaning | What the app does |
 |:--|:--|:--|:--|
 | `badRequest` | 400 | The request is malformed | A bug in the app or in this library |
-| `unauthorized` | 401, and 403 from a proxy | A signature that does not verify, a clock more than five minutes off, or a device the relay does not know or has revoked. The relay does not say which | Check the clock and try once more. To verify: the protocol does not yet say how a phone learns that it was revoked |
+| `unauthorized` | 401, and 403 from a proxy | A signature that does not verify, a clock more than five minutes off, or a device the relay does not know or has revoked. The relay does not say which | Check the clock and try again, signed anew. When the clock is right, offer to pair again. To verify: the protocol does not yet say how a phone learns that it was revoked |
 | `unsupportedVersion` | 400 | The relay does not speak this protocol version | Update the app |
-| `notFound` | 404 | The slot, event or blob does not exist for this phone: it never did, has expired, was resolved, or belongs to someone else | Drop the event from the screen, or scan a new link |
+| `notFound` | 404 | The slot, event or blob does not exist for this phone: it never did, has expired, was resolved, or belongs to someone else | Drop the event from the screen, or scan a new link. An answer that was sent still waits for its result |
 | `expired` | 410 | The pairing slot was already answered, or the time of a stop is over | For a slot: if this phone answered it, carry on; otherwise scan a new link. For a stop: seal a new one if the user still wants it |
 | `quotaExceeded` | 429 | The account's quota is used up | Trying again does not help until the period ends |
 | `rateLimited` | 429 | Too many requests, or too many decisions or stops that the workstation has not read yet | Try again later |
@@ -1388,7 +1360,7 @@ async function send(request: latch.HttpRequest): Promise<Uint8Array<ArrayBuffer>
     credentials: "omit",
   });
   const body = new Uint8Array(await response.arrayBuffer());
-  if (!response.ok) throw latch.parseErrorResponse(response.status, body, false);   // a RelayRefusal
+  if (!response.ok) throw latch.parseErrorResponse(response.status, body);   // a RelayRefusal
   return body;
 }
 
@@ -1928,7 +1900,7 @@ Run on Linux, x86-64:
   signed outside and accepted by the workstation's check, wrong signatures
   refused before sealing, results of decisions and of stops read from their
   messages, a stop signed outside and accepted by the workstation's check, the
-  state stored and reloaded, a seal taken back,
+  state stored and reloaded, an envelope the relay refused and the next one,
   every error, and a table that compares `prepareDecision` with the
   workstation's check for every kind of decision and every shape of its
   fields.

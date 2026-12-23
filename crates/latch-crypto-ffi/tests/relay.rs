@@ -60,7 +60,7 @@ impl Stored {
 }
 
 fn refusal(answer: &HttpResponse) -> RelayRefusal {
-    let refusal = parse_error_response(answer.status, answer.body.clone(), false).unwrap();
+    let refusal = parse_error_response(answer.status, answer.body.clone()).unwrap();
     assert!(refusal.message.is_some(), "the reference relay answers with the protocol's error body");
     refusal
 }
@@ -229,7 +229,7 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     moved.url = moved.url.replace("after=0", "after=1");
     let answer = send(&net, &moved).await;
     assert_eq!((answer.status, refusal(&answer).code), (401, RelayErrorCode::Unauthorized), "{}", answer.describe());
-    // A decision for an event the relay does not hold: the envelope is dead.
+    // A decision for an event the relay does not hold: it is not sent again.
     let prepared = prepare_decision(
         phone.state.clone(),
         event_json.clone(),
@@ -238,19 +238,16 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     )
     .unwrap();
     let signature = phone.keystore.sign_der(&prepared.signing_input);
-    let before = phone.state.clone();
     let sealed =
-        finish_decision(before.clone(), prepared.prepared.clone(), signature.clone(), SignatureEncoding::Der).unwrap();
+        finish_decision(phone.state.clone(), prepared.prepared.clone(), signature.clone(), SignatureEncoding::Der)
+            .unwrap();
     phone.state = sealed.new_state.clone();
     let mut elsewhere = sealed.request.clone();
     elsewhere.path = "/v1/events/evt_never_sent/decision".into();
     let answer = send(&net, &phone.sign(&elsewhere)).await;
     assert_eq!(answer.status, 404, "{}", answer.describe());
     let refused = refusal(&answer);
-    assert_eq!((refused.code, refused.sealed_envelope), (RelayErrorCode::NotFound, SealedEnvelopeRule::TakeBack));
-    // Nothing was opened since the seal, so the earlier state goes back.
-    assert_eq!(phone.state, sealed.new_state);
-    phone.state = before;
+    assert_eq!((refused.code, refused.sealed_envelope), (RelayErrorCode::NotFound, SealedEnvelopeRule::GiveUp));
 
     // The decision itself: `POST /v1/events/{event_id}/decision`, 204.
     let sealed = finish_decision(phone.state.clone(), prepared.prepared, signature, SignatureEncoding::Der).unwrap();

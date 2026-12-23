@@ -36,7 +36,7 @@ record!(out WebPushKey { key_id, public_key });
 record!(out PushBody { kind, event_id, message_id, device_id, seq, expires_at_unix_ms, envelope });
 record!(in LiveActivityTokens { start_token, updates });
 record!(in LiveActivityUpdate { activity_id, token });
-record!(out RelayRefusal { code, message, sealed_envelope, may_have_arrived });
+record!(out RelayRefusal { code, message, sealed_envelope });
 record!(both PatternGrant { pattern, ttl_seconds, scope });
 record!(in LineComment { path, side, line, text });
 record!(out CommentLimits { max_comments, max_text_bytes, max_total_text_bytes });
@@ -93,7 +93,7 @@ cases!(out RelayErrorCode {
     Internal,
     Unrecognized
 });
-cases!(out SealedEnvelopeRule { SendAgain, TakeBack, GiveUp });
+cases!(out SealedEnvelopeRule { SendAgain, GiveUp });
 cases!(in UserPresence { NotVerified, DeviceUnlocked, Biometric });
 cases!(both GrantScope { Session, Repository, Worktree });
 cases!(in DiffSide { Old, New });
