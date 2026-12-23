@@ -647,13 +647,14 @@ event identifier.
 
 An `event.send` that comes again while the relay holds the event is accepted
 again, and queued and counted once. **After `event.resolved` too, a relay
-SHOULD answer the same frame as the first time**, with `event.accepted`, and
+MUST answer the same frame as the first time**, with `event.accepted`, and
 do nothing else, until the event's `expires_at_unix_ms` at least. This is the
 case when the `event.accepted` was lost and the event ended before the
 workstation logged in again: it sends the event again and then its end. A
-relay that has forgotten the event takes it for a new one, with a second
-alert and a second count. The reference relay remembers the end of an event
-for 24 hours, and for longer when its expiry is further off.
+relay that has forgotten the event would take it for a new one, with a second
+alert and a second count. It MAY limit how many ended events it remembers, for
+each workstation and never for all together. The reference relay remembers the
+end of an event for 24 hours, and for longer when its expiry is further off.
 
 ### `decision` (relay to workstation)
 
@@ -825,9 +826,12 @@ What a relay does with it:
   `too_large` for an envelope over the limit, with the `event_id` in
   `reference`.
 - The results count against no quota. A relay MAY limit how many frames with
-  `deliveries` it takes in a day for events that it does not hold, because it
-  cannot tell them from a way to store data for free. It answers one more
-  with `rate_limited` and the `event_id` in `reference`.
+  `deliveries` it takes in a day of UTC for events that it does not hold,
+  because it cannot tell them from a way to store data for free. A limit is
+  **at least 200 for one workstation** (`MIN_UNHELD_RESULTS_PER_DAY`). The
+  same frame again counts once. The relay answers one more with
+  `rate_limited` and the `event_id` in `reference`. The reference relay has no
+  such limit.
 
 The frame has no answer, so a workstation keeps it and sends it again after
 every login: until the event's expiry or for ten minutes after the event
@@ -1253,12 +1257,19 @@ A workstation that was away can have a lot to send at once: kept events,
 messages and results, and an acknowledgement for each decision the relay
 sends again. A relay that refuses what is too much, or that closes the
 connection, would meet the same frames after the next login. So both sides
-keep to one number, counted for one connection from `hello_ack` on:
+keep to the same numbers, counted for one connection from `hello_ack` on:
 
 - A relay MUST take 200 frames at once (`MIN_FRAMES_AT_ONCE`), and after that
   100 in a second (`MIN_FRAMES_PER_SECOND`), before it answers `rate_limited`
-  or closes the connection for their number. It MAY take more. The count is
+  for their number. It MAY take more. The count is
   one that fills up again: a second without a frame gives 100 back, up to 200.
+- **A relay answers a frame over its limit with `rate_limited` and leaves the
+  connection open.** A correct workstation can be over it: when the way or the
+  relay stood still for a moment, the frames of several seconds arrive at
+  once. The relay MUST NOT close the connection for the number of frames
+  before 2,000 have come at once (`FRAMES_BEFORE_CLOSE`), ten times what it
+  has to take. The refused frames are sent again as
+  [03-envelope.md](03-envelope.md#when-the-relay-refuses) says.
 - A workstation MUST stay under both numbers, with every frame it sends, the
   kept ones and `ping` included. What is over them waits at the workstation.
 - A workstation SHOULD let new events go before kept results, so that a
@@ -1305,6 +1316,8 @@ an event or a decision do not concern a relay, which cannot read them.
 | Fewest messages in a day that a relay takes, for one device in one direction | 200 | `MIN_MESSAGES_PER_DAY` | [Messages in a day](#messages-in-a-day) |
 | Fewest frames a relay takes at once from a workstation | 200 | `MIN_FRAMES_AT_ONCE` | [How many frames](#how-many-frames-a-workstation-sends) |
 | Fewest frames a relay takes in a second after that | 100 | `MIN_FRAMES_PER_SECOND` | [How many frames](#how-many-frames-a-workstation-sends) |
+| Fewest frames at once for which a relay may close the connection | 2,000 | `FRAMES_BEFORE_CLOSE` | [How many frames](#how-many-frames-a-workstation-sends) |
+| Fewest results in a day that a relay takes for events it does not hold, for one workstation | 200 | `MIN_UNHELD_RESULTS_PER_DAY` | [`event.resolved`](#eventresolved-workstation-to-relay) |
 | Longest time a message may be held | 24 hours | `MAX_MESSAGE_LIFETIME_MS` | [`message.send`](#messagesend-workstation-to-relay) |
 | How long the end of an event is kept for a device | 24 hours | `RESULT_LIFETIME_MS` | [`event.resolved`](#eventresolved-workstation-to-relay) |
 | How long after its expiry an event's end is still taken, and the same envelope is answered 204 | 10 minutes | `RESULT_GRACE_MS` | [`event.resolved`](#eventresolved-workstation-to-relay), [05-phone-api.md](05-phone-api.md#post-v1eventsevent_iddecision) |

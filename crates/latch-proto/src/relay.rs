@@ -86,13 +86,22 @@ pub const MAX_UNACKNOWLEDGED_MESSAGES: usize = 10;
 /// message sent again with the same identifier counts once.
 pub const MIN_MESSAGES_PER_DAY: u32 = 200;
 
+/// Results for events that a relay does not hold (`event.resolved` with
+/// deliveries): a relay that limits them in a day takes at least this many
+/// for one workstation.
+pub const MIN_UNHELD_RESULTS_PER_DAY: u32 = 200;
 /// How many frames a relay takes from a workstation at once, at the least,
-/// before it may answer `rate_limited` or close the connection: 200, counted
-/// from the login on. After that it takes [`MIN_FRAMES_PER_SECOND`].
+/// before it may answer `rate_limited`: 200, counted from the login on.
+/// After that it takes [`MIN_FRAMES_PER_SECOND`].
 pub const MIN_FRAMES_AT_ONCE: u32 = 200;
 /// How many frames a relay takes from a workstation in a second, at the
 /// least, once [`MIN_FRAMES_AT_ONCE`] are used up: 100.
 pub const MIN_FRAMES_PER_SECOND: u32 = 100;
+/// How many frames at once a relay reads, at the least, before it may close
+/// the connection for their number: 2000. Below that it answers each frame
+/// over its limit with `rate_limited`. A correct workstation can be over the
+/// limit after the way stood still for a moment.
+pub const FRAMES_BEFORE_CLOSE: u32 = 10 * MIN_FRAMES_AT_ONCE;
 
 /// Feature name in `hello_ack`: the relay stores decisions, numbers them
 /// (`decision.seq`) and takes `decision.ack`.

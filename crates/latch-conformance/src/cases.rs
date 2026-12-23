@@ -24,7 +24,8 @@ use latch_proto::phone::{
 };
 use latch_proto::relay::{
     Delivery, DeliveryKind, ErrorCode, RelayFrame, WorkstationFrame, FEATURE_COMMANDS, FEATURE_DECISION_ACK,
-    FEATURE_MESSAGES, FEATURE_RESULTS, MAX_MESSAGE_LIFETIME_MS, MAX_UNACKNOWLEDGED_DECISIONS, MIN_FRAMES_AT_ONCE,
+    FEATURE_MESSAGES, FEATURE_RESULTS, FRAMES_BEFORE_CLOSE, MAX_MESSAGE_LIFETIME_MS, MAX_UNACKNOWLEDGED_DECISIONS,
+    MIN_FRAMES_AT_ONCE,
 };
 use latch_proto::PROTOCOL_VERSION;
 use sha2::{Digest, Sha256};
@@ -260,6 +261,11 @@ pub(crate) const CASES: &[Case] = &[
     ),
     case!("limits.oversize_ws_frame", "A far too large frame is refused", oversize_ws_frame),
     case!("limits.frames_at_once", "As many frames as a workstation may send at once are all taken", frames_at_once),
+    case!(
+        "limits.frames_over_the_limit",
+        "Too many frames at once are answered one by one, and the connection stays open",
+        frames_over_the_limit
+    ),
 ];
 
 // ----- helpers -----
@@ -2924,6 +2930,35 @@ async fn frames_at_once(context: Context) -> CaseResult {
         }
     }
     Ok(format!("{count} frames were answered"))
+}
+
+/// What a relay sees of a correct workstation after the way between them
+/// stood still for a few seconds.
+async fn frames_over_the_limit(context: Context) -> CaseResult {
+    let mut workstation = Workstation::connect(&context.net, &context.relay).await?;
+    let count = u64::from(FRAMES_BEFORE_CLOSE) / 2;
+    for t in 0..count {
+        workstation.send(&WorkstationFrame::Ping { t }).await?;
+    }
+    let (mut taken, mut refused) = (0, 0);
+    while taken + refused < count {
+        match workstation.recv().await? {
+            Received::Frame(RelayFrame::Pong { .. }) => taken += 1,
+            Received::Frame(RelayFrame::Error { code: ErrorCode::RateLimited, .. }) => refused += 1,
+            Received::Frame(RelayFrame::QuotaUpdate { .. }) => {}
+            Received::Closed => {
+                return Err(
+                    format!("the relay closed the connection after {} of {count} frames", taken + refused).into()
+                )
+            }
+            other => return Err(format!("expected a pong or rate_limited, got {other:?}").into()),
+        }
+    }
+    ensure!(taken >= u64::from(MIN_FRAMES_AT_ONCE), "only {taken} of {count} frames at once were taken");
+    // The connection still works.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    workstation.frames_until_pong().await?;
+    Ok(format!("{taken} frames taken, {refused} refused, and the connection stayed open"))
 }
 
 async fn oversize_ws_frame(context: Context) -> CaseResult {
