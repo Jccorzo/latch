@@ -44,6 +44,10 @@ pub enum ProtoError {
     /// ([`phone::PushRegistration::check`]).
     #[error("invalid push registration: {0}")]
     PushRegistration(&'static str),
+    /// A relay's Web Push key that is not in the form this version reads
+    /// ([`phone::WebPushKey::new`]).
+    #[error("invalid Web Push key: {0}")]
+    WebPushKey(&'static str),
     /// A push whose body is not the layout this version reads
     /// ([`push::PushBody::from_json`]).
     #[error("invalid push body: {0}")]
