@@ -454,8 +454,11 @@ Asks for a single-use pairing slot.
 }
 ```
 
-`request_id` is any text the workstation chooses; the relay copies it into its
-answer.
+`request_id` is any text the workstation chooses, of 1 to 128 characters; the
+relay copies it into its answer. A relay MAY refuse a frame with a longer one,
+or with any other identifier of more than 128 characters, with `bad_request`,
+and does not repeat the identifier then: a short frame could otherwise ask for
+a very long answer.
 
 ### `pair.slot` (relay to workstation)
 
@@ -1008,7 +1011,7 @@ A diff too large for an event is encrypted separately and stored on the relay
 
 | Field | Value |
 |:--|:--|
-| `request_id` | Any text; copied into the answer |
+| `request_id` | Any text of 1 to 128 characters; copied into the answer |
 | `size` | Size of the encrypted blob in bytes: nonce, ciphertext and tag. At most 5,000,000 (`latch_proto::event::BLOB_MAX_BYTES`); a relay MUST accept a blob of that size and MAY refuse a larger one with `too_large` |
 | `ciphertext_sha256` | SHA-256 of the encrypted blob, hex |
 
