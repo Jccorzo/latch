@@ -334,10 +334,12 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
+      # The one place that names the version for this build is package.json.
       - name: Install Rust
         run: |
-          rustup toolchain install stable --profile minimal --target wasm32-unknown-unknown --no-self-update
-          rustup default stable
+          rust=$(node -p "require('./integrations/latch-crypto-web/package.json').config.rust")
+          rustup toolchain install "$rust" --profile minimal --target wasm32-unknown-unknown --no-self-update
+          rustup default "$rust"
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |

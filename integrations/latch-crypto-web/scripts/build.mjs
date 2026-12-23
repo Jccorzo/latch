@@ -4,11 +4,12 @@
 //   node scripts/build.mjs            the release build
 //   node scripts/build.mjs --sizes    also print what each build setting saves
 //
-// What it needs: a Rust toolchain with the target wasm32-unknown-unknown,
+// What it needs: the Rust toolchain that package.json names (`config.rust`;
+// another one is a warning) with the target wasm32-unknown-unknown,
 // and the `wasm-bindgen` command-line tool in exactly the version of the
 // `wasm-bindgen` crate in Cargo.lock. Nothing is downloaded here.
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
@@ -101,11 +102,48 @@ const ALTERNATIVES = [
   ["strip", "true"],
 ];
 
-// Where the sources are on this machine must not be in the module: with
-// these, two machines build the same bytes.
+// What the compiler that cargo uses here says about itself.
+function rustc(...args) {
+  const asked = spawnSync(process.env.RUSTC ?? "rustc", args, { cwd: repo, encoding: "utf8" });
+  if (asked.error || asked.status !== 0) fail(`rustc ${args.join(" ")} failed`);
+  return asked.stdout.trim();
+}
+
+// The version this build is meant for: `config.rust` in package.json, and
+// nowhere else. Another one gives a module that works and has other bytes
+// and another size.
+function checkRust() {
+  const meant = JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8")).config.rust;
+  const used = rustc("--version").split(" ")[1];
+  if (used !== meant) {
+    console.warn(
+      `build: warning: this is Rust ${used}, and the package is built with ${meant}: the module will differ in size and bytes.\n` +
+        `  RUSTUP_TOOLCHAIN=${meant} npm run build   (after: rustup toolchain install ${meant} --target wasm32-unknown-unknown)`,
+    );
+  }
+}
+
+// Where the sources are on this machine must not be in the module: the
+// paths hold the name of an account, and with other paths two machines
+// would build other bytes. When more than one fits, rustc takes the last.
 function remaps() {
-  const cargoHome = process.env.CARGO_HOME ?? path.join(os.homedir(), ".cargo");
-  return [`--remap-path-prefix=${cargoHome}=/cargo`, `--remap-path-prefix=${repo}=/latch`];
+  const home = os.homedir();
+  const commit = /^commit-hash: (\w+)$/m.exec(rustc("-vV"))?.[1];
+  const from = [
+    [home, "/build"],
+    [process.env.CARGO_HOME ?? path.join(home, ".cargo"), "/cargo"],
+    // The standard library's sources. A toolchain without the component
+    // `rust-src` has this name for them already; one with it would write
+    // where the component is.
+    [path.join(rustc("--print", "sysroot"), "lib", "rustlib", "src", "rust"), `/rustc/${commit}`],
+    [repo, "/latch"],
+  ];
+  // The compiler may see a folder under its real name.
+  const both = from.flatMap(([folder, name]) => {
+    const real = fs.existsSync(folder) ? fs.realpathSync(folder) : folder;
+    return real === folder ? [[folder, name]] : [[real, name], [folder, name]];
+  });
+  return both.map(([folder, name]) => `--remap-path-prefix=${folder}=${name}`);
 }
 
 // Builds the module with `settings` and returns the path of the file.
@@ -114,7 +152,8 @@ function cargoBuild(settings, targetDir) {
   for (const [name, value] of settings) args.push("--config", `profile.release.${name}=${value}`);
   if (targetDir) args.push("--target-dir", targetDir);
   args.push("--message-format=json");
-  const env = { ...process.env, RUSTFLAGS: remaps().join(" ") };
+  // This form, and not RUSTFLAGS: a folder may have a space in its name.
+  const env = { ...process.env, CARGO_ENCODED_RUSTFLAGS: remaps().join("\x1f") };
   const built = spawnSync(cargo, args, { cwd: repo, env, encoding: "utf8", maxBuffer: 1 << 28, stdio: ["ignore", "pipe", "inherit"] });
   if (built.error || built.status !== 0) fail("building the WebAssembly module failed");
   // Cargo is asked where the file is.
@@ -162,6 +201,7 @@ function row(label, size) {
   return `${label.padEnd(44)} ${String(size.raw).padStart(9)} ${String(size.gzip).padStart(9)} ${String(size.brotli).padStart(9)}`;
 }
 
+checkRust();
 const version = lockedVersion();
 const tool = wasmBindgen(version);
 
@@ -217,6 +257,6 @@ for (const name of fs.readdirSync(wasmDir)) {
 fs.copyFileSync(path.join(generatedDir, "surface.json"), path.join(dist, "surface.json"));
 
 const size = sizes(module);
-console.log(`wasm-bindgen ${version}, ${execFileSync("rustc", ["--version"], { encoding: "utf8" }).trim()}`);
+console.log(`wasm-bindgen ${version}, ${rustc("--version")}`);
 console.log(`latch_crypto_web_bg.wasm: ${size.raw} bytes, ${size.gzip} gzip -9, ${size.brotli} brotli`);
 console.log(`sha256 ${size.sha256}`);

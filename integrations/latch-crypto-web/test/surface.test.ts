@@ -8,6 +8,7 @@
 
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import * as main from "@latch/crypto-web";
@@ -54,6 +55,22 @@ test("the WebAssembly module exports the same functions", async () => {
   const loaderOnly = ["checkEnvironment", "maxInputBytes", "default", "initSync", "__wbg_reset_state"];
   const expected = surface.functions.filter((f) => !(f.name in surface.absent)).map((f) => f.name);
   assert.deepEqual(Object.keys(glue).sort(), [...expected, ...loaderOnly].sort());
+});
+
+// The module holds the places of its sources, for the text of a panic. They
+// must not be those of the machine that built it: they name its account.
+test("no built file names a folder or the account of the machine that built it", () => {
+  const dist = path.join(packageDir, "dist");
+  const files = fs.readdirSync(dist, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+  assert.ok(files.some((file) => file.name.endsWith(".wasm")));
+  const name = os.userInfo().username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const own = new RegExp(`/Users/|/home/|\\\\Users\\\\|[/\\\\]${name}[/\\\\]`, "gi");
+  for (const file of files) {
+    const text = fs.readFileSync(path.join(file.parentPath, file.name), "latin1");
+    const found = [...text.matchAll(own)].map((match) => text.slice(match.index, match.index + 60));
+    assert.deepEqual(found, [], `${file.name} has paths of this machine`);
+    assert.ok(!text.includes(os.homedir()) && !text.includes(repo), file.name);
+  }
 });
 
 test("the error codes are the names of the errors in Swift and Kotlin", () => {
@@ -123,6 +140,7 @@ test("the module asks its environment for the time and for random bytes, and for
   const names = [...new Set(imports.map((one) => one.name.replace(/^__wbg_/, "").replace(/_[0-9a-f]{16}$/, "")))].sort();
   assert.deepEqual(names, [
     "__wbindgen_bigint_get_as_i64",
+    "__wbindgen_boolean_get",
     "__wbindgen_generic",
     "__wbindgen_init_externref_table",
     "__wbindgen_is_null_or_undefined",
@@ -140,7 +158,6 @@ test("the module asks its environment for the time and for random bytes, and for
     "isArray",
     "keys",
     "length",
-    "__wbindgen_boolean_get",
     "new",
     "new_from_slice",
     "now",

@@ -16,7 +16,8 @@ external review.** Run in Node 22 and in headless Chromium only.
 
 ```sh
 # From the repository root, once:
-rustup target add wasm32-unknown-unknown
+export RUSTUP_TOOLCHAIN=$(node -p "require('./integrations/latch-crypto-web/package.json').config.rust")
+rustup toolchain install "$RUSTUP_TOOLCHAIN" --target wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked --root target/tools
 
 cd integrations/latch-crypto-web
@@ -27,10 +28,11 @@ npm test               # Node: needs `cargo` for the native program the tests co
 npm run test:browser   # headless Chromium: npx playwright install chromium
 ```
 
-Building needs Node 22.18 or newer, a Rust toolchain with the target
-`wasm32-unknown-unknown`, and the `wasm-bindgen` tool in exactly the version
-of the `wasm-bindgen` crate in `Cargo.lock`. The build says so when the
-versions differ. `dist/`, `src/wasm/` and `src/generated/` are build output
+Building needs Node 22.18 or newer, Rust with the target
+`wasm32-unknown-unknown`, in the version that `config.rust` in `package.json`
+names, and the `wasm-bindgen` tool in exactly the version of the
+`wasm-bindgen` crate in `Cargo.lock`. The build says so when a version
+differs; another Rust version is only a warning. `dist/`, `src/wasm/` and `src/generated/` are build output
 and are not committed.
 
 Unlike the other packages in `integrations/`, this one is not in the npm

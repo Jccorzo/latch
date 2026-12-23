@@ -100,6 +100,12 @@ mkdir -p ~/.latch/bin
 cp target/release/latch target/release/latchd ~/.latch/bin/
 ```
 
+Programs built like this hold paths of the computer that built them, with the
+name of its account. To give them to other people, build as
+`.github/workflows/release.yml` does, on a machine whose paths say nothing, or
+run this first:
+`export CARGO_ENCODED_RUSTFLAGS="$(crates/latch-crypto-ffi/scripts/path-remaps.sh)"`.
+
 ## Verify a download
 
 There are two questions, and a checksum answers only the first.

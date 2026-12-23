@@ -18,6 +18,9 @@
     "test": "node --test --test-timeout=120000 \"test/*.test.ts\"",
     "test:browser": "node --test --test-timeout=300000 \"test/browser/*.test.ts\""
   },
+  "config": {
+    "rust": "1.100.1"
+  },
   "devDependencies": {
     "@types/node": "22.19.1",
     "playwright": "1.63.0",

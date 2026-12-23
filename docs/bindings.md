@@ -1178,7 +1178,8 @@ It has no dependency at run time. Nothing is published: the package is
 `private`, and the built files are not committed. Build it:
 
 ```sh
-rustup target add wasm32-unknown-unknown
+export RUSTUP_TOOLCHAIN=$(node -p "require('./integrations/latch-crypto-web/package.json').config.rust")
+rustup toolchain install "$RUSTUP_TOOLCHAIN" --target wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.130 --locked --root target/tools
 cd integrations/latch-crypto-web
 npm ci --ignore-scripts
@@ -1189,10 +1190,14 @@ npm run test:browser   # needs Playwright's Chromium: npx playwright install chr
 
 The `wasm-bindgen` tool must be exactly the version of the `wasm-bindgen`
 crate in `Cargo.lock`; the build stops with the command to run when it is
-not. The build prints the size and the SHA-256 of the module. The same
-commit, toolchain and tool give the same bytes: the paths of the build
-machine are not in the module. This was checked for two directories on one
-machine, not for two machines.
+not. The Rust version is named once, as `config.rust` in the package's
+`package.json`. CI builds with it. Another one, from 1.88 on, gives a module
+that works too, but not the same bytes, and it can be larger: the build warns
+and names the command. The build prints the size and the SHA-256 of the
+module. The same commit, toolchain and tool give the same bytes: the paths of
+the build machine, and with them the name of its account, are not in the
+module, and a test looks for them in every built file. That two builds are
+equal was checked for two directories on one machine, not for two machines.
 
 **One list for three languages.** The TypeScript declarations are generated
 from the description UniFFI puts into the built library, the one the Swift
@@ -1779,6 +1784,22 @@ is. Without it the generator still runs, but uses its default names.
 generated code checks this when it first loads the library and stops if they
 differ.
 
+### Keep the paths of your computer out of the library
+
+rustc writes the places of source files into a library, for the text of a
+panic. Without more, they start with the home folder of whoever builds it, so
+an app would carry the name of that account. `path-remaps.sh` prints the flags
+that replace those paths; the commands for iOS and Android below set them. A
+setting of `RUSTFLAGS` or of a Cargo configuration file does not count beside
+them: add what you need to the variable. Look at the result before you ship
+it; this prints nothing when all is well:
+
+```sh
+strings -a <library> | grep -F "$HOME"
+```
+
+To verify: that `cargo ndk` passes the variable on.
+
 ### iOS
 
 Checked here, on Linux: the static library compiles for the three targets
@@ -1787,6 +1808,7 @@ run.
 
 ```sh
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+export CARGO_ENCODED_RUSTFLAGS="$(crates/latch-crypto-ffi/scripts/path-remaps.sh)"
 
 # The static library only. On a Mac, `cargo build --release --target <target>`
 # also works and builds a dynamic library as well.
@@ -1838,6 +1860,7 @@ targets. Linking needs the NDK and was not run.
 ```sh
 rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
 cargo install cargo-ndk
+export CARGO_ENCODED_RUSTFLAGS="$(crates/latch-crypto-ffi/scripts/path-remaps.sh)"
 
 # To verify (not run). Needs ANDROID_NDK_HOME.
 cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -t x86 \
