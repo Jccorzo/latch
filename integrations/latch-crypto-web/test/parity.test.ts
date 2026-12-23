@@ -20,7 +20,7 @@ import { latch, LatchError, testing } from "./support/checked.ts";
 import { atTime, base64url, hex, packageDir, text, vectors } from "./support/env.ts";
 import { decode, encode, Peer, type Native } from "./support/peer.ts";
 import { surface, type Field, type Kind } from "./support/surface.ts";
-import { decisionState, eventJson, FULL, NOW, VALID } from "./support/valid.ts";
+import { agentSession, decisionState, eventJson, FULL, NOW, VALID } from "./support/valid.ts";
 
 const peer = new Peer();
 after(() => peer.stop());
@@ -73,6 +73,14 @@ function fixedParts(name: string, value: unknown): unknown {
       const blob = JSON.parse(text(prepared.prepared)) as { decision: { nonce: string } };
       return { signingInput: prepared.signingInput.length, prepared: { ...blob, decision: { ...blob.decision, nonce: blob.decision.nonce.length } } };
     }
+    case "prepareStop": {
+      const prepared = result as { signingInput: Uint8Array; prepared: Uint8Array };
+      const blob = JSON.parse(text(prepared.prepared)) as { command: { nonce: string; command_id: string } };
+      // The identifier starts with the time and ends with random bytes.
+      const { nonce, command_id: id, ...command } = blob.command;
+      return { signingInput: prepared.signingInput.length, prepared: { ...blob, command: { ...command, nonce: nonce.length, id: [id.slice(0, 14), id.length] } } };
+    }
+    case "finishCommand":
     case "finishDecision": {
       const sealed = result as { envelope: Uint8Array; request: { body: Uint8Array } };
       // The envelope's nonce is random; the state after it is not.
@@ -302,6 +310,18 @@ test("what one side prepares, the other finishes, and both end in the same state
   // A signature made for one is refused with the other's decision, by both.
   await both("finishDecision", [decisionState, prepared.prepared, hereSigned, "raw"], NOW, "the other decision's signature");
   await both("finishDecision", [decisionState, here.prepared, thereSigned, "raw"], NOW, "the other decision's signature");
+
+  // The same for a stop. A signature on a decision is none on a stop.
+  const stopHere = atTime(NOW, () => latch.prepareStop(decisionState, agentSession, "deviceUnlocked"));
+  const stopThere = await peer.call("prepareStop", [decisionState, agentSession, "deviceUnlocked"], BigInt(NOW));
+  assert.ok("ok" in stopThere, JSON.stringify(stopThere));
+  const stop = stopThere.ok as Prepared;
+  const stopSigned = await sign(stop.signingInput);
+  const stoppedHere = await peer.call("finishCommand", [decisionState, stopHere.prepared, await sign(stopHere.signingInput), "raw"], BigInt(NOW));
+  assert.ok("ok" in stoppedHere, JSON.stringify(stoppedHere));
+  const stoppedThere = atTime(NOW, () => latch.finishCommand(decisionState, stop.prepared, stopSigned, "raw"));
+  assert.deepEqual((stoppedHere.ok as Sealed).newState, stoppedThere.newState);
+  await both("finishCommand", [decisionState, stop.prepared, hereSigned, "raw"], NOW, "a decision's signature");
 });
 
 test("the count", () => {

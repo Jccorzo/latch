@@ -26,6 +26,7 @@ pub const DEVICE_PREFIX: &str = "dev_";
 pub const SLOT_PREFIX: &str = "slot_";
 pub const BLOB_PREFIX: &str = "blob_";
 pub const MESSAGE_PREFIX: &str = "msg_";
+pub const COMMAND_PREFIX: &str = "cmd_";
 
 /// Longest identifier [`is_valid_id`] accepts, in bytes.
 pub const MAX_ID_LEN: usize = 64;
@@ -84,9 +85,15 @@ pub fn unix_ms() -> u64 {
 
 /// Returns a new identifier with the given prefix.
 pub fn new_id(prefix: &str) -> String {
+    new_id_at(prefix, unix_ms())
+}
+
+/// As [`new_id`], with the time given by the caller: for a platform without
+/// a system clock, such as a browser's WebAssembly.
+pub fn new_id_at(prefix: &str, now_unix_ms: u64) -> String {
     let mut random = [0u8; 10];
     getrandom::fill(&mut random).expect("operating system random source");
-    encode(prefix, unix_ms(), random)
+    encode(prefix, now_unix_ms, random)
 }
 
 /// Builds an identifier from a chosen time and chosen random bytes. For test
@@ -130,7 +137,15 @@ mod tests {
 
     #[test]
     fn generated_ids_pass_the_shared_rule() {
-        for prefix in [EVENT_PREFIX, WORKSTATION_PREFIX, DEVICE_PREFIX, SLOT_PREFIX, BLOB_PREFIX] {
+        for prefix in [
+            EVENT_PREFIX,
+            WORKSTATION_PREFIX,
+            DEVICE_PREFIX,
+            SLOT_PREFIX,
+            BLOB_PREFIX,
+            MESSAGE_PREFIX,
+            COMMAND_PREFIX,
+        ] {
             assert!(is_valid_id(&new_id(prefix)));
         }
     }

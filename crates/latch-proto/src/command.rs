@@ -24,8 +24,9 @@ use crate::phone::MAX_CLOCK_SKEW_MS;
 pub const MAX_COMMAND_LIFETIME_MS: u64 = 10 * 60 * 1000;
 
 /// Longest `harness` and longest `session_id` of a command, in bytes of
-/// UTF-8. The names an event carries are shorter.
-pub const MAX_COMMAND_NAME_BYTES: usize = 1024;
+/// UTF-8. The reference workstation cuts the names in an event to 256
+/// characters, which is less.
+pub const MAX_COMMAND_NAME_BYTES: usize = 2048;
 
 /// What the workstation is told to do.
 ///

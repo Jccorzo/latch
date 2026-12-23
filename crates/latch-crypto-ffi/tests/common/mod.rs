@@ -7,13 +7,14 @@ use latch_crypto::keys::{random_bytes, SigningIdentity};
 use latch_crypto::pairing::PairingOffer;
 use latch_crypto::session::Session;
 use latch_crypto_ffi::*;
+use latch_proto::command::SignedCommand;
 use latch_proto::decision::SignedDecision;
 use latch_proto::event::{
-    Action, Capabilities, Event, EventType as ProtoEventType, Integrity, RiskLevel as ProtoRiskLevel, WorkstationRef,
+    Action, AgentInfo, Capabilities, Event, EventType as ProtoEventType, Integrity, RiskLevel as ProtoRiskLevel, WorkstationRef,
 };
 use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
 use latch_proto::pairing::DeviceDescription;
-use latch_proto::phone::{DecisionRequest, PairCompleteRequest, PhoneMessage, WorkstationMessage};
+use latch_proto::phone::{DecisionRequest, MessageRequest, PairCompleteRequest, PhoneMessage, WorkstationMessage};
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{DerSignature, Signature, SigningKey};
 use p256::pkcs8::EncodePublicKey;
@@ -184,7 +185,18 @@ impl Workstation {
             event_id: new_id(EVENT_PREFIX),
             event_type: ProtoEventType::ApprovalRequest,
             workstation: WorkstationRef { id: self.workstation_id.clone(), label: "Test laptop".into() },
-            agent: None,
+            agent: Some(AgentInfo {
+                adapter: "claude-code-hook".into(),
+                harness: "claude-code".into(),
+                version: None,
+                session_id: "session-1".into(),
+                repo_name: None,
+                worktree: None,
+                launched_by: None,
+                bypass_mode: false,
+                agent_id: None,
+                agent_type: None,
+            }),
             integrity: Integrity {
                 action_sha256: Some(action.digest()),
                 pre_image_tree_sha256: Some([7; 32]),
@@ -216,6 +228,17 @@ impl Workstation {
             panic!("not a decision")
         };
         *decision
+    }
+
+    /// Opens a command's request body as the workstation would, and returns
+    /// what the relay sees of it as well.
+    pub fn open_command(&mut self, request_body: &[u8]) -> (MessageRequest, SignedCommand) {
+        let request: MessageRequest = serde_json::from_slice(request_body).unwrap();
+        let plaintext = self.session.open(&request.ciphertext).unwrap();
+        let PhoneMessage::Command { command } = serde_json::from_slice(&plaintext).unwrap() else {
+            panic!("not a command")
+        };
+        (request, *command)
     }
 
     /// The workstation's own check of a decision.

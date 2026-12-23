@@ -7,6 +7,7 @@
 //!   devices/<id>.json     one paired device: its public keys and the session
 //!   grants.json           temporary allow rules from APPROVE_PATTERN
 //!   state.json            the manual away mode and revocations not yet sent
+//!   stops.json            what phones asked for whole agent sessions
 //! ```
 //!
 //! On Windows there are no modes. The home directory gets access rules that let
@@ -44,6 +45,8 @@ use latch_proto::local::{AwayMode, DeviceSummary};
 use latch_proto::pairing::DevicePlatform;
 use serde::{Deserialize, Serialize};
 
+use crate::stops::Wish;
+
 /// Version written into every file. A file with another version is refused.
 pub const STATE_VERSION: u32 = 1;
 
@@ -51,6 +54,7 @@ const LOCK_FILE: &str = "latchd.lock";
 const IDENTITY_FILE: &str = "identity.json";
 const GRANTS_FILE: &str = "grants.json";
 const STATE_FILE: &str = "state.json";
+const STOPS_FILE: &str = "stops.json";
 const DEVICES_DIR: &str = "devices";
 
 /// Largest state file that is read.
@@ -246,6 +250,12 @@ fn lowest_risk() -> RiskLevel {
 struct GrantsFile {
     version: u32,
     grants: Vec<GrantRecord>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct StopsFile {
+    version: u32,
+    wishes: Vec<Wish>,
 }
 
 /// Small state that must survive a restart.
@@ -613,6 +623,26 @@ impl Store {
         let file = GrantsFile { version: STATE_VERSION, grants: grants.to_vec() };
         let bytes = serde_json::to_vec_pretty(&file).expect("grants serialise");
         self.replace(&self.home.join(GRANTS_FILE), &bytes)
+    }
+
+    /// Loads what phones asked for whole sessions. A missing file gives
+    /// nothing.
+    pub fn load_wishes(&self) -> Result<Vec<Wish>, StoreError> {
+        let path = self.home.join(STOPS_FILE);
+        let Some(bytes) = self.read(&path)? else { return Ok(Vec::new()) };
+        let file: StopsFile =
+            serde_json::from_slice(&bytes).map_err(|_| Self::corrupt(&path, "it is not a valid stops file"))?;
+        if file.version != STATE_VERSION {
+            return Err(Self::corrupt(&path, format!("unsupported version {}", file.version)));
+        }
+        Ok(file.wishes)
+    }
+
+    /// Replaces what phones asked for whole sessions.
+    pub fn save_wishes(&self, wishes: &[Wish]) -> Result<(), StoreError> {
+        let file = StopsFile { version: STATE_VERSION, wishes: wishes.to_vec() };
+        let bytes = serde_json::to_vec_pretty(&file).expect("wishes serialise");
+        self.replace(&self.home.join(STOPS_FILE), &bytes)
     }
 
     /// Loads the small daemon state. A missing file gives the defaults.

@@ -292,6 +292,31 @@ pub fn finish_decision(state: JsValue, prepared: JsValue, signature: JsValue, en
     ))
 }
 
+#[wasm_bindgen(js_name = prepareStop)]
+pub fn prepare_stop(state: JsValue, session: JsValue, user_presence: JsValue) -> Answer {
+    start_call();
+    random_source()?;
+    answer(ffi::prepare_stop_at(
+        arg(&state, "state")?,
+        arg(&session, "session")?,
+        arg(&user_presence, "userPresence")?,
+        now_unix_ms()?,
+    ))
+}
+
+#[wasm_bindgen(js_name = finishCommand)]
+pub fn finish_command(state: JsValue, prepared: JsValue, signature: JsValue, encoding: JsValue) -> Answer {
+    start_call();
+    random_source()?;
+    answer(ffi::finish_command_at(
+        arg(&state, "state")?,
+        arg(&prepared, "prepared")?,
+        arg(&signature, "signature")?,
+        arg(&encoding, "encoding")?,
+        now_unix_ms()?,
+    ))
+}
+
 #[wasm_bindgen(js_name = openBlob)]
 pub fn open_blob(event_json: JsValue, ciphertext: JsValue) -> Answer {
     start_call();

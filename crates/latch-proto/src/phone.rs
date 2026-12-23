@@ -16,6 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::command::{CommandOutcome, CommandRefusal, SignedCommand};
 use crate::decision::SignedDecision;
 use crate::encoding::put_field;
 use crate::event::Event;
@@ -666,9 +667,10 @@ impl DecisionOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum EndedBy {
-    /// A decision of the device that reads the message.
+    /// A decision of the device that reads the message, or its command to
+    /// stop the agent.
     ThisDevice,
-    /// A decision of another device paired with the workstation.
+    /// A decision or a stop of another device paired with the workstation.
     OtherDevice,
     /// The user answered on the workstation itself.
     Workstation,
@@ -700,6 +702,25 @@ impl EndedBy {
 /// Body of `POST /v1/events/{event_id}/decision`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DecisionRequest {
+    /// An envelope holding a [`PhoneMessage`], base64url.
+    #[serde(with = "crate::encoding::b64")]
+    #[schemars(with = "String")]
+    pub ciphertext: Vec<u8>,
+}
+
+/// Body of `POST /v1/devices/{device_id}/messages`: a message from a phone
+/// that answers no event.
+///
+/// The relay stores it, passes it to the workstation and answers 204. That
+/// says the relay holds the message, not that the workstation has it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MessageRequest {
+    /// Chosen by the phone. The same request sent again is stored once.
+    pub message_id: String,
+    /// When the relay drops the message: for a command, the command's own
+    /// `expires_at_unix_ms`. Not later than
+    /// [`crate::relay::MAX_MESSAGE_LIFETIME_MS`] from now.
+    pub expires_at_unix_ms: u64,
     /// An envelope holding a [`PhoneMessage`], base64url.
     #[serde(with = "crate::encoding::b64")]
     #[schemars(with = "String")]
@@ -794,6 +815,24 @@ pub enum WorkstationMessage {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decided_by: Option<EndedBy>,
     },
+    /// The result of a command, for the device that sent it.
+    ///
+    /// A command that was kept gets a second result when the agent asks its
+    /// next question. The newest result counts: `stopped` and `told` are
+    /// final, and a `kept` that arrives after one of them is old.
+    CommandResult {
+        /// The command.
+        command_id: String,
+        /// What became of it.
+        outcome: CommandOutcome,
+        /// Why, for `refused`. Absent otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<CommandRefusal>,
+        /// For `kept`: until when the command waits for the agent's next
+        /// question, by the workstation's clock. Absent otherwise.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        until_unix_ms: Option<u64>,
+    },
     /// A message of a type this version does not know. The phone ignores
     /// it, or says that the app is older than the workstation. The session
     /// has advanced all the same: the envelope was opened.
@@ -802,7 +841,7 @@ pub enum WorkstationMessage {
 }
 
 /// The `type` values of [`WorkstationMessage`] this version knows.
-pub const WORKSTATION_MESSAGE_TYPES: [&str; 3] = ["paired", "event", "decision_result"];
+pub const WORKSTATION_MESSAGE_TYPES: [&str; 4] = ["paired", "event", "decision_result", "command_result"];
 
 crate::unknown::unknown_typed!(
     /// A message from the workstation whose `type` this version does not know.
@@ -817,18 +856,23 @@ pub enum PhoneMessage {
     Decision {
         decision: Box<SignedDecision>,
     },
+    /// A command that answers no event: stop an agent
+    /// ([`crate::command`]).
+    Command {
+        command: Box<SignedCommand>,
+    },
     /// A message of a type this version does not know. The workstation
     /// ignores it and notes it in its log. The session has advanced all the
     /// same: the envelope was opened.
     ///
-    /// A `decision` this version cannot read is not this case: it is an
-    /// error, and the workstation does not act on it.
+    /// A `decision` or a `command` this version cannot read is not this
+    /// case: it is an error, and the workstation does not act on it.
     #[serde(untagged)]
     Unknown(UnknownPhoneMessage),
 }
 
 /// The `type` values of [`PhoneMessage`] this version knows.
-pub const PHONE_MESSAGE_TYPES: [&str; 1] = ["decision"];
+pub const PHONE_MESSAGE_TYPES: [&str; 2] = ["decision", "command"];
 
 crate::unknown::unknown_typed!(
     /// A message from a phone whose `type` this version does not know.
@@ -1110,6 +1154,34 @@ mod tests {
             r#"{"type":"decision_result","event_id":"evt_1","outcome":"accepted"}"#
         )
         .is_err());
+    }
+
+    #[test]
+    fn a_command_result_says_what_became_of_the_command() {
+        let kept = WorkstationMessage::CommandResult {
+            command_id: "cmd_1".into(),
+            outcome: CommandOutcome::Kept,
+            reason: None,
+            until_unix_ms: Some(5),
+        };
+        let json = serde_json::json!({
+            "type": "command_result", "command_id": "cmd_1", "outcome": "kept", "until_unix_ms": 5
+        });
+        assert_eq!(serde_json::to_value(&kept).unwrap(), json);
+        // Values of a later version are kept, and claim nothing.
+        let text = r#"{"type":"command_result","command_id":"cmd_1","outcome":"paused","reason":"quorum","x":1}"#;
+        let later: WorkstationMessage = serde_json::from_str(text).unwrap();
+        let WorkstationMessage::CommandResult { outcome, reason, until_unix_ms, .. } = later else { panic!() };
+        assert_eq!(outcome, CommandOutcome::Unknown("paused".into()));
+        assert_eq!(reason, Some(CommandRefusal::Unknown("quorum".into())));
+        assert_eq!(until_unix_ms, None);
+    }
+
+    #[test]
+    fn a_command_this_version_cannot_read_is_an_error_and_not_an_unknown_message() {
+        let text = r#"{"type":"command","command":{"command_id":"cmd_1","command":"PAUSE"}}"#;
+        assert!(serde_json::from_str::<PhoneMessage>(text).is_err());
+        assert!(matches!(serde_json::from_str(r#"{"type":"later"}"#), Ok(PhoneMessage::Unknown(_))));
     }
 
     #[test]

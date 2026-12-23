@@ -187,6 +187,26 @@ fun main(args: Array<String>) {
     check(refused.reason == RefusalReason.PRESENCE_REQUIRED && refused.decidedBy == null)
     check(sessionInfo(state).generation == 8uL) { "generation is ${sessionInfo(state).generation}" }
 
+    // The user stops the agent, with no event that waits. The keystore signs
+    // the raw form this time, and the workstation says what became of it.
+    val session = checkNotNull(notice.summary.agentSession) { "the event names no session" }
+    check(session == AgentSession("claude-code", "session-1"))
+    expectError<LatchException.PresenceRequired>("a stop from a locked phone") {
+        prepareStop(state, session, UserPresence.NOT_VERIFIED)
+    }
+    val stop = prepareStop(state, session, UserPresence.DEVICE_UNLOCKED)
+    val stopSignature = sign("SHA256withECDSAinP1363Format", decisionKey, stop.signingInput)
+    val sealedStop = finishCommand(state, stop.prepared, stopSignature, SignatureEncoding.RAW)
+    state = sealedStop.newState
+    check(sealedStop.request.path == "/v1/devices/${pairing.deviceId}/messages")
+    val fifth = openEnvelope(state, unhex(workstation.ask("stop ${hex(sealedStop.request.body)}", "envelope")))
+    state = fifth.newState
+    val stopped = fifth.message as IncomingMessage.CommandResult
+    check(stopped.commandId == sealedStop.commandId)
+    check(stopped.outcome == CommandOutcome.KEPT && stopped.reason == null)
+    check(stopped.untilUnixMs == 1_800_000_000_000uL)
+    check(sessionInfo(state).generation == 10uL) { "generation is ${sessionInfo(state).generation}" }
+
     // A refusal from the relay, read from its body, and from the status alone.
     val body = """{"code":"not_found","message":"no such event"}""".toByteArray()
     val refusal = parseErrorResponse(404u.toUShort(), body)

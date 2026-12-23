@@ -38,12 +38,16 @@ record!(in LineComment { path, side, line, text });
 record!(out CommentLimits { max_comments, max_text_bytes, max_total_text_bytes });
 record!(out PreparedDecision { signing_input, prepared });
 record!(out SealedDecision { new_state, event_id, envelope, request });
+record!(both AgentSession { harness, session_id });
+record!(out PreparedCommand { signing_input, prepared });
+record!(out SealedCommand { new_state, command_id, expires_at_unix_ms, envelope, request });
 record!(out BlobSummary { blob_id, size, request });
 record!(out EventSummary {
     event_id,
     event_type,
     workstation_id,
     workstation_label,
+    agent_session,
     risk_level,
     accepted_decisions,
     acknowledge_only,
@@ -120,6 +124,18 @@ cases!(out RefusalReason {
 });
 cases!(out DecisionOutcome { Accepted, Refused, TooLate, Resolved, Unknown });
 cases!(out EndedBy { ThisDevice, OtherDevice, Workstation, Policy, Timeout, Withdrawn, Unknown });
+cases!(out CommandOutcome { Stopped, Told, Kept, Refused, Unknown });
+cases!(out CommandRefusal {
+    WrongTarget,
+    BadSignature,
+    Expired,
+    IssuedInFuture,
+    InvalidLifetime,
+    PresenceRequired,
+    Incomplete,
+    Unsupported,
+    Unknown
+});
 
 list_of!(out String, HttpHeader, QueuedEntry, DecisionKind, PatternGrant);
 list_of!(in LineComment);
@@ -207,6 +223,14 @@ impl ToJs for IncomingMessage {
                 out.field("decided_by", decided_by);
                 out.done()
             }
+            IncomingMessage::CommandResult { command_id, outcome, reason, until_unix_ms } => {
+                let out = case("CommandResult");
+                out.field("command_id", command_id);
+                out.field("outcome", outcome);
+                out.field("reason", reason);
+                out.field("until_unix_ms", until_unix_ms);
+                out.done()
+            }
             IncomingMessage::Unsupported { reason } => {
                 let out = case("Unsupported");
                 out.field("reason", reason);
@@ -235,6 +259,7 @@ pub(crate) fn error_code(error: &LatchError) -> &'static str {
         LatchError::NoticeIgnored => "NoticeIgnored",
         LatchError::TooLarge => "TooLarge",
         LatchError::EventExpired => "EventExpired",
+        LatchError::CommandExpired => "CommandExpired",
         LatchError::ClockBehind => "ClockBehind",
         LatchError::DecisionNotAccepted => "DecisionNotAccepted",
         LatchError::DecisionIncomplete => "DecisionIncomplete",

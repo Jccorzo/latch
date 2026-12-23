@@ -74,6 +74,18 @@ pub const MAX_MESSAGE_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
 /// with `rate_limited`.
 pub const MAX_UNACKNOWLEDGED_DECISIONS: usize = 5;
 
+/// How many different messages of one device
+/// (`POST /v1/devices/{device_id}/messages`) a relay keeps while the
+/// workstation has acknowledged none of them. One more is refused with
+/// `rate_limited`.
+pub const MAX_UNACKNOWLEDGED_MESSAGES: usize = 10;
+
+/// The fewest messages a relay takes for one device in one direction on one
+/// day of UTC before it may answer `rate_limited`: 200. `message.send` is
+/// one direction and `POST /v1/devices/{device_id}/messages` the other. A
+/// message sent again with the same identifier counts once.
+pub const MIN_MESSAGES_PER_DAY: u32 = 200;
+
 /// Feature name in `hello_ack`: the relay stores decisions, numbers them
 /// (`decision.seq`) and takes `decision.ack`.
 pub const FEATURE_DECISION_ACK: &str = "decision_ack";
@@ -82,6 +94,9 @@ pub const FEATURE_DECISION_ACK: &str = "decision_ack";
 pub const FEATURE_RESULTS: &str = "results";
 /// Feature name in `hello_ack`: the relay takes `message.send`.
 pub const FEATURE_MESSAGES: &str = "messages";
+/// Feature name in `hello_ack`: the relay stores messages of phones, passes
+/// them on as `message` frames and takes `message.ack`.
+pub const FEATURE_COMMANDS: &str = "commands";
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -246,6 +261,11 @@ pub enum WorkstationFrame {
         #[schemars(with = "String")]
         ciphertext: Vec<u8>,
     },
+    /// The workstation is done with the message of a phone that the relay
+    /// passed it in a `message` frame: the relay stops delivering it. It
+    /// says nothing about what became of the message.
+    #[serde(rename = "message.ack")]
+    MessageAck { device_id: String, message_id: String },
     /// Asks for somewhere to upload an encrypted diff.
     #[serde(rename = "blob.request")]
     BlobRequest {
@@ -272,7 +292,7 @@ pub enum WorkstationFrame {
 }
 
 /// The `type` values of [`WorkstationFrame`] this version knows.
-pub const WORKSTATION_FRAME_TYPES: [&str; 13] = [
+pub const WORKSTATION_FRAME_TYPES: [&str; 14] = [
     "hello",
     "pair.init",
     "pair.accept",
@@ -282,6 +302,7 @@ pub const WORKSTATION_FRAME_TYPES: [&str; 13] = [
     "event.resolved",
     "decision.ack",
     "message.send",
+    "message.ack",
     "blob.request",
     "device.revoke",
     "session.broken.send",
@@ -351,6 +372,21 @@ pub enum RelayFrame {
         #[schemars(with = "String")]
         ciphertext: Vec<u8>,
     },
+    /// A message of a phone that is not a decision
+    /// (`POST /v1/devices/{device_id}/messages`). The relay sends it again
+    /// after every `hello_ack` until `message.ack`, the end of the message's
+    /// time, or the revocation of the device.
+    #[serde(rename = "message")]
+    Message {
+        device_id: String,
+        /// The phone's identifier for the message, unique for the device;
+        /// `message.ack` names it.
+        message_id: String,
+        /// An envelope, base64url.
+        #[serde(with = "crate::encoding::b64")]
+        #[schemars(with = "String")]
+        ciphertext: Vec<u8>,
+    },
     #[serde(rename = "blob.ticket")]
     BlobTicket { request_id: String, blob_id: String, upload_url: String, expires_at_unix_ms: u64 },
     #[serde(rename = "quota.update")]
@@ -383,13 +419,14 @@ pub enum RelayFrame {
 }
 
 /// The `type` values of [`RelayFrame`] this version knows.
-pub const RELAY_FRAME_TYPES: [&str; 13] = [
+pub const RELAY_FRAME_TYPES: [&str; 14] = [
     "challenge",
     "hello_ack",
     "pair.slot",
     "pair.completed",
     "event.accepted",
     "decision",
+    "message",
     "blob.ticket",
     "quota.update",
     "device.revoked",

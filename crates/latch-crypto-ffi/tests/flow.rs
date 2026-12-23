@@ -549,6 +549,137 @@ fn the_result_of_a_decision_is_surfaced() {
     assert!(matches!(phone.open(&workstation.seal(&odd)).unwrap(), IncomingMessage::Unsupported { .. }));
 }
 
+/// The stop of the session an event came from.
+fn stop_of(phone: &Phone, summary: &EventSummary) -> PreparedCommand {
+    let session = summary.agent_session.clone().expect("the event names its session");
+    prepare_stop(phone.state.clone(), session, UserPresence::DeviceUnlocked).unwrap()
+}
+
+#[test]
+fn an_agent_is_stopped_long_after_its_event() {
+    let (mut workstation, mut phone) = pair();
+    let mut event = workstation.event(ProtoRiskLevel::Low);
+    // The event is over. A stop does not need one that waits.
+    event.integrity.expires_at_unix_ms = 1;
+    let (summary, _) = phone.open_event(&workstation.seal_event(&event));
+    let prepared = stop_of(&phone, &summary);
+    // Preparing moves nothing.
+    assert_eq!(session_info(phone.state.clone()).unwrap().generation, 1);
+
+    let signature = phone.keystore.sign_raw(&prepared.signing_input);
+    let sealed =
+        finish_command(phone.state.clone(), prepared.prepared.clone(), signature, SignatureEncoding::Raw).unwrap();
+    assert_eq!(session_info(sealed.new_state.clone()).unwrap().generation, 2);
+    phone.state = sealed.new_state;
+    assert_eq!(sealed.request.method, "POST");
+    assert_eq!(sealed.request.path, format!("/v1/devices/{}/messages", phone.device_id));
+
+    // The relay sees an identifier and a time. The workstation opens it,
+    // and its own check takes it.
+    let (request, signed) = workstation.open_command(&sealed.request.body);
+    assert!(request.message_id.starts_with("msg_"));
+    assert_eq!(request.expires_at_unix_ms, sealed.expires_at_unix_ms);
+    assert_eq!(request.ciphertext, sealed.envelope);
+    assert!(!String::from_utf8_lossy(&sealed.request.body).contains(&sealed.command_id));
+    assert_eq!(signed.command.command_id, sealed.command_id);
+    assert_eq!((signed.command.harness.as_str(), signed.command.session_id.as_str()), ("claude-code", "session-1"));
+    let lifetime = signed.command.expires_at_unix_ms - signed.command.issued_at_unix_ms;
+    assert_eq!(lifetime, latch_proto::command::MAX_COMMAND_LIFETIME_MS);
+    let (id, key) = (&workstation.device.device_id, &workstation.device.decision_key);
+    let checked = latch_crypto::command::check(&signed, &workstation.workstation_id, id, key, unix_ms());
+    assert_eq!(checked, Ok(()));
+
+    // Two stops are two commands.
+    let again = stop_of(&phone, &summary);
+    assert_ne!(again.signing_input, prepared.signing_input);
+}
+
+#[test]
+fn a_stop_that_does_not_count_is_not_sealed() {
+    let (mut workstation, mut phone) = pair();
+    let event = workstation.event(ProtoRiskLevel::Low);
+    let (summary, event_json) = phone.open_event(&workstation.seal_event(&event));
+    let session = summary.agent_session.clone().unwrap();
+    let state = phone.state.clone();
+    let prepare = |session: AgentSession, presence| prepare_stop(state.clone(), session, presence).err();
+    assert_eq!(prepare(session.clone(), UserPresence::NotVerified), Some(LatchError::PresenceRequired));
+    let unnamed = AgentSession { session_id: String::new(), ..session.clone() };
+    assert!(matches!(prepare(unnamed, UserPresence::Biometric), Some(LatchError::InvalidArgument(_))));
+
+    let prepared = stop_of(&phone, &summary);
+    let signed = phone.keystore.sign_der(&prepared.signing_input);
+    let finish = |state: Vec<u8>, prepared: Vec<u8>, signature: Vec<u8>, encoding| {
+        finish_command(state, prepared, signature, encoding).err()
+    };
+    let der = SignatureEncoding::Der;
+    // The signature is checked against the key of the pairing, and over the
+    // command's own bytes: a signature on a decision is none on a stop.
+    let other = Keystore::new().sign_der(&prepared.signing_input);
+    assert_eq!(finish(state.clone(), prepared.prepared.clone(), other, der), Some(LatchError::InvalidSignature));
+    let options = options(UserPresence::DeviceUnlocked);
+    let decision = phone.prepare(&event_json, DecisionKind::Deny, options).unwrap();
+    let of_decision = phone.keystore.sign_der(&decision.signing_input);
+    assert_eq!(finish(state.clone(), prepared.prepared.clone(), of_decision, der), Some(LatchError::InvalidSignature));
+    assert_eq!(
+        finish(state.clone(), prepared.prepared.clone(), signed.clone(), SignatureEncoding::Raw),
+        Some(LatchError::InvalidSignature)
+    );
+    // What was prepared as a decision does not finish as a command.
+    assert!(matches!(finish(state.clone(), decision.prepared, signed.clone(), der), Some(LatchError::InvalidArgument(_))));
+    // The state of another pairing.
+    let (_, stranger) = pair();
+    assert_eq!(finish(stranger.state, prepared.prepared.clone(), signed.clone(), der), Some(LatchError::WrongSession));
+    // Ten minutes and the allowance for clocks later, it does not count.
+    let much_later = unix_ms() + 16 * 60 * 1000;
+    let late = finish_command_at(state.clone(), prepared.prepared.clone(), signed.clone(), der, much_later);
+    assert_eq!(late.err(), Some(LatchError::CommandExpired));
+    assert_eq!(finish(state, prepared.prepared, signed, der), None);
+
+    // An event that names no session offers nothing to stop.
+    let mut unnamed = workstation.event(ProtoRiskLevel::Low);
+    unnamed.agent = None;
+    assert_eq!(phone.open_event(&workstation.seal_event(&unnamed)).0.agent_session, None);
+}
+
+#[test]
+fn the_result_of_a_stop_is_surfaced() {
+    use latch_proto::command::{CommandOutcome as ProtoOutcome, CommandRefusal as ProtoRefusal};
+    let (mut workstation, mut phone) = pair();
+    let result = |outcome, reason, until_unix_ms| WorkstationMessage::CommandResult {
+        command_id: "cmd_1".into(),
+        outcome,
+        reason,
+        until_unix_ms,
+    };
+    for outcome in ProtoOutcome::ALL {
+        let sent = result(outcome.clone(), None, Some(5));
+        let IncomingMessage::CommandResult { command_id, outcome: ours, until_unix_ms: Some(5), .. } =
+            phone.open(&workstation.seal(&sent)).unwrap()
+        else {
+            panic!("{outcome:?} was not read as a result");
+        };
+        assert_eq!(command_id, "cmd_1");
+        assert_eq!(snake(ours), serde_json::to_value(&outcome).unwrap());
+    }
+    for reason in ProtoRefusal::ALL {
+        let sent = result(ProtoOutcome::Refused, Some(reason.clone()), None);
+        let IncomingMessage::CommandResult { reason: Some(ours), .. } = phone.open(&workstation.seal(&sent)).unwrap()
+        else {
+            panic!("{reason:?} was not read as a refusal");
+        };
+        assert_eq!(snake(ours), reason.as_wire());
+    }
+    let later = workstation
+        .seal_text(br#"{"type":"command_result","command_id":"cmd_1","outcome":"later","reason":"later","more":1}"#);
+    let expected = IncomingMessage::CommandResult {
+        command_id: "cmd_1".into(),
+        outcome: CommandOutcome::Unknown,
+        reason: Some(CommandRefusal::Unknown),
+        until_unix_ms: None,
+    };
+    assert_eq!(phone.open(&later).unwrap(), expected);
+}
+
 #[test]
 fn messages_this_version_cannot_use_still_move_the_session() {
     let (mut workstation, mut phone) = pair();

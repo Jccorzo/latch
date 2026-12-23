@@ -60,6 +60,7 @@
 mod auth;
 mod http;
 mod log;
+mod messages;
 mod rate;
 mod state;
 mod ws;
@@ -86,7 +87,8 @@ pub struct Limits {
     /// Largest body of `PUT /v1/devices/{device_id}/push-token` and of
     /// `POST /v1/devices/{device_id}/session-broken`.
     pub max_push_body_bytes: usize,
-    /// Largest body of `POST /v1/events/{event_id}/decision`.
+    /// Largest body of `POST /v1/events/{event_id}/decision` and of
+    /// `POST /v1/devices/{device_id}/messages`.
     pub max_decision_body_bytes: usize,
     /// Largest single envelope, after base64url decoding.
     pub max_ciphertext_bytes: usize,
@@ -100,6 +102,10 @@ pub struct Limits {
     /// most decisions kept for a workstation that has not acknowledged them,
     /// counted apart from the held frames.
     pub max_held_frames: usize,
+    /// Most messages taken for one device in one direction on one day of
+    /// UTC: `message.send`, and `POST /v1/devices/{device_id}/messages`. A
+    /// relay lets at least `latch_proto::relay::MIN_MESSAGES_PER_DAY` pass.
+    pub max_messages_per_day: u32,
     /// Most pairing slots one workstation may have open.
     pub max_open_slots: usize,
     /// Most blobs stored for one workstation.
@@ -127,6 +133,7 @@ impl Default for Limits {
             max_deliveries_per_event: 16,
             max_queue_per_device: 1000,
             max_held_frames: 256,
+            max_messages_per_day: 1000,
             max_open_slots: 16,
             max_blobs: 16,
             max_workstations: 1024,
@@ -148,12 +155,13 @@ pub struct Config {
     /// accepted `event.send` counts as one push. The count never resets.
     pub pushes_limit: Option<u32>,
     /// Entitlement names reported in `hello_ack`, after the names of what
-    /// the relay can do (`decision_ack`, `results`, `messages`).
+    /// the relay can do (`decision_ack`, `results`, `messages`, `commands`).
     pub features: Vec<String>,
     /// False to behave like a relay from before `decision.ack`,
-    /// `message.send` and results: it names none of these features in
-    /// `hello_ack`, numbers no decision and answers `bad_request` to the
-    /// frames. For testing how a workstation works against such a relay.
+    /// `message.send`, results and messages of phones: it names none of
+    /// these features in `hello_ack`, numbers no decision, answers
+    /// `bad_request` to the frames and 404 to a phone's message. For testing
+    /// how a workstation and a phone work against such a relay.
     pub new_frames: bool,
     /// The URL clients use to reach this relay, such as
     /// `https://relay.example`, when a proxy sits in front. Its host is the

@@ -155,6 +155,8 @@ impl Wish {
 /// What a request is answered with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Given {
+    /// The device that asked for it.
+    pub device_id: String,
     /// The run should end.
     pub stop_run: bool,
     /// Text for the agent.
@@ -258,7 +260,12 @@ impl Wishes {
         let mut changed = false;
         for wish in self.0.iter_mut().filter(|wish| wish.session == *session && wish.applies(now_unix_ms)) {
             if answer.as_ref().is_none_or(|earlier| wish.stop_run || !earlier.stop_run) {
-                answer = Some(Given { stop_run: wish.stop_run, reason: wish.reason.clone(), changed: false });
+                answer = Some(Given {
+                    device_id: wish.device_id.clone(),
+                    stop_run: wish.stop_run,
+                    reason: wish.reason.clone(),
+                    changed: false,
+                });
             }
             if matches!(wish.stage, Stage::Kept { .. }) {
                 wish.stage = Stage::Given { at_unix_ms: now_unix_ms, ends_run };
@@ -355,7 +362,9 @@ mod tests {
 
         let asked = T0 + KEEP_MS - 1;
         let first = wishes.for_request(&session("s1"), true, asked).unwrap();
-        assert_eq!(first, Given { stop_run: true, reason: Some("stop".into()), changed: true });
+        let expected =
+            Given { device_id: "dev_1".into(), stop_run: true, reason: Some("stop".into()), changed: true };
+        assert_eq!(first, expected);
         assert_eq!(outcome(&wishes, "dev_1", "cmd_1"), CommandOutcome::Stopped);
         // A call the agent asked for at the same time.
         let second = wishes.for_request(&session("s1"), true, asked + HOLD_MS - 1).unwrap();

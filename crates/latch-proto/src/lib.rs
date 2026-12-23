@@ -5,6 +5,7 @@
 //! specification is in `docs/protocol/` and this crate is its reference
 //! implementation.
 
+pub mod command;
 pub mod decision;
 pub mod encoding;
 pub mod event;

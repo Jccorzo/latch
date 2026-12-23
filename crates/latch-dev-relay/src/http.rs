@@ -17,7 +17,7 @@ use axum::{Json, Router};
 use http_body_util::BodyExt;
 use latch_proto::ids::{is_valid_id, unix_ms};
 use latch_proto::phone::{
-    http_status, DecisionRequest, ErrorBody, PairCompleteRequest, PushRegistration, SessionBrokenRequest,
+    http_status, DecisionRequest, ErrorBody, MessageRequest, PairCompleteRequest, PushRegistration, SessionBrokenRequest,
     HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
 };
 use latch_proto::relay::{signing_host, workstation_id_from_query, ErrorCode};
@@ -90,6 +90,7 @@ pub(crate) fn router(shared: Arc<Shared>) -> Router {
         .route("/v1/devices/{device_id}/push-token", put(push_token))
         .route("/v1/devices/{device_id}/events", get(device_events))
         .route("/v1/devices/{device_id}/session-broken", post(session_broken))
+        .route("/v1/devices/{device_id}/messages", post(phone_message))
         .route("/v1/events/{event_id}/decision", post(decision))
         .route("/v1/blobs/{blob_id}", get(blob_download).put(blob_upload))
         .fallback(|| async { refuse(ErrorCode::NotFound, "no such route") })
@@ -303,6 +304,23 @@ async fn decision(
     let device_id = signed_device(&shared, &parts, &body, None)?;
     let decision: DecisionRequest = parse_json(&body)?;
     shared.state().decision(unix_ms(), &device_id, &event_id, decision.ciphertext)?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+async fn phone_message(
+    State(shared): State<Arc<Shared>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(device_id): Path<String>,
+    request: Request,
+) -> Result<Response, ApiError> {
+    check_rate(&shared, peer)?;
+    let (parts, body) = request.into_parts();
+    let body = read_body(body, shared.limits.max_decision_body_bytes).await?;
+    let device_id = signed_device(&shared, &parts, &body, Some(&device_id))?;
+    let message: MessageRequest = parse_json(&body)?;
+    // 204 says that the relay holds the message for the workstation, and
+    // nothing about what became of it.
+    shared.state().phone_message(unix_ms(), &device_id, message)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

@@ -21,6 +21,7 @@ const APP = `
 declare const link: string;
 declare let lastSeq: bigint;
 declare const eventJson: string;
+declare const agentSession: latch.AgentSession;
 declare const registration: ServiceWorkerRegistration;
 declare const applicationServerKey: Uint8Array<ArrayBuffer>;
 declare function show(...what: unknown[]): void;
@@ -45,7 +46,7 @@ test("the TypeScript in the guide compiles against the package", (t) => {
   // The blocks are the walk-through, not a fragment of it.
   for (const call of [
     "generateKey", "exportKey(\"raw\"", "respondToPairingWithPublicAuthKey", "pairingCode", "openEnvelope",
-    "prepareDecision", "finishDecision", "\"raw\")", "requestSigningInput", "finishRequest", "pushTokenRequest",
+    "prepareDecision", "finishDecision", "prepareStop", "finishCommand", "\"raw\")", "requestSigningInput", "finishRequest", "pushTokenRequest",
   ]) {
     assert.ok(source.includes(call), `the guide's TypeScript calls ${call}`);
   }

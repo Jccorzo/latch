@@ -15,6 +15,7 @@
 //! | `notice <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request whose agent cannot be held back |
 //! | `decision <request body>` | `accepted <kind> <presence>` or `refused <why>` |
 //! | `refuse` | `envelope <bytes>`: tells the phone that its decision for the last event was refused for lack of a biometric check |
+//! | `stop <request body>` | `envelope <bytes>`: the result of the stop, once its check has passed |
 //!
 //! Anything that goes wrong is answered with `error <why>`.
 
@@ -22,10 +23,13 @@ use std::io::{BufRead, Write};
 
 use latch_crypto::keys::SigningIdentity;
 use latch_crypto::pairing::{AcceptedPairing, PairingOffer};
-use latch_proto::event::{Action, Capabilities, Event, EventType, Integrity, RiskLevel, WorkstationRef};
+use latch_proto::command::CommandOutcome;
+use latch_proto::event::{Action, AgentInfo, Capabilities, Event, EventType, Integrity, RiskLevel, WorkstationRef};
 use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
 use latch_proto::pairing::PairingLink;
-use latch_proto::phone::{DecisionOutcome, DecisionRequest, PhoneMessage, RefusalReason, WorkstationMessage};
+use latch_proto::phone::{
+    DecisionOutcome, DecisionRequest, MessageRequest, PhoneMessage, RefusalReason, WorkstationMessage,
+};
 
 struct Workstation {
     /// The identity key: its public half is in the link, and it signs
@@ -64,7 +68,18 @@ impl Workstation {
             event_id: new_id(EVENT_PREFIX),
             event_type: EventType::ApprovalRequest,
             workstation: WorkstationRef { id: self.link.workstation_id.clone(), label: "Smoke test".into() },
-            agent: None,
+            agent: Some(AgentInfo {
+                adapter: "smoke".into(),
+                harness: "claude-code".into(),
+                version: None,
+                session_id: "session-1".into(),
+                repo_name: None,
+                worktree: None,
+                launched_by: None,
+                bypass_mode: false,
+                agent_id: None,
+                agent_type: None,
+            }),
             integrity: Integrity {
                 action_sha256: Some(action.digest()),
                 pre_image_tree_sha256: Some([7; 32]),
@@ -156,6 +171,37 @@ impl Workstation {
                     reason: Some(RefusalReason::PresenceRequired),
                     event_over: false,
                     decided_by: None,
+                })
+            }
+            "stop" => {
+                let body = hex::decode(argument).map_err(|e| e.to_string())?;
+                let request: MessageRequest = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
+                let pairing = self.pairing.as_mut().ok_or("not paired yet")?;
+                let plaintext = pairing.session.open(&request.ciphertext).map_err(|e| e.to_string())?;
+                let PhoneMessage::Command { command } =
+                    serde_json::from_slice(&plaintext).map_err(|e| e.to_string())?
+                else {
+                    return Err("the phone did not send a command".to_owned());
+                };
+                let device = &pairing.device;
+                let workstation_id = &self.link.workstation_id;
+                latch_crypto::command::check(
+                    &command,
+                    workstation_id,
+                    &device.device_id,
+                    &device.decision_key,
+                    unix_ms(),
+                )
+                .map_err(|why| why.as_wire().to_owned())?;
+                let (harness, session_id) = (&command.command.harness, &command.command.session_id);
+                if (harness.as_str(), session_id.as_str()) != ("claude-code", "session-1") {
+                    return Err(format!("the stop names {harness} {session_id}"));
+                }
+                self.seal(&WorkstationMessage::CommandResult {
+                    command_id: command.command.command_id,
+                    outcome: CommandOutcome::Kept,
+                    reason: None,
+                    until_unix_ms: Some(1_800_000_000_000),
                 })
             }
             _ => Err("unknown command".into()),

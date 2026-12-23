@@ -3,7 +3,7 @@
 // change one place at a time; the parity test gives the same calls to the
 // native bindings.
 
-import { createHash } from "node:crypto";
+import { createHash, createPrivateKey, sign } from "node:crypto";
 import { latch } from "./checked.ts";
 import { atTime, concat, fromBase64url, hex, stateFrom, utf8, vectors, withRandom } from "./env.ts";
 
@@ -66,6 +66,26 @@ export const prepared = withRandom(
     atTime(first.signed.decided_at_unix_ms, () =>
       latch.prepareDecision(decisionState, eventJson, "approve", { userPresence: "deviceUnlocked" }),
     ),
+);
+// A stop, prepared at the same time with a fixed nonce, and signed with the
+// key of the vectors.
+export const agentSession = { harness: event.agent.harness, sessionId: event.agent.session_id };
+export const preparedStop = withRandom(
+  (bytes) => bytes.fill(0x0c),
+  () => atTime(NOW, () => latch.prepareStop(decisionState, agentSession, "deviceUnlocked")),
+);
+const decisionKey = createPrivateKey({
+  key: {
+    kty: "EC",
+    crv: "P-256",
+    x: Buffer.from(decisionPublicKey.subarray(1, 33)).toString("base64url"),
+    y: Buffer.from(decisionPublicKey.subarray(33, 65)).toString("base64url"),
+    d: Buffer.from(hex(decision.decision_secret_hex)).toString("base64url"),
+  },
+  format: "jwk",
+});
+export const stopSignature = Uint8Array.from(
+  sign("sha256", preparedStop.signingInput, { key: decisionKey, dsaEncoding: "ieee-p1363" }),
 );
 const postDecision = requests.vectors.find((vector: { name: string }) => vector.name === "post_decision");
 export const relayRequest = { method: "POST", path: postDecision.path_and_query, body: utf8(postDecision.body) };
@@ -140,6 +160,7 @@ export const VALID: Record<string, unknown[]> = {
   decodeBase64url: ["AAEC_-8"],
   eventSummary: [eventJson],
   eventsRequest: [decision.device_id, 7n],
+  finishCommand: [decisionState, preparedStop.prepared, stopSignature, "raw"],
   finishDecision: [decisionState, prepared.prepared, hex(first.signature_der_hex), "der"],
   finishRequest: [
     hex(requests.auth_public_hex),
@@ -166,6 +187,7 @@ export const VALID: Record<string, unknown[]> = {
   parseEventsResponse: [eventsBody],
   parsePairingLink: [link],
   prepareDecision: [decisionState, eventJson, "approve", { userPresence: "deviceUnlocked" }],
+  prepareStop: [decisionState, agentSession, "deviceUnlocked"],
   prepareSessionBroken: [noticeState, stray, 5n, 1_800_000_000_000n],
   pushTokenRequest: [decision.device_id, webPush],
   requestSigningInput: [postDecision.device_id, RELAY, relayRequest, BigInt(postDecision.timestamp_unix_ms)],

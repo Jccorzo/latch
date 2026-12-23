@@ -11,7 +11,8 @@
 //! so the WebAssembly module holds none of UniFFI's exported symbols, and
 //! for `wasm32-unknown-unknown`, which has no system clock, it uses the
 //! forms that take the time as an argument ([`sign_request_at`],
-//! [`prepare_decision_at`], [`finish_decision_at`]).
+//! [`prepare_decision_at`], [`finish_decision_at`], [`prepare_stop_at`],
+//! [`finish_command_at`]).
 //!
 //! How the surface is shaped:
 //!
@@ -25,6 +26,7 @@
 //! - **The decision key never comes here.** [`prepare_decision`] returns the
 //!   bytes to sign, the phone's hardware keystore signs them, and
 //!   [`finish_decision`] checks the signature before it seals anything.
+//!   [`prepare_stop`] and [`finish_command`] do the same for a stop.
 //! - **No network.** Calls that concern the relay return a request for the
 //!   app to send.
 //! - **One error type**, [`LatchError`], and no panic crosses the boundary.
@@ -35,6 +37,7 @@ uniffi::setup_scaffolding!();
 
 mod blob;
 mod clock;
+mod command;
 mod decision;
 mod error;
 mod keys;
@@ -46,6 +49,11 @@ mod signature;
 mod state;
 
 pub use blob::open_blob;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub use command::{finish_command, prepare_stop};
+pub use command::{
+    finish_command_at, prepare_stop_at, AgentSession, CommandOutcome, CommandRefusal, PreparedCommand, SealedCommand,
+};
 pub use decision::{
     comment_limits, finish_decision_at, max_grant_ttl_seconds, prepare_decision_at, CommentLimits, DecisionOptions,
     DiffSide, GrantScope, LineComment, PatternGrant, PreparedDecision, SealedDecision, SignatureEncoding, UserPresence,

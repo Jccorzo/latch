@@ -10,17 +10,19 @@ use std::sync::Arc;
 use latch_proto::ids::{device_id_matches_key, is_valid_id, new_id, BLOB_PREFIX, SLOT_PREFIX};
 use latch_proto::notice::{NoticeSender, SessionBrokenNotice};
 use latch_proto::phone::{
-    push_registration_order, DeviceEventsResponse, EntryType, PairCompleteRequest, PushRegistration,
+    push_registration_order, DeviceEventsResponse, EntryType, MessageRequest, PairCompleteRequest, PushRegistration,
     PushRegistrationOrder, QueuedEvent,
 };
 use latch_proto::relay::{
-    Delivery, DeliveryKind, ErrorCode, Quota, RelayDevice, RelayFrame, WorkstationFrame, FEATURE_DECISION_ACK,
-    FEATURE_MESSAGES, FEATURE_RESULTS, MAX_MESSAGE_LIFETIME_MS, MAX_UNACKNOWLEDGED_DECISIONS, RESULT_LIFETIME_MS,
+    Delivery, DeliveryKind, ErrorCode, Quota, RelayDevice, RelayFrame, WorkstationFrame, FEATURE_COMMANDS,
+    FEATURE_DECISION_ACK, FEATURE_MESSAGES, FEATURE_RESULTS, MAX_MESSAGE_LIFETIME_MS, MAX_UNACKNOWLEDGED_DECISIONS,
+    RESULT_LIFETIME_MS,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
 
 use crate::log::Log;
+use crate::messages::{DailyCounts, Direction, PhoneMessages, Taking};
 use crate::Limits;
 
 /// Largest pairing handshake message. The handshake is one Noise message
@@ -62,8 +64,9 @@ pub(crate) struct Settings {
     pub blob_ttl_ms: u64,
     pub limits: Limits,
     /// False to behave like a relay from before `decision.ack`,
-    /// `message.send` and results: it names none of these features in
-    /// `hello_ack`, numbers no decision and refuses the frames.
+    /// `message.send`, results and messages of phones: it names none of
+    /// these features in `hello_ack`, numbers no decision and refuses the
+    /// frames and the messages.
     pub new_frames: bool,
 }
 
@@ -149,8 +152,9 @@ struct EventRecord {
 struct StoredDecision {
     device_id: String,
     ciphertext: Vec<u8>,
-    /// The relay's number for the decision: the order in which decisions
-    /// were taken, over the whole relay. `decision.ack` names it.
+    /// The relay's number for the decision: its place in the order in
+    /// which decisions and messages of phones were taken, over the whole
+    /// relay. `decision.ack` names it.
     seq: u64,
 }
 
@@ -167,7 +171,9 @@ pub(crate) struct State {
     log: Arc<Log>,
     period_ends_unix_ms: u64,
     next_connection_id: u64,
-    next_decision_seq: u64,
+    /// The next place in the order of arrival, which decisions and messages
+    /// of phones share.
+    next_arrival: u64,
     workstations: HashMap<String, Workstation>,
     slots: HashMap<String, Slot>,
     devices: HashMap<String, Device>,
@@ -179,6 +185,8 @@ pub(crate) struct State {
     /// `event.resolved` frames the relay took, by workstation and
     /// `event_id`, in the same way.
     taken_resolutions: HashMap<(String, String), u64>,
+    phone_messages: PhoneMessages,
+    messages_today: DailyCounts,
 }
 
 /// The `decision` frame for a stored decision. `numbered` is false for a
@@ -209,7 +217,7 @@ impl State {
             log,
             period_ends_unix_ms: now + QUOTA_PERIOD_MS,
             next_connection_id: 1,
-            next_decision_seq: 1,
+            next_arrival: 1,
             workstations: HashMap::new(),
             slots: HashMap::new(),
             devices: HashMap::new(),
@@ -217,14 +225,19 @@ impl State {
             blobs: HashMap::new(),
             taken_messages: HashMap::new(),
             taken_resolutions: HashMap::new(),
+            phone_messages: PhoneMessages::default(),
+            messages_today: DailyCounts::default(),
         }
     }
 
     /// The names for `hello_ack.features`: what this relay can do, then the
     /// entitlement names it was started with.
     fn features(&self) -> Vec<String> {
-        let own: &[&str] =
-            if self.settings.new_frames { &[FEATURE_DECISION_ACK, FEATURE_RESULTS, FEATURE_MESSAGES] } else { &[] };
+        let own: &[&str] = if self.settings.new_frames {
+            &[FEATURE_DECISION_ACK, FEATURE_RESULTS, FEATURE_MESSAGES, FEATURE_COMMANDS]
+        } else {
+            &[]
+        };
         own.iter().map(|name| (*name).to_owned()).chain(self.settings.features.iter().cloned()).collect()
     }
 
@@ -263,6 +276,7 @@ impl State {
         }
         self.taken_messages.retain(|_, forget_at| now <= *forget_at);
         self.taken_resolutions.retain(|_, forget_at| now <= *forget_at);
+        self.phone_messages.prune(now);
         let expired: Vec<String> =
             self.slots.iter().filter(|(_, s)| now > s.expires_at_unix_ms).map(|(id, _)| id.clone()).collect();
         for slot_id in expired {
@@ -309,6 +323,8 @@ impl State {
             // A decision of a device that is gone is not delivered again.
             record.decisions.retain(|d| d.device_id != device_id);
         }
+        self.phone_messages.forget_device(device_id);
+        self.messages_today.forget_device(device_id);
         self.log.line(format!("device {device_id}: forgotten, push registration dropped"));
     }
 
@@ -318,8 +334,9 @@ impl State {
     /// the hello signature against `identity_key`.
     ///
     /// Returns the connection number and the frames to send first:
-    /// `hello_ack`, then anything held while the workstation was away, then
-    /// every decision it has not acknowledged, oldest first.
+    /// `hello_ack`, then every decision and every message of a phone that it
+    /// has not acknowledged, in the order they arrived, then anything held
+    /// while the workstation was away.
     pub(crate) fn hello(
         &mut self,
         now: u64,
@@ -357,8 +374,8 @@ impl State {
         }
         let connection_id = self.next_connection_id;
         self.next_connection_id += 1;
-        // Every decision that was not acknowledged goes out again, whether
-        // or not an earlier connection was handed it: a frame written to a
+        // Everything that was not acknowledged goes out again, whether or
+        // not an earlier connection was handed it: a frame written to a
         // socket that broke may never have arrived.
         let numbered = self.settings.new_frames;
         let mut unacknowledged: Vec<(u64, RelayFrame)> = self
@@ -369,8 +386,9 @@ impl State {
                 record.decisions.iter().map(move |stored| (stored.seq, decision_frame(event_id, stored, numbered)))
             })
             .collect();
+        unacknowledged.extend(self.phone_messages.waiting_for(workstation_id));
         unacknowledged.sort_by_key(|(seq, _)| *seq);
-        let decisions = unacknowledged.len();
+        let backlog = unacknowledged.len();
         let ack = RelayFrame::HelloAck {
             account_id: format!("dev_{workstation_id}"),
             tier: "dev".to_owned(),
@@ -378,7 +396,7 @@ impl State {
             features: self.features(),
             server_time_unix_ms: now,
             devices: self.paired_devices(workstation_id),
-            backlog: if numbered { u32::try_from(decisions).unwrap_or(u32::MAX) } else { 0 },
+            backlog: if numbered { u32::try_from(backlog).unwrap_or(u32::MAX) } else { 0 },
         };
         let workstation = self.workstations.get_mut(workstation_id).expect("inserted above");
         if workstation.connection.is_some() {
@@ -386,8 +404,8 @@ impl State {
         }
         // Dropping the old sender ends the old connection's task.
         workstation.connection = Some(Connection { id: connection_id, tx });
-        // The stored decisions come right after `hello_ack`, in the order
-        // the relay took them: `backlog` counts them.
+        // The stored decisions and messages come right after `hello_ack`, in
+        // the order the relay took them: `backlog` counts them.
         let mut frames = vec![ack];
         frames.extend(unacknowledged.into_iter().map(|(_, frame)| frame));
         frames.extend(workstation.held.drain(..).map(|h| h.frame));
@@ -401,9 +419,9 @@ impl State {
             }
         }
         self.log.line(format!(
-            "workstation {workstation_id}: connected, {} held frame(s) and {decisions} unacknowledged decision(s) \
-             delivered",
-            frames.len() - 1 - decisions
+            "workstation {workstation_id}: connected, {} held frame(s) and {backlog} unacknowledged decision(s) and \
+             message(s) delivered",
+            frames.len() - 1 - backlog
         ));
         Ok((connection_id, frames))
     }
@@ -462,6 +480,7 @@ impl State {
         let new = match &frame {
             WorkstationFrame::DecisionAck { .. } => Some("decision.ack"),
             WorkstationFrame::MessageSend { .. } => Some("message.send"),
+            WorkstationFrame::MessageAck { .. } => Some("message.ack"),
             WorkstationFrame::EventResolved { deliveries, .. } if !deliveries.is_empty() => {
                 Some("event.resolved with deliveries")
             }
@@ -538,6 +557,12 @@ impl State {
             }
             WorkstationFrame::DecisionAck { seq } => {
                 self.decision_ack(workstation_id, seq);
+                Vec::new()
+            }
+            WorkstationFrame::MessageAck { device_id, message_id } => {
+                if self.phone_messages.acknowledge(workstation_id, &device_id, &message_id) {
+                    self.log.line(format!("message {message_id} from device {device_id}: acknowledged"));
+                }
                 Vec::new()
             }
             WorkstationFrame::BlobRequest { request_id, size, ciphertext_sha256 } => {
@@ -955,6 +980,10 @@ impl State {
         if !self.devices.get(device_id).is_some_and(|d| d.is_paired_with(workstation_id)) {
             return Err(Refusal::new(ErrorCode::NotFound, "the device is not paired with this workstation"));
         }
+        let limit = self.settings.limits.max_messages_per_day;
+        if !self.messages_today.take(now, device_id, Direction::ToPhone, limit) {
+            return Err(Refusal::new(ErrorCode::RateLimited, "this device has been sent its messages for today"));
+        }
         let (bytes, alert, expires) =
             (message.ciphertext.len(), message.kind == DeliveryKind::Alert, message.expires_at_unix_ms);
         self.store_other(device_id, message);
@@ -1178,22 +1207,67 @@ impl State {
                 "too many decisions are waiting for the workstation to acknowledge them",
             ));
         }
-        let stored = StoredDecision { device_id: device_id.to_owned(), ciphertext, seq: self.next_decision_seq };
-        self.next_decision_seq += 1;
+        let stored = StoredDecision { device_id: device_id.to_owned(), ciphertext, seq: self.next_arrival };
+        self.next_arrival += 1;
         let seq = stored.seq;
         let frame = decision_frame(event_id, &stored, self.settings.new_frames);
         // Stored before anything is sent, and before the phone is answered.
         self.events.get_mut(event_id).expect("looked up above").decisions.push(stored);
-        let delivered = self.workstations.get_mut(&workstation_id).is_some_and(|workstation| {
-            let sent = workstation.connection.as_ref().is_some_and(|connection| connection.tx.try_send(frame).is_ok());
-            if !sent {
-                // The socket is gone or not reading. Treat it as disconnected.
-                workstation.connection = None;
-            }
-            sent
-        });
+        let delivered = self.pass_on(&workstation_id, frame);
         self.log.line(format!(
             "decision {seq} for event {event_id} from device {device_id}: stored; {}",
+            if delivered { "passed on" } else { "the workstation is not connected" }
+        ));
+        Ok(())
+    }
+
+    /// Hands a stored decision or message to the workstation's socket, if
+    /// there is one. What is not handed over goes out at the next login.
+    fn pass_on(&mut self, workstation_id: &str, frame: RelayFrame) -> bool {
+        let Some(workstation) = self.workstations.get_mut(workstation_id) else { return false };
+        let sent = workstation.connection.as_ref().is_some_and(|connection| connection.tx.try_send(frame).is_ok());
+        if !sent {
+            // The socket is gone or not reading. Treat it as disconnected.
+            workstation.connection = None;
+        }
+        sent
+    }
+
+    /// Takes a phone's message for its workstation: a command, which answers
+    /// no event.
+    ///
+    /// As a decision, it is stored first, then handed to the workstation's
+    /// socket, and delivered again after every login until the workstation
+    /// acknowledges it (`message.ack`), its time is over, or the device is
+    /// revoked. It counts against no push quota: it causes no push.
+    pub(crate) fn phone_message(
+        &mut self,
+        now: u64,
+        device_id: &str,
+        request: MessageRequest,
+    ) -> Result<(), Refusal> {
+        self.prune(now);
+        if !self.settings.new_frames {
+            return Err(Refusal::new(ErrorCode::NotFound, "no such route"));
+        }
+        let device = self.device_mut(device_id)?;
+        if device.link != Link::Paired {
+            return Err(Refusal::new(ErrorCode::NotFound, "the device is not paired"));
+        }
+        let workstation_id = device.workstation_id.clone();
+        self.check_ciphertext(&request.ciphertext)?;
+        let (message_id, seq) = (request.message_id.clone(), self.next_arrival);
+        let (counts, limit) = (&mut self.messages_today, self.settings.limits.max_messages_per_day);
+        let may_pass = || counts.take(now, device_id, Direction::ToWorkstation, limit);
+        let Taking::New(frame) =
+            self.phone_messages.take(now, seq, &workstation_id, device_id, request, may_pass)?
+        else {
+            return Ok(());
+        };
+        self.next_arrival += 1;
+        let delivered = self.pass_on(&workstation_id, frame);
+        self.log.line(format!(
+            "message {message_id} from device {device_id}: stored; {}",
             if delivered { "passed on" } else { "the workstation is not connected" }
         ));
         Ok(())
@@ -2102,6 +2176,117 @@ mod tests {
             seen.extend(page.into_iter().map(|e| e.seq));
         }
         assert_eq!(seen, (1..=120).collect::<Vec<u64>>(), "nothing is skipped and nothing comes twice");
+    }
+
+    /// Posts a message of a phone whose bytes are its identifier.
+    fn post(state: &mut State, now: u64, device: &str, id: &str, expires_at_unix_ms: u64) -> Result<(), ErrorCode> {
+        let request =
+            MessageRequest { message_id: id.to_owned(), expires_at_unix_ms, ciphertext: id.as_bytes().to_vec() };
+        state.phone_message(now, device, request).map_err(|refusal| refusal.code)
+    }
+
+    /// What a login hands a workstation right after `hello_ack`, by name:
+    /// as many frames as `backlog` says, and nothing of the kind after them.
+    fn backlog(state: &mut State, now: u64, workstation: &str, key: u8) -> Vec<String> {
+        let (tx, _rx) = mpsc::channel(16);
+        let (_, frames) = state.hello(now, workstation, &[key; 32], tx).unwrap();
+        let RelayFrame::HelloAck { backlog, .. } = frames[0] else { panic!("{:?}", frames[0]) };
+        let name = |frame: &RelayFrame| match frame {
+            RelayFrame::Decision { event_id, .. } => Some(event_id.clone()),
+            RelayFrame::Message { message_id, .. } => Some(message_id.clone()),
+            _ => None,
+        };
+        let (first, rest) = frames[1..].split_at(backlog as usize);
+        assert!(rest.iter().all(|frame| name(frame).is_none()), "{rest:?}");
+        first.iter().map(|frame| name(frame).expect("a decision or a message")).collect()
+    }
+
+    #[test]
+    fn decisions_and_messages_of_phones_come_again_in_the_order_they_arrived() {
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        pair(&mut state, &mut rx, "wks_1", DEV_B.as_str(), 8);
+        send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], T0 + 60_000);
+        send(&mut state, T0, "wks_1", "evt_2", &[DEV_A.as_str()], T0 + 60_000);
+        let end = T0 + 60_000;
+        state.decision(T0, DEV_A.as_str(), "evt_1", vec![1]).unwrap();
+        post(&mut state, T0, DEV_B.as_str(), "msg_1", end).unwrap();
+        state.decision(T0, DEV_A.as_str(), "evt_2", vec![2]).unwrap();
+        // Handed to the open socket at once, and kept.
+        assert_eq!(decisions_in(&[rx.try_recv().unwrap()]).len(), 1);
+        assert!(matches!(rx.try_recv(), Ok(RelayFrame::Message { message_id, .. }) if message_id == "msg_1"));
+        for login in 0..2 {
+            assert_eq!(backlog(&mut state, T0, "wks_1", 1), ["evt_1", "msg_1", "evt_2"], "login {login}");
+        }
+        assert!(backlog(&mut state, T0, "wks_2", 2).is_empty(), "nothing goes to another workstation");
+
+        // An acknowledgement names the device and the message.
+        let acknowledge = |state: &mut State, workstation: &str, device: &str| {
+            let frame = WorkstationFrame::MessageAck { device_id: device.into(), message_id: "msg_1".into() };
+            assert!(state.handle_frame(T0, workstation, frame, "").is_empty(), "it has no answer");
+        };
+        acknowledge(&mut state, "wks_2", DEV_B.as_str());
+        acknowledge(&mut state, "wks_1", DEV_A.as_str());
+        assert_eq!(backlog(&mut state, T0, "wks_1", 1).len(), 3);
+        acknowledge(&mut state, "wks_1", DEV_B.as_str());
+        acknowledge(&mut state, "wks_1", DEV_B.as_str());
+        assert_eq!(backlog(&mut state, T0, "wks_1", 1), ["evt_1", "evt_2"]);
+        // The phone's request again: taken, and not delivered a second time.
+        post(&mut state, T0, DEV_B.as_str(), "msg_1", end).unwrap();
+        assert_eq!(backlog(&mut state, T0, "wks_1", 1), ["evt_1", "evt_2"]);
+    }
+
+    #[test]
+    fn a_message_of_a_phone_ends_with_its_time_and_with_its_device() {
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        pair(&mut state, &mut rx, "wks_1", DEV_B.as_str(), 8);
+        post(&mut state, T0, DEV_A.as_str(), "msg_1", T0 + 1_000).unwrap();
+        post(&mut state, T0, DEV_B.as_str(), "msg_2", T0 + 2_000).unwrap();
+        assert_eq!(backlog(&mut state, T0 + 1_000, "wks_1", 1), ["msg_1", "msg_2"]);
+        assert_eq!(backlog(&mut state, T0 + 1_001, "wks_1", 1), ["msg_2"]);
+        state.handle_frame(T0, "wks_1", WorkstationFrame::DeviceRevoke { device_id: DEV_B.to_string() }, "");
+        assert!(backlog(&mut state, T0 + 1_001, "wks_1", 1).is_empty());
+        assert_eq!(post(&mut state, T0, DEV_B.as_str(), "msg_3", T0 + 1_000), Err(ErrorCode::Unauthorized));
+        assert_eq!(post(&mut state, T0 + 5, DEV_A.as_str(), "msg_4", T0 + 5), Err(ErrorCode::Expired));
+    }
+
+    #[test]
+    fn a_relay_that_knows_no_messages_of_phones_says_so() {
+        let mut state = new_state(Settings { new_frames: false, ..settings() });
+        assert!(!state.features().iter().any(|name| name == FEATURE_COMMANDS));
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        assert_eq!(post(&mut state, T0, DEV_A.as_str(), "msg_1", T0 + 1_000), Err(ErrorCode::NotFound));
+        let frame = WorkstationFrame::MessageAck { device_id: DEV_A.to_string(), message_id: "msg_1".into() };
+        assert_eq!(error_code(&state.handle_frame(T0, "wks_1", frame, "")[0]), ErrorCode::BadRequest);
+    }
+
+    #[test]
+    fn messages_have_a_daily_limit_and_a_stop_needs_no_push() {
+        let limits = Limits { max_messages_per_day: 2, ..Limits::default() };
+        let mut state = new_state(Settings { limits, pushes_limit: Some(0), ..settings() });
+        let mut rx = connect(&mut state, "wks_1", 1);
+        pair(&mut state, &mut rx, "wks_1", DEV_A.as_str(), 7);
+        let end = T0 + 60_000;
+        // The push quota is used up from the start.
+        let refused = send(&mut state, T0, "wks_1", "evt_1", &[DEV_A.as_str()], end);
+        assert_eq!(error_code(&refused), ErrorCode::QuotaExceeded);
+        post(&mut state, T0, DEV_A.as_str(), "msg_1", end).unwrap();
+        post(&mut state, T0, DEV_A.as_str(), "msg_2", end).unwrap();
+        assert_eq!(post(&mut state, T0, DEV_A.as_str(), "msg_3", end), Err(ErrorCode::RateLimited));
+        // What was taken before is still answered, and counts once.
+        post(&mut state, T0, DEV_A.as_str(), "msg_2", end).unwrap();
+        // The other direction has a count of its own.
+        for id in ["msg_a", "msg_b", "msg_b"] {
+            let answer = message(&mut state, T0, "wks_1", id, DEV_A.as_str(), b"x");
+            assert!(matches!(answer, RelayFrame::MessageAccepted { .. }), "{id}: {answer:?}");
+        }
+        let answer = message(&mut state, T0, "wks_1", "msg_c", DEV_A.as_str(), b"x");
+        assert_eq!(error_code(&answer), ErrorCode::RateLimited);
+        assert_eq!(state.quota("wks_1").pushes_used, 0);
     }
 
     #[test]

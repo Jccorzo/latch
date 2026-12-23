@@ -233,6 +233,28 @@ async function presence(env: Environment): Promise<Facts> {
   return { verdict: outcome.verdict };
 }
 
+/** Stopping the agent: while it asks for nothing, and while it waits. */
+async function stop(env: Environment): Promise<Facts> {
+  const { phone } = await pair(env, "Web phone (stop)");
+  const { gateId, event } = await gate(env, phone, "npm install is-stopped");
+  const session = event.summary.agentSession;
+  expect(session, "the event names its session");
+
+  // It waits for the user, who stops it and does not answer the question.
+  const sealed = await phone.stop(session);
+  const outcome = await gateResult(env, gateId);
+  equal(outcome.verdict, "deny", "the daemon's verdict");
+  equal(outcome.decided_by, "phone", "who decided");
+  const result = await phone.waitFor("commandResult", (message) => message.commandId === sealed.commandId);
+  expect(result.outcome === "stopped" || result.outcome === "told", `the outcome is ${result.outcome}`);
+  equal(result.reason, undefined, "the reason");
+  const over = await phone.waitFor("decisionResult", (message) => message.eventId === event.summary.eventId);
+  equal(over.outcome, "resolved", "the event's outcome");
+  equal(over.eventOver, true, "the event is over");
+  equal(over.decidedBy, "thisDevice", "who ended the event");
+  return { verdict: outcome.verdict, outcome: result.outcome };
+}
+
 /** A message the workstation's identity key did not sign. */
 async function forged(env: Environment): Promise<Facts> {
   const { phone } = await pair(env, "Web phone (forged)");
@@ -369,7 +391,7 @@ async function unknownSession(env: Environment): Promise<Facts> {
 }
 
 /** The steps, by name. */
-export const steps = { keys: (_env: Environment) => keys(), approval, presence, forged, tamperedReveal, wrongKey, unknownSession };
+export const steps = { keys: (_env: Environment) => keys(), approval, presence, stop, forged, tamperedReveal, wrongKey, unknownSession };
 export type StepName = keyof typeof steps;
 export const stepNames = Object.keys(steps) as StepName[];
 

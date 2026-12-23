@@ -48,6 +48,16 @@ pub enum UserPresence {
     Biometric,
 }
 
+impl UserPresence {
+    pub(crate) fn into_proto(self) -> ProtoUserPresence {
+        match self {
+            UserPresence::NotVerified => ProtoUserPresence::None,
+            UserPresence::DeviceUnlocked => ProtoUserPresence::DeviceUnlocked,
+            UserPresence::Biometric => ProtoUserPresence::Biometric,
+        }
+    }
+}
+
 /// How far a pattern grant reaches.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -356,11 +366,7 @@ pub fn prepare_decision_at(
             pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
             decided_at_unix_ms: now_unix_ms,
             nonce: random_bytes::<16>().to_vec(),
-            user_presence: match options.user_presence {
-                UserPresence::NotVerified => ProtoUserPresence::None,
-                UserPresence::DeviceUnlocked => ProtoUserPresence::DeviceUnlocked,
-                UserPresence::Biometric => ProtoUserPresence::Biometric,
-            },
+            user_presence: options.user_presence.into_proto(),
         };
         // Every rule of the workstation's check except the signature.
         check_unsigned(&event, &decision, state.session.device_id(), decision.decided_at_unix_ms).map_err(refusal)?;
@@ -373,7 +379,7 @@ pub fn prepare_decision_at(
 
 /// Reads a signature in the stated encoding and returns it as DER, the form
 /// the protocol carries.
-fn signature_to_der(signature: &[u8], encoding: SignatureEncoding) -> Result<Vec<u8>, LatchError> {
+pub(crate) fn signature_to_der(signature: &[u8], encoding: SignatureEncoding) -> Result<Vec<u8>, LatchError> {
     match encoding {
         // Through the raw form and back: what comes out is the one DER
         // encoding, and anything else was refused on the way.

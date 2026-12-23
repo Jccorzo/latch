@@ -61,6 +61,7 @@ pub mod relay;
 mod server;
 #[cfg(windows)]
 mod server_windows;
+pub mod stops;
 pub mod store;
 pub mod suggest;
 
@@ -188,7 +189,12 @@ impl Daemon {
             log.error("state.unreadable", &[("error", json!(e.to_string()))]);
             store::DaemonState::default()
         });
-        let state = State::new(devices, &saved, grants, latch_proto::ids::unix_ms());
+        // A stop that was kept before the daemon went down still counts.
+        let wishes = store.load_wishes().unwrap_or_else(|e| {
+            log.error("wishes.unreadable", &[("error", json!(e.to_string()))]);
+            Vec::new()
+        });
+        let state = State::new(devices, &saved, grants, wishes, latch_proto::ids::unix_ms());
         let scrub = latch_scrub::Options::from_workstation(&latch_scrub::WorkstationRules::default())
             .map_err(|e| StartError::Setup(format!("cannot set up the secret scrubber: {e}")))?;
 

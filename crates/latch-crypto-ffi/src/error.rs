@@ -73,6 +73,10 @@ pub enum LatchError {
     /// The event's time to answer is over.
     #[error("the event has expired")]
     EventExpired,
+    /// The stop was signed too late: it counts for ten minutes. Prepare a
+    /// new one.
+    #[error("the command has expired")]
+    CommandExpired,
     /// This device's clock is more than five minutes behind the
     /// workstation's: what it signs now would be dated before the event it
     /// answers, and the workstation refuses that. Tell the user to set the

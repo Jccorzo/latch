@@ -5,6 +5,7 @@
 //!
 //! - a paired phone sends a decision that passes every check
 //!   ([`Core::decide`]);
+//! - a paired phone stops the event's session ([`Core::stop_session`]);
 //! - the user decides on the workstation ([`Core::resolve_local`]);
 //! - its time runs out ([`Core::expire`]);
 //! - the caller that raised it takes it back ([`Core::take_back`]);
@@ -36,8 +37,10 @@ use latch_proto::local::{ActionInput, DecidedBy, GateOutcome, PendingSummary, Ve
 use latch_proto::phone::{DecisionOutcome, EndedBy, RefusalReason, WorkstationMessage};
 use serde_json::Value;
 
+use crate::stops::SessionName;
+
 /// What the agent is told when the user stops its run from the phone.
-const KILL_TEXT: &str = "The user stopped this run from their phone.";
+pub(crate) const KILL_TEXT: &str = "The user stopped this run from their phone.";
 /// What the agent is told when the user pauses its run from the phone.
 const PAUSE_TEXT: &str = "The user paused this run from their phone.";
 
@@ -194,6 +197,11 @@ pub enum Ending {
         /// What it decided.
         kind: DecisionKind,
     },
+    /// A phone stopped the event's session.
+    Stopped {
+        /// The device that sent the command.
+        device_id: String,
+    },
     /// The user decided on the workstation.
     Local,
     /// Time ran out.
@@ -206,10 +214,10 @@ pub enum Ending {
 /// nobody waits on. The session's next request for a decision carries it out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Directive {
-    /// The harness of the session.
-    pub harness: String,
-    /// The harness's session identifier.
-    pub session_id: String,
+    /// The session.
+    pub session: SessionName,
+    /// The device that decided.
+    pub device_id: String,
     /// The run should stop, not only one action.
     pub stop_run: bool,
     /// Text for the agent.
@@ -235,6 +243,16 @@ pub struct Resolution {
     pub grant: Option<(PatternGrant, Context, RiskLevel)>,
     /// Something to do at the session's next request.
     pub directive: Option<Directive>,
+}
+
+/// What a stop command found waiting ([`Core::stop_session`]).
+#[derive(Debug, Default)]
+pub struct Stopped {
+    /// The session's events, all ended by the stop.
+    pub ended: Vec<Resolution>,
+    /// Whether a request of the agent was among them, and got the stop as
+    /// its answer. If so: whether the harness lets Latch end the run.
+    pub given: Option<bool>,
 }
 
 /// Why a decision was not applied. The event stays pending.
@@ -323,6 +341,10 @@ impl Resolution {
             }
             Ending::Decision { .. } if by_policy => (DecisionOutcome::Resolved, None, EndedBy::Policy),
             Ending::Decision { .. } => (DecisionOutcome::Resolved, None, EndedBy::OtherDevice),
+            Ending::Stopped { device_id: by } if by == device_id => {
+                (DecisionOutcome::Resolved, None, EndedBy::ThisDevice)
+            }
+            Ending::Stopped { .. } => (DecisionOutcome::Resolved, None, EndedBy::OtherDevice),
             Ending::Local => (DecisionOutcome::Resolved, None, EndedBy::Workstation),
             Ending::Expired => (DecisionOutcome::Resolved, None, EndedBy::Timeout),
             Ending::Withdrawn => (DecisionOutcome::Resolved, None, EndedBy::Withdrawn),
@@ -539,8 +561,8 @@ impl Core {
         let directive = (!pending.has_waiter && pending.event.event_type == EventType::LoopDetected)
             .then(|| match decision.decision {
                 DecisionKind::Kill | DecisionKind::Pause | DecisionKind::Steer => Some(Directive {
-                    harness: pending.context.harness.clone(),
-                    session_id: pending.context.session_id.clone(),
+                    session: SessionName::of(&pending.context.harness, &pending.context.session_id),
+                    device_id: device_id.to_owned(),
                     stop_run: outcome.stop_run,
                     reason: outcome.reason.clone(),
                 }),
@@ -550,6 +572,41 @@ impl Core {
         let ending = Ending::Decision { device_id: device_id.to_owned(), kind: decision.decision };
         let pending = self.finish(event_id).expect("the event was found above");
         Ok(Resolution { grant, directive, ..Self::end(&pending, outcome, ending) })
+    }
+
+    /// Ends every event of a session that a phone's stop answers: each
+    /// request of the agent that waits, and a loop notice, whose question
+    /// is what to do with the run. A notice of an action that is not held
+    /// back stays: stopping the session answers nothing about it.
+    ///
+    /// The caller has checked the command.
+    pub fn stop_session(&mut self, session: &SessionName, device_id: &str) -> Stopped {
+        let answers = |pending: &Pending| {
+            pending.has_waiter || pending.event.event_type == EventType::LoopDetected
+        };
+        let of_session = |pending: &Pending| {
+            // The event holds the names as the phone was shown them.
+            let agent = pending.event.agent.as_ref();
+            agent.is_some_and(|a| a.harness == session.harness && a.session_id == session.session_id)
+        };
+        let ids: Vec<String> =
+            self.pending.iter().filter(|(_, p)| answers(p) && of_session(p)).map(|(id, _)| id.clone()).collect();
+        let mut stopped = Stopped::default();
+        for event_id in ids {
+            let Some(pending) = self.finish(&event_id) else { continue };
+            if pending.has_waiter {
+                let ends_run = pending.event.capabilities.can_cancel;
+                stopped.given = Some(ends_run || stopped.given.unwrap_or(false));
+            }
+            let outcome = GateOutcome {
+                reason: Some(KILL_TEXT.to_owned()),
+                event_id: Some(event_id),
+                stop_run: true,
+                ..GateOutcome::new(Verdict::Deny, DecidedBy::Phone)
+            };
+            stopped.ended.push(Self::end(&pending, outcome, Ending::Stopped { device_id: device_id.to_owned() }));
+        }
+        stopped
     }
 
     /// Applies a decision made on the workstation. Without `event_id`, the

@@ -15,6 +15,7 @@ use latch_proto::phone::{
 };
 use zeroize::Zeroizing;
 
+use crate::command::{AgentSession, CommandOutcome, CommandRefusal};
 use crate::decision::{GrantScope, PatternGrant};
 use crate::error::{guard, LatchError};
 use crate::relay::{path_segment, RelayRequest};
@@ -146,6 +147,10 @@ pub struct EventSummary {
     pub workstation_id: String,
     /// The workstation's name for itself.
     pub workstation_label: String,
+    /// The agent session the event comes from. Pass it to `prepare_stop`,
+    /// unchanged, to stop that agent at any time, also long after the event
+    /// is over. `None` when the event names none: offer no stop then.
+    pub agent_session: Option<AgentSession>,
     /// Risk of the pending action; `Low` when the event has none.
     pub risk_level: RiskLevel,
     /// The decisions the workstation will take for this event. Offer only
@@ -230,7 +235,10 @@ pub(crate) fn summarize(event: &Event) -> Result<EventSummary, &'static str> {
             scope: GrantScope::from_proto(grant.scope),
         })
         .collect();
+    let agent_session = event.agent.as_ref().filter(|agent| !agent.harness.is_empty() && !agent.session_id.is_empty());
     Ok(EventSummary {
+        agent_session: agent_session
+            .map(|agent| AgentSession { harness: agent.harness.clone(), session_id: agent.session_id.clone() }),
         suggested_grants,
         comment_decisions,
         comment_paths,
@@ -376,9 +384,9 @@ impl DecisionOutcome {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum EndedBy {
-    /// A decision of this phone.
+    /// A decision or a stop of this phone.
     ThisDevice,
-    /// A decision of another device paired with the workstation.
+    /// A decision or a stop of another device paired with the workstation.
     OtherDevice,
     /// The user answered on the workstation itself.
     Workstation,
@@ -449,6 +457,22 @@ pub enum IncomingMessage {
         /// knows.
         decided_by: Option<EndedBy>,
     },
+    /// What became of a stop this phone sent.
+    ///
+    /// It can come twice for one command: `Kept` first, and `Stopped` or
+    /// `Told` when the agent got the stop. A result that arrives late does
+    /// not go back: once `Stopped` or `Told` was shown, ignore `Kept`.
+    CommandResult {
+        /// `SealedCommand.command_id` of the stop.
+        command_id: String,
+        /// What became of it.
+        outcome: CommandOutcome,
+        /// Why, when `outcome` is `Refused`.
+        reason: Option<CommandRefusal>,
+        /// When `outcome` is `Kept`: until when the stop is kept, by the
+        /// workstation's clock.
+        until_unix_ms: Option<u64>,
+    },
     /// The envelope was authentic, but this version of the library cannot
     /// use what was inside. The session moved all the same: store
     /// `new_state`, then ignore the message.
@@ -501,6 +525,14 @@ fn read_message(plaintext: &[u8], workstation_id: &str) -> IncomingMessage {
                 reason: reason.map(RefusalReason::from_proto),
                 event_over,
                 decided_by: decided_by.map(EndedBy::from_proto),
+            }
+        }
+        Ok(WorkstationMessage::CommandResult { command_id, outcome, reason, until_unix_ms }) => {
+            IncomingMessage::CommandResult {
+                command_id,
+                outcome: CommandOutcome::from_proto(outcome),
+                reason: reason.map(CommandRefusal::from_proto),
+                until_unix_ms,
             }
         }
     }

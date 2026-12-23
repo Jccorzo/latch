@@ -265,6 +265,23 @@ export class WebPhone {
     return sealed;
   }
 
+  /**
+   * Stops an agent, at any time: `session` is `summary.agentSession` of an
+   * event of it. The same steps as for a decision.
+   */
+  async stop(session: latch.AgentSession): Promise<latch.SealedCommand> {
+    const prepared = latch.prepareStop((await this.store.load())!, session, "deviceUnlocked");
+    const signature = new Uint8Array(
+      await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, this.keys.decisionKey, prepared.signingInput),
+    );
+    const sealed = await this.store.update(async (state) => {
+      const done = latch.finishCommand(state!, prepared.prepared, signature, "raw");
+      return { state: done.newState, result: done };
+    });
+    await this.sendSigned(sealed.request);
+    return sealed;
+  }
+
   // ------------------------------------------------------------------- push
 
   /** Replaces the push registration the relay holds for this device. */

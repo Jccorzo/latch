@@ -113,6 +113,8 @@ mod native {
             "maxGrantTtlSeconds" => Ok(ffi::max_grant_ttl_seconds().to_js()),
             "commentLimits" => Ok(ffi::comment_limits().to_js()),
             "finishDecision" => answer(ffi::finish_decision_at(arg(a, 0)?, arg(a, 1)?, arg(a, 2)?, arg(a, 3)?, now()?)),
+            "prepareStop" => answer(ffi::prepare_stop_at(arg(a, 0)?, arg(a, 1)?, arg(a, 2)?, now()?)),
+            "finishCommand" => answer(ffi::finish_command_at(arg(a, 0)?, arg(a, 1)?, arg(a, 2)?, arg(a, 3)?, now()?)),
             "openBlob" => answer(ffi::open_blob(arg(a, 0)?, arg(a, 1)?)),
             "sessionInfo" => answer(ffi::session_info(arg(a, 0)?)),
             "checkSessionBroken" => answer(ffi::check_session_broken(arg(a, 0)?, arg(a, 1)?)),

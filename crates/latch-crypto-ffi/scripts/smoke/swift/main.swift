@@ -225,6 +225,36 @@ check(refusedOutcome == .refused && !refusedOver)
 check(refusedReason == .presenceRequired && refusedBy == nil)
 check(try sessionInfo(state: state).generation == 8)
 
+// The user stops the agent, with no event that waits. The keystore signs the
+// raw form this time, and the workstation says what became of it.
+guard let session = noticeSummary.agentSession else {
+    check(false, "the event names no session")
+    exit(1)
+}
+check(session.harness == "claude-code" && session.sessionId == "session-1")
+do {
+    _ = try prepareStop(state: state, session: session, userPresence: .notVerified)
+    check(false, "a stop from a locked phone was accepted")
+} catch LatchError.PresenceRequired {
+} catch {
+    check(false, "expected PresenceRequired, got \(error)")
+}
+let stop = try prepareStop(state: state, session: session, userPresence: .deviceUnlocked)
+let stopSignature = try decisionKey.signature(for: stop.signingInput).rawRepresentation
+let sealedStop = try finishCommand(state: state, prepared: stop.prepared, signature: stopSignature, encoding: .raw)
+state = sealedStop.newState
+check(sealedStop.request.path == "/v1/devices/\(pairing.deviceId)/messages")
+let fifth = try openEnvelope(
+    state: state, envelope: unhex(workstation.ask("stop \(hex(sealedStop.request.body))", "envelope")))
+state = fifth.newState
+guard case let .commandResult(commandId, stopOutcome, stopReason, keptUntil) = fifth.message else {
+    check(false, "expected the result of a stop")
+    exit(1)
+}
+check(commandId == sealedStop.commandId)
+check(stopOutcome == .kept && stopReason == nil && keptUntil == 1_800_000_000_000)
+check(try sessionInfo(state: state).generation == 10)
+
 // A refusal from the relay, read from its body, and from the status alone.
 let refusal = try parseErrorResponse(
     status: 404, body: Data("{\"code\":\"not_found\",\"message\":\"no such event\"}".utf8))

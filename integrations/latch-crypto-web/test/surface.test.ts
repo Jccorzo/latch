@@ -19,7 +19,7 @@ import { surface } from "./support/surface.ts";
 const OWN = ["init", "isReady", "LatchError", "LATCH_ERROR_CODES"];
 
 test("every function Swift and Kotlin have is exported, from the right entry point", () => {
-  assert.ok(surface.functions.length >= 26, `the surface has ${surface.functions.length} functions`);
+  assert.ok(surface.functions.length >= 28, `the surface has ${surface.functions.length} functions`);
   for (const declared of surface.functions) {
     if (declared.name in surface.absent) {
       assert.ok(surface.absent[declared.name]!.length > 0, `${declared.name} is absent without a reason`);
@@ -57,7 +57,7 @@ test("the WebAssembly module exports the same functions", async () => {
 });
 
 test("the error codes are the names of the errors in Swift and Kotlin", () => {
-  assert.equal(surface.errors.length, 26);
+  assert.equal(surface.errors.length, 28);
   assert.deepEqual([...main.LATCH_ERROR_CODES], surface.errors.map((error) => error.code));
   const error = new main.LatchError("InvalidKey", "text");
   assert.ok(error instanceof Error);
