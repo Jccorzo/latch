@@ -1,0 +1,55 @@
+[package]
+name = "latch-crypto-web"
+description = "JavaScript bindings to the Latch protocol and cryptography, for browsers (WebAssembly)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "latch_crypto_web"
+# `cdylib` is the WebAssembly module. `rlib` is for this crate's own tests
+# and examples, which run on the build machine.
+crate-type = ["cdylib", "rlib"]
+
+# Everything this crate does is for one target, a browser's WebAssembly
+# (`wasm32-unknown-unknown`). On any other target the library is empty, so a
+# build of the whole workspace for a workstation compiles none of the
+# dependencies below.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+# The functions and types the phone apps use. Without its `uniffi` feature:
+# the WebAssembly module exports this crate's glue and nothing of UniFFI's.
+latch-crypto-ffi = { path = "../latch-crypto-ffi", version = "0.0.1", default-features = false }
+# The exact versions matter: the `wasm-bindgen` command-line tool that turns
+# the built module into JavaScript must have the same version as the crate.
+# `integrations/latch-crypto-web/scripts/build.mjs` reads the version from
+# `Cargo.lock` and refuses any other tool.
+wasm-bindgen = "=0.2.130"
+# Without its default features. One is `unsafe-eval`, the bindings to `eval`
+# and `new Function`: a page with a content security policy must be able to
+# load this module. The other is `std`, which brings in a futures library
+# this crate has no use for.
+js-sys = { version = "=0.3.107", default-features = false }
+# Turns on the one source of random bytes a browser has,
+# `crypto.getRandomValues`, for every crate in this build. `latch-proto` and
+# `latch-crypto` do not turn it on themselves: which source to use on
+# `wasm32-unknown-unknown` is the choice of whoever builds the final module.
+getrandom = { workspace = true, features = ["wasm_js"] }
+zeroize.workspace = true
+
+# The tests and examples run on the build machine, never as WebAssembly:
+# they generate the TypeScript declarations from the surface UniFFI
+# describes, and play the other side for the package's tests.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+latch-proto.workspace = true
+latch-crypto = { path = "../latch-crypto", version = "0.0.1", features = ["software-signer"] }
+latch-crypto-ffi = { path = "../latch-crypto-ffi", version = "0.0.1" }
+# The same reader of a built library's surface that writes the Swift and
+# Kotlin sources. `default-features = false` leaves out `cargo-metadata`, as
+# in `latch-crypto-ffi`.
+uniffi_bindgen = { version = "=0.33.0", default-features = false }
+uniffi_meta = "=0.33.0"
+serde.workspace = true
+serde_json.workspace = true
+hex.workspace = true
