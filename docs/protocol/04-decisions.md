@@ -8,7 +8,7 @@ list of checks. A command, which answers no event, is signed in the same way:
 Reference code: `latch_proto::decision`, `latch_crypto::decision`,
 `latch_proto::command`, `latch_crypto::command`.
 Schemas: `schemas/decision.json`, `schemas/signed-decision.json`,
-`schemas/signed-command.json`.
+`schemas/command.json`, `schemas/signed-command.json`.
 Vectors: `vectors/decision.json`, `vectors/command.json`.
 
 ## The decision body
