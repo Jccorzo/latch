@@ -706,6 +706,17 @@ result.
   These are the numbers the reference relay had. The reference workstation
   keeps at most 1024 results, and needs about 40 seconds after a login to
   send that many.
+- A relay does not close a connection for its frames below 2,000 at once. The
+  reference workstation needs about 25 seconds to send that many, and only one
+  with that much to send does.
+- A relay that limits the results it takes for events it does not hold takes
+  at least 200 in a day for one workstation. One that is refused goes out
+  again until the event's expiry, or for ten minutes after the event ended
+  when that is later. After that the phone says "not known".
+- One try with the relay's time after a 401, and not more
+  ([05-phone-api.md](05-phone-api.md#after-a-401)). A relay that has lost its
+  data for a moment and answers 401 twice ends the pairing on the phone; the
+  user pairs again.
 - To verify: what iOS does with a `clear` in practice. The text follows
   Apple's documentation ([05-phone-api.md](05-phone-api.md#a-clear-may-never-arrive)),
   not a measurement.
