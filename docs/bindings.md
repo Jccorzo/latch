@@ -39,6 +39,12 @@ your app.
 - **The decision key never enters the library.** The library returns the bytes
   to sign, the phone's hardware keystore signs them, and the library checks the
   signature before it seals anything.
+- **A signature can always be made outside.** Every call that needs a
+  signature from the decision key or from the auth key has a form that
+  returns the bytes to sign and takes the signature back, and checks it. For
+  the decision key that is the only form. For the auth key there is also a
+  form that takes the private key, for apps that keep it in their own
+  storage. See [Keys the library never holds](#keys-the-library-never-holds).
 - **One error type.** `LatchError` in Swift, `LatchException` in Kotlin. See
   [Errors](#errors). A bug inside the library is reported as `Internal`; it
   does not crash the app.
@@ -136,6 +142,63 @@ curve, is `InvalidKey`. This is the check the workstation applies when it
 accepts a pairing (`latch_crypto::decision::validate_decision_key`), run on
 the phone first. The key is stored inside the session state, and every
 decision is checked against it before it is sealed.
+
+### Keys the library never holds
+
+In a browser the decision key and the auth key are made as keys that page
+code cannot read (`extractable: false`), and the browser signs. A phone app
+may keep its auth key in a hardware keystore in the same way. For that, no
+exported function needs the private half of either key:
+
+| What is signed | Key | Bytes to sign from | Signature goes to |
+|:--|:--|:--|:--|
+| A decision | Decision key, ECDSA P-256 with SHA-256 | `prepareDecision` | `finishDecision` |
+| A request to the relay, the push registration included | Auth key, Ed25519 | `requestSigningInput` | `finishRequest` |
+| The "session broken" notice | Auth key, Ed25519 | `prepareSessionBroken` | `finishSessionBroken`, whose request is then signed like any other |
+| Pairing | none: the auth key signs nothing at pairing | | `respondToPairingWithPublicAuthKey` takes the public key |
+
+`DeviceInfo.platform` is `ios`, `android` or `web`; a browser says `web`.
+
+Each finishing call verifies the signature against the public key before it
+returns anything, so a wrong key or wrong bytes is `InvalidSignature` on the
+device and not a 401 from the relay. An Ed25519 signature is 64 bytes; the
+bytes to sign are given to the signer as they are, with no hashing first.
+
+The functions that take or return a private key, and what to use instead:
+
+| Function | Private key | Without it |
+|:--|:--|:--|
+| `createDeviceKeys` | returns the auth key and the agreement key | make the auth key where it will live; make the agreement key any way that gives 32 random bytes (see below) |
+| `respondToPairing` | takes both, in `DeviceKeys` | `respondToPairingWithPublicAuthKey` |
+| `signRequest` | takes the auth key | `requestSigningInput`, `finishRequest` |
+| `sessionBrokenRequest` | takes the auth key | `prepareSessionBroken`, `finishSessionBroken` |
+
+The agreement key is the one secret the library must be given: the handshake
+computes with it. It is an X25519 secret key of 32 bytes, it is used by one
+call (`respondToPairingWithPublicAuthKey` or `respondToPairing`), and nothing
+needs it afterwards. Make a new one for every pairing and do not store it.
+
+The time of a request is an argument of `requestSigningInput` and
+`finishRequest`: these two calls do not read the clock. Give both the same
+value, the device's clock in milliseconds, new for every request and every
+retry.
+
+**P-256 signatures come in two forms.** A browser's `crypto.subtle.sign`
+with ECDSA gives the raw form, `r || s`, 64 bytes. `finishDecision` takes
+either form with `encoding` saying which. The conversion itself is two Rust
+functions of this crate, `p256_signature_raw_to_der` and
+`p256_signature_der_to_raw`. They are strict in both directions: a raw
+signature is exactly 64 bytes with both integers between 1 and the group
+order minus 1, and DER is accepted only when it is the one encoding of the
+signature (no bytes after the end, no long-form length where the short one
+fits, no unneeded leading zero, no negative integer). Both values of `s` are
+accepted: there is no low-S rule, as decision verification accepts both.
+These two are not exported to Swift and Kotlin, which do not need them; they
+are for the JavaScript binding.
+
+To verify: that a browser can make an Ed25519 key that is not extractable
+and sign with it (`crypto.subtle.generateKey("Ed25519", false, ["sign"])`)
+was not run here; nothing in this crate has run in a browser.
 
 ## Storage
 
@@ -238,7 +301,7 @@ let pairing = try respondToPairing(
     keys: keys,
     decisionPublicKey: decisionKey.publicKey.x963Representation,      // 65 bytes
     device: DeviceInfo(label: UIDevice.current.name, platform: .ios, appVersion: "1.0"),
-    push: PushRegistration(service: .apns, token: apnsToken, environment: .production))
+    push: .apns(token: apnsToken, liveActivityToken: nil, environment: .production))
 
 try store(keys: keys, state: pairing.state, deviceId: pairing.deviceId, relayUrl: pairing.relayUrl)  // first
 try await http.send(pairing.request)                                                                  // then
@@ -263,7 +326,7 @@ val keys = createDeviceKeys()
 val pairing = respondToPairing(
     scanned, keys, decisionKey.public.encoded,   // 91 bytes of X.509
     DeviceInfo(label = "Pixel", platform = Platform.ANDROID),
-    PushRegistration(service = PushService.FCM, token = fcmToken))
+    PushRegistration.Fcm(token = fcmToken))
 store(keys, pairing.state, pairing.deviceId, pairing.relayUrl)   // first
 http.send(pairing.request)                                         // then
 // No code yet. Ask for events until the workstation's value is there.
@@ -724,13 +787,47 @@ workstation this phone is not paired with is 404, `notFound`.
 ### 5. Register push tokens later
 
 ```kotlin
-val request = pushTokenRequest(deviceId, PushRegistration(service = PushService.FCM, token = newToken))
+val request = pushTokenRequest(deviceId, PushRegistration.Fcm(token = newToken))
 http.send(signRequest(keys.authKey, deviceId, relayUrl, request))
 ```
+
+`PushRegistration` is one of four forms, each with the fields of its service
+and no others:
+
+| Form | Fields |
+|:--|:--|
+| `apns` | `token`, `liveActivityToken`, `environment` (`sandbox` or `production`) |
+| `fcm` | `token` |
+| `webPush` | `endpoint`, `p256dh` (65 bytes), `auth` (16 bytes): the browser's `PushSubscription` |
+| `noPush` | none. The device polls |
+
+For a browser, `endpoint` is `subscription.endpoint`, and the two keys are
+the bytes of `subscription.getKey("p256dh")` and `subscription.getKey("auth")`.
+The library checks them as the relay does (`InvalidArgument` otherwise): the
+endpoint is an `https://` URL of a named host with no port, user name or
+fragment, at most 2048 bytes; `p256dh` is 65 bytes that start with `0x04`;
+`auth` is 16 bytes.
 
 `PUT /v1/devices/{device_id}/push-token` replaces the whole registration: a
 field left out is cleared, not kept. The relay answers 204 with no body. The
 first registration travels in the pairing request.
+
+**The relay keeps the newest registration, not the last one to arrive.** It
+orders registrations by the timestamp of the signed request. A request older
+than the one it holds changes nothing and is answered 410, `expired`. For
+this request alone, 410 means "the relay already holds a newer registration":
+do not send that request again. So:
+
+- sign a registration when it is sent, not when it is made, and sign again
+  for every retry, as for any request;
+- when the registration changes while an older request is still being
+  retried, drop the old request and send the new registration;
+- the same signed request sent twice is answered 204 both times.
+
+A device whose clock was ahead when it registered, and was then corrected, is
+answered 410 until its clock passes the earlier time: at most five minutes,
+because the relay refuses requests further off than that. Try again after
+that time.
 
 ### Requests to the relay
 
@@ -743,7 +840,8 @@ relay's base URL), the timestamp, the device identifier and the body.
 
 `signRequest` reads the device's clock. The relay refuses a request more than
 five minutes off its own clock, so sign just before sending and sign again for
-each retry.
+each retry. `requestSigningInput` and `finishRequest` build the same request
+with a signature made outside the library, and take the time as an argument.
 
 The relay URL has to pass the protocol's rule
 (`latch_proto::pairing::validate_relay_url`): `https`, or `http` for a host on
@@ -756,7 +854,7 @@ The requests, as `docs/protocol/05-phone-api.md` defines them:
 
 | Request | Built by | Signed | Answer on success |
 |:--|:--|:--|:--|
-| `POST /v1/pair/{slot_id}/complete` | `respondToPairing` | no | 204, no body |
+| `POST /v1/pair/{slot_id}/complete` | `respondToPairing`, `respondToPairingWithPublicAuthKey` | no | 204, no body |
 | `PUT /v1/devices/{device_id}/push-token` | `pushTokenRequest` | yes | 204, no body |
 | `GET /v1/devices/{device_id}/events?after={seq}` | `eventsRequest` | yes | 200, read with `parseEventsResponse` |
 | `POST /v1/events/{event_id}/decision` | `finishDecision` | yes | 204, no body |
@@ -802,11 +900,14 @@ Names are as Swift and Kotlin spell them.
 | `versions` | binding, protocol and schema versions | none |
 | `createDeviceKeys` | the auth key and the agreement key | `Internal` |
 | `parsePairingLink` | what the link says, without its secret | `InvalidPairingLink` |
-| `respondToPairing` | device identifier, the pending code (not a code), first state, handshake, the pairing request | `InvalidPairingLink`, `InvalidKey`, `PairingFailed` |
+| `respondToPairing` | device identifier, the pending code (not a code), first state, handshake, the pairing request | `InvalidPairingLink`, `InvalidKey`, `PairingFailed`, `InvalidArgument` |
+| `respondToPairingWithPublicAuthKey` | the same, for an auth key the library is given only the public half of | `InvalidPairingLink`, `InvalidKey`, `PairingFailed`, `InvalidArgument` |
 | `pairingCode` | the six-digit code, once the workstation's revealed value has been checked against the link | `PairingRevealMismatch`, `InvalidArgument` |
 | `eventsRequest` | the request that fetches waiting envelopes | `InvalidArgument` |
-| `pushTokenRequest` | the request that sets push tokens | `InvalidArgument` |
+| `pushTokenRequest` | the request that sets or replaces the push registration | `InvalidArgument` |
 | `signRequest` | the request with URL and signature headers | `InvalidKey`, `InvalidArgument` |
+| `requestSigningInput` | the bytes the auth key signs for a request at a given time | `InvalidArgument` |
+| `finishRequest` | the request with URL and signature headers, once the signature made outside is verified | `InvalidKey`, `InvalidSignature`, `InvalidArgument` |
 | `parseEventsResponse` | waiting envelopes in order, resolved events, whether paired, the workstation's revealed value during pairing | `InvalidArgument` |
 | `parseErrorResponse` | the code of a refused request, the relay's log text, and what to do with a sealed envelope | none in normal use |
 | `decodeBase64url` | bytes | `InvalidArgument` |
@@ -820,6 +921,8 @@ Names are as Swift and Kotlin spell them.
 | `sessionInfo` | device and workstation identifiers, session identifier, the workstation's identity key, decision public key, generation | `InvalidState` |
 | `checkSessionBroken` | who sent a "session broken" notice and when, once it is verified against the state | `NoticeIgnored`, `InvalidState` |
 | `sessionBrokenRequest` | the request that tells the workstation the phone cannot use an envelope's session, or nothing | `InvalidState`, `InvalidKey`, `InvalidArgument` |
+| `prepareSessionBroken` | the bytes the auth key signs for that notice, or nothing | `InvalidState` |
+| `finishSessionBroken` | the request that carries the notice, once the signature made outside is verified | `InvalidState`, `InvalidKey`, `InvalidSignature`, `InvalidArgument` |
 
 ## Errors
 
@@ -1038,6 +1141,14 @@ Run on Linux, x86-64:
   is opened and accepted by the workstation; a blob is downloaded and
   opened. This checks the library against that relay, not against the hosted
   one.
+- The forms for a key the library never holds (`tests/flow.rs`,
+  `tests/relay.rs`): pairing with the public half of an auth key and the
+  platform `web`; a request and a "session broken" notice signed outside,
+  with the notice equal byte for byte to the one the private-key form
+  builds; wrong, short and foreign signatures refused; a browser's push
+  registration sent to the reference relay, and an older one answered 410.
+- The two P-256 signature conversions, with every malformed form refused
+  (`src/signature.rs`).
 - The specification's own vectors for pairing links and identifiers
   (`docs/protocol/vectors/`): the library accepts and refuses the same ones.
 - Swift and Kotlin sources generate from the built library, and name every
@@ -1060,6 +1171,11 @@ Not run:
   unlocked device. No Kotlin or Swift
   compiler was available for that change, so neither file has been compiled
   since. Run `scripts/check-bindings.sh`.
+- **The smoke tests since the push registration became a tagged form.**
+  `Smoke.kt` and `main.swift` now write `PushRegistration.NoPush` and
+  `PushRegistration.noPush`. Neither was compiled.
+- **A browser.** Nothing here has been built for WebAssembly or run in a
+  browser, and no JavaScript binding exists yet.
 - **Swift.** No Swift compiler was available. The generated Swift source and
   `scripts/smoke/swift/main.swift` have not been compiled. Run
   `scripts/check-bindings.sh` on a Mac to do both.

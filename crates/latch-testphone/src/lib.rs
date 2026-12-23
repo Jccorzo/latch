@@ -28,8 +28,8 @@ use latch_proto::ids::unix_ms;
 use latch_proto::json_text::JsonText;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
-    DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushRegistration, PushService,
-    QueuedEvent, RefusalReason, SessionBrokenRequest, WorkstationMessage,
+    DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushRegistration, QueuedEvent,
+    RefusalReason, SessionBrokenRequest, WorkstationMessage,
 };
 use latch_proto::relay::RelayDevice;
 use sha2::{Digest, Sha256};
@@ -218,12 +218,7 @@ impl TestPhone {
         let request = PairCompleteRequest {
             device: RelayDevice { device_id: device.device_id, auth_key: device.auth_key },
             handshake: response.handshake,
-            push: Some(PushRegistration {
-                service: PushService::None,
-                token: None,
-                live_activity_token: None,
-                environment: None,
-            }),
+            push: Some(PushRegistration::None),
         };
         client.post_json(&path, &request, None)?;
         let phone = TestPhone { store, state, session: response.session, auth_key, decision_key, client };

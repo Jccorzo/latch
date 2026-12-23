@@ -209,6 +209,17 @@ fn header<'a>(parts: &'a Parts, name: &str) -> Option<&'a str> {
 ///
 /// When the path names a device, it must be the device that signed.
 fn signed_device(shared: &Shared, parts: &Parts, body: &[u8], path_device: Option<&str>) -> Result<String, ApiError> {
+    signed_request(shared, parts, body, path_device).map(|(device_id, _)| device_id)
+}
+
+/// Checks a signed request. Returns the device that signed it and the
+/// timestamp it signed.
+fn signed_request(
+    shared: &Shared,
+    parts: &Parts,
+    body: &[u8],
+    path_device: Option<&str>,
+) -> Result<(String, u64), ApiError> {
     let unauthorized = |message: &str| refuse(ErrorCode::Unauthorized, message);
     let headers = SignedHeaders {
         device_id: header(parts, HEADER_DEVICE).ok_or_else(|| unauthorized("the Latch-Device header is missing"))?,
@@ -224,8 +235,8 @@ fn signed_device(shared: &Shared, parts: &Parts, body: &[u8], path_device: Optio
     let auth_key =
         shared.state().device_auth_key(now, headers.device_id).ok_or_else(|| unauthorized("unknown device"))?;
     let path_and_query = parts.uri.path_and_query().map(|p| p.as_str()).unwrap_or("/");
-    auth::check_device_request(&headers, &auth_key, parts.method.as_str(), path_and_query, body, now)?;
-    Ok(headers.device_id.to_owned())
+    let timestamp = auth::check_device_request(&headers, &auth_key, parts.method.as_str(), path_and_query, body, now)?;
+    Ok((headers.device_id.to_owned(), timestamp))
 }
 
 async fn pair_complete(
@@ -250,9 +261,11 @@ async fn push_token(
     check_rate(&shared, peer)?;
     let (parts, body) = request.into_parts();
     let body = read_body(body, shared.limits.max_push_body_bytes).await?;
-    let device_id = signed_device(&shared, &parts, &body, Some(&device_id))?;
+    let (device_id, timestamp) = signed_request(&shared, &parts, &body, Some(&device_id))?;
+    // A body that is not a valid registration is refused whatever its
+    // timestamp. Only then is it compared with the one the relay holds.
     let registration: PushRegistration = parse_json(&body)?;
-    shared.state().set_push(unix_ms(), &device_id, registration)?;
+    shared.state().set_push(unix_ms(), &device_id, timestamp, registration)?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

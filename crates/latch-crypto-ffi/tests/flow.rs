@@ -13,8 +13,9 @@ use latch_proto::event::{BlobRef, DiffSummary, Event, RiskLevel as ProtoRiskLeve
 use latch_proto::ids::unix_ms;
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
-    http_status, parse_timestamp, request_signing_input, DecisionRequest, DeviceEventsResponse, ErrorBody,
-    PairCompleteRequest, PhoneMessage, PushService as ProtoPushService, QueuedEvent, WorkstationMessage,
+    http_status, parse_timestamp, request_signing_input as proto_request_signing_input, DecisionRequest,
+    DeviceEventsResponse, ErrorBody, PairCompleteRequest, PhoneMessage, PushRegistration as ProtoPushRegistration,
+    QueuedEvent, WorkstationMessage,
 };
 use latch_proto::relay::{DeliveryKind as ProtoDeliveryKind, ErrorCode};
 use p256::ecdsa::Signature;
@@ -33,7 +34,7 @@ fn assert_signed(request: &HttpRequest, path_and_query: &str, auth_public: &[u8]
         parse_timestamp(header(request, "latch-timestamp")).expect("the relay would refuse this timestamp text");
     assert!(unix_ms().abs_diff(timestamp) < 60_000, "the timestamp is not the current time in milliseconds");
     let signature = b64_decode(header(request, "latch-signature")).unwrap();
-    let input = request_signing_input(&request.method, path_and_query, timestamp, device_id, &request.body);
+    let input = proto_request_signing_input(&request.method, path_and_query, timestamp, device_id, &request.body);
     verify_signature(auth_public, &input, &signature).expect("the relay would refuse this signature");
 }
 
@@ -67,8 +68,7 @@ fn pair_receive_and_approve() {
     let auth_public = SigningIdentity::from_bytes(&keys.auth_key.clone().try_into().unwrap()).public();
     let agreement_public = AgreementKeypair::from_private(keys.agreement_key.clone().try_into().unwrap()).public;
     let auth_key = keys.auth_key.clone();
-    let push = PushRegistration {
-        service: PushService::Apns,
+    let push = PushRegistration::Apns {
         token: Some("push-token".into()),
         live_activity_token: None,
         environment: Some(PushEnvironment::Sandbox),
@@ -93,9 +93,14 @@ fn pair_receive_and_approve() {
     assert_eq!(complete.handshake, response.handshake);
     assert_eq!(complete.device.device_id, response.device_id);
     assert_eq!(complete.device.auth_key, auth_public);
-    let sent_push = complete.push.unwrap();
-    assert_eq!(sent_push.service, ProtoPushService::Apns);
-    assert_eq!(sent_push.token.as_deref(), Some("push-token"));
+    assert_eq!(
+        complete.push,
+        Some(ProtoPushRegistration::Apns {
+            token: Some("push-token".into()),
+            live_activity_token: None,
+            environment: Some(latch_proto::phone::PushEnvironment::Sandbox),
+        })
+    );
 
     // The workstation accepts, and learns exactly the phone's public keys.
     // Accepting checks the identifier and both keys, and uses the offer up.
@@ -587,23 +592,205 @@ fn the_events_response_is_read_and_ordered() {
     assert_eq!(decode_base64url(b64_encode(&event_envelope)).unwrap(), event_envelope);
 
     // The push token request carries the registration the protocol defines.
-    let push = PushRegistration {
-        service: PushService::Fcm,
-        token: Some("fcm-token".into()),
-        live_activity_token: None,
-        environment: None,
-    };
+    let push = PushRegistration::Fcm { token: Some("fcm-token".into()) };
     let request = push_token_request(phone.device_id.clone(), push).unwrap();
     assert_eq!(request.method, "PUT");
     assert_eq!(request.path, format!("/v1/devices/{}/push-token", phone.device_id));
-    let registration: latch_proto::phone::PushRegistration = serde_json::from_slice(&request.body).unwrap();
-    assert_eq!(registration.service, ProtoPushService::Fcm);
-    assert_eq!(registration.token.as_deref(), Some("fcm-token"));
-    assert_eq!(registration.environment, None);
-    let none =
-        PushRegistration { service: PushService::NoPush, token: None, live_activity_token: None, environment: None };
-    let request = push_token_request(phone.device_id.clone(), none).unwrap();
+    assert_eq!(request.body, br#"{"service":"fcm","token":"fcm-token"}"#);
+    let registration: ProtoPushRegistration = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(registration, ProtoPushRegistration::Fcm { token: Some("fcm-token".into()) });
+    let request = push_token_request(phone.device_id.clone(), PushRegistration::NoPush).unwrap();
     assert_eq!(request.body, br#"{"service":"none"}"#);
+
+    // A browser's subscription: the two keys go in as bytes and travel as
+    // base64url without padding.
+    let (p256dh, auth) = ([&[4u8][..], &[0x5a; 64]].concat(), vec![0xa5u8; 16]);
+    let web = |endpoint: &str, p256dh: &[u8], auth: &[u8]| PushRegistration::WebPush {
+        endpoint: endpoint.into(),
+        p256dh: p256dh.to_vec(),
+        auth: auth.to_vec(),
+    };
+    let endpoint = "https://push.example.net/wpush/v2/abc";
+    let request = push_token_request(phone.device_id.clone(), web(endpoint, &p256dh, &auth)).unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "service": "web_push",
+            "endpoint": endpoint,
+            "p256dh": b64_encode(&p256dh),
+            "auth": b64_encode(&auth),
+        })
+    );
+    // What the relay would refuse is refused here, by the same check.
+    let refused = [
+        ("http", web("http://push.example.net/x", &p256dh, &auth)),
+        ("an address", web("https://10.0.0.1/x", &p256dh, &auth)),
+        ("a port", web("https://push.example.net:8443/x", &p256dh, &auth)),
+        ("this machine", web("https://localhost/x", &p256dh, &auth)),
+        ("a short key", web(endpoint, &p256dh[..64], &auth)),
+        ("a compressed key", web(endpoint, &[&[2u8][..], &[0x5a; 32]].concat(), &auth)),
+        ("a short secret", web(endpoint, &p256dh, &auth[..15])),
+        ("a long secret", web(endpoint, &p256dh, &[0xa5; 17])),
+    ];
+    for (name, registration) in refused {
+        assert!(
+            matches!(push_token_request(phone.device_id.clone(), registration), Err(LatchError::InvalidArgument(_))),
+            "{name}"
+        );
+    }
+}
+
+/// A browser makes its request key so that page code cannot read it. Every
+/// call that needs that key's signature has a form that takes the signature
+/// from outside, and that form gives what the form with the private key
+/// gives.
+#[test]
+fn a_request_key_that_signs_outside_the_library_is_enough() {
+    let identity = SigningIdentity::generate();
+    let offer = offer_from("https://relay.example/base/", &identity);
+    let link = offer.link().clone();
+
+    // The "browser": holds the request key. The library is given its public
+    // half only.
+    let browser_key = SigningIdentity::generate();
+    let auth_public = browser_key.public().to_vec();
+    let agreement = AgreementKeypair::generate();
+    let keystore = Keystore::new();
+    let device = DeviceInfo { platform: Platform::Web, ..device_info() };
+    let (p256dh, auth) = ([&[4u8][..], &[0x11; 64]].concat(), vec![0x22u8; 16]);
+    let push = PushRegistration::WebPush {
+        endpoint: "https://push.example.net/wpush/v2/abc".into(),
+        p256dh: p256dh.clone(),
+        auth: auth.clone(),
+    };
+    let respond = |auth_public: Vec<u8>, push: Option<PushRegistration>| {
+        respond_to_pairing_with_public_auth_key(
+            link.to_app_url(),
+            agreement.private.to_vec(),
+            auth_public,
+            keystore.public_sec1(),
+            device.clone(),
+            push,
+        )
+    };
+    let response = respond(auth_public.clone(), Some(push.clone())).unwrap();
+    assert_eq!(response.device_id, latch_proto::ids::device_id_for_key(&browser_key.public()));
+    let complete: PairCompleteRequest = serde_json::from_slice(&response.request.body).unwrap();
+    assert_eq!(complete.device.auth_key, browser_key.public());
+    assert_eq!(
+        complete.push,
+        Some(ProtoPushRegistration::WebPush { endpoint: "https://push.example.net/wpush/v2/abc".into(), p256dh, auth })
+    );
+    let accepted = offer.accept(&complete.handshake).unwrap();
+    assert_eq!(accepted.device.platform, DevicePlatform::Web);
+    assert_eq!(accepted.device.auth_key, browser_key.public());
+    assert_eq!(accepted.device_agreement_key, agreement.public);
+    assert_eq!(pairing_code(response.pending_code.clone(), accepted.reveal.to_vec()).unwrap(), accepted.code);
+
+    // Keys and registrations that are refused before anything is built.
+    assert_eq!(respond(vec![1; 31], None).err(), Some(LatchError::InvalidKey));
+    // The identity point: a key for which any signature verifies.
+    let mut weak = vec![0u8; 32];
+    weak[0] = 1;
+    assert_eq!(respond(weak.clone(), None).err(), Some(LatchError::InvalidKey));
+    let bad_push = PushRegistration::WebPush {
+        endpoint: "http://push.example.net/x".into(),
+        p256dh: vec![4; 65],
+        auth: vec![0; 16],
+    };
+    assert!(matches!(respond(auth_public.clone(), Some(bad_push)), Err(LatchError::InvalidArgument(_))));
+
+    // A signed request: bytes out, signature in.
+    let device_id = response.device_id.clone();
+    let relay_url = response.relay_url.clone();
+    let request = push_token_request(device_id.clone(), push).unwrap();
+    let timestamp = unix_ms();
+    let path = format!("/base/v1/devices/{device_id}/push-token");
+    let input = request_signing_input(device_id.clone(), relay_url.clone(), request.clone(), timestamp).unwrap();
+    assert_eq!(input, proto_request_signing_input("PUT", &path, timestamp, &device_id, &request.body));
+    let signature = browser_key.sign(&input).to_vec();
+    let finish = |key: &[u8], timestamp: u64, signature: &[u8]| {
+        finish_request(key.to_vec(), relay_url.clone(), request.clone(), timestamp, signature.to_vec())
+    };
+    let signed = finish(&auth_public, timestamp, &signature).unwrap();
+    assert_signed(&signed, &path, &auth_public, &device_id);
+    assert_eq!(header(&signed, "latch-timestamp"), timestamp.to_string());
+    assert_eq!(signed.url, format!("https://relay.example{path}"));
+    assert_eq!(signed.body, request.body);
+    // The same request as the form that takes the private key builds,
+    // apart from the time it reads from the clock.
+    let with_key =
+        sign_request(browser_key.to_bytes().to_vec(), device_id.clone(), relay_url.clone(), request.clone()).unwrap();
+    assert_eq!((&with_key.method, &with_key.url, &with_key.body), (&signed.method, &signed.url, &signed.body));
+    assert_eq!(
+        with_key.headers.iter().map(|h| &h.name).collect::<Vec<_>>(),
+        signed.headers.iter().map(|h| &h.name).collect::<Vec<_>>()
+    );
+
+    // A signature that is not this key's over exactly these bytes.
+    let bad = Err(LatchError::InvalidSignature);
+    assert_eq!(finish(&auth_public, timestamp + 1, &signature), bad, "another time");
+    assert_eq!(finish(&auth_public, timestamp, &signature[..63]), bad, "63 bytes");
+    assert_eq!(finish(&auth_public, timestamp, &[0u8; 64]), bad, "zeros");
+    let mut flipped = signature.clone();
+    flipped[10] ^= 1;
+    assert_eq!(finish(&auth_public, timestamp, &flipped), bad, "one bit");
+    let other = SigningIdentity::generate();
+    assert_eq!(finish(&auth_public, timestamp, &other.sign(&input)), bad, "another key");
+    assert_eq!(finish(&other.public(), timestamp, &signature), bad, "another public key");
+    assert_eq!(finish(&weak, timestamp, &signature), Err(LatchError::InvalidKey));
+    assert_eq!(finish(&auth_public[..31], timestamp, &signature), Err(LatchError::InvalidKey));
+    let mut other_request = request.clone();
+    other_request.body.push(b' ');
+    assert_eq!(
+        finish_request(auth_public.clone(), relay_url.clone(), other_request, timestamp, signature.clone()),
+        bad,
+        "another body"
+    );
+    assert!(matches!(
+        request_signing_input("dev/1".into(), relay_url.clone(), request.clone(), timestamp),
+        Err(LatchError::InvalidArgument(_))
+    ));
+
+    // The "session broken" notice: the same two steps, and the same bytes
+    // as the form that takes the private key.
+    let now = 1_800_000_000_000u64;
+    let stranger = unopenable(&[9u8; 16], 0);
+    let input = prepare_session_broken(response.state.clone(), stranger.clone(), None, now).unwrap().expect("a notice");
+    let signature = browser_key.sign(&input).to_vec();
+    let finish = |key: &[u8], envelope: &[u8], now: u64, signature: &[u8]| {
+        finish_session_broken(response.state.clone(), key.to_vec(), envelope.to_vec(), now, signature.to_vec())
+    };
+    let notice_request = finish(&auth_public, &stranger, now, &signature).unwrap();
+    let with_key =
+        session_broken_request(response.state.clone(), browser_key.to_bytes().to_vec(), stranger.clone(), None, now)
+            .unwrap()
+            .unwrap();
+    assert_eq!(notice_request, with_key);
+    let body: latch_proto::phone::SessionBrokenRequest = serde_json::from_slice(&notice_request.body).unwrap();
+    assert_eq!(body.notice.signing_input(), input);
+    assert_eq!(verify_signature(&accepted.device.auth_key, &input, &body.notice.signature), Ok(()));
+
+    // The limits are those of the other form.
+    assert_eq!(prepare_session_broken(response.state.clone(), stranger.clone(), Some(now), now + 599_999), Ok(None));
+    assert!(prepare_session_broken(response.state.clone(), stranger.clone(), Some(now), now + 600_000)
+        .unwrap()
+        .is_some());
+    let mut damaged = stranger.clone();
+    damaged[3..19].copy_from_slice(&accepted.session.session_id());
+    assert_eq!(prepare_session_broken(response.state.clone(), damaged.clone(), None, now), Ok(None));
+    assert!(matches!(finish(&auth_public, &damaged, now, &signature), Err(LatchError::InvalidArgument(_))));
+    // A signature for another time, envelope or key does not make a notice.
+    assert_eq!(finish(&auth_public, &stranger, now + 1, &signature), Err(LatchError::InvalidSignature));
+    assert_eq!(finish(&auth_public, &unopenable(&[8u8; 16], 0), now, &signature), Err(LatchError::InvalidSignature));
+    assert_eq!(finish(&auth_public, &stranger, now, &signature[..63]), Err(LatchError::InvalidSignature));
+    assert!(matches!(finish(&other.public(), &stranger, now, &signature), Err(LatchError::InvalidArgument(_))));
+    assert_eq!(finish(&weak, &stranger, now, &signature), Err(LatchError::InvalidKey));
+    assert_eq!(
+        finish_session_broken(vec![1, 2, 3], auth_public.clone(), stranger.clone(), now, signature.clone()),
+        Err(LatchError::InvalidState)
+    );
 }
 
 #[test]
@@ -872,8 +1059,7 @@ fn the_specifications_vectors_are_read_the_same_way() {
     };
     let (accepted, refused) = (texts("accepted"), texts("refused"));
     assert!(accepted.len() >= 7 && refused.len() >= 17);
-    let none =
-        || PushRegistration { service: PushService::NoPush, token: None, live_activity_token: None, environment: None };
+    let none = || PushRegistration::NoPush;
     for id in accepted {
         assert_eq!(events_request(id.clone(), 7).unwrap().path, format!("/v1/devices/{id}/events?after=7"));
         assert!(push_token_request(id.clone(), none()).is_ok(), "{id:?}");

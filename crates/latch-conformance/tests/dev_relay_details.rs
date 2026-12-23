@@ -12,7 +12,7 @@ use latch_crypto::keys::SigningIdentity;
 use latch_dev_relay::{Config, ErrorBody, Limits, Relay, RelayHandle};
 use latch_proto::event::RiskLevel;
 use latch_proto::ids::{new_id, EVENT_PREFIX, WORKSTATION_PREFIX};
-use latch_proto::phone::{PushEnvironment, PushRegistration, PushService, WorkstationMessage};
+use latch_proto::phone::{PushEnvironment, PushRegistration, WorkstationMessage};
 use latch_proto::relay::{Delivery, DeliveryKind, ErrorCode, RelayFrame, WorkstationFrame};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -40,8 +40,7 @@ async fn pushes_are_logged_and_never_with_secrets() {
 
     // Not a real token: built here so nothing token-shaped is in the source.
     let token: String = ["dead", "beef", "dead", "beef"].concat().repeat(4);
-    let registration = PushRegistration {
-        service: PushService::Apns,
+    let registration = PushRegistration::Apns {
         token: Some(token.clone()),
         live_activity_token: None,
         environment: Some(PushEnvironment::Sandbox),
@@ -65,6 +64,30 @@ async fn pushes_are_logged_and_never_with_secrets() {
     assert!(push_line.contains("kind=Alert"), "{push_line}");
     assert!(log.contains(&format!("would send a background push to {}", phone.device_id)), "{log}");
     assert!(!log.contains(&token), "the push token was written to the log");
+
+    // A browser's registration replaces it. Its endpoint is a capability
+    // and its keys are secrets of the subscription: only the host is logged.
+    let secret_path = ["sub", "scription", "-", "capability"].concat();
+    let (p256dh, auth) = ([&[4u8][..], &[0x5a; 64]].concat(), vec![0xa5; 16]);
+    let registration = PushRegistration::WebPush {
+        endpoint: format!("https://push.example.net/wpush/v2/{secret_path}"),
+        p256dh: p256dh.clone(),
+        auth: auth.clone(),
+    };
+    let response = phone.signed("PUT", &path, serde_json::to_vec(&registration).unwrap()).await.unwrap();
+    assert!(response.ok(), "{}", response.describe());
+    let event = workstation.approval_event(Duration::from_secs(60), RiskLevel::Low);
+    workstation.deliver(&phone.device_id, &event).await.expect("event accepted");
+    let log = relay.log_lines().join("\n");
+    let push_line = log
+        .lines()
+        .find(|line| line.starts_with("would push to") && line.contains(&event.event_id))
+        .unwrap_or_else(|| panic!("no push line in:\n{log}"));
+    assert!(push_line.contains("via web_push"), "{push_line}");
+    assert!(log.contains("endpoint host=push.example.net"), "{log}");
+    for secret in [secret_path, latch_proto::encoding::b64_encode(&p256dh), latch_proto::encoding::b64_encode(&auth)] {
+        assert!(!log.contains(&secret), "a part of the push subscription was written to the log");
+    }
     relay.shutdown().await;
 }
 

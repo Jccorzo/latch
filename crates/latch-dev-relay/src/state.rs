@@ -9,7 +9,10 @@ use std::sync::Arc;
 
 use latch_proto::ids::{device_id_matches_key, is_valid_id, new_id, BLOB_PREFIX, SLOT_PREFIX};
 use latch_proto::notice::{NoticeSender, SessionBrokenNotice};
-use latch_proto::phone::{DeviceEventsResponse, PairCompleteRequest, PushRegistration, QueuedEvent};
+use latch_proto::phone::{
+    push_registration_order, DeviceEventsResponse, PairCompleteRequest, PushRegistration, PushRegistrationOrder,
+    QueuedEvent,
+};
 use latch_proto::relay::{Delivery, ErrorCode, Quota, RelayDevice, RelayFrame, WorkstationFrame};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
@@ -108,6 +111,10 @@ struct Device {
     next_seq: u64,
     resolved: VecDeque<Resolved>,
     push: Option<PushRegistration>,
+    /// The `Latch-Timestamp` of the signed request that set `push`. 0 for
+    /// the registration of the pairing request, and when there is none. A
+    /// request replaces the registration only with a greater timestamp.
+    push_set_at_unix_ms: u64,
     /// The value the workstation revealed for this device's pairing
     /// (`pair.reveal`). Handed out with every answer to the events request.
     pairing_reveal: Option<Vec<u8>>,
@@ -526,6 +533,7 @@ impl State {
                 next_seq: 1,
                 resolved: VecDeque::new(),
                 push: request.push,
+                push_set_at_unix_ms: 0,
                 pairing_reveal: None,
                 broken_from_workstation: None,
                 broken_for_workstation: None,
@@ -660,9 +668,10 @@ impl State {
             let device = self.devices.get_mut(&delivery.device_id).expect("checked above");
             let seq = device.next_seq;
             device.next_seq += 1;
-            let service = match device.push.as_ref().map(|p| p.service) {
+            let service = match device.push.as_ref().map(PushRegistration::service) {
                 Some(latch_proto::phone::PushService::Apns) => "apns",
                 Some(latch_proto::phone::PushService::Fcm) => "fcm",
+                Some(latch_proto::phone::PushService::WebPush) => "web_push",
                 Some(latch_proto::phone::PushService::None) | None => "no push service (the device polls)",
             };
             pushed.push((delivery.device_id.clone(), delivery.ciphertext.len(), service.to_owned()));
@@ -802,12 +811,35 @@ impl State {
         self.devices.get_mut(device_id).ok_or_else(|| Refusal::new(ErrorCode::Unauthorized, "unknown device"))
     }
 
-    pub(crate) fn set_push(&mut self, now: u64, device_id: &str, push: PushRegistration) -> Result<(), Refusal> {
+    /// Takes a push registration from a signed request. `timestamp` is the
+    /// request's `Latch-Timestamp`, after its signature was verified.
+    ///
+    /// The registration replaces the one held only when the request is
+    /// newer, so a request that arrives late cannot put an old registration
+    /// back. The rule is `latch_proto::phone::push_registration_order`.
+    pub(crate) fn set_push(
+        &mut self,
+        now: u64,
+        device_id: &str,
+        timestamp: u64,
+        push: PushRegistration,
+    ) -> Result<(), Refusal> {
         self.prune(now);
-        let line = describe_push(device_id, &push);
-        self.device_mut(device_id)?.push = Some(push);
-        self.log.line(line);
-        Ok(())
+        let device = self.device_mut(device_id)?;
+        match push_registration_order(device.push_set_at_unix_ms, device.push.as_ref(), timestamp, &push) {
+            PushRegistrationOrder::Newer => {
+                let line = describe_push(device_id, &push);
+                device.push = Some(push);
+                device.push_set_at_unix_ms = timestamp;
+                self.log.line(line);
+                Ok(())
+            }
+            PushRegistrationOrder::Same => Ok(()),
+            PushRegistrationOrder::Stale => {
+                self.log.line(format!("device {device_id}: an older push registration was not taken"));
+                Err(Refusal::new(ErrorCode::Expired, "the relay holds a push registration from a later request"))
+            }
+        }
     }
 
     pub(crate) fn device_events(
@@ -945,13 +977,23 @@ impl State {
 
 /// A log line for a push registration. Tokens are not written out.
 fn describe_push(device_id: &str, push: &PushRegistration) -> String {
-    format!(
-        "device {device_id}: push registration service={:?} token={} live_activity_token={} environment={:?}",
-        push.service,
-        if push.token.is_some() { "present" } else { "absent" },
-        if push.live_activity_token.is_some() { "present" } else { "absent" },
-        push.environment
-    )
+    let present = |token: &Option<String>| if token.is_some() { "present" } else { "absent" };
+    let fields = match push {
+        PushRegistration::Apns { token, live_activity_token, environment } => format!(
+            "service=apns token={} live_activity_token={} environment={environment:?}",
+            present(token),
+            present(live_activity_token)
+        ),
+        PushRegistration::Fcm { token } => format!("service=fcm token={}", present(token)),
+        // The endpoint holds the subscription's capability: only its host
+        // is written.
+        PushRegistration::WebPush { endpoint, .. } => {
+            let host = endpoint.trim_start_matches("https://").split(['/', '?']).next().unwrap_or("");
+            format!("service=web_push endpoint host={host} keys=present")
+        }
+        PushRegistration::None => "service=none".to_owned(),
+    };
+    format!("device {device_id}: push registration {fields}")
 }
 
 #[cfg(test)]
@@ -1255,12 +1297,8 @@ mod tests {
         // With its own key, at the same workstation and at another one: a
         // key is for one pairing.
         let mut with_push = complete(DEV_A.as_str(), 7);
-        with_push.push = Some(PushRegistration {
-            service: latch_proto::phone::PushService::Apns,
-            token: Some("other".into()),
-            live_activity_token: None,
-            environment: None,
-        });
+        with_push.push =
+            Some(PushRegistration::Apns { token: Some("other".into()), live_activity_token: None, environment: None });
         assert_eq!(state.pair_complete(T0, &slot, with_push.clone()).unwrap_err().code, ErrorCode::BadRequest);
         let other = open_slot(&mut state, T0, "wks_2");
         assert_eq!(state.pair_complete(T0, &other, with_push).unwrap_err().code, ErrorCode::BadRequest);
@@ -1732,6 +1770,75 @@ mod tests {
         assert_eq!(error_code(&too_big[0]), ErrorCode::TooLarge);
         let empty = state.handle_frame(T0, "wks_1", request(0), "");
         assert_eq!(error_code(&empty[0]), ErrorCode::BadRequest);
+    }
+
+    #[test]
+    fn a_late_request_cannot_put_an_old_push_registration_back() {
+        let fcm = |token: &str| PushRegistration::Fcm { token: Some(token.into()) };
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        // The pairing request registers "none". It carries no timestamp.
+        let slot = open_slot(&mut state, T0, "wks_1");
+        let mut request = complete(DEV_A.as_str(), 7);
+        request.push = Some(PushRegistration::None);
+        state.pair_complete(T0, &slot, request).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(RelayFrame::PairCompleted { .. })));
+        let held = |state: &State| {
+            let device = &state.devices[DEV_A.as_str()];
+            (device.push.clone(), device.push_set_at_unix_ms)
+        };
+        assert_eq!(held(&state), (Some(PushRegistration::None), 0));
+
+        // Any signed request is newer than the pairing request.
+        state.set_push(T0, DEV_A.as_str(), T0 + 10, fcm("first")).unwrap();
+        assert_eq!(held(&state), (Some(fcm("first")), T0 + 10));
+        state.set_push(T0, DEV_A.as_str(), T0 + 20, fcm("second")).unwrap();
+        assert_eq!(held(&state), (Some(fcm("second")), T0 + 20));
+
+        // The first request arrives again, late: refused, nothing changes.
+        let stale = state.set_push(T0, DEV_A.as_str(), T0 + 10, fcm("first")).unwrap_err();
+        assert_eq!(stale.code, ErrorCode::Expired);
+        // One millisecond older, and another registration under the same
+        // timestamp, are refused as well.
+        assert_eq!(state.set_push(T0, DEV_A.as_str(), T0 + 19, fcm("x")).unwrap_err().code, ErrorCode::Expired);
+        assert_eq!(state.set_push(T0, DEV_A.as_str(), T0 + 20, fcm("x")).unwrap_err().code, ErrorCode::Expired);
+        assert_eq!(held(&state), (Some(fcm("second")), T0 + 20));
+        // The newest request sent again is not an error, and changes nothing.
+        state.set_push(T0, DEV_A.as_str(), T0 + 20, fcm("second")).unwrap();
+        assert_eq!(held(&state), (Some(fcm("second")), T0 + 20));
+
+        // Turning push off is a registration: an older request does not
+        // turn it on again.
+        state.set_push(T0, DEV_A.as_str(), T0 + 30, PushRegistration::None).unwrap();
+        assert_eq!(state.set_push(T0, DEV_A.as_str(), T0 + 20, fcm("second")).unwrap_err().code, ErrorCode::Expired);
+        assert_eq!(held(&state), (Some(PushRegistration::None), T0 + 30));
+
+        // A browser's registration replaces it like any other.
+        let web = PushRegistration::WebPush {
+            endpoint: "https://push.example.net/wpush/v2/abc".into(),
+            p256dh: [&[4u8][..], &[7u8; 64]].concat(),
+            auth: vec![9; 16],
+        };
+        state.set_push(T0, DEV_A.as_str(), T0 + 40, web.clone()).unwrap();
+        assert_eq!(held(&state), (Some(web), T0 + 40));
+        // An unknown device is refused as everywhere.
+        assert_eq!(state.set_push(T0, DEV_B.as_str(), T0 + 50, fcm("x")).unwrap_err().code, ErrorCode::Unauthorized);
+    }
+
+    #[test]
+    fn a_push_registration_is_logged_without_its_secrets() {
+        let web = PushRegistration::WebPush {
+            endpoint: "https://push.example.net/wpush/v2/capability-part?x=1".into(),
+            p256dh: [&[4u8][..], &[7u8; 64]].concat(),
+            auth: vec![9; 16],
+        };
+        let line = describe_push("dev_1", &web);
+        assert!(line.contains("service=web_push") && line.contains("push.example.net"), "{line}");
+        assert!(!line.contains("capability-part") && !line.contains("x=1"), "{line}");
+        let apns =
+            PushRegistration::Apns { token: Some("secret-token".into()), live_activity_token: None, environment: None };
+        let line = describe_push("dev_1", &apns);
+        assert!(line.contains("token=present") && !line.contains("secret-token"), "{line}");
     }
 
     #[test]

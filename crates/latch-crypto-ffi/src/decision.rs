@@ -5,6 +5,7 @@
 //! bytes to sign; the app signs them in the keystore; [`finish_decision`]
 //! checks the signature and only then seals the envelope.
 
+use crate::signature::{p256_signature_der_to_raw, p256_signature_raw_to_der};
 use latch_crypto::decision::{check, check_unsigned, DecisionError};
 use latch_crypto::keys::random_bytes;
 use latch_proto::decision::{
@@ -17,7 +18,6 @@ use latch_proto::event::Event;
 use latch_proto::ids::unix_ms;
 use latch_proto::json_text::JsonText;
 use latch_proto::phone::{DecisionRequest, PhoneMessage};
-use p256::ecdsa::{DerSignature, Signature};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{guard, LatchError};
@@ -344,13 +344,12 @@ pub fn prepare_decision(
 /// Reads a signature in the stated encoding and returns it as DER, the form
 /// the protocol carries.
 fn signature_to_der(signature: &[u8], encoding: SignatureEncoding) -> Result<Vec<u8>, LatchError> {
-    let der = match encoding {
-        SignatureEncoding::Der => DerSignature::from_bytes(signature).map_err(|_| LatchError::InvalidSignature)?,
-        // `from_slice` takes exactly 64 bytes and refuses a zero or
-        // out-of-range integer.
-        SignatureEncoding::Raw => Signature::from_slice(signature).map_err(|_| LatchError::InvalidSignature)?.to_der(),
-    };
-    Ok(der.as_bytes().to_vec())
+    match encoding {
+        // Through the raw form and back: what comes out is the one DER
+        // encoding, and anything else was refused on the way.
+        SignatureEncoding::Der => p256_signature_raw_to_der(&p256_signature_der_to_raw(signature)?),
+        SignatureEncoding::Raw => p256_signature_raw_to_der(signature),
+    }
 }
 
 /// Checks the signature on a prepared decision and seals it.

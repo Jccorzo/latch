@@ -83,7 +83,7 @@ must pass it.
 - `Latch-Timestamp` must be plain decimal digits (`latch_proto::phone::parse_timestamp`): a sign, a leading zero, white space or a fraction is 401, even when the signature would verify for the number.
 - For `/v1/devices/{device_id}/...` the `Latch-Device` header must equal the path's device; otherwise 401. **[suite]** checks 4xx.
 - The relay does not remember signatures, so a captured request can be replayed until its timestamp is five minutes old. Open question for the specification.
-- `push-token` replaces the whole registration and answers 204. The dev relay stores it only to name the push service in its log; tokens are never logged.
+- `push-token` replaces the whole registration and answers 204, unless the relay holds a registration from a request with a later `Latch-Timestamp`: then it changes nothing and answers 410 `expired`. The same request again is 204. The registration from pairing counts as time 0. **[suite]** checks the order, the four forms and the refused ones. The dev relay stores a registration only to name the push service in its log; tokens, and a browser's endpoint path and keys, are never logged (the endpoint's host is).
 - Every refused HTTP request has a JSON body `{"code": <ErrorCode>, "message": <text>}`. The type is `latch_proto::phone::ErrorBody` (`latch_dev_relay::ErrorBody` is the same type, re-exported), and the status for each code is `latch_proto::phone::http_status`: `bad_request` and `unsupported_version` 400, `unauthorized` 401, `not_found` 404, `expired` 410, `too_large` 413, `rate_limited` and `quota_exceeded` 429, `internal` 500. This is now in the specification (`docs/protocol/05-phone-api.md`, "Answers").
 
 ## Blobs

@@ -126,9 +126,14 @@ fn invalid_argument() {
     assert!(is_invalid_argument(parse_events_response(b"{}".to_vec())));
     assert!(is_invalid_argument(events_request("dev/1".into(), 0)));
     assert!(is_invalid_argument(events_request(String::new(), 0)));
-    let push =
-        PushRegistration { service: PushService::NoPush, token: None, live_activity_token: None, environment: None };
-    assert!(is_invalid_argument(push_token_request("dev?x".into(), push)));
+    assert!(is_invalid_argument(push_token_request("dev?x".into(), PushRegistration::NoPush)));
+    // A browser's registration that the relay would refuse.
+    let push = PushRegistration::WebPush {
+        endpoint: "https://push.example.net/x".into(),
+        p256dh: vec![4; 64],
+        auth: vec![0; 16],
+    };
+    assert!(is_invalid_argument(push_token_request("dev_1".into(), push)));
 
     // The identifier of the auth key that is 32 bytes of 1.
     let own = latch_proto::ids::device_id_for_key(&latch_crypto::keys::SigningIdentity::from_bytes(&[1; 32]).public());

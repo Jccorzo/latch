@@ -554,12 +554,7 @@ impl Phone {
         let request = PairCompleteRequest {
             device: self.relay_device(),
             handshake: response.handshake,
-            push: Some(PushRegistration {
-                service: latch_proto::phone::PushService::None,
-                token: None,
-                live_activity_token: None,
-                environment: None,
-            }),
+            push: Some(PushRegistration::None),
         };
         Ok((link, request, response.pending_code))
     }
@@ -617,6 +612,28 @@ impl Phone {
             headers.push((HEADER_TIMESTAMP, timestamp.to_string()));
             headers.push((HEADER_SIGNATURE, b64_encode(&signature)));
         }
+        self.net.request(method, &url, &headers, body).await
+    }
+
+    /// Sends a correctly signed request whose `Latch-Timestamp` is the one
+    /// given, so that a case can send requests out of order, or the same
+    /// request twice.
+    pub async fn signed_at(
+        &self,
+        method: &str,
+        path_and_query: &str,
+        body: Vec<u8>,
+        timestamp_unix_ms: u64,
+    ) -> Result<HttpResponse, String> {
+        let url = self.relay.with_path(path_and_query);
+        let input = request_signing_input(method, path_and_query, timestamp_unix_ms, &self.device_id, &body);
+        let mut headers: Vec<(&str, String)> = Vec::new();
+        if !body.is_empty() {
+            headers.push(("content-type", "application/json".to_owned()));
+        }
+        headers.push((HEADER_DEVICE, self.device_id.clone()));
+        headers.push((HEADER_TIMESTAMP, timestamp_unix_ms.to_string()));
+        headers.push((HEADER_SIGNATURE, b64_encode(&self.auth.sign(&input))));
         self.net.request(method, &url, &headers, body).await
     }
 

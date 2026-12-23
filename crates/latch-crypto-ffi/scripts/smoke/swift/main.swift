@@ -87,7 +87,7 @@ let pairing = try respondToPairing(
     keys: keys,
     decisionPublicKey: decisionKey.publicKey.x963Representation,
     device: DeviceInfo(label: "Swift smoke test", platform: .ios),
-    push: PushRegistration(service: .noPush)
+    push: PushRegistration.noPush
 )
 check(pairing.request.url == "\(info.relayUrl)/v1/pair/\(info.slotId)/complete")
 let accepted = workstation.ask("accept \(hex(pairing.handshake))", "code").split(separator: " ").map(String.init)

@@ -18,7 +18,7 @@ use latch_proto::event::RiskLevel;
 use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX, EVENT_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
 use latch_proto::notice::SessionBrokenNotice;
 use latch_proto::phone::{
-    PushEnvironment, PushRegistration, PushService, SessionBrokenRequest, WorkstationMessage, MAX_CLOCK_SKEW_MS,
+    PushEnvironment, PushRegistration, SessionBrokenRequest, WorkstationMessage, MAX_CLOCK_SKEW_MS,
 };
 use latch_proto::relay::{Delivery, DeliveryKind, ErrorCode, RelayFrame, WorkstationFrame};
 use latch_proto::PROTOCOL_VERSION;
@@ -163,6 +163,16 @@ pub(crate) const CASES: &[Case] = &[
     case!("phone.bad_signature_refused", "Requests with a wrong signature are refused", phone_bad_signature),
     case!("phone.stale_timestamp_refused", "A timestamp more than five minutes off is refused", phone_stale_timestamp),
     case!("phone.push_token", "A device can register its push token", push_token),
+    case!(
+        "phone.push_registration_order",
+        "A request that arrives late does not put an old push registration back",
+        push_registration_order
+    ),
+    case!(
+        "phone.push_registration_forms",
+        "A push registration holds the fields of one service, and a browser's are checked",
+        push_registration_forms
+    ),
     case!("blob.round_trip", "A blob is uploaded, downloaded and decrypted", blob_round_trip),
     case!("blob.refusals", "Uploads must match the ticket; downloads must be signed", blob_refusals),
     case!("device.revoke", "A revoked device is refused and the workstation is told", device_revoke),
@@ -1153,9 +1163,7 @@ async fn decision_unknown_event(context: Context) -> CaseResult {
 // ----- signed phone requests -----
 
 fn push_body() -> Vec<u8> {
-    let registration =
-        PushRegistration { service: PushService::None, token: None, live_activity_token: None, environment: None };
-    serde_json::to_vec(&registration).expect("registrations serialise")
+    serde_json::to_vec(&PushRegistration::None).expect("registrations serialise")
 }
 
 async fn phone_unsigned(context: Context) -> CaseResult {
@@ -1257,8 +1265,7 @@ async fn push_token(context: Context) -> CaseResult {
     // Not a real token: built here so that nothing token-shaped is stored in
     // the repository.
     let token: String = std::iter::repeat_n("c0ffee", 10).collect::<Vec<_>>().concat();
-    let registration = PushRegistration {
-        service: PushService::Apns,
+    let registration = PushRegistration::Apns {
         token: Some(token.clone()),
         live_activity_token: Some(token),
         environment: Some(PushEnvironment::Sandbox),
@@ -1276,6 +1283,234 @@ async fn push_token(context: Context) -> CaseResult {
     let response = phone.signed("PUT", &format!("/v1/devices/{}/push-token", other.device_id), body).await?;
     ensure!(response.refused(), "a device could set another device's push token: {}", response.describe());
     Ok("token registered and rotated; another device's token cannot be set".to_owned())
+}
+
+/// The body of a registration with Firebase Cloud Messaging. The token is
+/// built here so that nothing token-shaped is stored in the repository.
+fn fcm_body(name: &str) -> Vec<u8> {
+    let token = format!("{name}-{}", std::iter::repeat_n("c0ffee", 6).collect::<Vec<_>>().concat());
+    serde_json::to_vec(&PushRegistration::Fcm { token: Some(token) }).expect("registrations serialise")
+}
+
+/// A browser's registration as JSON. The key is 65 bytes that start with
+/// `04` and the secret is 16 bytes; neither belongs to a real subscription.
+fn web_push_json() -> serde_json::Value {
+    serde_json::json!({
+        "service": "web_push",
+        "endpoint": "https://push.example.net/wpush/v2/conformance-subscription",
+        "p256dh": latch_proto::encoding::b64_encode(&[&[4u8][..], &[0x5a; 64]].concat()),
+        "auth": latch_proto::encoding::b64_encode(&[0xa5; 16]),
+    })
+}
+
+async fn push_registration_order(context: Context) -> CaseResult {
+    let (_workstation, phone) = paired(&context).await?;
+    let path = format!("/v1/devices/{}/push-token", phone.device_id);
+    let put = |body: Vec<u8>, timestamp: u64| phone.signed_at("PUT", &path, body, timestamp);
+    let t = unix_ms();
+
+    // The second registration arrives first.
+    let response = put(fcm_body("second"), t).await?;
+    ensure!(response.ok(), "a push registration was refused: {}", response.describe());
+    // The first one arrives late. It is correctly signed and inside the
+    // five-minute window, and it must not replace the newer one.
+    let response = put(fcm_body("first"), t - 2_000).await?;
+    ensure!(
+        response.status == 410,
+        "a push registration older than the one the relay holds was not refused with 410: {}",
+        response.describe()
+    );
+    let response = put(fcm_body("first"), t - 1).await?;
+    ensure!(response.status == 410, "a registration one millisecond older was not refused with 410");
+    // The newest request sent again is not an error.
+    let response = put(fcm_body("second"), t).await?;
+    ensure!(response.ok(), "the same registration request sent again was refused: {}", response.describe());
+    // Another registration under the same timestamp is not taken.
+    let response = put(fcm_body("other"), t).await?;
+    ensure!(
+        response.status == 410,
+        "a different registration with the timestamp of the one the relay holds was not refused with 410: {}",
+        response.describe()
+    );
+    // A later request replaces it.
+    let response = put(fcm_body("third"), t + 1).await?;
+    ensure!(response.ok(), "a newer push registration was refused: {}", response.describe());
+    let response = put(fcm_body("second"), t).await?;
+    ensure!(response.status == 410, "the replaced registration could be put back");
+
+    // Turning push off is a registration too: an older request does not
+    // turn it on again.
+    let response = put(push_body(), t + 2).await?;
+    ensure!(response.ok(), "a registration with service none was refused: {}", response.describe());
+    let response = put(fcm_body("third"), t + 1).await?;
+    ensure!(response.status == 410, "an older request turned push on again after it was turned off");
+    let response = put(push_body(), t + 2).await?;
+    ensure!(response.ok(), "turning push off twice with the same request was refused");
+    Ok("older and conflicting registrations refused with 410; the same request again accepted".to_owned())
+}
+
+async fn push_registration_forms(context: Context) -> CaseResult {
+    let (_workstation, phone) = paired(&context).await?;
+    let path = format!("/v1/devices/{}/push-token", phone.device_id);
+    let t = unix_ms();
+    let put = |value: &serde_json::Value, timestamp: u64| {
+        phone.signed_at("PUT", &path, serde_json::to_vec(value).expect("JSON serialises"), timestamp)
+    };
+
+    let response = put(&web_push_json(), t).await?;
+    ensure!(response.ok(), "a browser's push registration was refused: {}", response.describe());
+
+    let web = |change: &dyn Fn(&mut serde_json::Map<String, serde_json::Value>)| {
+        let mut value = web_push_json();
+        change(value.as_object_mut().expect("an object"));
+        value
+    };
+    let b64 = |bytes: &[u8]| serde_json::Value::from(latch_proto::encoding::b64_encode(bytes));
+    let endpoint = |text: &str| {
+        let text = text.to_owned();
+        web(&move |v| {
+            v.insert("endpoint".into(), text.clone().into());
+        })
+    };
+    let refused: Vec<(&str, serde_json::Value)> = vec![
+        ("no service", serde_json::json!({"token": "t"})),
+        ("an unknown service", serde_json::json!({"service": "carrier_pigeon", "token": "t"})),
+        (
+            "apns with an endpoint",
+            serde_json::json!({"service": "apns", "token": "t", "endpoint": "https://push.example.net/x"}),
+        ),
+        ("fcm with an environment", serde_json::json!({"service": "fcm", "token": "t", "environment": "production"})),
+        (
+            "fcm with a browser's keys",
+            web(&|v| {
+                v.insert("service".into(), "fcm".into());
+                v.remove("endpoint");
+            }),
+        ),
+        ("none with a token", serde_json::json!({"service": "none", "token": "t"})),
+        (
+            "web_push with a token",
+            web(&|v| {
+                v.insert("token".into(), "t".into());
+            }),
+        ),
+        (
+            "web_push without endpoint",
+            web(&|v| {
+                v.remove("endpoint");
+            }),
+        ),
+        (
+            "web_push without p256dh",
+            web(&|v| {
+                v.remove("p256dh");
+            }),
+        ),
+        (
+            "web_push without auth",
+            web(&|v| {
+                v.remove("auth");
+            }),
+        ),
+        ("an http endpoint", endpoint("http://push.example.net/x")),
+        ("an endpoint with a port", endpoint("https://push.example.net:8443/x")),
+        ("an endpoint with a user name", endpoint("https://user@push.example.net/x")),
+        ("an endpoint on this machine", endpoint("https://localhost/x")),
+        ("an endpoint that is an IPv4 address", endpoint("https://169.254.169.254/x")),
+        ("an endpoint that is an IPv6 address", endpoint("https://[::1]/x")),
+        ("an endpoint with a fragment", endpoint("https://push.example.net/x#y")),
+        (
+            "a 64-byte p256dh",
+            web(&|v| {
+                v.insert("p256dh".into(), b64(&[&[4u8][..], &[7u8; 63]].concat()));
+            }),
+        ),
+        (
+            "a compressed p256dh",
+            web(&|v| {
+                v.insert("p256dh".into(), b64(&[&[2u8][..], &[7u8; 32]].concat()));
+            }),
+        ),
+        (
+            "a p256dh that does not start with 04",
+            web(&|v| {
+                v.insert("p256dh".into(), b64(&[7u8; 65]));
+            }),
+        ),
+        (
+            "a 15-byte auth",
+            web(&|v| {
+                v.insert("auth".into(), b64(&[9u8; 15]));
+            }),
+        ),
+        (
+            "a 17-byte auth",
+            web(&|v| {
+                v.insert("auth".into(), b64(&[9u8; 17]));
+            }),
+        ),
+        (
+            "auth with base64 padding",
+            web(&|v| {
+                v.insert("auth".into(), "CQkJCQkJCQkJCQkJCQkJCQ==".into());
+            }),
+        ),
+    ];
+    // Each refused body carries a later timestamp than anything else in this
+    // case, so that "refused" cannot be "older".
+    for (index, (what, value)) in refused.iter().enumerate() {
+        let response = put(value, t + 10_000 + index as u64).await?;
+        ensure!(
+            response.status == 400,
+            "a push registration with {what} was not refused with 400: {}",
+            response.describe()
+        );
+    }
+    // A refused body is not a registration: it did not move the time the
+    // relay compares with.
+    let response = put(&web_push_json(), t + 1).await?;
+    ensure!(
+        response.ok(),
+        "after refused registrations with later timestamps, a valid one was refused: {}",
+        response.describe()
+    );
+
+    // The same check applies to the registration in the pairing request,
+    // and a refused answer does not use the slot up.
+    let mut workstation = Workstation::connect(&context.net, &context.relay).await?;
+    let (slot_id, _) = workstation.open_slot().await?;
+    let link = workstation.offer(&slot_id).link().to_app_url();
+    let mut pairing = Phone::new(&context.net, &context.relay);
+    let (_, request, _) = pairing.prepare_answer(&link)?;
+    let mut body = serde_json::to_value(&request).expect("requests serialise");
+    body["push"] = endpoint("http://push.example.net/x");
+    let url = context.relay.with_path(&format!("/v1/pair/{slot_id}/complete"));
+    let response = context
+        .net
+        .request(
+            "POST",
+            &url,
+            &[("content-type", "application/json".to_owned())],
+            serde_json::to_vec(&body).expect("JSON serialises"),
+        )
+        .await?;
+    ensure!(
+        response.refused(),
+        "a pairing request with an invalid push registration was not refused: {}",
+        response.describe()
+    );
+    body["push"] = web_push_json();
+    let response = context
+        .net
+        .request(
+            "POST",
+            &url,
+            &[("content-type", "application/json".to_owned())],
+            serde_json::to_vec(&body).expect("JSON serialises"),
+        )
+        .await?;
+    ensure!(response.ok(), "a pairing request with a browser's push registration was refused: {}", response.describe());
+    Ok(format!("a browser's registration accepted; {} malformed or mixed registrations refused", refused.len()))
 }
 
 // ----- blobs -----

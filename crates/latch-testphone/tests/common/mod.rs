@@ -288,7 +288,7 @@ impl Workstation {
             self.relay.inner().accepted.remove(&self.slot).expect("the handshake was refused, or was already taken");
         assert_eq!(accepted.device.device_id, answer.device.device_id);
         assert_eq!(accepted.device.auth_key, answer.device.auth_key);
-        assert_eq!(answer.push.unwrap().service, PushService::None);
+        assert_eq!(answer.push, Some(PushRegistration::None));
         self.peer = Some(Peer { device: accepted.device, session: accepted.session, code: accepted.code });
     }
 

@@ -78,7 +78,7 @@ fun main(args: Array<String>) {
             keys,
             decisionKey.public.encoded,
             DeviceInfo(label = "Kotlin smoke test", platform = Platform.ANDROID),
-            PushRegistration(service = PushService.NO_PUSH),
+            PushRegistration.NoPush,
         )
     check(pairing.request.url == "${info.relayUrl}/v1/pair/${info.slotId}/complete")
     val accepted = workstation.ask("accept ${hex(pairing.handshake)}", "code").split(" ")
