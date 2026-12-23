@@ -232,11 +232,15 @@ program of its choice can get around Latch:
   socket and is run with `cargo test` is a low-risk command.
 - **It can switch Latch off** the same way: `away off`, revoke the phone, pair
   another one, or `shutdown`. Without the daemon, bypass mode runs everything.
-- **It can release a waiting request without any answer.** `withdraw` takes back
-  a request by its identifier, which `status` lists for every program. The hook
-  then gets `ask`, also in bypass mode, where `ask` means that the action runs
-  (`take_back` in `core.rs`). Tried: a second program withdrew a waiting
-  `git push` in bypass mode and the hook printed nothing.
+- **It cannot take back another program's request any more.** `withdraw` ends a
+  waiting request with `ask`, also in bypass mode, where `ask` means that the
+  action runs. The daemon now takes it only from the caller that raised the
+  request: on the connection that raised it, or with a random key that caller
+  sent along and that the daemon never shows (`take_back` in `core.rs`,
+  [the rule](protocol/06-local.md#who-may-withdraw)). Tried: a second program
+  that names a waiting `git push` from `status` gets the error `not_allowed`,
+  and the request keeps waiting. It can still approve that request with
+  `resolve`, as the first point says.
 - **It can edit files** from inside a program: the hooks, `config.toml`,
   `grants.json`, or a device file with a key of its own. The daemon reads the
   last two when it starts.
@@ -387,9 +391,9 @@ are explained in [protocol/open-items.md](protocol/open-items.md).
 
 | Weakness | Status |
 |:--|:--|
-| Any process running as you can use the socket: approve, withdraw, revoke, pair, stop | Open. The daemon checks the user, not the program |
+| Any process running as you can use the socket: approve, revoke, pair, stop | Open. The daemon checks the user, not the program |
 | In bypass mode an action runs unasked when the daemon does not answer the hook, or the call is too large to read | Open, by design of the hook |
-| In bypass mode a withdrawn request runs unasked, and any program of yours can withdraw one | Open. `withdraw` answers `ask` in every mode |
+| In bypass mode a withdrawn request runs unasked | Closed for other programs: only the caller that raised a request can withdraw it, by its connection or by a key it chose. `withdraw` still answers `ask` in every mode, because the adapter itself says the question is settled |
 | Revoking a phone leaves the grants it gave | Open. They end after `grant_ttl_seconds`, 15 minutes by default |
 | No lasting record of who decided what. `latchd.log` is rotated, and drops lines when it cannot keep up | Open. A log for finding faults, not an audit record |
 | No visible notice when a hook gives up | Open. `logs/hooks.log` only |

@@ -104,7 +104,7 @@ fn allow_prints_the_allow_decision_and_sends_the_full_action() {
         requests[0].operation,
         Operation::Hello { client: CLIENT_NAME.into(), local_protocol_version: LOCAL_PROTOCOL_VERSION }
     );
-    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode } = &requests[1].operation else {
+    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, .. } = &requests[1].operation else {
         panic!("expected gate, got {:?}", requests[1].operation);
     };
     assert_eq!(

@@ -140,7 +140,7 @@ impl Link {
 
     /// Takes the open question back, if there is one, by closing its
     /// connection. The daemon notices that the caller is gone and tells the
-    /// phones. (`withdraw` needs the event's id, which comes with the answer.)
+    /// phones. (It sends no withdraw key, so closing is its way to withdraw.)
     pub fn withdraw(&mut self) {
         if let Some(question) = self.question.take() {
             question.cancel();

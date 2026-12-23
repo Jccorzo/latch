@@ -7,6 +7,7 @@
 //!   ([`Core::decide`]);
 //! - the user decides on the workstation ([`Core::resolve_local`]);
 //! - its time runs out ([`Core::expire`]);
+//! - the caller that raised it takes it back ([`Core::take_back`]);
 //! - it can no longer be answered: the relay did not take it, every device
 //!   it was sent to was revoked, or the daemon stops ([`Core::withdraw`],
 //!   [`Core::drop_device`], [`Core::shutdown`]).
@@ -108,6 +109,49 @@ pub enum OnTimeout {
     Approval(TimeoutAction),
 }
 
+/// The secret a caller chose for one request, so that it can take the
+/// request back later. It is never printed: `Debug` shows no part of it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct WithdrawKey(String);
+
+impl WithdrawKey {
+    /// Wraps a key the caller sent. `None` when it does not have the form
+    /// of a key ([`latch_proto::local::is_valid_withdraw_key`]).
+    pub fn new(key: &str) -> Option<WithdrawKey> {
+        latch_proto::local::is_valid_withdraw_key(key).then(|| WithdrawKey(key.to_owned()))
+    }
+
+    /// Whether `other` is the same key. Every byte of both is looked at
+    /// whatever the result, so the time taken does not tell how many
+    /// characters of a guess were right.
+    pub fn matches(&self, other: &WithdrawKey) -> bool {
+        let (ours, theirs) = (self.0.as_bytes(), other.0.as_bytes());
+        let mut difference = ours.len() ^ theirs.len();
+        for at in 0..ours.len().max(theirs.len()) {
+            let ours = ours.get(at).copied().unwrap_or(0);
+            let theirs = theirs.get(at).copied().unwrap_or(0);
+            difference |= usize::from(std::hint::black_box(ours ^ theirs));
+        }
+        std::hint::black_box(difference) == 0
+    }
+}
+
+impl std::fmt::Debug for WithdrawKey {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("WithdrawKey(hidden)")
+    }
+}
+
+/// Who raised an event: what a caller has to show to take it back.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Raiser {
+    /// The local connection the request came in on. `None` for an event
+    /// that no local caller raised.
+    pub connection: Option<u64>,
+    /// The key the caller sent with the request, if it sent one.
+    pub withdraw_key: Option<WithdrawKey>,
+}
+
 /// An event that waits for a decision.
 #[derive(Debug, Clone)]
 pub struct Pending {
@@ -126,6 +170,8 @@ pub struct Pending {
     pub has_waiter: bool,
     /// What to do when the event expires.
     pub on_timeout: OnTimeout,
+    /// Who raised the event. Only that caller can take it back.
+    pub raiser: Raiser,
 }
 
 impl Pending {
@@ -230,6 +276,19 @@ pub enum LocalRefusal {
     NotFound,
     /// The event is past its time.
     Expired,
+}
+
+/// Why a `withdraw` was not applied. Nothing changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TakeBackRefusal {
+    /// The request named neither an event nor a key.
+    Unnamed,
+    /// No such event is waiting, or no waiting event was raised with the
+    /// key.
+    NotFound,
+    /// The event waits, and the caller is not the one that raised it: it is
+    /// on another connection and did not give the event's key.
+    NotAllowed,
 }
 
 /// Every event that waits for a decision.
@@ -480,15 +539,64 @@ impl Core {
         Some(Self::end(&pending, outcome, Ending::Withdrawn))
     }
 
-    /// Ends an event because the adapter that raised it took it back: the
+    /// Ends events because the adapter that raised them took them back: the
     /// harness got its answer some other way. The answer for a hook that
     /// still waits is `ask`, also in bypass mode, because the adapter
     /// itself says the question is settled.
-    pub fn take_back(&mut self, event_id: &str) -> Option<Resolution> {
-        let pending = self.finish(event_id)?;
-        let outcome =
-            GateOutcome { event_id: Some(event_id.to_owned()), ..GateOutcome::new(Verdict::Ask, DecidedBy::Withdrawn) };
-        Some(Self::end(&pending, outcome, Ending::Withdrawn))
+    ///
+    /// That is why only the raiser may do it. In a session without
+    /// permission prompts `ask` lets the action run, and the identifiers of
+    /// waiting events are no secret: `status` lists them for every program
+    /// of the user. So the caller has to be the raiser, shown in one of two
+    /// ways: `connection` is the connection the request came in on, or
+    /// `key` is the key that came with the request.
+    ///
+    /// - With `event_id`: that event, when either proof holds.
+    /// - With `key` alone: every waiting event that was raised with it.
+    pub fn take_back(
+        &mut self,
+        event_id: Option<&str>,
+        key: Option<&WithdrawKey>,
+        connection: u64,
+    ) -> Result<Vec<Resolution>, TakeBackRefusal> {
+        let ids: Vec<String> = match (event_id, key) {
+            (None, None) => return Err(TakeBackRefusal::Unnamed),
+            (Some(event_id), key) => {
+                let pending = self.pending.get(event_id).ok_or(TakeBackRefusal::NotFound)?;
+                // Both proofs are looked at, whichever holds.
+                let same_connection = pending.raiser.connection == Some(connection);
+                let same_key = match (&pending.raiser.withdraw_key, key) {
+                    (Some(ours), Some(theirs)) => ours.matches(theirs),
+                    _ => false,
+                };
+                if !(same_connection | same_key) {
+                    return Err(TakeBackRefusal::NotAllowed);
+                }
+                vec![event_id.to_owned()]
+            }
+            (None, Some(key)) => {
+                // Every waiting event is compared, so that the time taken
+                // does not depend on where a match is.
+                let mut found = Vec::new();
+                for (id, pending) in &self.pending {
+                    if pending.raiser.withdraw_key.as_ref().is_some_and(|ours| ours.matches(key)) {
+                        found.push(id.clone());
+                    }
+                }
+                if found.is_empty() {
+                    return Err(TakeBackRefusal::NotFound);
+                }
+                found
+            }
+        };
+        let mut ended = Vec::new();
+        for event_id in ids {
+            let Some(pending) = self.finish(&event_id) else { continue };
+            let outcome =
+                GateOutcome { event_id: Some(event_id), ..GateOutcome::new(Verdict::Ask, DecidedBy::Withdrawn) };
+            ended.push(Self::end(&pending, outcome, Ending::Withdrawn));
+        }
+        Ok(ended)
     }
 
     /// Forgets a device. Events that were sent to no other device end, since
@@ -547,6 +655,8 @@ mod tests {
 
     const T0: u64 = 1_000_000;
     const EXPIRES: u64 = T0 + 60_000;
+    /// The connection the test requests come in on.
+    const RAISER: u64 = 7;
 
     struct Phone {
         device_id: String,
@@ -652,6 +762,7 @@ mod tests {
             },
             has_waiter: true,
             on_timeout: OnTimeout::CallerLimit,
+            raiser: Raiser { connection: Some(RAISER), withdraw_key: None },
         }
     }
 
@@ -1138,6 +1249,65 @@ mod tests {
                 _ => assert!(bypass.reason.unwrap().contains("the relay cannot be reached")),
             }
         }
+    }
+
+    #[test]
+    fn only_the_raiser_takes_an_event_back() {
+        let key = |text: &str| WithdrawKey::new(text).unwrap();
+        let (ours, theirs) = (key(&"k".repeat(32)), key(&"x".repeat(32)));
+        let with_key = |id: &str, bypass: bool| {
+            let mut pending = pending(id, RiskLevel::High, &["dev_a"], bypass);
+            pending.raiser.withdraw_key = Some(ours.clone());
+            pending
+        };
+        let mut core = Core::new();
+        assert!(core.register(with_key("evt_1", true)));
+        assert!(core.register(pending("evt_2", RiskLevel::High, &["dev_a"], true)));
+        assert!(core.register(with_key("evt_3", false)));
+
+        // Another connection that only names the event, or gives another
+        // key, changes nothing.
+        let other = RAISER + 1;
+        assert_eq!(core.take_back(Some("evt_1"), None, other), Err(TakeBackRefusal::NotAllowed));
+        assert_eq!(core.take_back(Some("evt_1"), Some(&theirs), other), Err(TakeBackRefusal::NotAllowed));
+        assert_eq!(core.take_back(Some("evt_2"), None, other), Err(TakeBackRefusal::NotAllowed));
+        // An event raised without a key has none that could match.
+        assert_eq!(core.take_back(Some("evt_2"), Some(&ours), other), Err(TakeBackRefusal::NotAllowed));
+        assert_eq!(core.take_back(None, Some(&theirs), other), Err(TakeBackRefusal::NotFound));
+        assert_eq!(core.take_back(Some("evt_9"), Some(&ours), RAISER), Err(TakeBackRefusal::NotFound));
+        assert_eq!(core.take_back(None, None, RAISER), Err(TakeBackRefusal::Unnamed));
+        assert_eq!(core.len(), 3);
+
+        // The raising connection names its event: `ask`, also in bypass
+        // mode, because the adapter itself says the question is settled.
+        let done = core.take_back(Some("evt_2"), None, RAISER).unwrap();
+        assert_eq!(done.len(), 1);
+        assert_eq!((done[0].outcome.verdict, done[0].outcome.decided_by), (Verdict::Ask, DecidedBy::Withdrawn));
+        assert_eq!(done[0].ending, Ending::Withdrawn);
+        // The key alone, from any connection, ends every event raised with it.
+        let done = core.take_back(None, Some(&ours), other).unwrap();
+        let ids: Vec<_> = done.iter().map(|r| r.event_id.as_str()).collect();
+        assert_eq!(ids, ["evt_1", "evt_3"]);
+        assert!(done.iter().all(|r| r.outcome.verdict == Verdict::Ask && r.had_waiter));
+        assert!(core.is_empty());
+        assert_eq!(core.take_back(None, Some(&ours), other), Err(TakeBackRefusal::NotFound));
+    }
+
+    #[test]
+    fn a_withdraw_key_has_a_form_is_compared_whole_and_is_never_printed() {
+        let secret = "s3cr3t-".repeat(5);
+        let key = WithdrawKey::new(&secret).unwrap();
+        assert!(key.matches(&WithdrawKey::new(&secret).unwrap()));
+        // One character off, at either end, and a key that only starts the same.
+        for other in [format!("X{}", &secret[1..]), format!("{}X", &secret[..secret.len() - 1]), format!("{secret}s")] {
+            assert!(!key.matches(&WithdrawKey::new(&other).unwrap()), "{other}");
+        }
+        assert_eq!(WithdrawKey::new("too-short"), None);
+        assert_eq!(WithdrawKey::new(&"a b".repeat(20)), None);
+        // Nothing that prints the key, or an event that holds it, shows it.
+        let mut waiting = pending("evt_1", RiskLevel::High, &["dev_a"], false);
+        waiting.raiser.withdraw_key = Some(key.clone());
+        assert!(!format!("{key:?} {waiting:?}").contains(&secret));
     }
 
     #[test]

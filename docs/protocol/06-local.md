@@ -120,6 +120,7 @@ call.
 | `diff` | no | A diff summary to show with the request ([07-events.md](07-events.md#diff_summary)). Its `paths` are the files the phone may comment on; the daemon leaves out a path it cannot list and may list fewer |
 | `max_wait_ms` | no | The longest the caller can wait. The daemon answers `ask` before this passes, so the harness never hangs |
 | `mode` | no | `decide` (the default, and the value when the field is left out) or `observe_only`. See [Observe-only requests](#observe-only-requests) |
+| `withdraw_key` | no | A secret the caller chose for this request, with which it can take the request back ([`withdraw`](#withdraw)). 22 to 128 characters from `A-Z a-z 0-9 - _`; any other value is `bad_request` |
 
 The caller does not send a risk level. The daemon works it out and adds it to
 the event.
@@ -240,29 +241,93 @@ Takes back an event the daemon raised for the caller, because the harness
 got its answer some other way: the user answered the harness's own prompt,
 or the action is no longer wanted.
 
+<!-- include: examples/local/request-withdraw-key.json -->
+```json
+{"id":"15","op":"withdraw","withdraw_key":"BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc"}
+```
+
 <!-- include: examples/local/request-withdraw.json -->
 ```json
 {"id":"15","op":"withdraw","event_id":"evt_00000000000000000000000004"}
 ```
 
+| Field | Required | Value |
+|:--|:--|:--|
+| `withdraw_key` | one of the two | The key of the `gate` request to take back |
+| `event_id` | one of the two | The event to take back |
+
 - The event ends. The daemon tells the relay (`event.resolved`), so every
   phone clears it, and a decision that arrives later is not applied.
 - A `gate` request that is still waiting for this event is answered `ask`
   with `decided_by: "withdrawn"`, also in bypass mode.
-- The answer to `withdraw` is `ok`, or the error `not_found` when no such
-  event is waiting (it was decided, has expired, or never existed).
 
-An adapter knows the `event_id` in these ways:
+### Who may withdraw
+
+Only the caller that raised an event may take it back. The reason is the
+second point above: in a session without permission prompts, `ask` lets the
+action run. The identifier of a waiting event is no secret, because `status`
+lists it for every program of the user, so naming the event proves nothing.
+
+A caller shows that the event is its own in one of two ways:
+
+- **By the connection.** It sends `withdraw` with the `event_id` on the
+  connection that sent the `gate` or `notify` which raised the event.
+- **By the key.** It sent a `withdraw_key` with its `gate`, and gives the
+  same key in `withdraw`, on any connection. With the key and no `event_id`,
+  every waiting event that was raised with that key ends. This is how a
+  caller takes back a `gate` that is still waiting: it does not know the
+  event's identifier yet, and it needs no second request on a connection
+  that is busy.
+
+| Request | Answer |
+|:--|:--|
+| Neither field, or a `withdraw_key` that does not have the form of a key | error `bad_request` |
+| `event_id` of an event that is not waiting (decided, expired, or never there) | error `not_found` |
+| `event_id` of a waiting event, from the connection that raised it | `ok` |
+| `event_id` of a waiting event and the key it was raised with | `ok` |
+| `event_id` of a waiting event, from another connection, with no key or another key | error `not_allowed`. Nothing changes |
+| `withdraw_key` alone, and one or more waiting events were raised with it | `ok`. All of them end |
+| `withdraw_key` alone, and no waiting event was raised with it | error `not_found` |
+
+<!-- include: examples/local/response-error-not-allowed.json -->
+```json
+{"id":"15","result":"error","code":"not_allowed","message":"only the caller that raised this event can take it back: send `withdraw` on the connection that sent the `gate`, or give the `withdraw_key` that `gate` carried"}
+```
+
+### The key
+
+The caller makes the key, one for each `gate` request:
+
+- It MUST come from a cryptographic random source and hold at least 128
+  random bits. 32 random bytes in base64url without padding (43 characters)
+  is the form the reference client makes. The daemon can check only the
+  form: 22 to 128 characters from `A-Z a-z 0-9 - _`.
+- It is a secret between the caller and the daemon. A caller MUST NOT write
+  it to a log, a file another program reads, a command line or an
+  environment variable.
+- The daemon keeps it in memory until the event ends, compares it in
+  constant time, and never shows it: not in `status`, not in an answer or an
+  error message, not in its log.
+- A caller SHOULD NOT use a key for more than one request. If it does, a
+  `withdraw` with that key alone ends all of them.
+
+A key adds nothing against a program that can read the caller's memory. See
+[the threat model](../threat-model.md).
+
+### Knowing the event
+
+An adapter that did not send a key knows the `event_id` in these ways:
 
 - the answer to a `gate` with `can_block: false` carries it
-  (`decided_by: "cannot_block"`); this is the main use: the adapter clears
-  the notice when the harness has moved on;
+  (`decided_by: "cannot_block"`): the adapter clears the notice when the
+  harness has moved on. To do that later, on another connection, it sends a
+  `withdraw_key` with the `gate`;
 - `status` lists the events that requests are waiting on, with the
   repository and working directory they come from.
 
 A `gate` that is waiting is also withdrawn when its connection closes, which
-needs no identifier. That stays the simplest way for an adapter that holds
-the connection open while it waits.
+needs no identifier and no key. That stays the simplest way for an adapter
+that holds the connection open while it waits.
 
 ## `notify`
 
@@ -559,6 +624,7 @@ Asks the daemon to stop. The answer is `ok`.
 | `relay_unavailable` | The request needs the relay and it cannot be reached |
 | `expired` | The event or slot named is past its time |
 | `pairing_refused` | The daemon or the relay refused a pairing. Nothing was paired ([Pairing](#pairing)) |
+| `not_allowed` | The caller may not do this: a `withdraw` of an event that another caller raised ([Who may withdraw](#who-may-withdraw)) |
 | `internal` | The daemon failed |
 
 `message` is for people and logs. The code defines the names; which request

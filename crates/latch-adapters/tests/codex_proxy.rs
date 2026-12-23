@@ -128,6 +128,11 @@ impl Rig {
     }
 }
 
+/// The proxy's log under a Latch home directory, or an empty string.
+fn kit_log(home: &Path) -> String {
+    std::fs::read_to_string(home.join("logs").join("hooks.log")).unwrap_or_default()
+}
+
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
@@ -418,6 +423,72 @@ fn the_front_end_wins_when_it_answers_first() {
     std::thread::sleep(Duration::from_millis(1400));
     rig.nothing_more_for_server();
     rig.nothing_more_for_client();
+}
+
+/// When somebody else answers an approval, the question Latch sent to the
+/// phone is taken back at once: the phone stops showing it and no decision
+/// can be given for an action that has already run or been refused.
+#[test]
+fn a_request_answered_elsewhere_is_taken_back_from_the_daemon() {
+    for answered_by_front_end in [true, false] {
+        let scratch = Scratch::new();
+        let daemon = FakeDaemon::holding(&scratch.path);
+        let mut rig = Rig::start(env_in(&scratch.path));
+        rig.server_says(&fixture_line("command_approval.json"));
+        rig.client_hears();
+        let Operation::Gate { withdraw_key: Some(key), .. } = daemon.gates(1).remove(0) else {
+            panic!("the gate carries no withdraw key")
+        };
+        assert!(latch_proto::local::is_valid_withdraw_key(&key));
+        if answered_by_front_end {
+            let answer = b"{\"id\":41,\"result\":{\"decision\":\"accept\"}}\n";
+            rig.client_says(answer);
+            assert_eq!(text(&rig.server_hears()), text(answer));
+        } else {
+            let resolved = format!(
+                "{{\"method\":\"serverRequest/resolved\",\"params\":{{\"threadId\":\"{THREAD}\",\"requestId\":41}}}}\n"
+            );
+            rig.server_says(resolved.as_bytes());
+            assert_eq!(text(&rig.client_hears()), resolved);
+        }
+        // The daemon is told, with the key of that one request and nothing else.
+        assert_eq!(daemon.others(1), [Operation::Withdraw { event_id: None, withdraw_key: Some(key.clone()) }]);
+        // The daemon then ends the gate the way the real one does.
+        daemon.answer(0, outcome(Verdict::Ask, DecidedBy::Withdrawn, None));
+        rig.nothing_more_for_server();
+        rig.nothing_more_for_client();
+        // The key is a secret: the proxy's log does not hold it.
+        assert!(!kit_log(&scratch.path).contains(&key));
+    }
+}
+
+/// Each approval has a key of its own.
+#[test]
+fn every_approval_has_its_own_withdraw_key() {
+    let scratch = Scratch::new();
+    let daemon = FakeDaemon::holding(&scratch.path);
+    let mut rig = Rig::start(env_in(&scratch.path));
+    rig.server_says(&fixture_line("command_approval.json"));
+    rig.client_hears();
+    daemon.gates(1);
+    rig.server_says(&fixture_line("file_change_approval.json"));
+    rig.client_hears();
+    let keys: Vec<String> = daemon
+        .gates(2)
+        .into_iter()
+        .map(|gate| match gate {
+            Operation::Gate { withdraw_key: Some(key), .. } => key,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_ne!(keys[0], keys[1]);
+    // The second is answered by the front end: only its question is taken back.
+    let answer = b"{\"id\":43,\"result\":{\"decision\":\"accept\"}}\n";
+    rig.client_says(answer);
+    assert_eq!(text(&rig.server_hears()), text(answer));
+    assert_eq!(daemon.others(1), [Operation::Withdraw { event_id: None, withdraw_key: Some(keys[1].clone()) }]);
+    daemon.answer(0, outcome(Verdict::Allow, DecidedBy::Phone, None));
+    assert_eq!(parsed(&rig.server_hears()), json!({"id": 41, "result": {"decision": "accept"}}));
 }
 
 #[test]

@@ -464,6 +464,13 @@
         "op": {
           "const": "gate",
           "type": "string"
+        },
+        "withdraw_key": {
+          "description": "A secret the caller chose for this request, so that it can take\nthe request back later with `withdraw`, also from another\nconnection and before it knows the event's identifier. See\n[`new_withdraw_key`] and [`is_valid_withdraw_key`]. The daemon\nnever shows it: not in `status`, not in an answer, not in a log.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -537,19 +544,29 @@
       "type": "object"
     },
     {
-      "description": "Takes back an event the daemon sent to the phones for the caller:\nthe harness got its answer some other way. The event ends on every\nphone, and a `gate` that still waits for it is answered `ask`.",
+      "description": "Takes back an event the daemon sent to the phones for the caller:\nthe harness got its answer some other way. The event ends on every\nphone, and a `gate` that still waits for it is answered `ask`.\n\nOnly the caller that raised the event may do this. It shows that it\nis that caller in one of two ways: it sends `withdraw` on the\nconnection its `gate` was sent on and names the event, or it gives\nthe `withdraw_key` it sent with that `gate`. At least one of the two\nfields is needed.",
       "properties": {
         "event_id": {
-          "type": "string"
+          "description": "The event to take back.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "op": {
           "const": "withdraw",
           "type": "string"
+        },
+        "withdraw_key": {
+          "description": "The key of the `gate` request to take back. Without `event_id`,\nevery waiting event raised with this key ends.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
-        "op",
-        "event_id"
+        "op"
       ],
       "type": "object"
     },

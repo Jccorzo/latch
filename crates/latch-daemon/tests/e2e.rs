@@ -1526,7 +1526,9 @@ async fn a_used_up_quota_is_answered_without_asking_the_relay() {
     world.stop().await;
 }
 
-/// An adapter takes back a request the harness answered itself.
+/// An adapter takes back a request the harness answered itself. It shows
+/// that the request is its own with the key it sent along. What another
+/// program can and cannot do is in `tests/security.rs`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_adapter_can_withdraw_a_request() {
     let world = World::start().await;
@@ -1535,9 +1537,12 @@ async fn an_adapter_can_withdraw_a_request() {
     // A request that waits: the phone is cleared, and the waiting call gets
     // `ask`, also in bypass mode, because the adapter says it is settled.
     for request in [Gate::bash(MEDIUM), Gate::bash(HIGH).bypass()] {
-        let gate = world.gate(request);
+        let key = latch_proto::local::new_withdraw_key();
+        let gate = world.gate(Gate { withdraw_key: Some(key.clone()), ..request });
         let event = phone.next_event().await;
-        let withdraw = Operation::Withdraw { event_id: event.event_id.clone() };
+        // On a connection of its own, while the `gate` still waits and the
+        // adapter has not been told the event's identifier.
+        let withdraw = Operation::Withdraw { event_id: None, withdraw_key: Some(key) };
         assert_eq!(world.call(withdraw.clone()).await, Outcome::Ok);
         let outcome = answer(gate).await;
         assert_eq!(verdict(&outcome), (Verdict::Ask, DecidedBy::Withdrawn));
@@ -1548,7 +1553,8 @@ async fn an_adapter_can_withdraw_a_request() {
         // The relay no longer takes a decision for it.
         assert!(phone.decide(&event, DecisionKind::Approve, biometric()).await.is_err());
         // Taking it back twice is an error, and so is an unknown event.
-        for operation in [withdraw, Operation::Withdraw { event_id: "evt_unknown".into() }] {
+        let unknown = Operation::Withdraw { event_id: Some("evt_unknown".into()), withdraw_key: None };
+        for operation in [withdraw, unknown] {
             match world.call(operation).await {
                 Outcome::Error { code: LocalErrorCode::NotFound, .. } => {}
                 other => panic!("{other:?}"),
@@ -1557,8 +1563,10 @@ async fn an_adapter_can_withdraw_a_request() {
     }
 
     // A notice from an adapter that cannot block: its answer names the
-    // event, and the adapter clears it when the harness has moved on.
-    let mut request = Gate::bash(MEDIUM).operation();
+    // event, and the adapter clears it when the harness has moved on. That
+    // is a later call on another connection, so it needs the key too.
+    let key = latch_proto::local::new_withdraw_key();
+    let mut request = Gate { withdraw_key: Some(key.clone()), ..Gate::bash(MEDIUM) }.operation();
     if let Operation::Gate { capabilities, .. } = &mut request {
         capabilities.can_block = false;
     }
@@ -1568,7 +1576,13 @@ async fn an_adapter_can_withdraw_a_request() {
     };
     let event = phone.next_event().await;
     assert_eq!(event.event_id, event_id);
-    assert_eq!(world.call(Operation::Withdraw { event_id: event_id.clone() }).await, Outcome::Ok);
+    let without_key = Operation::Withdraw { event_id: Some(event_id.clone()), withdraw_key: None };
+    match world.call(without_key).await {
+        Outcome::Error { code: LocalErrorCode::NotAllowed, .. } => {}
+        other => panic!("{other:?}"),
+    }
+    let with_key = Operation::Withdraw { event_id: Some(event_id.clone()), withdraw_key: Some(key) };
+    assert_eq!(world.call(with_key).await, Outcome::Ok);
     phone.wait_resolved(&event_id).await;
     world.stop().await;
 }

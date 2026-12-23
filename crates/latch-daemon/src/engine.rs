@@ -72,7 +72,8 @@ use tokio::time::Instant;
 
 use crate::config::Settings;
 use crate::core::{
-    action_digest, no_decision, timeout_outcome, Core, Directive, Ending, LocalRefusal, OnTimeout, Pending, Resolution,
+    action_digest, no_decision, timeout_outcome, Core, Directive, Ending, LocalRefusal, OnTimeout, Pending, Raiser,
+    Resolution, TakeBackRefusal, WithdrawKey,
 };
 use crate::display::{self, Shown};
 use crate::log::Logger;
@@ -391,8 +392,21 @@ pub(crate) struct Engine {
 const DIRECTIVE_LIFETIME_MS: u64 = 60 * 60 * 1000;
 /// Most sessions for which such an answer is kept.
 const MAX_DIRECTIVES: usize = 64;
+/// One `gate` request: its fields, and who sent it.
+struct GateCall {
+    agent: AgentInfo,
+    action: ActionInput,
+    capabilities: Capabilities,
+    diff: Option<DiffSummary>,
+    max_wait_ms: Option<u64>,
+    mode: GateMode,
+    raiser: Raiser,
+}
+
 /// Longest text of a configuration problem in `status`.
 const MAX_PROBLEM_CHARS: usize = 300;
+/// The answer to a withdraw key of the wrong form. It never repeats the key.
+const BAD_WITHDRAW_KEY: &str = "`withdraw_key` must be 22 to 128 characters from A-Z, a-z, 0-9, `-` and `_`";
 
 /// What a request was judged to be, before anything is sent.
 struct Prepared {
@@ -817,8 +831,10 @@ impl Engine {
         }
     }
 
-    /// Answers one local request.
-    pub(crate) async fn handle(self: &Arc<Self>, operation: Operation) -> Outcome {
+    /// Answers one local request. `connection` numbers the local connection
+    /// the request came in on: an event can be taken back on the connection
+    /// that raised it.
+    pub(crate) async fn handle(self: &Arc<Self>, operation: Operation, connection: u64) -> Outcome {
         match operation {
             Operation::Hello { client, local_protocol_version } => {
                 if local_protocol_version != LOCAL_PROTOCOL_VERSION {
@@ -833,24 +849,52 @@ impl Engine {
                     local_protocol_version: LOCAL_PROTOCOL_VERSION,
                 }
             }
-            Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode } => {
-                Outcome::Gate { outcome: self.gate(agent, action, capabilities, diff, max_wait_ms, mode).await }
+            Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, withdraw_key } => {
+                // The key is checked before anything else, and the answer
+                // does not repeat it.
+                let withdraw_key = match withdraw_key.as_deref().map(WithdrawKey::new) {
+                    Some(None) => return error(LocalErrorCode::BadRequest, BAD_WITHDRAW_KEY),
+                    Some(key) => key,
+                    None => None,
+                };
+                let raiser = Raiser { connection: Some(connection), withdraw_key };
+                let call = GateCall { agent, action, capabilities, diff, max_wait_ms, mode, raiser };
+                Outcome::Gate { outcome: self.gate(call).await }
             }
             Operation::Notify { agent, notice, capabilities } => {
-                self.notify(agent, notice, capabilities).await;
+                self.notify(agent, notice, capabilities, connection).await;
                 Outcome::Ok
             }
             Operation::Status => Outcome::Status { status: Box::new(self.status().await) },
             Operation::Away { mode, duration_ms } => self.away(mode, duration_ms).await,
-            Operation::Withdraw { event_id } => {
-                let taken_back = self.state().core.take_back(&event_id);
+            Operation::Withdraw { event_id, withdraw_key } => {
+                let key = match withdraw_key.as_deref().map(WithdrawKey::new) {
+                    Some(None) => return error(LocalErrorCode::BadRequest, BAD_WITHDRAW_KEY),
+                    Some(key) => key,
+                    None => None,
+                };
+                let taken_back = self.state().core.take_back(event_id.as_deref(), key.as_ref(), connection);
                 match taken_back {
-                    Some(resolution) => {
-                        self.log.info("gate.withdrawn", &[("event_id", json!(event_id))]);
-                        self.finish(resolution).await;
+                    Ok(resolutions) => {
+                        for resolution in resolutions {
+                            self.log.info("gate.withdrawn", &[("event_id", json!(resolution.event_id))]);
+                            self.finish(resolution).await;
+                        }
                         Outcome::Ok
                     }
-                    None => error(LocalErrorCode::NotFound, "no such event is waiting"),
+                    Err(TakeBackRefusal::Unnamed) => {
+                        error(LocalErrorCode::BadRequest, "`withdraw` needs `event_id` or `withdraw_key`")
+                    }
+                    Err(TakeBackRefusal::NotFound) => error(LocalErrorCode::NotFound, "no such event is waiting"),
+                    Err(TakeBackRefusal::NotAllowed) => {
+                        // Logged with the event, never with a key.
+                        self.log.warn("gate.withdraw_refused", &[("event_id", json!(event_id))]);
+                        error(
+                            LocalErrorCode::NotAllowed,
+                            "only the caller that raised this event can take it back: send `withdraw` on the \
+                             connection that sent the `gate`, or give the `withdraw_key` that `gate` carried",
+                        )
+                    }
                 }
             }
             Operation::Resolve { event_id, allow, reason } => {
@@ -1085,15 +1129,8 @@ impl Engine {
         }
     }
 
-    async fn gate(
-        self: &Arc<Self>,
-        agent: AgentInfo,
-        action: ActionInput,
-        capabilities: Capabilities,
-        diff: Option<DiffSummary>,
-        max_wait_ms: Option<u64>,
-        mode: GateMode,
-    ) -> GateOutcome {
+    async fn gate(self: &Arc<Self>, call: GateCall) -> GateOutcome {
+        let GateCall { agent, action, capabilities, diff, max_wait_ms, mode, raiser } = call;
         let started = Instant::now();
         let now = unix_ms();
         let bypass = agent.bypass_mode;
@@ -1281,6 +1318,7 @@ impl Engine {
             context: prepared.context.clone(),
             has_waiter: !notice_only,
             on_timeout,
+            raiser,
         };
         if notice_only {
             if !self.state().core.register(pending) {
@@ -1393,7 +1431,7 @@ impl Engine {
 
     /// Sends a notice to the phones. Nothing waits for an answer, and a
     /// notice that cannot be sent now is dropped.
-    async fn notify(self: &Arc<Self>, agent: AgentInfo, notice: Notice, capabilities: Capabilities) {
+    async fn notify(self: &Arc<Self>, agent: AgentInfo, notice: Notice, capabilities: Capabilities, connection: u64) {
         let now = unix_ms();
         let kind = match &notice {
             Notice::RunComplete { .. } => "run_complete",
@@ -1502,6 +1540,7 @@ impl Engine {
                 },
                 has_waiter: false,
                 on_timeout: OnTimeout::CallerLimit,
+                raiser: Raiser { connection: Some(connection), withdraw_key: None },
             };
             if !self.state().core.register(pending) {
                 return dropped("too many requests are waiting");

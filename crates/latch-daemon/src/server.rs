@@ -27,7 +27,7 @@
 
 #[cfg(unix)]
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -267,10 +267,16 @@ async fn peer_gone(_: &tokio::sync::Mutex<WriteHalf>) -> bool {
     true
 }
 
+/// Gives every connection a number of its own. A number is never used twice
+/// while the daemon runs, so an event is tied to the one connection that
+/// raised it.
+static NEXT_CONNECTION: AtomicU64 = AtomicU64::new(1);
+
 async fn connection(stream: Stream, engine: Arc<Engine>, in_flight: Arc<InFlight>) {
     if !is_own_user(&stream, &engine) {
         return engine.log.warn("socket.peer_refused", &[]);
     }
+    let number = NEXT_CONNECTION.fetch_add(1, Ordering::Relaxed);
     let (read, write) = split(stream);
     let writer = Arc::new(tokio::sync::Mutex::new(write));
     let max = engine.settings.max_request_bytes;
@@ -316,7 +322,7 @@ async fn connection(stream: Stream, engine: Arc<Engine>, in_flight: Arc<InFlight
         let started_slots = started_slots.clone();
         requests.spawn(async move {
             let Request { id, operation } = request;
-            let handled = std::panic::AssertUnwindSafe(engine.handle(operation)).catch_unwind().await;
+            let handled = std::panic::AssertUnwindSafe(engine.handle(operation, number)).catch_unwind().await;
             let outcome = handled.unwrap_or_else(|_| {
                 engine.log.error("request.panicked", &[]);
                 Outcome::Error { code: LocalErrorCode::Internal, message: "the daemon failed on this request".into() }

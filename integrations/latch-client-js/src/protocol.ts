@@ -4,6 +4,8 @@
  * is in this file.
  */
 
+import { randomBytes } from "node:crypto";
+
 /**
  * The protocol versions this client can speak, best first. `hello` offers the
  * first one; when the daemon does not speak it, the next one is tried.
@@ -100,8 +102,18 @@ export type Notice =
 /** The operations of protocol version 1 that plugins use. */
 export type Operation =
   | { op: "hello"; client: string; local_protocol_version: number }
-  | ({ op: "gate"; max_wait_ms?: number } & GateRequest)
+  | ({ op: "gate"; max_wait_ms?: number; withdraw_key?: string } & GateRequest)
+  | { op: "withdraw"; withdraw_key: string }
   | { op: "notify"; agent: AgentInfo; notice: Notice; capabilities?: Capabilities };
+
+/**
+ * A new withdraw key for one gate request: 256 random bits as 43 characters
+ * of base64url. Whoever holds the key can take the request back, so keep it
+ * in memory only: never in a log, a file or an environment variable.
+ */
+export function newWithdrawKey(): string {
+  return randomBytes(32).toString("base64url");
+}
 
 /** One reply line. */
 export interface Reply {

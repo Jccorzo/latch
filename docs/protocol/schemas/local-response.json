@@ -311,6 +311,11 @@
           "const": "pairing_refused",
           "description": "The daemon refused a pairing: the phone's answer failed a check, the\ndevice is already paired, too many devices are paired, or the relay\nrefused it. Nothing was paired; start again with `pair.start`.",
           "type": "string"
+        },
+        {
+          "const": "not_allowed",
+          "description": "The caller may not do this. Given to a `withdraw` that names an event\nanother connection raised and does not give that event's key.",
+          "type": "string"
         }
       ]
     },

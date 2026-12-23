@@ -172,7 +172,8 @@ running cannot.
 | Policy denies | denied | denied |
 | Daemon not running, or too slow, or the hook fails | harness's own prompt | **the action runs, nobody is asked** |
 | The call is larger than 16 MiB, the hook's limit | harness's own prompt | **the action runs, nobody is asked** |
-| A program on this machine withdraws the request | harness's own prompt | **the action runs, nobody is asked** |
+| The adapter that raised the request withdraws it | harness's own prompt | the adapter decides: it says the question is settled |
+| Another program tries to withdraw the request | refused: the request keeps waiting | refused: the request keeps waiting |
 | Relay not reachable, or it does not accept the request within 3 seconds | harness's own prompt | denied |
 | No phone paired | harness's own prompt | denied |
 | `latch away off` | harness's own prompt | denied |

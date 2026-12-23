@@ -1,0 +1,1 @@
+{"id":"15","result":"error","code":"not_allowed","message":"only the caller that raised this event can take it back: send `withdraw` on the connection that sent the `gate`, or give the `withdraw_key` that `gate` carried"}

@@ -17,7 +17,9 @@
 //!   Latch decides, the proxy answers the server and drops the front end's
 //!   own answer if one still comes. When Latch has no answer (`ask`, no
 //!   daemon, a slow or broken daemon), nothing happens and the front end's
-//!   prompt decides.
+//!   prompt decides. When the front end or another client answers first,
+//!   the proxy takes its question back from `latchd` with the withdraw key
+//!   it sent along, so that the phone stops showing it.
 //! - The only line the proxy writes itself is that answer, to the server.
 //!   It writes nothing of its own to the front end. The front end learns
 //!   that its prompt is no longer needed from the `serverRequest/resolved`
@@ -29,16 +31,17 @@
 //!   the app-server's input is closed and what it still writes is passed on
 //!   until it closes too, or [`ProxyEnv::drain_grace`] has passed.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::ffi::OsString;
 use std::io::{BufReader, Read, Write};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use latch_proto::event::{AgentInfo, RunSummary};
-use latch_proto::local::Notice;
+use latch_proto::local::{new_withdraw_key, Notice};
 
 use super::approval::{ApprovalRequest, Session, CAPABILITIES};
 use super::protocol::{
@@ -49,7 +52,7 @@ use crate::bridge::child::run_child;
 use crate::bridge::lines::{close, lock, pass_long_line, read_frame, write_line, writer, Frame, Writer};
 use crate::bridge::rpc::{bare_result_line, params_of, Head, Id};
 use crate::codex::{HARNESS, RPC_ADAPTER};
-use crate::daemon::{ask, decision_summary, label, shorten, tell};
+use crate::daemon::{ask_with_key, decision_summary, label, shorten, take_back, tell};
 use crate::failopen::{panic_message, Deadline};
 use crate::hooklog::{default_log_path, HookLog};
 use crate::repo::repo_info;
@@ -231,7 +234,7 @@ struct Shared {
 #[derive(Default)]
 struct State {
     /// Approval requests sent to the daemon and not answered by anyone yet.
-    pending: HashSet<Id>,
+    pending: HashMap<Id, Waiting>,
     /// Requests Latch answered. The front end's answer to one of these is
     /// dropped.
     latch_answered: VecDeque<Id>,
@@ -240,6 +243,48 @@ struct State {
     session: Session,
     /// The last directory seen for a thread, for events that carry none.
     thread_cwd: HashMap<String, String>,
+}
+
+/// What the proxy keeps for an approval request that is with the daemon.
+struct Waiting {
+    /// The secret sent with the question, with which it can be taken back.
+    /// It is never logged.
+    withdraw_key: String,
+    /// Set when the daemon has answered the question, or could not be asked.
+    over: Arc<AtomicBool>,
+}
+
+/// How often a question that the daemon does not know yet is taken back
+/// again, and how long to wait in between: the answer from somewhere else
+/// can come before the question has reached the daemon.
+const TAKE_BACK_TRIES: u32 = 10;
+const TAKE_BACK_PAUSE: Duration = Duration::from_millis(200);
+
+/// Somebody else answered request `id`: forgets it, and takes the question
+/// back from the daemon on a thread of its own, so that the phones stop
+/// showing it. Latch's own answer, if one still comes, is dropped.
+fn answered_elsewhere(shared: &Arc<Shared>, id: &Id) {
+    let Some(waiting) = lock(&shared.state).pending.remove(id) else { return };
+    let worker = Arc::clone(shared);
+    let spawned = std::thread::Builder::new().name("latch-codex-withdraw".into()).spawn(move || {
+        for _ in 0..TAKE_BACK_TRIES {
+            if waiting.over.load(Ordering::SeqCst) {
+                return;
+            }
+            let deadline = Deadline::after(Instant::now(), worker.env.notify_deadline);
+            match take_back(&worker.env.socket_path, CLIENT_NAME, &waiting.withdraw_key, deadline) {
+                Ok(true) => return worker.log.info("an approval that was answered elsewhere was taken back"),
+                // Not with the daemon yet, or already over.
+                Ok(false) => std::thread::sleep(TAKE_BACK_PAUSE),
+                Err(problem) => {
+                    return worker.log.warn(&format!("an approval answered elsewhere was not taken back: {problem}"))
+                }
+            }
+        }
+    });
+    if let Err(error) = spawned {
+        shared.log.warn(&format!("an approval answered elsewhere was not taken back: no thread: {error}"));
+    }
 }
 
 /// What kind of message a line is, for the Codex protocol: an `id` is a
@@ -260,7 +305,7 @@ fn is_codex_id(id: &Id) -> bool {
 }
 
 /// Front end to app-server.
-fn pump_client<R: Read>(shared: &Shared, from_client: R) -> ProxyEnd {
+fn pump_client<R: Read>(shared: &Arc<Shared>, from_client: R) -> ProxyEnd {
     let mut reader = BufReader::new(from_client);
     let mut line = Vec::new();
     let mut odd_lines = 0;
@@ -287,17 +332,20 @@ fn pump_client<R: Read>(shared: &Shared, from_client: R) -> ProxyEnd {
 
 /// Looks at a line from the front end. `false` means the line is dropped:
 /// it answers a request that Latch already answered.
-fn client_line_passes(shared: &Shared, line: &[u8], odd_lines: &mut u32) -> bool {
+fn client_line_passes(shared: &Arc<Shared>, line: &[u8], odd_lines: &mut u32) -> bool {
     match head(line) {
         Some(Head::Response { id }) => {
-            let mut state = lock(&shared.state);
-            if let Some(position) = state.latch_answered.iter().position(|answered| *answered == id) {
-                state.latch_answered.remove(position);
-                shared.log.info("the front end's answer to a request Latch already answered was dropped");
-                return false;
+            {
+                let mut state = lock(&shared.state);
+                if let Some(position) = state.latch_answered.iter().position(|answered| *answered == id) {
+                    state.latch_answered.remove(position);
+                    shared.log.info("the front end's answer to a request Latch already answered was dropped");
+                    return false;
+                }
             }
-            // The front end decided first. Latch's answer, if one comes, is dropped.
-            state.pending.remove(&id);
+            // The front end decided first. Latch's answer, if one comes, is
+            // dropped, and the phones are told the question is over.
+            answered_elsewhere(shared, &id);
         }
         Some(Head::Request { method, .. }) if method == INITIALIZE => {
             let client = params_of(line).and_then(|params| serde_json::from_value::<InitializeParams>(params).ok());
@@ -366,12 +414,16 @@ struct PendingGate {
     request: ApprovalRequest,
     gate: crate::daemon::GateRequest,
     method: String,
+    /// The secret with which the question can be taken back.
+    withdraw_key: String,
+    /// Set when the daemon has answered, or could not be asked.
+    over: Arc<AtomicBool>,
 }
 
 /// Looks at a line from the app-server before it is passed on. An approval
 /// request is registered here, so that an answer from the front end, however
 /// fast, is seen as "the front end decided first".
-fn inspect_server_line(shared: &Shared, line: &[u8], odd_lines: &mut u32) -> FollowUp {
+fn inspect_server_line(shared: &Arc<Shared>, line: &[u8], odd_lines: &mut u32) -> FollowUp {
     let params = || params_of(line);
     match head(line) {
         Some(Head::Request { id, method }) => {
@@ -403,7 +455,7 @@ fn inspect_server_line(shared: &Shared, line: &[u8], odd_lines: &mut u32) -> Fol
                 .and_then(|p| serde_json::from_value::<ServerRequestResolvedParams>(p).ok())
                 .and_then(|params| Id::from_value(&params.request_id));
             if let Some(id) = resolved {
-                lock(&shared.state).pending.remove(&id);
+                answered_elsewhere(shared, &id);
             }
             FollowUp::Nothing
         }
@@ -447,19 +499,24 @@ fn register_gate(shared: &Shared, id: Id, request: ApprovalRequest, method: &str
     }
     let gate = request.gate(&state.session, state.thread_cwd.get(&thread).map(String::as_str));
     state.gates_running += 1;
-    state.pending.insert(id.clone());
-    Some(PendingGate { id, request, gate, method })
+    let waiting = Waiting { withdraw_key: new_withdraw_key(), over: Arc::new(AtomicBool::new(false)) };
+    let (withdraw_key, over) = (waiting.withdraw_key.clone(), Arc::clone(&waiting.over));
+    state.pending.insert(id.clone(), waiting);
+    Some(PendingGate { id, request, gate, method, withdraw_key, over })
 }
 
 /// Sends a registered approval request to the daemon on a new thread.
 fn spawn_gate(shared: &Arc<Shared>, pending: PendingGate) {
-    let PendingGate { id, request, gate, method } = pending;
+    let PendingGate { id, request, gate, method, withdraw_key, over } = pending;
     let worker = Arc::clone(shared);
     let worker_id = id.clone();
     let spawned = std::thread::Builder::new().name("latch-codex-gate".into()).spawn(move || {
         let deadline = Deadline::after(Instant::now(), worker.env.gate_deadline);
         let asked = Instant::now();
-        let answer = catch_unwind(AssertUnwindSafe(|| ask(&worker.env.socket_path, CLIENT_NAME, gate, deadline)));
+        let answer = catch_unwind(AssertUnwindSafe(|| {
+            ask_with_key(&worker.env.socket_path, CLIENT_NAME, gate, deadline, Some(withdraw_key))
+        }));
+        over.store(true, Ordering::SeqCst);
         lock(&worker.state).gates_running -= 1;
         let outcome = match answer {
             Ok(Ok(outcome)) => outcome,
@@ -484,7 +541,7 @@ fn spawn_gate(shared: &Arc<Shared>, pending: PendingGate) {
         };
         {
             let mut state = lock(&worker.state);
-            if !state.pending.remove(&worker_id) {
+            if state.pending.remove(&worker_id).is_none() {
                 worker.log.info(&format!("{summary}; not used: the request was already answered"));
                 return;
             }

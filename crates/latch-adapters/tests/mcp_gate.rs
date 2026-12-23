@@ -169,7 +169,9 @@ fn an_allowed_call_is_sent_on_as_it_came() {
     assert_eq!(text(&rig.client_hears()), text(&mcp("tools_call_response.json")));
 
     let seen = operations(&daemon, 1);
-    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode } = &seen[0] else { panic!("{seen:?}") };
+    let Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, .. } = &seen[0] else {
+        panic!("{seen:?}")
+    };
     assert_eq!(agent.adapter, "A4");
     assert_eq!(agent.harness, "ExampleClient");
     assert_eq!(agent.version.as_deref(), Some("1.0.0"));

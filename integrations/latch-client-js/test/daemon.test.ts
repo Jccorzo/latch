@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { gateOrFallThrough, LatchClient } from "../dist/index.js";
+import { gateOrFallThrough, LatchClient, LatchError, newWithdrawKey } from "../dist/index.js";
 import { noLatchd, startLatchd } from "./support.ts";
 
 test("works with the real daemon", { skip: noLatchd() }, async () => {
@@ -25,6 +25,16 @@ test("works with the real daemon", { skip: noLatchd() }, async () => {
     const allowed = await client.gate(call("git status"), { timeoutMs: 10_000 });
     assert.deepEqual(allowed, { verdict: "allow", decided_by: "policy" });
     await client.notify(agent, { kind: "run_complete", summary: { outcome: "completed" } }, { timeoutMs: 5000 });
+    // A gate may carry a withdraw key. Nothing waits here, so there is
+    // nothing to take back, and a key of the wrong form is refused.
+    const key = newWithdrawKey();
+    const keyed = await client.gate(call("git status"), { timeoutMs: 10_000, withdrawKey: key });
+    assert.deepEqual(keyed, { verdict: "allow", decided_by: "policy" });
+    assert.equal(await client.withdraw(key, { timeoutMs: 5000 }), false);
+    await assert.rejects(
+      client.withdraw("short", { timeoutMs: 5000 }),
+      (error: unknown) => error instanceof LatchError && error.code === "bad_request",
+    );
     client.close();
 
     // No phone is paired, so a call that needs a person is left to the harness.
