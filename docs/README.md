@@ -2,7 +2,7 @@
 
 Latch is in early development. Nothing is released, and nobody outside the
 project has reviewed its security. These documents describe the code in this
-repository as it is. Where something is planned and not built, they say so.
+repository as it is. Where something is not built or not verified, they say so.
 
 ## For users
 
@@ -12,8 +12,8 @@ repository as it is. Where something is planned and not built, they say so.
 | [getting-started.md](getting-started.md) | How to build Latch and approve a first request, with the relay and test phone in this repository |
 | [how-it-works.md](how-it-works.md) | What happens to one tool call, who can see what, and what happens when a part fails |
 | [configuration.md](configuration.md) | Every key of `daemon.toml`, `config.toml` and `.latch.toml` |
-| [commands.md](commands.md) | Every command and flag of the five programs |
-| [adapters.md](adapters.md) | Which coding agents Latch connects to, and which it does not yet |
+| [commands.md](commands.md) | Every command and flag of the programs |
+| [adapters.md](adapters.md) | Which coding agents Latch connects to, what each adapter can do, and what was really run |
 | [migration/](migration/README.md) | Moving to Latch from another way of approving actions |
 | [troubleshooting.md](troubleshooting.md) | What a message means and what to do |
 | [faq.md](faq.md) | Short answers |
@@ -38,7 +38,8 @@ repository as it is. Where something is planned and not built, they say so.
 | [protocol/06-local.md](protocol/06-local.md) | The local socket protocol, for adapters and embedding applications |
 | [Claude Code adapter](../crates/latch-adapters/docs/claude-code.md) | What is known about Claude Code's hooks, and what is still to verify |
 | [Codex adapter](../crates/latch-adapters/docs/codex.md) | The same for Codex |
-| [Compatibility lab](../compat/README.md) | Which tools have been tested, and how to add a result |
+| [Other adapters](adapters.md) | One document for each adapter is linked there |
+| [Compatibility lab](../compat/README.md) | How a tool is tested, and how to add a result. 0 of 620 are tested |
 
 ## Checking the links
 
