@@ -6820,6 +6820,30 @@
       "expected_error": "expired"
     },
     {
+      "name": "decided_before_issued",
+      "description": "decided_at_unix_ms is one millisecond more than five minutes before issued_at_unix_ms.",
+      "event": "approval_medium",
+      "signed": {
+        "event_id": "evt_00000000000000000000000004",
+        "workstation_id": "wks_00000000000000000000000001",
+        "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+        "decision": "APPROVE",
+        "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+        "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+        "decided_at_unix_ms": 1799999699999,
+        "nonce": "oKGio6SlpqeoqaqrrK2urw",
+        "user_presence": "device_unlocked",
+        "signature": {
+          "alg": "ES256",
+          "sig": "MEQCIBOqirMcvsCqtThCb4YKmA4vFrwaJd3gyhkQmyIYaIKGAiABT4IfP9mFMsFdfXsu2ZahsMDP8OLpba1bMmDFwdaKlw"
+        }
+      },
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "decision_key_hex": "041e18532fd4754c02f3041d9c75ceb33b83ffd81ac7ce4fe882ccb1c98bc5896ea46c311c4e2ff40dd96a3653e6e45445d32dfe486eced75c7a90c6a18881c0a3",
+      "now_unix_ms": 1800000031500,
+      "expected_error": "decided_before_issued"
+    },
+    {
       "name": "kind_not_for_event_type",
       "description": "REVERT does not answer an APPROVAL_REQUEST.",
       "event": "approval_medium",

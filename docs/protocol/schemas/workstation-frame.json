@@ -164,6 +164,7 @@
               "event.send",
               "event.resolved",
               "decision.ack",
+              "message.send",
               "blob.request",
               "device.revoke",
               "session.broken.send",
@@ -351,8 +352,14 @@
       "type": "object"
     },
     {
-      "description": "The event was decided; clear it on every device.",
+      "description": "The event is over; clear it on every device. `deliveries` holds one\nenvelope for each device that is told how it ended: the plaintext is\na `decision_result` message. May be left out.",
       "properties": {
+        "deliveries": {
+          "items": {
+            "$ref": "#/$defs/Delivery"
+          },
+          "type": "array"
+        },
         "event_id": {
           "type": "string"
         },
@@ -368,13 +375,12 @@
       "type": "object"
     },
     {
-      "description": "The workstation is done with the decision the relay passed it for\nthis event from this device: the relay stops delivering it. It says\nnothing about whether the decision was accepted.",
+      "description": "The workstation is done with the decision the relay passed it under\nthis number (`decision.seq`): the relay stops delivering it. It says\nnothing about whether the decision was accepted.",
       "properties": {
-        "device_id": {
-          "type": "string"
-        },
-        "event_id": {
-          "type": "string"
+        "seq": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
         },
         "type": {
           "const": "decision.ack",
@@ -383,8 +389,44 @@
       },
       "required": [
         "type",
-        "event_id",
-        "device_id"
+        "seq"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "An envelope for one device that is not an event: the result of a\ndecision while the event stays open, the result of a command. It\ncounts against no push quota. The relay keeps it until the device\nhas fetched it or until `expires_at_unix_ms`.",
+      "properties": {
+        "alert": {
+          "description": "Asks the relay to announce the message with an alert push.\nWithout it the relay sends no push for the message.",
+          "type": "boolean"
+        },
+        "ciphertext": {
+          "type": "string"
+        },
+        "device_id": {
+          "type": "string"
+        },
+        "expires_at_unix_ms": {
+          "description": "When the relay drops the message. Not later than\n[`MAX_MESSAGE_LIFETIME_MS`] from now, and not later than any\ntime of expiry inside the envelope.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "message_id": {
+          "description": "Chosen by the workstation. A frame sent again with the same\nidentifier is stored once.",
+          "type": "string"
+        },
+        "type": {
+          "const": "message.send",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message_id",
+        "device_id",
+        "expires_at_unix_ms",
+        "ciphertext"
       ],
       "type": "object"
     },

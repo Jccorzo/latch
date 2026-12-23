@@ -319,6 +319,9 @@ addresses of [The WebSocket address](#the-websocket-address).
     "period_ends_unix_ms": 1801440000000
   },
   "features": [
+    "decision_ack",
+    "results",
+    "messages",
     "example_feature"
   ],
   "server_time_unix_ms": 1800000000000,
@@ -327,7 +330,8 @@ addresses of [The WebSocket address](#the-websocket-address).
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
       "auth_key": "iodf_x6zhFFXes1a_uQFRWVo3XyJ4JCGOgVXvHr0nxc"
     }
-  ]
+  ],
+  "backlog": 1
 }
 ```
 
@@ -552,6 +556,7 @@ A phone answered an event.
   "type": "decision",
   "event_id": "evt_00000000000000000000000004",
   "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "seq": 17,
   "ciphertext": "AgEBUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAJCRkpOUlZaXmJmam5ydnp-goaKjpKWmp4nRqbZzFFYgY-Nv6ld3-NgwbDBNM2D42laMKNnZFqOoXPQyRXnbB7FGMZ56UPHmZHQfOp362ZHCuVROq-D3YEpa7UaOg3A3vKTFI-boDnvKufluRI_neOcUWIM-P-YqKd91m6NG_aC6VCH64ldYdVxnp_7OupBP2L-fBhdq47h_zNecFGE52xYFWmPbJ_qlKrEhicW2ufzViLhy96F1hbonTHTAXDWt_1HdJLTZsvrnCK-Ku6yMG_VQwRQoB1IDVLk0HggNu8LldtpRddnm41KFcKJb_v4Jxj6T6nSp-NEzD7W44xzZkoyiWGkHJyI_t3lYgnYU6z4QLJG3tfEhNADbcsoky8QL5B4mWWNKUyHmDFXuqestjpWRmf1u1m22RUsCPCUM3j2oi1PeX8qRZCn5QfTwNuhhJ2qOCOvwkrXgMYpSSAarto_sZdmrwCOJrhijHNnBxGl0TOTfuwuhCj76CzmxHI7-1hEsHlJv8mqcphywt17-x7qBP5bIUFh7hztsW_xIMuqMoBiLO3upsQxjNwTCWEQTIWO6WX33MredBmh9MJ8M1QXqbFTQSXXLX2EGGiMO80a4UmeoJNhECwHgtnYo8hAlZAxmr2c5dXUJa06xOierGXOoErYdAUcG3fFegI61BB89nmWTPsRsydBVJTzkfo9QXCc0c9FrCnINeHSptysaQUCMatp_pUV2BdJdwCdg59iRLm7NS2NaGbexFNSHuMUzo_GRwg2p4GpCm39fAA2XKpqXAVFpQETB2k8nMpufOtguIvqfPvjPwAXIOhGVEShw0CxXPUmw93V84bgjSFufDZa6uZa2xbDTayxzjJmQLsl3ZDgvUf_I5VzJPGu8yjZIGFoyz6f48eyxSYUeRk-yRDGxu35xIZpWBe2xxLh53BNaKgsYsTQiBdetlIcdZ1D-DsYxQKJVxDIxS5sc5m9PriNmHPmq6SuML4Q_fc9qVhXh2DkCmibe1xtkkYQ6bg8rgI7sgwu8zEDNIQ8sFFO9JrF17wM5dri97qeB0YfnHiaoqENny_WYyiQarfxrbMvtkoNrreR7EISfn97sP2H5693BlgMs5AkX92Vn1PWiqJ4XuSSqQsXCw90NXn-1mQ5bGnX-EivdQgqOm5UZ8plFyFDXUBTKdBISELxJ81f3lHS2tjOxbd7L9zG3fDa_L-k9mWCL776_YuTmn8b2ybIlhBZW1DRvttsit_LQgS3D-8Ms6cwGgOMpzG5h5n56ulxzZ_neCjg3mlwTrvNqEbHM5Y51xIx_hIY9OQZNf-lSwx-DvbPiKGWmiv26ClLGJ9Z_DCXmb3xPpKy4tSXFHSXnAOG30iQe2KML2j6spki4-MfPS9JP3NGQdIQT_POKMDs4TLhCAPgE53EU"
 }
 ```
@@ -593,8 +598,7 @@ The workstation is done with a decision. The relay stops delivering it.
 ```json
 {
   "type": "decision.ack",
-  "event_id": "evt_00000000000000000000000004",
-  "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8"
+  "seq": 17
 }
 ```
 
@@ -639,7 +643,13 @@ The event was decided. The relay clears it on every device that received it.
 ```json
 {
   "type": "event.resolved",
-  "event_id": "evt_00000000000000000000000004"
+  "event_id": "evt_00000000000000000000000004",
+  "deliveries": [
+    {
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "ciphertext": "AgEAXl5eXl5eXl5eXl5eXl5eXgAAAAAAAAAAAAAAAzIyMjIyMjIyMjIyMjIyMjIAAAAAAAAAA3jRYcG_Z-P4e-XBQERTP7PdZPA6veT-KF0KnDk5eekyY73cr50ttD1glEviaBgO21qK0M66jX3oFoBVUCtXLsltzWayYIJITh3O4fnKZnD4QNjw5qaPPVR_Hn9UcNMvMjzFIWJ0m4fxOZPu7B9Tbf5j_v1UDlIFBtb_f_OkfAIpoNz-V7jJvmp3FAjbJe52AaUBMW4RWeXW2McSEcZIZNDolQrou95192woJYpeLKEFp1Hqa6UJqMpmnFWYZCIpg2mpBDWmUm3cQJh1TzLbFhsNOVKd21kUhgD21qa5aaqW9ev5oPjOXc1pmHrMLD2uAM167wpKoLVY-cruKPW_sy5pMZdulmhVQ-mn1y8jDO0E9vKX-_ApHy-L4V678e38jIOdJZbkhH2q1o3g1Q1043QQzKuPj9A6Mit5a1gOUa3qkex1GqBQOukcho8KI_fg6-8_fr8fQXkbkUibTOKds_WswK82GLWw7ugzXEHyL8aESnCIRJ9NBePPtrEXznUrXyHvkdcBJnThj3ahxDuIHp8GMlLNbQJz0PzQI8Fci5v2Kb3hbe3e8j2pSLdV2A3WOsvddqVnwmAxXyLlxF54ApmR6AzsK_FNniW39xb4bJOlgv1eurHiofxoP2VhMuTA79A737aMefRJQ2zoMSkcUyMfOc6NHMBZfv5WsZWLpbcSjC8kbtBxeyR3MvTBUX0X1Q"
+    }
+  ]
 }
 ```
 

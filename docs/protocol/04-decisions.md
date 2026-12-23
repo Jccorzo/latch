@@ -660,9 +660,11 @@ decision a `decision_refused` message
 <!-- include: examples/phone/workstation-message-decision-refused.json -->
 ```json
 {
-  "type": "decision_refused",
+  "type": "decision_result",
   "event_id": "evt_00000000000000000000000004",
-  "reason": "presence_required"
+  "outcome": "refused",
+  "reason": "presence_required",
+  "event_over": false
 }
 ```
 

@@ -1089,6 +1089,10 @@ mod tests {
             let mut other_action = complete(&event, kind);
             other_action.action_sha256 = Some([9; 32]);
             cases.push((event.clone(), other_action, "dev_1", 1_500));
+            let mut later = event.clone();
+            later.integrity.issued_at_unix_ms = MAX_CLOCK_SKEW_MS + 10_000;
+            later.integrity.expires_at_unix_ms = MAX_CLOCK_SKEW_MS + 20_000;
+            cases.push((later.clone(), complete(&later, kind), "dev_1", MAX_CLOCK_SKEW_MS + 10_000));
             let mut other_files = complete(&event, kind);
             other_files.pre_image_tree_sha256 = None;
             cases.push((event.clone(), other_files, "dev_1", 1_500));
@@ -1110,12 +1114,15 @@ mod tests {
             let unsigned = check_unsigned(&event, &d, device_id, now);
             assert_eq!(check(&event, &key.sign(d), device_id, &public, now), unsigned);
             if let Err(e) = unsigned {
-                refused.insert(e.reason().as_wire());
+                refused.insert(e.reason().as_wire().to_owned());
             }
         }
         // Every reason but the signature came up.
-        let all: std::collections::BTreeSet<&str> =
-            RefusalReason::ALL.iter().filter(|r| **r != RefusalReason::BadSignature).map(|r| r.as_wire()).collect();
+        let all: std::collections::BTreeSet<String> = RefusalReason::CHECKS
+            .iter()
+            .filter(|r| **r != RefusalReason::BadSignature)
+            .map(|r| r.as_wire().to_owned())
+            .collect();
         assert_eq!(refused, all);
     }
 

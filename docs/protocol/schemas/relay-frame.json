@@ -139,6 +139,7 @@
               "quota.update",
               "device.revoked",
               "session.broken",
+              "message.accepted",
               "error",
               "pong"
             ]
@@ -185,6 +186,12 @@
       "properties": {
         "account_id": {
           "type": "string"
+        },
+        "backlog": {
+          "description": "How many stored decisions and messages of phones the relay sends\nright after this frame, before anything that arrives later.\nLeft out when there is none.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
         },
         "devices": {
           "items": {
@@ -311,6 +318,15 @@
         "event_id": {
           "type": "string"
         },
+        "seq": {
+          "description": "The relay's number for this stored decision, from a counter the\nrelay keeps for the workstation; `decision.ack` names it. A relay\nthat does not store decisions leaves it out.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "type": {
           "const": "decision",
           "type": "string"
@@ -419,6 +435,23 @@
       "type": "object"
     },
     {
+      "description": "The relay took a `message.send` and holds the message for its\ndevice.",
+      "properties": {
+        "message_id": {
+          "type": "string"
+        },
+        "type": {
+          "const": "message.accepted",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "message_id"
+      ],
+      "type": "object"
+    },
+    {
       "properties": {
         "code": {
           "$ref": "#/$defs/ErrorCode"
@@ -427,7 +460,7 @@
           "type": "string"
         },
         "reference": {
-          "description": "The `request_id`, `event_id` or `slot_id` the error is about.",
+          "description": "The `request_id`, `event_id`, `slot_id` or `message_id` the error\nis about.",
           "type": [
             "string",
             "null"

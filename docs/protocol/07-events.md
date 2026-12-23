@@ -139,7 +139,6 @@ LOOP_DETECTED     none                     CONTINUE
 LOOP_DETECTED     can_steer                STEER, CONTINUE
 LOOP_DETECTED     all                      PAUSE, STEER, KILL, CONTINUE
 RUN_COMPLETE      all                      (none)
-EVENT_RESOLVED    all                      (none)
 ATTENTION         all                      (none)
 (any unknown type)  all                      (none)
 ```
