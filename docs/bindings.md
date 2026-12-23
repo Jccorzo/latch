@@ -75,9 +75,8 @@ always exactly one current state.
 `newState` in place of the old state, and wait until it is stored, before you
 use anything else the call returned. Never store a state over a newer one.**
 
-There is one exception to the last sentence, for a decision the relay
-definitely refused. It is described under
-[When the relay does not take a decision](#when-the-relay-does-not-take-a-decision).
+There is no exception, not even for a decision that the relay refused
+([When the relay does not take a decision](#when-the-relay-does-not-take-a-decision)).
 
 These calls return a new state:
 
@@ -285,9 +284,6 @@ boundary: the buffers UniFFI copies values through, and the `Data` or
 - After taking the lock, load the state again. Do not use a copy kept from
   before. This matters for `finishDecision`: the biometric prompt can take
   seconds, and the extension may have opened an envelope meanwhile.
-- Taking a seal back
-  ([When the relay does not take a decision](#when-the-relay-does-not-take-a-decision))
-  compares and replaces the stored state. Do both under the same lock.
 
 ## The flows
 
