@@ -30,6 +30,7 @@ Everything that runs on your workstation, and the protocol:
 | `crates/latch-proto` | Wire protocol: events, decisions, relay frames, pairing link, local socket protocol |
 | `crates/latch-crypto` | Pairing handshake, session ratchet, envelopes, decision verification |
 | `crates/latch-crypto-ffi` | Swift and Kotlin bindings of the protocol for phone apps (`docs/bindings.md`) |
+| `crates/latch-crypto-web` | The same bindings as a WebAssembly module for a web app; the package is `integrations/latch-crypto-web` (`docs/bindings.md`, "In a browser") |
 | `crates/latch-dev-relay` | A reference relay that keeps everything in memory, for development and tests |
 | `crates/latch-conformance` | A test suite any relay must pass |
 | `crates/latch-testphone` | A command-line stand-in for the phone app, for development and tests |

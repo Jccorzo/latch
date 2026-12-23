@@ -5,6 +5,7 @@
 | [`latch-client-js`](latch-client-js/README.md) | Client for the daemon's local socket, and the parts all plugins share |
 | [`opencode`](opencode/README.md) | Plugin for OpenCode 1 and 2 |
 | [`pi`](pi/README.md) | Extension for Pi and for omp |
+| [`latch-crypto-web`](latch-crypto-web/README.md) | The protocol and cryptography for a web app, as WebAssembly with TypeScript types. Not part of the workspace below: its build needs a Rust toolchain, and it has its own lock file |
 
 The three packages are one npm workspace with one lock file. Building and
 testing needs Node 22.18 or newer, because the tests are TypeScript files that
