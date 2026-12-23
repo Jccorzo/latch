@@ -15,7 +15,7 @@ use latch_dev_relay::{Relay, RelayHandle};
 use latch_proto::decision::{DecisionKind, SignedDecision};
 use latch_proto::event::{AgentInfo, Capabilities, Event};
 use latch_proto::local::{ActionInput, DaemonStatus, GateOutcome, Operation, Outcome};
-use latch_proto::phone::RefusalReason;
+use latch_proto::phone::{DecisionOutcome, EndedBy, RefusalReason};
 use latch_testphone::{DecideOptions, Item, TestPhone};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
@@ -120,7 +120,7 @@ impl World {
             }
             other => panic!("pair.confirm answered {other:?}"),
         }
-        let phone = Phone { inner: Arc::new(Mutex::new(phone)), device_id };
+        let phone = Phone { inner: Arc::new(Mutex::new(phone)), kept: Arc::default(), device_id };
         // The first envelope of the session tells the phone it is paired.
         let workstation_id = self.daemon.as_ref().unwrap().workstation_id().to_owned();
         let first = phone.wait_for(|item| matches!(item, Item::Paired { .. })).await;
@@ -289,14 +289,21 @@ impl Conn {
 #[derive(Clone)]
 pub struct Phone {
     inner: Arc<Mutex<TestPhone>>,
+    /// Results and resolutions that a wait read while it looked for
+    /// something else. A later wait finds them here.
+    kept: Arc<Mutex<Vec<Item>>>,
     pub device_id: String,
 }
+
+/// What a `decision_result` message said: outcome, reason, whether the
+/// event is over, and what ended it.
+pub type ResultSeen = (DecisionOutcome, Option<RefusalReason>, bool, Option<EndedBy>);
 
 impl Phone {
     /// Wraps a phone that was paired by other means.
     pub fn new(phone: TestPhone) -> Phone {
         let device_id = phone.device_id().to_owned();
-        Phone { inner: Arc::new(Mutex::new(phone)), device_id }
+        Phone { inner: Arc::new(Mutex::new(phone)), kept: Arc::default(), device_id }
     }
 
     pub async fn with<T: Send + 'static>(&self, work: impl FnOnce(&mut TestPhone) -> T + Send + 'static) -> T {
@@ -313,11 +320,24 @@ impl Phone {
     /// something is waiting (a push would do that), so this asks again and
     /// again, for a bounded time.
     pub async fn wait_for(&self, wanted: impl Fn(&Item) -> bool + Send + Sync + 'static) -> Item {
+        let kept = self.kept.clone();
         self.with(move |phone| {
             let give_up = Instant::now() + STEP;
             loop {
-                let items = phone.poll().expect("the phone can poll").items;
-                if let Some(item) = items.into_iter().find(|item| wanted(item)) {
+                let mut kept = kept.lock().unwrap();
+                if let Some(at) = kept.iter().position(&wanted) {
+                    return kept.remove(at);
+                }
+                let mut found = None;
+                for item in phone.poll().expect("the phone can poll").items {
+                    if found.is_none() && wanted(&item) {
+                        found = Some(item);
+                    } else if matches!(item, Item::DecisionResult { .. } | Item::Resolved(_)) {
+                        kept.push(item);
+                    }
+                }
+                drop(kept);
+                if let Some(item) = found {
                     return item;
                 }
                 assert!(Instant::now() < give_up, "the phone never saw what the test waits for");
@@ -341,15 +361,27 @@ impl Phone {
         self.wait_for(move |item| matches!(item, Item::Resolved(id) if *id == event_id)).await;
     }
 
-    /// Waits until the workstation tells the phone that it refused the
-    /// phone's decision for an event, and returns the reason.
-    pub async fn wait_refused(&self, event_id: &str) -> RefusalReason {
+    /// Waits until the workstation tells the phone what became of a
+    /// decision for an event, or how the event ended.
+    pub async fn wait_result(&self, event_id: &str) -> ResultSeen {
         let event_id = event_id.to_owned();
         let found =
-            self.wait_for(move |item| matches!(item, Item::DecisionRefused { event_id: id, .. } if *id == event_id));
+            self.wait_for(move |item| matches!(item, Item::DecisionResult { event_id: id, .. } if *id == event_id));
         match found.await {
-            Item::DecisionRefused { reason, .. } => reason,
+            Item::DecisionResult { outcome, reason, event_over, decided_by, .. } => {
+                (outcome, reason, event_over, decided_by)
+            }
             other => panic!("{other:?}"),
+        }
+    }
+
+    /// Waits until the workstation tells the phone that it refused the
+    /// phone's decision for an event and that the event still waits, and
+    /// returns the reason.
+    pub async fn wait_refused(&self, event_id: &str) -> RefusalReason {
+        match self.wait_result(event_id).await {
+            (DecisionOutcome::Refused, Some(reason), false, None) => reason,
+            other => panic!("not a refusal that leaves the event open: {other:?}"),
         }
     }
 

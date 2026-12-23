@@ -19,6 +19,8 @@ Options:
   --public-url URL     URL clients use to reach this relay when a proxy is
                        in front, such as https://relay.example
   --feature NAME       Entitlement name to report in hello_ack (repeatable)
+  --no-new-frames      Behave like a relay from before decision.ack, message.send
+                       and results: name none of these features, refuse the frames
   --quiet              Do not print log lines
   -h, --help           Show this help
   -V, --version        Show the version
@@ -49,6 +51,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             }
             "--public-url" => config.public_url = Some(value("--public-url")?),
             "--feature" => config.features.push(value("--feature")?),
+            "--no-new-frames" => config.new_frames = false,
             "--quiet" => config.log_to_stderr = false,
             "-h" | "--help" => return Ok(Parsed::Help),
             "-V" | "--version" => return Ok(Parsed::Version),

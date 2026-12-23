@@ -51,7 +51,10 @@ async fn pushes_are_logged_and_never_with_secrets() {
 
     let event = workstation.approval_event(Duration::from_secs(60), RiskLevel::Low);
     workstation.deliver(&phone.device_id, &event).await.expect("event accepted");
-    workstation.send(&WorkstationFrame::EventResolved { event_id: event.event_id.clone() }).await.unwrap();
+    workstation
+        .send(&WorkstationFrame::EventResolved { event_id: event.event_id.clone(), deliveries: Vec::new() })
+        .await
+        .unwrap();
     workstation.frames_until_pong().await.unwrap();
 
     let log = relay.log_lines().join("\n");
@@ -124,12 +127,15 @@ async fn one_send_reaches_every_named_device_and_counts_each() {
         assert_eq!(phone.open(&queue[0].ciphertext).unwrap(), message);
     }
     // Resolving clears it on both.
-    workstation.send(&WorkstationFrame::EventResolved { event_id: event.event_id.clone() }).await.unwrap();
+    workstation
+        .send(&WorkstationFrame::EventResolved { event_id: event.event_id.clone(), deliveries: Vec::new() })
+        .await
+        .unwrap();
     workstation.frames_until_pong().await.unwrap();
     for phone in [&first, &second] {
         let after = phone.events(0).await.unwrap();
-        assert!(after.events.is_empty());
-        assert_eq!(after.resolved, std::slice::from_ref(&event.event_id));
+        let entries: Vec<_> = after.events.iter().map(|e| (e.entry.clone(), e.event_id.as_str())).collect();
+        assert_eq!(entries, [(latch_proto::phone::EntryType::Resolved, event.event_id.as_str())]);
     }
     relay.shutdown().await;
 }

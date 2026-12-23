@@ -54,6 +54,43 @@ pub struct LiveActivityState {
     pub oldest_expires_at_unix_ms: Option<u64>,
 }
 
+/// How long a relay keeps the word that an event is over, with the result
+/// for a device, for a device that does not fetch it: 24 hours from the
+/// moment the relay took `event.resolved`.
+pub const RESULT_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// For how long after an event's expiry a relay still takes `event.resolved`
+/// with deliveries for it: ten minutes at least. A result for an event that
+/// has just expired is not lost.
+pub const RESULT_GRACE_MS: u64 = 10 * 60 * 1000;
+
+/// The longest life a message that is not an event may ask for
+/// (`expires_at_unix_ms` of `message.send` and of a phone's message, counted
+/// from the relay's clock): 24 hours. A relay refuses a later time.
+pub const MAX_MESSAGE_LIFETIME_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// How many different decisions of one device for one event a relay keeps
+/// while the workstation has acknowledged none of them. One more is refused
+/// with `rate_limited`.
+pub const MAX_UNACKNOWLEDGED_DECISIONS: usize = 5;
+
+/// Feature name in `hello_ack`: the relay stores decisions, numbers them
+/// (`decision.seq`) and takes `decision.ack`.
+pub const FEATURE_DECISION_ACK: &str = "decision_ack";
+/// Feature name in `hello_ack`: the relay takes `event.resolved` with
+/// `deliveries` and hands them to the devices.
+pub const FEATURE_RESULTS: &str = "results";
+/// Feature name in `hello_ack`: the relay takes `message.send`.
+pub const FEATURE_MESSAGES: &str = "messages";
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
 /// One device's copy of an event. Each device has its own session, so the
 /// same event is encrypted once per device.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -173,14 +210,42 @@ pub enum WorkstationFrame {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         live_activity: Option<LiveActivityState>,
     },
-    /// The event was decided; clear it on every device.
+    /// The event is over; clear it on every device. `deliveries` holds one
+    /// envelope for each device that is told how it ended: the plaintext is
+    /// a `decision_result` message. May be left out.
     #[serde(rename = "event.resolved")]
-    EventResolved { event_id: String },
-    /// The workstation is done with the decision the relay passed it for
-    /// this event from this device: the relay stops delivering it. It says
+    EventResolved {
+        event_id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        deliveries: Vec<Delivery>,
+    },
+    /// The workstation is done with the decision the relay passed it under
+    /// this number (`decision.seq`): the relay stops delivering it. It says
     /// nothing about whether the decision was accepted.
     #[serde(rename = "decision.ack")]
-    DecisionAck { event_id: String, device_id: String },
+    DecisionAck { seq: u64 },
+    /// An envelope for one device that is not an event: the result of a
+    /// decision while the event stays open, the result of a command. It
+    /// counts against no push quota. The relay keeps it until the device
+    /// has fetched it or until `expires_at_unix_ms`.
+    #[serde(rename = "message.send")]
+    MessageSend {
+        /// Chosen by the workstation. A frame sent again with the same
+        /// identifier is stored once.
+        message_id: String,
+        device_id: String,
+        /// When the relay drops the message. Not later than
+        /// [`MAX_MESSAGE_LIFETIME_MS`] from now, and not later than any
+        /// time of expiry inside the envelope.
+        expires_at_unix_ms: u64,
+        /// Asks the relay to announce the message with an alert push.
+        /// Without it the relay sends no push for the message.
+        #[serde(default, skip_serializing_if = "is_false")]
+        alert: bool,
+        #[serde(with = "crate::encoding::b64")]
+        #[schemars(with = "String")]
+        ciphertext: Vec<u8>,
+    },
     /// Asks for somewhere to upload an encrypted diff.
     #[serde(rename = "blob.request")]
     BlobRequest {
@@ -207,7 +272,7 @@ pub enum WorkstationFrame {
 }
 
 /// The `type` values of [`WorkstationFrame`] this version knows.
-pub const WORKSTATION_FRAME_TYPES: [&str; 12] = [
+pub const WORKSTATION_FRAME_TYPES: [&str; 13] = [
     "hello",
     "pair.init",
     "pair.accept",
@@ -216,6 +281,7 @@ pub const WORKSTATION_FRAME_TYPES: [&str; 12] = [
     "event.send",
     "event.resolved",
     "decision.ack",
+    "message.send",
     "blob.request",
     "device.revoke",
     "session.broken.send",
@@ -250,6 +316,11 @@ pub enum RelayFrame {
         features: Vec<String>,
         server_time_unix_ms: u64,
         devices: Vec<RelayDevice>,
+        /// How many stored decisions and messages of phones the relay sends
+        /// right after this frame, before anything that arrives later.
+        /// Left out when there is none.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        backlog: u32,
     },
     #[serde(rename = "pair.slot")]
     PairSlot { request_id: String, slot_id: String, expires_at_unix_ms: u64 },
@@ -270,6 +341,11 @@ pub enum RelayFrame {
     Decision {
         event_id: String,
         device_id: String,
+        /// The relay's number for this stored decision, from a counter the
+        /// relay keeps for the workstation; `decision.ack` names it. A relay
+        /// that does not store decisions leaves it out.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        seq: Option<u64>,
         /// An envelope, base64url.
         #[serde(with = "crate::encoding::b64")]
         #[schemars(with = "String")]
@@ -285,11 +361,16 @@ pub enum RelayFrame {
     /// envelopes name.
     #[serde(rename = "session.broken")]
     SessionBroken { device_id: String, notice: SessionBrokenNotice },
+    /// The relay took a `message.send` and holds the message for its
+    /// device.
+    #[serde(rename = "message.accepted")]
+    MessageAccepted { message_id: String },
     #[serde(rename = "error")]
     Error {
         code: ErrorCode,
         message: String,
-        /// The `request_id`, `event_id` or `slot_id` the error is about.
+        /// The `request_id`, `event_id`, `slot_id` or `message_id` the error
+        /// is about.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reference: Option<String>,
     },
@@ -302,7 +383,7 @@ pub enum RelayFrame {
 }
 
 /// The `type` values of [`RelayFrame`] this version knows.
-pub const RELAY_FRAME_TYPES: [&str; 12] = [
+pub const RELAY_FRAME_TYPES: [&str; 13] = [
     "challenge",
     "hello_ack",
     "pair.slot",
@@ -313,6 +394,7 @@ pub const RELAY_FRAME_TYPES: [&str; 12] = [
     "quota.update",
     "device.revoked",
     "session.broken",
+    "message.accepted",
     "error",
     "pong",
 ];

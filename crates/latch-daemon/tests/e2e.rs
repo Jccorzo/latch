@@ -20,7 +20,7 @@ use latch_proto::local::{
     AwayMode, AwayReason, DecidedBy, GateMode, GateOutcome, LocalErrorCode, Notice, Operation, Outcome,
     RelayDisconnectReason, Verdict,
 };
-use latch_proto::phone::RefusalReason;
+use latch_proto::phone::{DecisionOutcome, EndedBy, RefusalReason};
 use latch_testphone::{DecideOptions, Item};
 use serde_json::json;
 
@@ -313,6 +313,12 @@ async fn when_nobody_answers_the_wait_ends_on_time() {
     assert_eq!(outcome.event_id.as_deref(), Some(event.event_id.as_str()));
     // Answered before the caller's limit, not after it.
     assert!(started.elapsed() < Duration::from_millis(600), "{:?}", started.elapsed());
+    // The phone is told that nobody answered in time, although the relay
+    // has dropped the event by then.
+    assert_eq!(
+        phone.wait_result(&event.event_id).await,
+        (DecisionOutcome::Resolved, None, true, Some(EndedBy::Timeout))
+    );
     // The event expires with the wait, so the phone stops offering it on
     // its own. (The relay drops an expired event instead of listing it as
     // resolved.)
@@ -367,9 +373,21 @@ async fn a_high_risk_approval_without_biometric_is_refused() {
     assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::PresenceRequired);
     assert_eq!(world.status().await.pending.len(), 1);
     assert!(!gate.is_finished());
-    // The same approval with biometric presence is accepted.
+    // A refusal that leaves the agent waiting asks for an alert, and
+    // counts against no quota.
+    let lines = world.relay.log_lines();
+    assert!(
+        lines.iter().filter(|l| l.contains("message msg_") && l.contains("would send an alert push")).count() == 2,
+        "{lines:?}"
+    );
+    // The same approval with biometric presence is accepted, and the phone
+    // is told so.
     phone.decide(&event, DecisionKind::Approve, biometric()).await.unwrap();
     assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    assert_eq!(
+        phone.wait_result(&event.event_id).await,
+        (DecisionOutcome::Accepted, None, true, Some(EndedBy::ThisDevice))
+    );
 
     world.stop().await;
 }
@@ -413,8 +431,19 @@ async fn with_two_phones_the_first_answer_wins() {
     second.decide(&seen_by_second, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
     let outcome = answer(gate).await;
     assert_eq!(verdict(&outcome), (Verdict::Deny, DecidedBy::Phone));
-    // The other phone learns that the event is over, and its own late
-    // answer is not taken.
+    // Each phone is told how the event ended: the one that decided, that
+    // its decision was accepted; the other, that another device decided.
+    // Neither is told what the decision was.
+    assert_eq!(
+        second.wait_result(&seen_by_second.event_id).await,
+        (DecisionOutcome::Accepted, None, true, Some(EndedBy::ThisDevice))
+    );
+    assert_eq!(
+        first.wait_result(&seen_by_first.event_id).await,
+        (DecisionOutcome::Resolved, None, true, Some(EndedBy::OtherDevice))
+    );
+    // The other phone learns from the relay too that the event is over,
+    // and its own late answer is not taken.
     first.wait_resolved(&seen_by_first.event_id).await;
     assert!(first.decide(&seen_by_first, DecisionKind::Approve, DecideOptions::default()).await.is_err());
     let ended = world.wait_for_log(&["event.ended", &seen_by_first.event_id]).await;
@@ -644,7 +673,7 @@ async fn a_lost_relay_connection_does_not_lose_the_event_or_the_decision() {
 /// The relay's log lines that say the workstation acknowledged a decision
 /// for `event_id`.
 fn acknowledged(world: &World, event_id: &str) -> usize {
-    let wanted = format!("decision for event {event_id} from device");
+    let wanted = format!(" for event {event_id} from device");
     world.relay.log_lines().iter().filter(|line| line.contains(&wanted) && line.ends_with("acknowledged")).count()
 }
 
@@ -684,7 +713,7 @@ async fn every_decision_is_acknowledged_and_a_repeat_is_not_acted_on_twice() {
     world.wait_for_log(&["decision.unreadable", &event.event_id]).await;
     assert_eq!(count_in_log(&world, "decision.refused"), 1, "the repeat was not checked a second time");
     assert!(
-        phone.poll().await.unwrap().iter().all(|item| !matches!(item, Item::DecisionRefused { .. })),
+        phone.poll().await.unwrap().iter().all(|item| !matches!(item, Item::DecisionResult { .. })),
         "the repeat was not answered a second time"
     );
     assert!(!gate.is_finished());
@@ -702,6 +731,88 @@ async fn every_decision_is_acknowledged_and_a_repeat_is_not_acted_on_twice() {
 /// An envelope from the phone's side that names `session_id` and a sequence
 /// number far past anything the workstation expects. Nobody needs a key to
 /// build it: the header is not secret.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_decision_that_arrives_after_the_end_is_answered_too_late() {
+    let relay = latch_dev_relay::Relay::spawn(latch_dev_relay::Config::default()).await.unwrap();
+    let proxy = Proxy::start(relay.local_addr).await;
+    let home = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(common::settings(home.path(), Some(&proxy.base_url))).await.unwrap();
+    let world = World { relay, home, daemon: Some(daemon), phones: tempfile::tempdir().unwrap() };
+    world.wait_connected(true).await;
+    let phone = world.pair("Test phone").await;
+
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = phone.next_event().await;
+    // The connection drops, the user answers at the workstation, and the
+    // phone, which cannot know, answers too. The relay still holds the
+    // event, so it takes the decision.
+    proxy.cut_and_block();
+    world.wait_connected(false).await;
+    let resolve = Operation::Resolve { event_id: Some(event.event_id.clone()), allow: false, reason: None };
+    assert_eq!(world.call(resolve).await, Outcome::Ok);
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Deny, DecidedBy::Local));
+    phone.approve(&event).await;
+
+    proxy.unblock();
+    world.wait_connected(true).await;
+    // The daemon gets the stored decision and the relay gets the end of
+    // the event, in either order. The phone is told both: how the event
+    // ended, and that its own answer did not count.
+    let mut seen = vec![phone.wait_result(&event.event_id).await, phone.wait_result(&event.event_id).await];
+    seen.sort_by_key(|result| result.0 == DecisionOutcome::TooLate);
+    assert_eq!(
+        seen,
+        [
+            (DecisionOutcome::Resolved, None, true, Some(EndedBy::Workstation)),
+            (DecisionOutcome::TooLate, None, true, None),
+        ]
+    );
+    // Nothing ran because of the late approval.
+    assert_eq!(count_in_log(&world, "event.ended"), 1);
+    assert!(world.status().await.pending.is_empty());
+    // A message that only says "too late" asks for no alert.
+    let lines = world.relay.log_lines();
+    assert!(lines.iter().any(|l| l.contains("message msg_") && l.contains("no push")), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("message msg_") && l.contains("alert")), "{lines:?}");
+
+    world.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relay_that_names_no_feature_gets_only_the_frames_every_relay_knows() {
+    // This relay answers `bad_request` to `decision.ack`, `message.send`
+    // and `event.resolved` with deliveries, and says so in its log.
+    let config = latch_dev_relay::Config { new_frames: false, ..Default::default() };
+    let world = World::start_with(config, |_| {}).await;
+    let phone = world.pair("Test phone").await;
+
+    let gate = world.gate(Gate::bash(HIGH));
+    let event = phone.next_event().await;
+    // A refusal still reaches the phone, the way it did before there were
+    // messages: as an event of its own.
+    phone.approve(&event).await;
+    assert_eq!(phone.wait_refused(&event.event_id).await, RefusalReason::PresenceRequired);
+    assert!(!gate.is_finished());
+    phone.decide(&event, DecisionKind::Approve, biometric()).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    // The relay says that the event is over. It carries no result.
+    phone.wait_resolved(&event.event_id).await;
+    world.wait_for_log(&["event.ended", &event.event_id]).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        phone.poll().await.unwrap().iter().all(|item| !matches!(item, Item::DecisionResult { .. })),
+        "a result arrived through a relay that carries none"
+    );
+    let lines = world.relay.log_lines();
+    assert!(
+        !lines.iter().any(|l| l.contains("was told not to know")),
+        "the daemon sent a frame this relay refuses: {lines:?}"
+    );
+    assert_eq!(count_in_log(&world, "relay.error"), 0);
+
+    world.stop().await;
+}
+
 fn far_ahead_envelope(session_id: [u8; 16]) -> Vec<u8> {
     let mut envelope = vec![2u8, 1, 1];
     envelope.extend_from_slice(&session_id);
@@ -869,8 +980,9 @@ async fn a_restarted_daemon_carries_on_with_the_state_on_disk() {
     phone.approve(&event).await;
     assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
     assert_eq!(world.call(Operation::Away { mode: AwayMode::On, duration_ms: None }).await, Outcome::Ok);
-    // `Paired` and one event were sealed so far.
-    assert_eq!(stored_send_seq(&world, &phone.device_id), 2);
+    // `Paired`, one event and its result were sealed so far.
+    phone.wait_result(&event.event_id).await;
+    assert_eq!(stored_send_seq(&world, &phone.device_id), 3);
 
     world.stop_daemon().await;
     let settings = common::settings(world.home.path(), Some(&world.relay.base_url));
@@ -889,7 +1001,7 @@ async fn a_restarted_daemon_carries_on_with_the_state_on_disk() {
     // the daemon opens the phone's next decision.
     let gate = world.gate(Gate::bash(MEDIUM));
     let event = phone.next_event().await;
-    assert_eq!(stored_send_seq(&world, &phone.device_id), 3);
+    assert_eq!(stored_send_seq(&world, &phone.device_id), 4);
     phone.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
     assert_eq!(verdict(&answer(gate).await), (Verdict::Deny, DecidedBy::Phone));
 
@@ -1053,7 +1165,12 @@ async fn the_user_can_answer_on_the_workstation_and_switch_the_phone_off() {
     let outcome = answer(gate).await;
     assert_eq!(verdict(&outcome), (Verdict::Deny, DecidedBy::Local));
     assert_eq!(outcome.reason.as_deref(), Some("Not on a Friday."));
-    // The phone is told that the event is over.
+    // The phone is told that the event is over, and that it was answered
+    // at the workstation.
+    assert_eq!(
+        phone.wait_result(&event.event_id).await,
+        (DecisionOutcome::Resolved, None, true, Some(EndedBy::Workstation))
+    );
     phone.wait_resolved(&event.event_id).await;
     match world.call(Operation::Resolve { event_id: Some(event.event_id.clone()), allow: true, reason: None }).await {
         Outcome::Error { code: LocalErrorCode::NotFound, .. } => {}

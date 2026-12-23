@@ -44,9 +44,7 @@ impl Verb {
         let kind = match (self, &event.event_type) {
             // An event of a type this version does not know takes no
             // decision, like a notice.
-            (_, EventType::RunComplete | EventType::EventResolved | EventType::Attention | EventType::Unknown(_)) => {
-                return None
-            }
+            (_, EventType::RunComplete | EventType::Attention | EventType::Unknown(_)) => return None,
             (Verb::Approve, EventType::LoopDetected) => DecisionKind::Continue,
             (Verb::Approve, _) => DecisionKind::Approve,
             (Verb::Deny, EventType::ApprovalRequest) => DecisionKind::Deny,
@@ -225,7 +223,7 @@ pub fn run(
                         }
                         // The same policy would give the same answer and be
                         // refused again, so the event is left alone.
-                        Item::DecisionRefused { event_id, .. } => {
+                        Item::DecisionResult { event_id, event_over: false, .. } => {
                             skipped.insert(event_id.clone());
                         }
                         _ => {}

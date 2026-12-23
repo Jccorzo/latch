@@ -57,14 +57,17 @@ use latch_proto::event::{
     Action, AgentInfo, Attention, Capabilities, DiffSummary, Event, EventType, Integrity, RiskLevel, RunSummary,
     WorkstationRef,
 };
-use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX};
+use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX, MESSAGE_PREFIX};
 use latch_proto::local::{
     ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, GateMode, GateOutcome, LocalErrorCode, Notice,
     Operation, Outcome, QuotaStatus, Verdict, LOCAL_PROTOCOL_VERSION,
 };
 use latch_proto::notice::SessionBrokenNotice;
-use latch_proto::phone::{PhoneMessage, RefusalReason, WorkstationMessage};
-use latch_proto::relay::{Delivery, DeliveryKind, ErrorCode, Quota, RelayFrame, Urgency, WorkstationFrame};
+use latch_proto::phone::{PhoneMessage, WorkstationMessage};
+use latch_proto::relay::{
+    Delivery, DeliveryKind, ErrorCode, Quota, RelayFrame, Urgency, WorkstationFrame, FEATURE_DECISION_ACK,
+    FEATURE_MESSAGES, FEATURE_RESULTS,
+};
 use latch_scrub::Options as ScrubOptions;
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot, watch};
@@ -126,6 +129,15 @@ const NOTICE_LIFETIME_MS: u64 = 30 * 60 * 1000;
 const QUOTA_PAUSE_MS: u64 = 60 * 1000;
 /// Most `event.resolved` frames kept for sending again.
 const MAX_RESOLVED_KEPT: usize = 1024;
+/// How long an `event.resolved` frame is kept for sending again after a new
+/// login, at least: the results it carries are still wanted when the event's
+/// own time is over.
+const RESULT_KEEP_MS: u64 = 10 * 60 * 1000;
+/// Most `message.send` frames kept until the relay has taken them.
+const MAX_MESSAGES_KEPT: usize = 256;
+/// How long a `message.send` frame the relay has not taken is kept for
+/// sending again.
+const MESSAGE_KEEP_MS: u64 = 60 * 60 * 1000;
 /// Most devices whose last "session broken" notice is remembered. While
 /// the table is full of entries younger than ten minutes, no notice is sent
 /// about a device that is not in it.
@@ -235,6 +247,34 @@ impl Outgoing {
     }
 }
 
+/// An `event.resolved` frame, kept for sending again. The sealed results in
+/// it are never sealed a second time.
+struct Resolved {
+    frame: WorkstationFrame,
+    keep_until_unix_ms: u64,
+}
+
+/// What the relay of the current connection said it can do
+/// (`hello_ack.features`). All false until a relay has said so: against a
+/// relay that names nothing the daemon sends only the frames every relay
+/// knows.
+#[derive(Debug, Clone, Copy, Default)]
+struct RelayCan {
+    /// It numbers decisions and takes `decision.ack`.
+    decision_ack: bool,
+    /// It takes `event.resolved` with deliveries.
+    results: bool,
+    /// It takes `message.send`.
+    messages: bool,
+}
+
+/// A `message.send` frame the relay has not answered.
+struct OutMessage {
+    frame: WorkstationFrame,
+    device_id: String,
+    keep_until_unix_ms: u64,
+}
+
 /// An event to seal and send. See [`Engine::send_event`].
 pub(crate) struct Sending {
     pub(crate) event_id: String,
@@ -300,8 +340,12 @@ pub(crate) struct State {
     /// Who waits for the relay to accept an event.
     pub(crate) acks: HashMap<String, oneshot::Sender<Result<(), Refused>>>,
     outbox: BTreeMap<String, Outgoing>,
-    /// Events that ended here and their expiry: `event.resolved` to send.
-    resolved: BTreeMap<String, u64>,
+    /// Events that ended here: the `event.resolved` frame to send, and to
+    /// send again after every login for as long as it is kept.
+    resolved: BTreeMap<String, Resolved>,
+    /// `message.send` frames the relay has not taken yet, by `message_id`.
+    messages: BTreeMap<String, OutMessage>,
+    relay_can: RelayCan,
     pub(crate) devices: HashMap<String, Arc<Device>>,
     /// The devices the relay has for this workstation.
     pub(crate) relay_knows: HashSet<String>,
@@ -352,6 +396,8 @@ impl State {
             acks: HashMap::new(),
             outbox: BTreeMap::new(),
             resolved: BTreeMap::new(),
+            messages: BTreeMap::new(),
+            relay_can: RelayCan::default(),
             devices: devices.into_iter().map(|(r, s)| (r.device_id.clone(), Device::new(r, s))).collect(),
             relay_knows: HashSet::new(),
             quota: None,
@@ -487,6 +533,9 @@ pub(crate) struct Engine {
     pub(crate) send_lock: tokio::sync::Mutex<()>,
     /// Set to true to ask the daemon to stop.
     stop: watch::Sender<bool>,
+    /// This engine, for work that goes on in a task of its own after the
+    /// call that started it has returned.
+    myself: std::sync::Weak<Engine>,
 }
 
 /// How long an answer to a loop notice waits for the session's next
@@ -680,7 +729,8 @@ impl Engine {
         stop: watch::Sender<bool>,
     ) -> Arc<Engine> {
         let recorder = Recorder::new(&settings.home, settings.record_max_bytes, settings.record_keep_files);
-        Arc::new(Engine {
+        Arc::new_cyclic(|myself| Engine {
+            myself: myself.clone(),
             recorder: Arc::new(recorder),
             settings,
             log,
@@ -885,11 +935,26 @@ impl Engine {
         Err(refused)
     }
 
-    /// Does everything that follows from an event's end: tells the relay,
-    /// stores a grant in memory, and answers the hook. Returns the grants to
-    /// write to disk when they changed.
+    /// Does everything that follows from an event's end: tells the relay
+    /// and the event's devices, stores a grant in memory, and answers the
+    /// hook. Returns the grants to write to disk when they changed.
     fn settle(&self, resolution: Resolution) -> Option<Vec<GrantRecord>> {
+        self.settle_with(resolution, true)
+    }
+
+    /// As [`Engine::settle`]. With `results` false the devices are not told
+    /// how the event ended and the relay is told at once, without waiting
+    /// for anything: for when the daemon stops.
+    fn settle_with(&self, resolution: Resolution, results: bool) -> Option<Vec<GrantRecord>> {
         let now = unix_ms();
+        // One result for each device of the event, written before the
+        // resolution is taken apart.
+        // A relay that does not carry results gets none.
+        let messages: Vec<(String, WorkstationMessage)> = if results && self.state().relay_can.results {
+            resolution.devices.iter().map(|id| (id.clone(), resolution.result_for(id))).collect()
+        } else {
+            Vec::new()
+        };
         let Resolution { event_id, outcome, ending, grant, directive, .. } = resolution;
         let mut changed = None;
         let mut bad_grant = None;
@@ -906,16 +971,6 @@ impl Engine {
                 Some(_) => state.outbox.remove(&event_id).map(|sent| sent.expires_at_unix_ms),
                 None => None,
             };
-            let tell_relay = match sent {
-                Some(expires_at_unix_ms) => {
-                    if state.resolved.len() >= MAX_RESOLVED_KEPT {
-                        state.resolved.pop_first();
-                    }
-                    state.resolved.insert(event_id.clone(), expires_at_unix_ms);
-                    true
-                }
-                None => false,
-            };
             if let Some(directive) = directive {
                 state.keep_directive(directive, now);
             }
@@ -930,11 +985,25 @@ impl Engine {
                     Err(e) => bad_grant = Some(e),
                 }
             }
-            (state.waiters.remove(&event_id), tell_relay)
+            (state.waiters.remove(&event_id), sent)
         };
-        if tell_relay {
-            // When this fails the frame goes out after the next login.
-            let _ = self.link.send(&WorkstationFrame::EventResolved { event_id: event_id.clone() });
+        // Only an event that went to the relay is announced there.
+        if let Some(expires_at_unix_ms) = tell_relay {
+            let keep_until_unix_ms = expires_at_unix_ms.max(now + RESULT_KEEP_MS);
+            match (messages.is_empty(), tokio::runtime::Handle::try_current()) {
+                // The results are sealed, and each session saved, off this
+                // call: the hook must not wait for a disk.
+                (false, Ok(runtime)) => {
+                    if let Some(engine) = self.myself.upgrade() {
+                        let event_id = event_id.clone();
+                        runtime.spawn(async move { engine.announce_end(event_id, keep_until_unix_ms, messages).await });
+                    }
+                }
+                _ => self.keep_and_send_resolved(
+                    WorkstationFrame::EventResolved { event_id: event_id.clone(), deliveries: Vec::new() },
+                    keep_until_unix_ms,
+                ),
+            }
         }
         if let Some(e) = bad_grant {
             self.log.warn("grant.refused", &[("event_id", json!(event_id)), ("error", json!(e))]);
@@ -961,6 +1030,98 @@ impl Engine {
             let _ = waiter.answer.send(Answered { outcome, how, device_id, grant_created: changed.is_some() });
         }
         changed
+    }
+
+    /// Seals the result of an event for each of its devices and sends
+    /// `event.resolved` with them. A device whose result cannot be sealed
+    /// and saved gets none; the event is cleared for it all the same.
+    async fn announce_end(
+        &self,
+        event_id: String,
+        keep_until_unix_ms: u64,
+        results: Vec<(String, WorkstationMessage)>,
+    ) {
+        let mut deliveries = Vec::new();
+        for (device_id, message) in results {
+            let Some(device) = self.state().devices.get(&device_id).cloned() else { continue };
+            let plaintext = serde_json::to_vec(&message).expect("the message serialises");
+            // A result that never arrives leaves a gap in the sequence
+            // numbers, which a session carries: nothing is taken back.
+            if let Some((ciphertext, _)) = self.seal_one(&device, &plaintext).await {
+                deliveries.push(Delivery { device_id, ciphertext });
+            }
+        }
+        self.keep_and_send_resolved(WorkstationFrame::EventResolved { event_id, deliveries }, keep_until_unix_ms);
+    }
+
+    /// Keeps an `event.resolved` frame for sending again and sends it now.
+    /// When this fails the frame goes out after the next login.
+    fn keep_and_send_resolved(&self, frame: WorkstationFrame, keep_until_unix_ms: u64) {
+        let WorkstationFrame::EventResolved { event_id, .. } = &frame else { return };
+        {
+            let mut state = self.state();
+            if state.resolved.len() >= MAX_RESOLVED_KEPT {
+                state.resolved.pop_first();
+            }
+            state.resolved.insert(event_id.clone(), Resolved { frame: frame.clone(), keep_until_unix_ms });
+        }
+        let _ = self.link.send(&frame);
+    }
+
+    /// Seals a message that is not an event for one device and hands it to
+    /// the relay with `message.send`. The frame is kept, and sent again
+    /// after a new login, until the relay has taken or refused it. Best
+    /// effort beyond that: a message that cannot be sealed or saved is not
+    /// sent.
+    ///
+    /// A result that leaves its event open asks for an alert: the user
+    /// believes the answer arrived, and the agent still waits.
+    ///
+    /// A relay that does not take `message.send` gets such a result the
+    /// way it was sent before there were messages, as an event of kind
+    /// `background` that names nothing else; other results are not sent
+    /// to it.
+    async fn send_message(&self, device: &Arc<Device>, message: &WorkstationMessage) -> bool {
+        let still_open = matches!(message, WorkstationMessage::DecisionResult { event_over: false, .. });
+        let plaintext = serde_json::to_vec(message).expect("the message serialises");
+        if !self.state().relay_can.messages {
+            if !still_open {
+                return true;
+            }
+            let sending = Sending {
+                event_id: new_id(EVENT_PREFIX),
+                kind: DeliveryKind::Background,
+                urgency: Urgency::Low,
+                expires_at_unix_ms: unix_ms() + NOTICE_LIFETIME_MS,
+                plaintext,
+                devices: vec![device.clone()],
+                first: None,
+                only_while_pending: false,
+            };
+            return self.send_now(sending).await.is_ok();
+        }
+        let Some((ciphertext, _)) = self.seal_one(device, &plaintext).await else {
+            return false;
+        };
+        let message_id = new_id(MESSAGE_PREFIX);
+        let device_id = device.record.device_id.clone();
+        let keep_until_unix_ms = unix_ms() + MESSAGE_KEEP_MS;
+        let frame = WorkstationFrame::MessageSend {
+            message_id: message_id.clone(),
+            device_id: device_id.clone(),
+            expires_at_unix_ms: keep_until_unix_ms,
+            alert: still_open,
+            ciphertext,
+        };
+        {
+            let mut state = self.state();
+            if state.messages.len() >= MAX_MESSAGES_KEPT {
+                state.messages.pop_first();
+            }
+            state.messages.insert(message_id, OutMessage { frame: frame.clone(), device_id, keep_until_unix_ms });
+        }
+        let _ = self.link.send(&frame);
+        true
     }
 
     fn add_grant(
@@ -1271,6 +1432,8 @@ impl Engine {
             };
             device.revoked.store(true, Ordering::SeqCst);
             state.relay_knows.remove(device_id);
+            // Nothing more is sent to it.
+            state.messages.retain(|_, kept| kept.device_id != device_id);
             if !state.pending_revokes.iter().any(|d| d == device_id) {
                 state.pending_revokes.push(device_id.to_owned());
             }
@@ -1660,7 +1823,6 @@ impl Engine {
             diff_summary: prepared.diff,
             loop_info: None,
             run_summary: None,
-            resolves_event_id: None,
             // A notice takes no grant: nothing waits for the answer.
             suggested_grants: if notice_only { Vec::new() } else { prepared.suggested },
             // Arguments edited on the phone would be built from what the
@@ -1899,7 +2061,6 @@ impl Engine {
             diff_summary: None,
             loop_info,
             run_summary,
-            resolves_event_id: None,
             suggested_grants: Vec::new(),
             capabilities: notice_capabilities,
             integrity: Integrity {
@@ -2068,7 +2229,8 @@ impl Engine {
                     }
                 }
             }
-            state.resolved.retain(|_, expires| now <= *expires);
+            state.resolved.retain(|_, kept| now <= kept.keep_until_unix_ms);
+            state.messages.retain(|_, kept| now <= kept.keep_until_unix_ms);
             state.slots.retain(|_, slot| now <= slot.expires_at_unix_ms.saturating_add(60_000));
             // Events without a hook have no timer of their own.
             let overdue: Vec<String> = state
@@ -2123,12 +2285,21 @@ impl Engine {
                         ended_meanwhile
                     };
                     if ended_meanwhile {
-                        // The relay has the event now, and it is over.
-                        let _ = self.link.send(&WorkstationFrame::EventResolved { event_id });
+                        // The relay has the event now, and it is over. The
+                        // frame is the one that was kept, with its results;
+                        // when they are still being sealed, the frame goes
+                        // out as soon as they are.
+                        let frame = self.state().resolved.get(&event_id).map(|kept| kept.frame.clone());
+                        if let Some(frame) = frame {
+                            let _ = self.link.send(&frame);
+                        }
                     }
                 }
-                RelayFrame::Decision { event_id, device_id, ciphertext } => {
-                    self.on_decision(event_id, device_id, ciphertext).await;
+                RelayFrame::Decision { event_id, device_id, seq, ciphertext } => {
+                    self.on_decision(event_id, device_id, seq, ciphertext).await;
+                }
+                RelayFrame::MessageAccepted { message_id } => {
+                    self.state().messages.remove(&message_id);
                 }
                 RelayFrame::Error { code, reference, .. } => self.on_refusal(reference, Some(code)).await,
                 RelayFrame::PairSlot { request_id, slot_id, expires_at_unix_ms } => {
@@ -2170,6 +2341,14 @@ impl Engine {
         let mut orphaned = Vec::new();
         {
             let mut state = self.state();
+            // What this relay can do. A frame it does not name is not sent:
+            // an older relay answers `bad_request` to it.
+            let names = |name: &str| welcome.features.iter().any(|f| f == name);
+            state.relay_can = RelayCan {
+                decision_ack: names(FEATURE_DECISION_ACK),
+                results: names(FEATURE_RESULTS),
+                messages: names(FEATURE_MESSAGES),
+            };
             let mut known = HashSet::new();
             for device in &welcome.devices {
                 match state.devices.get(&device.device_id) {
@@ -2210,8 +2389,19 @@ impl Engine {
                     frames.push(sent.frame.clone());
                 }
             }
-            for event_id in state.resolved.keys() {
-                frames.push(WorkstationFrame::EventResolved { event_id: event_id.clone() });
+            // The same bytes again: a relay stores the results of an event
+            // and a message once, however often it is sent them.
+            // What was made for a relay that could take it is not sent to
+            // one that cannot.
+            let can = state.relay_can;
+            frames.extend(state.resolved.values().map(|kept| match &kept.frame {
+                WorkstationFrame::EventResolved { event_id, .. } if !can.results => {
+                    WorkstationFrame::EventResolved { event_id: event_id.clone(), deliveries: Vec::new() }
+                }
+                frame => frame.clone(),
+            }));
+            if can.messages {
+                frames.extend(state.messages.values().map(|kept| kept.frame.clone()));
             }
         }
         let resent = frames.len();
@@ -2241,32 +2431,40 @@ impl Engine {
     /// not acted on twice), and one from a device this daemon does not hold.
     /// The one frame it does not acknowledge is a decision it could not save
     /// its session for: that one must come again.
-    async fn on_decision(&self, frame_event_id: String, device_id: String, ciphertext: Vec<u8>) {
-        let Some(refused) = self.take_decision(&frame_event_id, &device_id, &ciphertext).await else {
+    async fn on_decision(&self, frame_event_id: String, device_id: String, seq: Option<u64>, ciphertext: Vec<u8>) {
+        let Some(answer) = self.take_decision(&frame_event_id, &device_id, &ciphertext).await else {
             return;
         };
         // Everything this decision changed is saved by now. When the frame
         // cannot be sent, the relay delivers the decision again after the
-        // next login, and it is acknowledged then.
-        let _ = self.link.send(&WorkstationFrame::DecisionAck { event_id: frame_event_id, device_id });
-        // The acknowledgement goes first: a phone that reads the refusal and
-        // answers again must find that the relay no longer holds the
-        // decision that was refused.
-        if let Some((device, event_id, reason)) = refused {
-            self.send_refusal(&device, &event_id, reason).await;
+        // next login, and it is acknowledged then. A relay that does not
+        // number its decisions does not store them: there is nothing to
+        // acknowledge.
+        if let Some(seq) = seq.filter(|_| self.state().relay_can.decision_ack) {
+            let _ = self.link.send(&WorkstationFrame::DecisionAck { seq });
+        }
+        // The acknowledgement goes first, so that the relay holds as few
+        // decisions of this device as it can when the phone answers again.
+        if let Some((device, result)) = answer {
+            if !self.send_message(&device, &result).await {
+                let id = &device.record.device_id;
+                self.log.warn("decision.result_not_sent", &[("device_id", json!(id))]);
+            }
         }
     }
 
     /// Opens, checks and applies one decision. Returns `None` when the
     /// daemon is not done with these bytes and the relay must deliver them
-    /// again. Otherwise it returns the refusal to tell the device, if the
-    /// decision was refused for a reason a phone is told.
+    /// again. Otherwise it returns what to tell the device alone, if the
+    /// decision was not carried out. (A decision that ended its event is
+    /// answered with the event's result, which every device of the event
+    /// gets.)
     async fn take_decision(
         &self,
         frame_event_id: &str,
         device_id: &str,
         ciphertext: &[u8],
-    ) -> Option<Option<(Arc<Device>, String, RefusalReason)>> {
+    ) -> Option<Option<(Arc<Device>, WorkstationMessage)>> {
         let ids = [("event_id", json!(frame_event_id)), ("device_id", json!(device_id))];
         let Some(device) = self.state().devices.get(device_id).cloned() else {
             // The phone thinks it is paired and this workstation holds
@@ -2335,34 +2533,8 @@ impl Engine {
                         ("why", json!(refusal.to_string())),
                     ],
                 );
-                Some(refusal.reason().map(|reason| (device, event_id, reason)))
+                Some(refusal.result(&event_id).map(|result| (device, result)))
             }
-        }
-    }
-
-    /// Tells the device whose decision was refused why, so that its user is
-    /// not left thinking the decision counted. Best effort: when it cannot
-    /// be sent, the phone still sees the event waiting.
-    async fn send_refusal(&self, device: &Arc<Device>, event_id: &str, reason: RefusalReason) {
-        let message = WorkstationMessage::DecisionRefused { event_id: event_id.to_owned(), reason };
-        let plaintext = serde_json::to_vec(&message).expect("the message serialises");
-        // Like `Paired`, this goes as an event with an identifier that names
-        // nothing else.
-        let sending = Sending {
-            event_id: new_id(EVENT_PREFIX),
-            kind: DeliveryKind::Background,
-            urgency: Urgency::Low,
-            expires_at_unix_ms: unix_ms() + NOTICE_LIFETIME_MS,
-            plaintext,
-            devices: vec![device.clone()],
-            first: None,
-            only_while_pending: false,
-        };
-        if let Err(why) = self.send_now(sending).await {
-            self.log.warn(
-                "decision.refusal_not_sent",
-                &[("event_id", json!(event_id)), ("device_id", json!(device.record.device_id)), ("why", json!(why))],
-            );
         }
     }
 
@@ -2387,6 +2559,12 @@ impl Engine {
                     }
                     _ => slot.fail("the relay refused the pairing"),
                 }
+                return;
+            }
+            // A message the relay will not take is dropped: sending the
+            // same bytes again gets the same answer.
+            if state.messages.remove(&reference).is_some() {
+                self.log.warn("relay.refused_message", &[("message_id", json!(reference)), ("code", code_name)]);
                 return;
             }
             // An error about an event the relay had accepted is about
@@ -2545,7 +2723,9 @@ impl Engine {
     pub(crate) fn end_all(&self) {
         let ended = self.state().core.shutdown();
         for resolution in ended {
-            self.settle(resolution);
+            // Nothing is sealed while the daemon stops: the relay is told
+            // that the events are over, and the phones are not told how.
+            self.settle_with(resolution, false);
         }
     }
 }

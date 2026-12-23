@@ -147,8 +147,14 @@ pub struct Config {
     /// `event.send` is refused with `quota_exceeded`. Each delivery in an
     /// accepted `event.send` counts as one push. The count never resets.
     pub pushes_limit: Option<u32>,
-    /// Entitlement names reported in `hello_ack`.
+    /// Entitlement names reported in `hello_ack`, after the names of what
+    /// the relay can do (`decision_ack`, `results`, `messages`).
     pub features: Vec<String>,
+    /// False to behave like a relay from before `decision.ack`,
+    /// `message.send` and results: it names none of these features in
+    /// `hello_ack`, numbers no decision and answers `bad_request` to the
+    /// frames. For testing how a workstation works against such a relay.
+    pub new_frames: bool,
     /// The URL clients use to reach this relay, such as
     /// `https://relay.example`, when a proxy sits in front. Its host is the
     /// relay host a hello signature must cover, and it prefixes blob upload
@@ -174,6 +180,7 @@ impl Default for Config {
             listen: SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
             pushes_limit: None,
             features: Vec::new(),
+            new_frames: true,
             public_url: None,
             slot_ttl: Duration::from_secs(5 * 60),
             blob_ttl: Duration::from_secs(60 * 60),
@@ -238,6 +245,7 @@ impl Relay {
         let settings = state::Settings {
             pushes_limit: config.pushes_limit,
             features: config.features.clone(),
+            new_frames: config.new_frames,
             slot_ttl_ms: config.slot_ttl.as_millis() as u64,
             blob_ttl_ms: config.blob_ttl.as_millis() as u64,
             limits: config.limits.clone(),

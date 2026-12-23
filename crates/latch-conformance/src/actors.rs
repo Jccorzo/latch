@@ -51,6 +51,8 @@ pub struct HelloAck {
     pub server_time_unix_ms: u64,
     /// Devices paired with this workstation.
     pub devices: Vec<RelayDevice>,
+    /// How many stored decisions and messages the relay sends first.
+    pub backlog: u32,
 }
 
 /// Opens a WebSocket for a workstation and reads the `challenge`, which
@@ -398,7 +400,6 @@ impl Workstation {
             diff_summary: None,
             loop_info: None,
             run_summary: None,
-            resolves_event_id: None,
             suggested_grants: Vec::new(),
             capabilities: Capabilities { can_block: true, can_steer: true, ..Capabilities::default() },
             attention: None,
@@ -409,7 +410,7 @@ impl Workstation {
     /// Waits for a `decision` frame about an event.
     pub async fn wait_decision(&mut self, event: &str) -> Result<(String, Vec<u8>), String> {
         self.wait_for("decision", |frame| match frame {
-            RelayFrame::Decision { event_id, device_id, ciphertext } if event_id == event => {
+            RelayFrame::Decision { event_id, device_id, ciphertext, .. } if event_id == event => {
                 Some((device_id.clone(), ciphertext.clone()))
             }
             _ => None,
@@ -417,11 +418,15 @@ impl Workstation {
         .await
     }
 
-    /// Tells the relay that the workstation is done with a device's decision
-    /// for an event (`decision.ack`).
-    pub async fn ack_decision(&mut self, event_id: &str, device_id: &str) -> Result<(), String> {
-        self.send(&WorkstationFrame::DecisionAck { event_id: event_id.to_owned(), device_id: device_id.to_owned() })
-            .await
+    /// Tells the relay that the workstation is done with the decision it
+    /// passed on under this number (`decision.ack`).
+    pub async fn ack_decision(&mut self, seq: u64) -> Result<(), String> {
+        self.send(&WorkstationFrame::DecisionAck { seq }).await
+    }
+
+    /// Whether the relay's `hello_ack` names a feature.
+    pub fn relay_can(&self, feature: &str) -> bool {
+        self.hello.features.iter().any(|f| f == feature)
     }
 
     /// Opens a decision envelope from a device.
@@ -449,9 +454,15 @@ async fn login(net: &Net, relay: &Url, id: &str, identity: &SigningIdentity) -> 
     }
     socket.send(&hello_frame(&challenge.nonce, &relay.authority(), id, identity)).await?;
     match socket.recv().await? {
-        Received::Frame(RelayFrame::HelloAck { account_id, tier, quota, features, server_time_unix_ms, devices }) => {
-            Ok((socket, HelloAck { account_id, tier, quota, features, server_time_unix_ms, devices }))
-        }
+        Received::Frame(RelayFrame::HelloAck {
+            account_id,
+            tier,
+            quota,
+            features,
+            server_time_unix_ms,
+            devices,
+            backlog,
+        }) => Ok((socket, HelloAck { account_id, tier, quota, features, server_time_unix_ms, devices, backlog })),
         Received::Frame(RelayFrame::Error { code, message, .. }) => {
             Err(format!("hello was refused: {code:?} {message}"))
         }

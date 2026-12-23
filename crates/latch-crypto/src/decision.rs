@@ -322,7 +322,6 @@ mod tests {
             diff_summary: None,
             loop_info: None,
             run_summary: None,
-            resolves_event_id: None,
             suggested_grants: Vec::new(),
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: false, can_cancel: true },
             attention: None,

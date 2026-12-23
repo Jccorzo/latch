@@ -39,8 +39,6 @@ pub enum EventType {
     LoopDetected,
     /// The agent stopped. Informational.
     RunComplete,
-    /// An earlier event was decided elsewhere. Clears it on other devices.
-    EventResolved,
     /// The agent needs its user: it waits for input, or has something to
     /// say. Informational; the text is in [`Event::attention`].
     Attention,
@@ -51,12 +49,11 @@ pub enum EventType {
 
 impl EventType {
     /// Every type, in the order of the specification's table.
-    pub const ALL: [EventType; 6] = [
+    pub const ALL: [EventType; 5] = [
         EventType::ApprovalRequest,
         EventType::DiffReview,
         EventType::LoopDetected,
         EventType::RunComplete,
-        EventType::EventResolved,
         EventType::Attention,
     ];
 
@@ -68,7 +65,7 @@ impl EventType {
             EventType::ApprovalRequest => &[Approve, ApprovePattern, Deny, Steer, EditArgs],
             EventType::DiffReview => &[Approve, RequestChanges, Revert],
             EventType::LoopDetected => &[Pause, Steer, Kill, Continue],
-            EventType::RunComplete | EventType::EventResolved | EventType::Attention => &[],
+            EventType::RunComplete | EventType::Attention => &[],
             // Nobody may decide about something they could not be shown.
             EventType::Unknown(_) => &[],
         }
@@ -387,9 +384,6 @@ pub struct Event {
     /// For `ATTENTION`: what the agent wants.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<Attention>,
-    /// For `EVENT_RESOLVED`: the event that was decided elsewhere.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resolves_event_id: Option<String>,
     #[serde(default)]
     pub capabilities: Capabilities,
     /// The pattern grants the workstation will accept in an
@@ -697,7 +691,6 @@ mod tests {
             diff_summary: None,
             loop_info: None,
             run_summary: None,
-            resolves_event_id: None,
             suggested_grants: Vec::new(),
             capabilities,
             attention: None,
@@ -899,7 +892,6 @@ mod tests {
                 vec![DecisionKind::Pause, DecisionKind::Steer, DecisionKind::Kill, DecisionKind::Continue]
             );
             assert!(event(EventType::RunComplete, capabilities).accepted_decisions().is_empty());
-            assert!(event(EventType::EventResolved, capabilities).accepted_decisions().is_empty());
             let attention = event(EventType::Attention, capabilities);
             assert!(attention.accepted_decisions().is_empty() && !attention.is_acknowledge_only());
         }

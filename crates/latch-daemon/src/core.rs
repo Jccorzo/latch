@@ -33,7 +33,7 @@ use latch_policy::{Context, TimeoutAction};
 use latch_proto::decision::{DecisionKind, PatternGrant, SignedDecision};
 use latch_proto::event::{Event, EventType, RiskLevel};
 use latch_proto::local::{ActionInput, DecidedBy, GateOutcome, PendingSummary, Verdict};
-use latch_proto::phone::RefusalReason;
+use latch_proto::phone::{DecisionOutcome, EndedBy, RefusalReason, WorkstationMessage};
 use serde_json::Value;
 
 /// What the agent is told when the user stops its run from the phone.
@@ -227,6 +227,9 @@ pub struct Resolution {
     pub ending: Ending,
     /// A hook was waiting for this answer.
     pub had_waiter: bool,
+    /// The devices the event was sealed for and that are still paired.
+    /// Each is told how the event ended.
+    pub devices: Vec<String>,
     /// A temporary allow rule to store, with the context it belongs to
     /// and the risk of the action it was given for: it never covers more.
     pub grant: Option<(PatternGrant, Context, RiskLevel)>,
@@ -256,15 +259,80 @@ pub enum Refusal {
 }
 
 impl Refusal {
-    /// What to tell the phone, when there is something to tell. A decision
-    /// for an event that is no longer waiting, or that was never sent to the
-    /// device, gets no answer: the relay's list of resolved events covers
-    /// the first, and the second is not this device's business.
+    /// The reason to tell the phone, when the decision failed a check. A
+    /// decision for an event that is no longer waiting has no reason: the
+    /// phone is told it came too late ([`Refusal::result`]). One for an
+    /// event that was never sent to the device gets no answer at all: it is
+    /// not this device's business.
     pub fn reason(&self) -> Option<RefusalReason> {
         match self {
             Refusal::Check(error) => Some(error.reason()),
             Refusal::HeldActionChanged => Some(RefusalReason::ActionChanged),
             Refusal::UnknownEvent | Refusal::AlreadyDecided | Refusal::NotAddressed => None,
+        }
+    }
+
+    /// What to tell the device that sent the decision, when there is
+    /// something to tell.
+    ///
+    /// A decision that failed a check is `refused` and the event still
+    /// waits. A decision for an event that is not waiting is `too_late`,
+    /// and the event is over for this device; who ended it is not said,
+    /// because the workstation does not keep that (the device was told when
+    /// the event ended, if it was one of the event's devices).
+    pub fn result(&self, event_id: &str) -> Option<WorkstationMessage> {
+        let event_id = event_id.to_owned();
+        match self {
+            Refusal::Check(_) | Refusal::HeldActionChanged => Some(WorkstationMessage::DecisionResult {
+                event_id,
+                outcome: DecisionOutcome::Refused,
+                reason: self.reason(),
+                event_over: false,
+                decided_by: None,
+            }),
+            Refusal::UnknownEvent | Refusal::AlreadyDecided => Some(WorkstationMessage::DecisionResult {
+                event_id,
+                outcome: DecisionOutcome::TooLate,
+                reason: None,
+                event_over: true,
+                decided_by: None,
+            }),
+            Refusal::NotAddressed => None,
+        }
+    }
+}
+
+impl Resolution {
+    /// How the event ended, as one of its devices is told it.
+    ///
+    /// Every device of the event gets a result, so that each can clear the
+    /// event and say who decided. The device whose decision ended the event
+    /// is told that its decision was accepted; the others, that the event
+    /// is resolved. There is one exception to "accepted": a decision that
+    /// edited the arguments, where a rule on the workstation then denied
+    /// the edited action. That device is told `refused`, with the reason,
+    /// and that the event is over.
+    pub fn result_for(&self, device_id: &str) -> WorkstationMessage {
+        let by_policy = self.outcome.decided_by == DecidedBy::Policy;
+        let (outcome, reason, decided_by) = match &self.ending {
+            Ending::Decision { device_id: decider, .. } if decider == device_id && by_policy => {
+                (DecisionOutcome::Refused, Some(RefusalReason::DeniedByPolicy), EndedBy::Policy)
+            }
+            Ending::Decision { device_id: decider, .. } if decider == device_id => {
+                (DecisionOutcome::Accepted, None, EndedBy::ThisDevice)
+            }
+            Ending::Decision { .. } if by_policy => (DecisionOutcome::Resolved, None, EndedBy::Policy),
+            Ending::Decision { .. } => (DecisionOutcome::Resolved, None, EndedBy::OtherDevice),
+            Ending::Local => (DecisionOutcome::Resolved, None, EndedBy::Workstation),
+            Ending::Expired => (DecisionOutcome::Resolved, None, EndedBy::Timeout),
+            Ending::Withdrawn => (DecisionOutcome::Resolved, None, EndedBy::Withdrawn),
+        };
+        WorkstationMessage::DecisionResult {
+            event_id: self.event_id.clone(),
+            outcome,
+            reason,
+            event_over: true,
+            decided_by: Some(decided_by),
         }
     }
 }
@@ -356,6 +424,7 @@ impl Core {
             outcome,
             ending,
             had_waiter: pending.has_waiter,
+            devices: pending.devices.clone(),
             grant: None,
             directive: None,
         }
@@ -737,7 +806,6 @@ mod tests {
             diff_summary: None,
             loop_info: None,
             run_summary: None,
-            resolves_event_id: None,
             suggested_grants: Vec::new(),
             capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false },
             integrity: Integrity {

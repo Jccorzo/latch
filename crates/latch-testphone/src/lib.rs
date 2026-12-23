@@ -23,13 +23,13 @@ use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowe
 use latch_crypto::session::{EnvelopeHeader, Role, Session};
 use latch_crypto::CryptoError;
 use latch_proto::decision::{Decision, DecisionKind, LineComment, PatternGrant, SignedDecision, UserPresence};
-use latch_proto::event::{BlobRef, Event, EventType};
+use latch_proto::event::{BlobRef, Event};
 use latch_proto::ids::unix_ms;
 use latch_proto::json_text::JsonText;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
-    DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushRegistration, QueuedEvent,
-    RefusalReason, SessionBrokenRequest, WorkstationMessage,
+    DecisionOutcome, DecisionRequest, DeviceEventsResponse, EndedBy, EntryType, PairCompleteRequest, PhoneMessage,
+    PushRegistration, RefusalReason, SessionBrokenRequest, WorkstationMessage,
 };
 use latch_proto::relay::RelayDevice;
 use sha2::{Digest, Sha256};
@@ -61,11 +61,19 @@ pub enum Item {
     Paired { workstation_id: String, workstation_label: String },
     /// A new event.
     Event(Box<Event>),
-    /// The relay says this event was decided elsewhere.
+    /// The relay says this event is over. When the workstation told this
+    /// phone how it ended, a [`Item::DecisionResult`] follows.
     Resolved(String),
-    /// The workstation refused the decision this phone sent for an event.
-    /// The event still waits.
-    DecisionRefused { event_id: String, reason: RefusalReason },
+    /// The workstation says what became of a decision this phone sent, or
+    /// how an event ended. `event_over` says whether the event still waits
+    /// for an answer.
+    DecisionResult {
+        event_id: String,
+        outcome: DecisionOutcome,
+        reason: Option<RefusalReason>,
+        event_over: bool,
+        decided_by: Option<EndedBy>,
+    },
     /// A message of a type this version does not know. It was opened, so
     /// the session moved on; nothing else is done with it.
     UnknownMessage { message_type: String },
@@ -337,14 +345,41 @@ impl TestPhone {
     /// rest is fetched again.
     pub fn poll(&mut self) -> Result<Poll> {
         let path = format!("/v1/devices/{}/events?after={}", self.state.device_id, self.state.last_seq);
-        let mut response: DeviceEventsResponse = self.client.get_json(&path, &self.signer())?;
-        // `last_seq` moves with each envelope, so they are taken in the
-        // relay's order whatever order the response has.
-        response.events.sort_by_key(|e| e.seq);
+        let response: DeviceEventsResponse = self.client.get_json(&path, &self.signer())?;
+        // Events, other messages and the word that an event is over share
+        // the relay's counter. `last_seq` moves with each entry, so they are
+        // taken in the relay's order whatever order the response has.
+        let mut entries = response.events;
+        entries.sort_by_key(|e| e.seq);
 
         let mut items = Vec::new();
-        for queued in response.events {
-            items.push(self.receive(queued)?);
+        for entry in entries {
+            match entry.entry {
+                EntryType::Event => items.extend(self.receive(entry.seq, entry.event_id, true, &entry.ciphertext)?),
+                EntryType::Message => {
+                    let name = entry.message_id.unwrap_or_default();
+                    items.extend(self.receive(entry.seq, name, false, &entry.ciphertext)?);
+                }
+                EntryType::Resolved => {
+                    // The relay's word that the event is over. The result,
+                    // if one came with it, is the workstation's.
+                    let mut state = self.state.clone();
+                    state.last_seq = state.last_seq.max(entry.seq);
+                    state.pending.retain(|p| p.event.event_id != entry.event_id);
+                    self.commit(state, self.session.clone())?;
+                    items.push(Item::Resolved(entry.event_id.clone()));
+                    if !entry.ciphertext.is_empty() {
+                        items.extend(self.receive(entry.seq, entry.event_id, false, &entry.ciphertext)?);
+                    }
+                }
+                // An entry of a type this version does not know is skipped,
+                // and not asked for again.
+                EntryType::Unknown(_) => {
+                    let mut state = self.state.clone();
+                    state.last_seq = state.last_seq.max(entry.seq);
+                    self.commit(state, self.session.clone())?;
+                }
+            }
         }
         // A notice counts only when the workstation's identity key signed it
         // and it names the session this phone holds now. Its one effect is
@@ -365,32 +400,29 @@ impl TestPhone {
 
         let now = unix_ms();
         let mut state = self.state.clone();
-        state
-            .pending
-            .retain(|p| !response.resolved.contains(&p.event.event_id) && now <= p.event.integrity.expires_at_unix_ms);
+        state.pending.retain(|p| now <= p.event.integrity.expires_at_unix_ms);
         if state.pending.len() != self.state.pending.len() {
             self.commit(state, self.session.clone())?;
         }
-        items.extend(response.resolved.into_iter().map(Item::Resolved));
         Ok(Poll { paired: response.paired, items })
     }
 
     /// Opens one envelope and saves the result before returning it.
-    fn receive(&mut self, queued: QueuedEvent) -> Result<Item> {
+    /// `event_id` is the relay's name for the entry the envelope came in:
+    /// an event, or a message that is not one (`is_event` false). Returns
+    /// nothing for a message this phone has opened before.
+    fn receive(&mut self, seq: u64, event_id: String, is_event: bool, ciphertext: &[u8]) -> Result<Option<Item>> {
         let mut session = self.session.clone();
         let mut state = self.state.clone();
         // An envelope that fails now fails every time, so it is not asked for
         // again.
-        state.last_seq = state.last_seq.max(queued.seq);
-        let item = match open_message(&mut session, &queued.ciphertext, &state.workstation_identity_key) {
+        state.last_seq = state.last_seq.max(seq);
+        let item = match open_message(&mut session, ciphertext, &state.workstation_identity_key) {
             Ok(WorkstationMessage::Paired { workstation_id, workstation_label }) => {
                 state.paired = true;
                 Item::Paired { workstation_id, workstation_label }
             }
             Ok(WorkstationMessage::Event { event }) => {
-                if let (EventType::EventResolved, Some(id)) = (&event.event_type, &event.resolves_event_id) {
-                    state.pending.retain(|p| p.event.event_id != *id);
-                }
                 if !event.event_type.accepted_decisions().is_empty() {
                     // A workstation may send an event again; the newest wins.
                     state.pending.retain(|p| p.event.event_id != event.event_id);
@@ -398,18 +430,27 @@ impl TestPhone {
                 }
                 Item::Event(event)
             }
-            Ok(WorkstationMessage::DecisionRefused { event_id, reason }) => {
-                // The event waits for another answer.
-                if let Some(pending) = state.pending.iter_mut().find(|p| p.event.event_id == event_id) {
-                    pending.answered = None;
+            Ok(WorkstationMessage::DecisionResult { event_id, outcome, reason, event_over, decided_by }) => {
+                if event_over {
+                    // The workstation's own word, signed: the event is done.
+                    state.pending.retain(|p| p.event.event_id != event_id);
+                } else if outcome != DecisionOutcome::Accepted {
+                    // The event waits for another answer.
+                    if let Some(pending) = state.pending.iter_mut().find(|p| p.event.event_id == event_id) {
+                        pending.answered = None;
+                    }
                 }
-                Item::DecisionRefused { event_id, reason }
+                Item::DecisionResult { event_id, outcome, reason, event_over, decided_by }
             }
             Ok(WorkstationMessage::Unknown(message)) => {
                 Item::UnknownMessage { message_type: message.type_name().to_owned() }
             }
-            Err(OpenError::Crypto(CryptoError::MessageSignature)) => {
-                Item::Forged { seq: queued.seq, event_id: queued.event_id }
+            Err(OpenError::Crypto(CryptoError::MessageSignature)) => Item::Forged { seq, event_id },
+            // A relay may hand out a message that is not an event a second
+            // time. It was opened then; there is nothing more in it.
+            Err(OpenError::Crypto(CryptoError::Replay(_))) if !is_event => {
+                self.commit(state, self.session.clone())?;
+                return Ok(None);
             }
             Err(error) => {
                 // The two failures that mean "this session cannot be used"
@@ -418,7 +459,7 @@ impl TestPhone {
                 let mut notice_sent = false;
                 if let OpenError::Crypto(e) = &error {
                     if calls_for_notice(e) && notice_allowed(state.last_notice_unix_ms, now) {
-                        if let Ok(header) = EnvelopeHeader::parse(&queued.ciphertext) {
+                        if let Ok(header) = EnvelopeHeader::parse(ciphertext) {
                             notice_sent = self.send_session_broken(header.session_id, now).is_ok();
                         }
                         if notice_sent {
@@ -426,11 +467,11 @@ impl TestPhone {
                         }
                     }
                 }
-                Item::Failed { seq: queued.seq, event_id: queued.event_id, error, notice_sent }
+                Item::Failed { seq, event_id, error, notice_sent }
             }
         };
         self.commit(state, session)?;
-        Ok(item)
+        Ok(Some(item))
     }
 
     /// Signs a "session broken" notice about `session_id` with the request

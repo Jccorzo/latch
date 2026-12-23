@@ -15,12 +15,16 @@ use latch_crypto::notice::{check_session_broken, sign_session_broken};
 use latch_crypto::session::Role;
 use latch_proto::decision::{DecisionKind, UserPresence};
 use latch_proto::event::RiskLevel;
-use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX, EVENT_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
+use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX, EVENT_PREFIX, MESSAGE_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
 use latch_proto::notice::SessionBrokenNotice;
 use latch_proto::phone::{
-    PushEnvironment, PushRegistration, SessionBrokenRequest, WorkstationMessage, MAX_CLOCK_SKEW_MS,
+    DecisionOutcome, DeviceEventsResponse, EndedBy, EntryType, PushEnvironment, PushRegistration, QueuedEvent,
+    RefusalReason, SessionBrokenRequest, WorkstationMessage, MAX_CLOCK_SKEW_MS,
 };
-use latch_proto::relay::{Delivery, DeliveryKind, ErrorCode, RelayFrame, WorkstationFrame};
+use latch_proto::relay::{
+    Delivery, DeliveryKind, ErrorCode, RelayFrame, WorkstationFrame, FEATURE_DECISION_ACK, FEATURE_MESSAGES,
+    FEATURE_RESULTS, MAX_MESSAGE_LIFETIME_MS, MAX_UNACKNOWLEDGED_DECISIONS,
+};
 use latch_proto::PROTOCOL_VERSION;
 use sha2::{Digest, Sha256};
 
@@ -141,7 +145,7 @@ pub(crate) const CASES: &[Case] = &[
     ),
     case!("events.delivery_and_order", "Events reach the device unchanged and in order", delivery_and_order),
     case!("events.after_paging", "after={seq} returns only later events", after_paging),
-    case!("events.resolve", "event.resolved clears the event and lists it", resolve),
+    case!("events.resolve", "event.resolved clears the event and an entry says so", resolve),
     case!("events.expiry", "Expired events are dropped", expiry),
     case!(
         "events.only_for_paired_devices",
@@ -168,6 +172,23 @@ pub(crate) const CASES: &[Case] = &[
         "After decision.ack, or event.resolved, a decision is not delivered again",
         decision_acknowledged_not_redelivered
     ),
+    case!(
+        "decision.second_for_the_same_event",
+        "A few different decisions of one device for one event are each stored and numbered",
+        decision_second_for_the_same_event
+    ),
+    case!(
+        "results.with_resolved",
+        "A result sent with event.resolved reaches its device as an entry of type resolved",
+        results_with_resolved
+    ),
+    case!("results.after_expiry", "A result for an event that has just expired is still taken", results_after_expiry),
+    case!(
+        "message.round_trip",
+        "message.send is accepted, stored once, listed with the events and gone once fetched",
+        message_round_trip
+    ),
+    case!("message.refusals", "A message for a foreign device, or with a wrong life, is refused", message_refusals),
     case!("decision.unknown_event", "A decision for an unknown event is refused", decision_unknown_event),
     case!("phone.unsigned_refused", "Requests without the Latch-* headers are refused", phone_unsigned),
     case!("phone.bad_signature_refused", "Requests with a wrong signature are refused", phone_bad_signature),
@@ -969,6 +990,11 @@ async fn after_paging(context: Context) -> CaseResult {
     Ok("after=N returns exactly the events with seq > N, and reading does not consume them".to_owned())
 }
 
+/// The entries of an events answer that say an event is over.
+fn resolved_in(answer: &DeviceEventsResponse) -> Vec<&QueuedEvent> {
+    answer.events.iter().filter(|e| e.entry == EntryType::Resolved).collect()
+}
+
 async fn resolve(context: Context) -> CaseResult {
     let (mut workstation, phone) = paired(&context).await?;
     let decided = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
@@ -976,25 +1002,43 @@ async fn resolve(context: Context) -> CaseResult {
     workstation.deliver(&phone.device_id, &decided).await?;
     workstation.deliver(&phone.device_id, &waiting).await?;
     let before = phone.events(0).await?;
-    ensure!(before.resolved.is_empty(), "resolved is not empty before anything was resolved");
-    let seen_up_to = before.events.last().map(|e| e.seq).ok_or("no events were queued")?;
+    ensure!(resolved_in(&before).is_empty(), "an event is listed as resolved before anything was resolved");
+    let seen_up_to = before.events.iter().map(|e| e.seq).max().ok_or("no events were queued")?;
 
-    workstation.send(&WorkstationFrame::EventResolved { event_id: decided.event_id.clone() }).await?;
+    workstation
+        .send(&WorkstationFrame::EventResolved { event_id: decided.event_id.clone(), deliveries: Vec::new() })
+        .await?;
     let seen = workstation.frames_until_pong().await?;
     ensure!(errors(&seen).is_empty(), "event.resolved was refused: {:?}", errors(&seen));
 
     let fresh = phone.events(0).await?;
-    ensure!(fresh.events.iter().all(|e| e.event_id != decided.event_id), "a resolved event is still in the queue");
-    ensure!(fresh.events.iter().any(|e| e.event_id == waiting.event_id), "resolving one event removed another");
-    ensure!(fresh.resolved.contains(&decided.event_id), "resolved does not list the event (after=0)");
-    // A phone that had already fetched both events must still be told.
-    let caught_up = phone.events(seen_up_to).await?;
+    let is_event = |e: &&QueuedEvent| e.entry == EntryType::Event;
     ensure!(
-        caught_up.resolved.contains(&decided.event_id),
-        "a phone that had already seen the event (after={seen_up_to}) is not told it was resolved"
+        fresh.events.iter().filter(is_event).all(|e| e.event_id != decided.event_id),
+        "a resolved event is still in the queue"
     );
-    ensure!(!caught_up.resolved.contains(&waiting.event_id), "an unresolved event is listed as resolved");
-    Ok("the resolved event left the queue and is listed in resolved".to_owned())
+    ensure!(
+        fresh.events.iter().filter(is_event).any(|e| e.event_id == waiting.event_id),
+        "resolving one event removed another"
+    );
+    ensure!(
+        resolved_in(&fresh).iter().any(|e| e.event_id == decided.event_id),
+        "no entry of type resolved names the event (after=0)"
+    );
+    // A phone that had already fetched both events must still be told, by
+    // an entry with a later seq.
+    let caught_up = phone.events(seen_up_to).await?;
+    let entry = resolved_in(&caught_up)
+        .into_iter()
+        .find(|e| e.event_id == decided.event_id)
+        .ok_or_else(|| format!("a phone that had seen the event (after={seen_up_to}) is not told it was resolved"))?;
+    ensure!(entry.seq > seen_up_to, "the resolved entry has seq {}, not above {seen_up_to}", entry.seq);
+    ensure!(entry.ciphertext.is_empty(), "a resolved entry without a result carries a ciphertext");
+    ensure!(
+        resolved_in(&caught_up).iter().all(|e| e.event_id != waiting.event_id),
+        "an unresolved event is listed as resolved"
+    );
+    Ok("the resolved event left the queue and an entry of type resolved, with its own seq, names it".to_owned())
 }
 
 async fn expiry(context: Context) -> CaseResult {
@@ -1120,7 +1164,9 @@ async fn decision_round_trip(context: Context) -> CaseResult {
     latch_crypto::decision::check(&event, &opened, &device_id, &decision_key, workstation.relay_now())
         .map_err(|e| format!("latch_crypto::decision::check refused the decision: {e}"))?;
 
-    workstation.send(&WorkstationFrame::EventResolved { event_id: event.event_id.clone() }).await?;
+    workstation
+        .send(&WorkstationFrame::EventResolved { event_id: event.event_id.clone(), deliveries: Vec::new() })
+        .await?;
     let seen = workstation.frames_until_pong().await?;
     ensure!(
         !seen.iter().any(|f| matches!(f, RelayFrame::Decision { .. })),
@@ -1179,21 +1225,60 @@ fn decisions_for(frames: &[RelayFrame], event: &str) -> usize {
     frames.iter().filter(|f| matches!(f, RelayFrame::Decision { event_id, .. } if event_id == event)).count()
 }
 
+/// The relay's numbers of the `decision` frames for `event` among `frames`.
+fn numbers_for(frames: &[RelayFrame], event: &str) -> Vec<u64> {
+    frames
+        .iter()
+        .filter_map(|f| match f {
+            RelayFrame::Decision { event_id, seq, .. } if event_id == event => *seq,
+            _ => None,
+        })
+        .collect()
+}
+
+/// Skips a case when the relay does not name the feature it is about.
+fn needs(workstation: &Workstation, feature: &str) -> Result<(), Stop> {
+    if workstation.relay_can(feature) {
+        Ok(())
+    } else {
+        Err(Stop::Skip(format!("the relay's hello_ack does not name the feature {feature:?}")))
+    }
+}
+
 async fn decision_redelivered_until_acknowledged(context: Context) -> CaseResult {
     let (mut workstation, mut phone) = paired(&context).await?;
+    needs(&workstation, FEATURE_DECISION_ACK)?;
     let (event_id, ciphertext) = posted_decision(&mut workstation, &mut phone).await?;
 
     // The workstation reads the frame and then loses its connection before
     // it has saved anything: it never acknowledges.
-    let (_, first) = workstation.wait_decision(&event_id).await?;
-    ensure!(first == ciphertext, "the decision ciphertext was changed in transit");
+    let first = workstation
+        .wait_for("decision", |frame| match frame {
+            RelayFrame::Decision { event_id: id, seq, ciphertext, .. } if *id == event_id => {
+                Some((*seq, ciphertext.clone()))
+            }
+            _ => None,
+        })
+        .await?;
+    ensure!(first.1 == ciphertext, "the decision ciphertext was changed in transit");
+    let number = first.0.ok_or("the decision frame has no seq")?;
     for login in 1..=2 {
         workstation.reconnect().await?;
+        ensure!(
+            workstation.hello.backlog == 1,
+            "hello_ack.backlog is {} with one stored decision (login {login})",
+            workstation.hello.backlog
+        );
         let seen = workstation.frames_until_pong().await?;
         ensure!(
             decisions_for(&seen, &event_id) == 1,
             "after login {login} an unacknowledged decision was delivered {} time(s), not once",
             decisions_for(&seen, &event_id)
+        );
+        ensure!(
+            numbers_for(&seen, &event_id) == [number],
+            "the decision delivered again after login {login} has seq {:?}, not {number}",
+            numbers_for(&seen, &event_id)
         );
         let same = seen.iter().any(|f| {
             matches!(f, RelayFrame::Decision { device_id, ciphertext: again, .. }
@@ -1208,26 +1293,42 @@ async fn decision_redelivered_until_acknowledged(context: Context) -> CaseResult
     ensure!(response.ok(), "the same decision posted again was refused: {}", response.describe());
     let seen = workstation.frames_until_pong().await?;
     ensure!(decisions_for(&seen, &event_id) == 0, "a decision posted twice was passed on twice on one connection");
-    Ok("an unacknowledged decision came again after each of two logins, unchanged".to_owned())
+    Ok("an unacknowledged decision came again after each of two logins, unchanged, under the same seq".to_owned())
 }
 
 async fn decision_acknowledged_not_redelivered(context: Context) -> CaseResult {
     let (mut workstation, mut phone) = paired(&context).await?;
+    needs(&workstation, FEATURE_DECISION_ACK)?;
     let (acknowledged, _) = posted_decision(&mut workstation, &mut phone).await?;
     let (resolved, _) = posted_decision(&mut workstation, &mut phone).await?;
     let (open, _) = posted_decision(&mut workstation, &mut phone).await?;
-    workstation.wait_decision(&open).await?;
+    // The frames read so far were dropped while waiting for other answers.
+    // A login brings all three decisions again, with their numbers.
+    workstation.reconnect().await?;
+    ensure!(
+        workstation.hello.backlog == 3,
+        "hello_ack.backlog is {} with three stored decisions",
+        workstation.hello.backlog
+    );
+    let mut seen = workstation.frames_until_pong().await?;
+    let number = *numbers_for(&seen, &acknowledged).first().ok_or("the decision frame has no seq")?;
+    let highest = [&acknowledged, &resolved, &open].iter().flat_map(|id| numbers_for(&seen, id)).max().unwrap_or(0);
 
-    workstation.ack_decision(&acknowledged, &phone.device_id).await?;
-    // An acknowledgement may be sent twice, and one for a decision the relay
-    // does not hold changes nothing.
-    workstation.ack_decision(&acknowledged, &phone.device_id).await?;
-    workstation.ack_decision(&new_id(EVENT_PREFIX), &phone.device_id).await?;
-    workstation.send(&WorkstationFrame::EventResolved { event_id: resolved.clone() }).await?;
-    let seen = workstation.frames_until_pong().await?;
-    ensure!(errors(&seen).is_empty(), "decision.ack or event.resolved was refused: {:?}", errors(&seen));
+    workstation.ack_decision(number).await?;
+    // An acknowledgement may be sent twice, and one for a number the relay
+    // does not hold gets no answer.
+    workstation.ack_decision(number).await?;
+    workstation.ack_decision(highest + 1_000_000).await?;
+    workstation.send(&WorkstationFrame::EventResolved { event_id: resolved.clone(), deliveries: Vec::new() }).await?;
+    seen = workstation.frames_until_pong().await?;
+    ensure!(errors(&seen).is_empty(), "decision.ack or event.resolved was answered with an error: {:?}", errors(&seen));
 
     workstation.reconnect().await?;
+    ensure!(
+        workstation.hello.backlog == 1,
+        "hello_ack.backlog is {} with one stored decision",
+        workstation.hello.backlog
+    );
     let seen = workstation.frames_until_pong().await?;
     ensure!(decisions_for(&seen, &acknowledged) == 0, "an acknowledged decision was delivered again");
     ensure!(decisions_for(&seen, &resolved) == 0, "the decision of a resolved event was delivered again");
@@ -1237,6 +1338,341 @@ async fn decision_acknowledged_not_redelivered(context: Context) -> CaseResult {
         decisions_for(&seen, &open)
     );
     Ok("decision.ack and event.resolved each end the delivery of one decision and of no other".to_owned())
+}
+
+async fn decision_second_for_the_same_event(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    needs(&workstation, FEATURE_DECISION_ACK)?;
+    let (event_id, first) = posted_decision(&mut workstation, &mut phone).await?;
+    // A workstation that refuses a decision leaves the event open, and the
+    // phone answers again: other bytes, same device, same event, before
+    // the first was acknowledged.
+    let mut posted = vec![first];
+    for index in 1..MAX_UNACKNOWLEDGED_DECISIONS {
+        let other = opaque(80 + index);
+        let response = phone.post_decision(&event_id, other.clone()).await?;
+        ensure!(response.ok(), "decision {} for the same event was refused: {}", index + 1, response.describe());
+        posted.push(other);
+    }
+    let seen = workstation.frames_until_pong().await?;
+    let numbers = numbers_for(&seen, &event_id);
+    ensure!(
+        numbers.len() == posted.len(),
+        "{} different decisions were posted and {} were passed on",
+        posted.len(),
+        numbers.len()
+    );
+    ensure!(
+        numbers.windows(2).all(|w| w[0] < w[1]),
+        "the decisions' numbers do not rise in order of arrival: {numbers:?}"
+    );
+    let one_more = phone.post_decision(&event_id, opaque(200)).await?;
+    ensure!(
+        one_more.status == 429,
+        "decision {} without an acknowledgement was answered {}, not 429",
+        posted.len() + 1,
+        one_more.describe()
+    );
+    // Acknowledging one makes room for one.
+    workstation.ack_decision(numbers[0]).await?;
+    workstation.frames_until_pong().await?;
+    let after_ack = phone.post_decision(&event_id, opaque(200)).await?;
+    ensure!(after_ack.ok(), "after an acknowledgement a further decision was refused: {}", after_ack.describe());
+    workstation.reconnect().await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        decisions_for(&seen, &event_id) == posted.len(),
+        "after a login {} decisions came again, not {}",
+        decisions_for(&seen, &event_id),
+        posted.len()
+    );
+    Ok(format!("{} different decisions for one event were each stored, numbered and passed on", posted.len()))
+}
+
+/// A `decision_result` message for an event that is over.
+fn result_message(event_id: &str) -> WorkstationMessage {
+    WorkstationMessage::DecisionResult {
+        event_id: event_id.to_owned(),
+        outcome: DecisionOutcome::Accepted,
+        reason: None,
+        event_over: true,
+        decided_by: Some(EndedBy::ThisDevice),
+    }
+}
+
+async fn results_with_resolved(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    needs(&workstation, FEATURE_RESULTS)?;
+    let mut silent = Phone::new(&context.net, &context.relay);
+    workstation.pair(&mut silent).await?;
+    let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    let deliveries = vec![
+        Delivery {
+            device_id: phone.device_id.clone(),
+            ciphertext: workstation
+                .seal(&phone.device_id, &WorkstationMessage::Event { event: Box::new(event.clone()) })?,
+        },
+        Delivery {
+            device_id: silent.device_id.clone(),
+            ciphertext: workstation
+                .seal(&silent.device_id, &WorkstationMessage::Event { event: Box::new(event.clone()) })?,
+        },
+    ];
+    let expires = workstation.relay_now() + 120_000;
+    let SendOutcome::Accepted(before) =
+        workstation.send_deliveries(&event.event_id, DeliveryKind::Alert, expires, deliveries).await?
+    else {
+        return Err("event.send for two devices was refused".into());
+    };
+    for entry in phone.events(0).await?.events {
+        if entry.entry == EntryType::Event {
+            phone.open(&entry.ciphertext)?;
+        }
+    }
+
+    // The result goes to one of the two devices.
+    let message = result_message(&event.event_id);
+    let sealed = workstation.seal(&phone.device_id, &message)?;
+    let frame = WorkstationFrame::EventResolved {
+        event_id: event.event_id.clone(),
+        deliveries: vec![Delivery { device_id: phone.device_id.clone(), ciphertext: sealed.clone() }],
+    };
+    workstation.send(&frame).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(errors(&seen).is_empty(), "event.resolved with a delivery was refused: {:?}", errors(&seen));
+    // The same frame again must not store the result a second time.
+    workstation.send(&frame).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(errors(&seen).is_empty(), "event.resolved sent again was refused: {:?}", errors(&seen));
+
+    let answer = phone.events(0).await?;
+    let entries = resolved_in(&answer);
+    let with_result: Vec<&&QueuedEvent> = entries.iter().filter(|e| !e.ciphertext.is_empty()).collect();
+    ensure!(with_result.len() == 1, "{} resolved entries carry a result, not one", with_result.len());
+    let entry = with_result[0];
+    ensure!(entry.event_id == event.event_id, "the resolved entry names {:?}", entry.event_id);
+    ensure!(entry.ciphertext == sealed, "the result was changed in transit");
+    let seq = entry.seq;
+    ensure!(phone.open(&entry.ciphertext.clone())? == message, "the result does not open to what was sealed");
+    let other = silent.events(0).await?;
+    let told = resolved_in(&other);
+    ensure!(
+        told.iter().any(|e| e.event_id == event.event_id && e.ciphertext.is_empty()),
+        "the device without a result is not told that the event is over, or was given a ciphertext"
+    );
+    // A result counts against no quota.
+    let again = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    let after = workstation.deliver(&phone.device_id, &again).await?;
+    ensure!(
+        after.pushes_used == before.pushes_used + 1,
+        "pushes_used went from {} to {} over one event.resolved with a result and one event for one device",
+        before.pushes_used,
+        after.pushes_used
+    );
+    // Once the phone has moved past the entry, the relay does not keep it.
+    phone.events(seq).await?;
+    let later = phone.events(0).await?;
+    ensure!(
+        resolved_in(&later).iter().all(|e| e.seq != seq),
+        "a resolved entry is still handed out after a request with after={seq}"
+    );
+    Ok("a result sent with event.resolved reached its device once, unchanged, as an entry of type resolved".to_owned())
+}
+
+async fn results_after_expiry(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    needs(&workstation, FEATURE_RESULTS)?;
+    let event = workstation.approval_event(Duration::from_millis(1500), RiskLevel::Low);
+    workstation.deliver(&phone.device_id, &event).await?;
+    for entry in phone.events(0).await?.events {
+        phone.open(&entry.ciphertext)?;
+    }
+    tokio::time::sleep(Duration::from_millis(2500)).await;
+    let message = WorkstationMessage::DecisionResult {
+        event_id: event.event_id.clone(),
+        outcome: DecisionOutcome::Resolved,
+        reason: None,
+        event_over: true,
+        decided_by: Some(EndedBy::Timeout),
+    };
+    let sealed = workstation.seal(&phone.device_id, &message)?;
+    workstation
+        .send(&WorkstationFrame::EventResolved {
+            event_id: event.event_id.clone(),
+            deliveries: vec![Delivery { device_id: phone.device_id.clone(), ciphertext: sealed }],
+        })
+        .await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(errors(&seen).is_empty(), "event.resolved for an expired event was refused: {:?}", errors(&seen));
+    let answer = phone.events(0).await?;
+    let entry = resolved_in(&answer)
+        .into_iter()
+        .find(|e| e.event_id == event.event_id && !e.ciphertext.is_empty())
+        .ok_or("the result of an event that had just expired did not reach the device")?;
+    ensure!(phone.open(&entry.ciphertext.clone())? == message, "the result does not open to what was sealed");
+    Ok("a result sent one second after its event expired still reached the device".to_owned())
+}
+
+/// Sends `message.send` and returns the relay's frames up to the next pong.
+async fn send_message(
+    workstation: &mut Workstation,
+    message_id: &str,
+    device_id: &str,
+    ciphertext: Vec<u8>,
+    life_ms: u64,
+    alert: bool,
+) -> Result<Vec<RelayFrame>, String> {
+    let frame = WorkstationFrame::MessageSend {
+        message_id: message_id.to_owned(),
+        device_id: device_id.to_owned(),
+        expires_at_unix_ms: workstation.relay_now() + life_ms,
+        alert,
+        ciphertext,
+    };
+    workstation.send(&frame).await?;
+    workstation.frames_until_pong().await
+}
+
+fn accepted(frames: &[RelayFrame], id: &str) -> bool {
+    frames.iter().any(|f| matches!(f, RelayFrame::MessageAccepted { message_id } if message_id == id))
+}
+
+async fn message_round_trip(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    needs(&workstation, FEATURE_MESSAGES)?;
+    let first = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    let before = workstation.deliver(&phone.device_id, &first).await?;
+
+    let refused = WorkstationMessage::DecisionResult {
+        event_id: first.event_id.clone(),
+        outcome: DecisionOutcome::Refused,
+        reason: Some(RefusalReason::PresenceRequired),
+        event_over: false,
+        decided_by: None,
+    };
+    let sealed = workstation.seal(&phone.device_id, &refused)?;
+    let id = new_id(MESSAGE_PREFIX);
+    let seen = send_message(&mut workstation, &id, &phone.device_id, sealed.clone(), 60_000, true).await?;
+    ensure!(accepted(&seen, &id), "message.send was not answered with message.accepted: {seen:?}");
+    // The frame again, as after a lost connection: accepted, stored once.
+    let seen = send_message(&mut workstation, &id, &phone.device_id, sealed.clone(), 60_000, true).await?;
+    ensure!(accepted(&seen, &id), "message.send sent again was not answered with message.accepted: {seen:?}");
+    let quiet_id = new_id(MESSAGE_PREFIX);
+    let seen = send_message(&mut workstation, &quiet_id, &phone.device_id, opaque(40), 60_000, false).await?;
+    ensure!(accepted(&seen, &quiet_id), "a second message was not accepted: {seen:?}");
+
+    let answer = phone.events(0).await?;
+    let messages: Vec<&QueuedEvent> = answer.events.iter().filter(|e| e.entry == EntryType::Message).collect();
+    ensure!(messages.len() == 2, "two messages were sent (one of them twice) and {} are listed", messages.len());
+    let entry = messages
+        .iter()
+        .find(|e| e.message_id.as_deref() == Some(id.as_str()))
+        .ok_or("no entry names the message_id")?;
+    ensure!(entry.ciphertext == sealed, "the message was changed in transit");
+    ensure!(
+        entry.kind == DeliveryKind::Alert,
+        "a message that asked for an alert is listed with kind {:?}",
+        entry.kind
+    );
+    let quiet = messages
+        .iter()
+        .find(|e| e.message_id.as_deref() == Some(quiet_id.as_str()))
+        .ok_or("the second message is not listed")?;
+    ensure!(
+        quiet.kind == DeliveryKind::Background,
+        "a message that asked for no alert is listed with kind {:?}",
+        quiet.kind
+    );
+    let event_seq =
+        answer.events.iter().find(|e| e.entry == EntryType::Event).map(|e| e.seq).ok_or("the event is not listed")?;
+    ensure!(
+        event_seq < entry.seq && entry.seq < quiet.seq,
+        "events and messages do not share one counter in order of arrival: {event_seq}, {}, {}",
+        entry.seq,
+        quiet.seq
+    );
+    let (seq, last) = (entry.seq, quiet.seq);
+    for entry in answer.events.iter().filter(|e| e.entry != EntryType::Message || e.seq == seq) {
+        let opened = phone.open(&entry.ciphertext)?;
+        ensure!(entry.entry != EntryType::Message || opened == refused, "the message does not open to what was sealed");
+    }
+
+    // A message counts against no quota.
+    let second = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    let after = workstation.deliver(&phone.device_id, &second).await?;
+    ensure!(
+        after.pushes_used == before.pushes_used + 1,
+        "pushes_used went from {} to {} over three message.send frames and one event",
+        before.pushes_used,
+        after.pushes_used
+    );
+    // Fetched means gone: after a request at or past its seq a message is
+    // not handed out again. The event stays.
+    phone.events(last).await?;
+    let later = phone.events(0).await?;
+    ensure!(
+        later.events.iter().all(|e| e.entry != EntryType::Message),
+        "a message is still handed out after a request with after={last}"
+    );
+    ensure!(later.events.iter().any(|e| e.event_id == first.event_id), "fetching a message removed an event");
+    Ok("message.send was accepted, stored once, listed with the events under one counter, and gone once fetched"
+        .to_owned())
+}
+
+async fn message_refusals(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    needs(&workstation, FEATURE_MESSAGES)?;
+    let (_other, stranger) = paired(&context).await?;
+    let refused = |frames: &[RelayFrame], id: &str| -> Option<ErrorCode> {
+        frames.iter().find_map(|f| match f {
+            RelayFrame::Error { code, reference: Some(r), .. } if r == id => Some(code.clone()),
+            _ => None,
+        })
+    };
+
+    // A device of another workstation.
+    let id = new_id(MESSAGE_PREFIX);
+    let seen = send_message(&mut workstation, &id, &stranger.device_id, opaque(40), 60_000, false).await?;
+    ensure!(!accepted(&seen, &id), "a message for another workstation's device was accepted");
+    ensure!(refused(&seen, &id).is_some(), "the refusal does not name the message_id in reference: {seen:?}");
+    ensure!(
+        stranger.events(0).await?.events.iter().all(|e| e.entry != EntryType::Message),
+        "a message reached a device of another workstation"
+    );
+    // A life longer than a relay keeps messages.
+    let id = new_id(MESSAGE_PREFIX);
+    let seen =
+        send_message(&mut workstation, &id, &phone.device_id, opaque(40), MAX_MESSAGE_LIFETIME_MS + 600_000, false)
+            .await?;
+    ensure!(
+        refused(&seen, &id) == Some(ErrorCode::BadRequest),
+        "a message asking for more than a day was not refused with bad_request: {seen:?}"
+    );
+    // A message whose time is over when it arrives.
+    let id = new_id(MESSAGE_PREFIX);
+    let frame = WorkstationFrame::MessageSend {
+        message_id: id.clone(),
+        device_id: phone.device_id.clone(),
+        expires_at_unix_ms: workstation.relay_now().saturating_sub(600_000),
+        alert: false,
+        ciphertext: opaque(40),
+    };
+    workstation.send(&frame).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        refused(&seen, &id) == Some(ErrorCode::Expired),
+        "an expired message was not refused with expired: {seen:?}"
+    );
+    // A short life ends the message without a fetch.
+    let id = new_id(MESSAGE_PREFIX);
+    let seen = send_message(&mut workstation, &id, &phone.device_id, opaque(40), 1_200, false).await?;
+    ensure!(accepted(&seen, &id), "a short-lived message was not accepted: {seen:?}");
+    tokio::time::sleep(Duration::from_millis(2_200)).await;
+    ensure!(
+        phone.events(0).await?.events.iter().all(|e| e.entry != EntryType::Message),
+        "a message is handed out after its expires_at_unix_ms"
+    );
+    Ok("messages for foreign devices, with too long a life or already expired were refused; an expired one is not handed out".to_owned())
 }
 
 async fn decision_unknown_event(context: Context) -> CaseResult {
