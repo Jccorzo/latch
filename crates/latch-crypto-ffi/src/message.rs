@@ -342,6 +342,10 @@ pub enum RefusalReason {
     /// denies the action with the arguments this phone edited. The event is
     /// over: the action was denied.
     DeniedByPolicy,
+    /// The relay did not send everything it announced to the workstation, so
+    /// a stop that is newer than the decision may be missing. The event
+    /// still waits: it can be answered on the workstation.
+    BacklogUnfinished,
     /// A reason this version does not know. Show the decision as refused,
     /// without a reason.
     Unknown,
@@ -363,6 +367,7 @@ impl RefusalReason {
             ProtoRefusalReason::InvalidComments => RefusalReason::InvalidComments,
             ProtoRefusalReason::DecidedBeforeIssued => RefusalReason::DecidedBeforeIssued,
             ProtoRefusalReason::DeniedByPolicy => RefusalReason::DeniedByPolicy,
+            ProtoRefusalReason::BacklogUnfinished => RefusalReason::BacklogUnfinished,
             ProtoRefusalReason::Unknown(_) => RefusalReason::Unknown,
         }
     }

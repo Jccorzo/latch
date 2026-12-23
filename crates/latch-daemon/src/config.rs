@@ -115,6 +115,11 @@ pub struct Settings {
     /// How long the relay may take to accept an event. When it takes longer
     /// the request is answered as if the relay were unreachable.
     pub relay_accept_wait: Duration,
+    /// How long the relay gets, after the login, for the next frame of what
+    /// it said it sends again. After that the connection is started over.
+    /// When four times this long was not enough for all of it, decisions of
+    /// phones are refused.
+    pub backlog_patience: Duration,
     /// How long connecting and logging in to the relay may take.
     pub relay_connect_timeout: Duration,
     /// First wait before reconnecting. It doubles up to `reconnect_max`.
@@ -177,6 +182,7 @@ impl Settings {
             headless: false,
             away_override: Duration::from_secs(12 * 60 * 60),
             relay_accept_wait: Duration::from_secs(3),
+            backlog_patience: Duration::from_secs(30),
             relay_connect_timeout: Duration::from_secs(10),
             reconnect_min: Duration::from_millis(500),
             reconnect_max: Duration::from_secs(60),

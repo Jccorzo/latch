@@ -314,6 +314,7 @@ mod daemon {
             relay_connected: true,
             relay_disconnect_reason: None,
             relay_disconnected_since_unix_ms: None,
+            relay_problems: Vec::new(),
             away_mode: AwayMode::Auto,
             away: false,
             away_reason: AwayReason::Active,

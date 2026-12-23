@@ -670,7 +670,7 @@ over and how it ended, and that a decision was not carried out.
 |:--|:--|:--|
 | `event_id` | yes | The event |
 | `outcome` | yes | What became of this device's decision, or of the event. Below |
-| `reason` | no | For `refused` only: why. One of the twelve error names in the table above, or `denied_by_policy`. There is no free text |
+| `reason` | no | For `refused` only: why. One of the twelve error names in the table above, `denied_by_policy` or `backlog_unfinished`. There is no free text |
 | `event_over` | yes | Whether the event is over. While it is not, the phone may send another decision |
 | `decided_by` | no | Who or what ended the event. Left out while the event is not over, and when the workstation does not know |
 | `about` | with every `outcome` but `resolved` | The decision of this device that `outcome` speaks of: `decision`, its kind, and `nonce`, its nonce. Left out for `resolved`, which speaks of none |
@@ -763,6 +763,14 @@ There is one exception to `accepted`. When the phone edited the arguments
 (`EDIT_ARGS`) and a rule on the workstation denies the edited action, the
 action was denied and the event is over: `refused` with the reason
 `denied_by_policy`, `event_over` true and `decided_by` `policy`.
+
+`backlog_unfinished` says that nothing was wrong with the decision. The relay
+announced more than it sent after the workstation's login, so a stop that is
+newer than the decision may be missing, and the workstation did not carry the
+decision out ([02-relay.md](02-relay.md#what-a-relay-sends-again-after-a-login)).
+The event still waits. A phone says that the connection to the workstation is
+not complete, and that the user can answer there. It does not send the
+decision again by itself.
 
 `accepted` says that the workstation took the decision as the answer to the
 request. It does not say that the action succeeded, or that the agent has run

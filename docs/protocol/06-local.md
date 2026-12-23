@@ -413,6 +413,7 @@ An adapter therefore claims a capability here only if it acts on
 | `relay_connected` | Whether the daemon is logged in to the relay |
 | `relay_disconnect_reason` | Why not. Absent when connected. See below |
 | `relay_disconnected_since_unix_ms` | Since when there has been no connection. It does not change while the daemon keeps trying. Absent when connected |
+| `relay_problems` | What is wrong with the relay although there is, or was, a connection. A list of names, absent when it is empty. See below |
 | `away_mode` | `on`, `off` or `auto` |
 | `away` | Whether the daemon currently considers the user away |
 | `away_reason` | Why `away` has its value. See below |
@@ -430,6 +431,10 @@ An adapter therefore claims a capability here only if it acts on
 | `login_refused` | The relay answered and refused the login, or speaks no protocol version the daemon does |
 | `lost` | A connection that worked has ended. The daemon is trying again |
 
+| Name in `relay_problems` | Meaning |
+|:--|:--|
+| `backlog_unfinished` | For two minutes of connection the relay has not sent everything it announced after the login. A phone's stop may be missing, so the daemon refuses the decisions of phones ([02-relay.md](02-relay.md#what-a-relay-sends-again-after-a-login)). It goes away with the next login after which everything came |
+
 | `away_reason` | `away` | Meaning |
 |:--|:--|:--|
 | `manual_on` | `true` | Mode `on` |
@@ -442,7 +447,7 @@ A status with trouble in it:
 
 <!-- include: examples/local/response-status-trouble.json -->
 ```json
-{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":false,"relay_disconnect_reason":"unreachable","relay_disconnected_since_unix_ms":1799999940000,"away_mode":"auto","away":false,"away_reason":"active","config_problem":"config.toml, line 3, column 1: unknown key `ask_treshold`. Until this is fixed, every action is asked about","devices":[{"device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000,"broken_since_unix_ms":1799996400000}],"pending":[]}}
+{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":false,"relay_disconnect_reason":"unreachable","relay_disconnected_since_unix_ms":1799999940000,"relay_problems":["backlog_unfinished"],"away_mode":"auto","away":false,"away_reason":"active","config_problem":"config.toml, line 3, column 1: unknown key `ask_treshold`. Until this is fixed, every action is asked about","devices":[{"device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000,"broken_since_unix_ms":1799996400000}],"pending":[]}}
 ```
 
 ## `away`

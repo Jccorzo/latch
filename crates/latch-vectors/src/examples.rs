@@ -10,8 +10,8 @@ use latch_proto::decision::{
 use latch_proto::event::{Capabilities, Event, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary};
 use latch_proto::local::{
     ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, DeviceSummary, GateMode, GateOutcome, LocalErrorCode,
-    Notice, Operation, Outcome, PendingSummary, QuotaStatus, RelayDisconnectReason, Request, Response, Verdict,
-    LOCAL_PROTOCOL_VERSION,
+    Notice, Operation, Outcome, PendingSummary, QuotaStatus, RelayDisconnectReason, RelayProblem, Request, Response,
+    Verdict, LOCAL_PROTOCOL_VERSION,
 };
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
@@ -1182,6 +1182,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                     relay_connected: true,
                     relay_disconnect_reason: None,
                     relay_disconnected_since_unix_ms: None,
+                    relay_problems: Vec::new(),
                     away_mode: AwayMode::On,
                     away: true,
                     away_reason: AwayReason::ManualOn,
@@ -1219,6 +1220,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                     relay_connected: false,
                     relay_disconnect_reason: Some(RelayDisconnectReason::Unreachable),
                     relay_disconnected_since_unix_ms: Some(fixtures::ISSUED_AT - 60_000),
+                    relay_problems: vec![RelayProblem::BacklogUnfinished],
                     away_mode: AwayMode::Auto,
                     away: false,
                     away_reason: AwayReason::Active,

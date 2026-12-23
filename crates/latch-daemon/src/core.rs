@@ -277,6 +277,10 @@ pub enum Refusal {
     /// The action the hook holds is not the one the decision approves.
     #[error("the action held for release is not the one that was approved")]
     HeldActionChanged,
+    /// The relay did not bring everything it announced after the login, so
+    /// a stop that is newer than the decision may be missing.
+    #[error("the relay did not send all it announced")]
+    BacklogUnfinished,
 }
 
 impl Refusal {
@@ -289,6 +293,7 @@ impl Refusal {
         match self {
             Refusal::Check(error) => Some(error.reason()),
             Refusal::HeldActionChanged => Some(RefusalReason::ActionChanged),
+            Refusal::BacklogUnfinished => Some(RefusalReason::BacklogUnfinished),
             Refusal::UnknownEvent | Refusal::AlreadyDecided | Refusal::NotAddressed => None,
         }
     }
@@ -305,14 +310,16 @@ impl Refusal {
         let event_id = decision.event_id.clone();
         let about = Some(DecisionRef::from(decision));
         match self {
-            Refusal::Check(_) | Refusal::HeldActionChanged => Some(WorkstationMessage::DecisionResult {
-                event_id,
-                outcome: DecisionOutcome::Refused,
-                reason: self.reason(),
-                event_over: false,
-                decided_by: None,
-                about,
-            }),
+            Refusal::Check(_) | Refusal::HeldActionChanged | Refusal::BacklogUnfinished => {
+                Some(WorkstationMessage::DecisionResult {
+                    event_id,
+                    outcome: DecisionOutcome::Refused,
+                    reason: self.reason(),
+                    event_over: false,
+                    decided_by: None,
+                    about,
+                })
+            }
             Refusal::UnknownEvent | Refusal::AlreadyDecided => Some(WorkstationMessage::DecisionResult {
                 event_id,
                 outcome: DecisionOutcome::TooLate,

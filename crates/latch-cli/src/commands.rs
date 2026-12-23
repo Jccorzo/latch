@@ -2,7 +2,9 @@
 
 use latch_adapters::hooklog::format_utc;
 use latch_proto::event::RiskLevel;
-use latch_proto::local::{AwayReason, DeviceSummary, Operation, Outcome, PendingSummary, RelayDisconnectReason};
+use latch_proto::local::{
+    AwayReason, DeviceSummary, Operation, Outcome, PendingSummary, RelayDisconnectReason, RelayProblem,
+};
 use serde_json::json;
 
 use crate::daemon::{since_then, unexpected, until, Daemon, LOCAL_WAIT, RELAY_WAIT};
@@ -45,6 +47,9 @@ pub fn status(ui: &Ui, json: bool) -> Result<(), Failure> {
         row("Relay", ui.paint(Tone::Bad, what));
     } else {
         row("Relay", format!("{} ({connection})", safe(&status.relay)));
+    }
+    for problem in &status.relay_problems {
+        row("", ui.paint(Tone::Bad, relay_problem(problem)));
     }
     // The daemon looks at the keyboard only with `presence = "system"`.
     // The status does not say which source it uses, so these lines say
@@ -101,6 +106,16 @@ pub fn status(ui: &Ui, json: bool) -> Result<(), Failure> {
     };
     row("Quota", quota);
     Ok(())
+}
+
+/// What is wrong with the relay, for `latch status` and `latch doctor`.
+pub fn relay_problem(problem: &RelayProblem) -> &'static str {
+    match problem {
+        RelayProblem::BacklogUnfinished => {
+            "the relay does not send everything it announced. A stop from a phone may be missing, so answers from \
+             phones are refused. Answer here, with `latch approve` or `latch deny`"
+        }
+    }
 }
 
 pub fn devices_list(ui: &Ui, json: bool) -> Result<(), Failure> {

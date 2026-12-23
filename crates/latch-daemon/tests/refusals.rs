@@ -19,12 +19,15 @@ use std::time::{Duration, Instant};
 use common::{Conn, Gate, Phone, World, STEP};
 use futures_util::{SinkExt, StreamExt};
 use latch_daemon::Daemon;
-use latch_proto::decision::{DecisionKind, UserPresence};
+use latch_proto::decision::{DecisionKind, DecisionRef, UserPresence};
+use latch_proto::event::Event;
 use latch_proto::ids::unix_ms;
-use latch_proto::local::{DecidedBy, GateOutcome, Operation, Outcome, Verdict};
+use latch_proto::local::{DecidedBy, GateOutcome, Operation, Outcome, RelayProblem, Verdict};
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
+use latch_proto::phone::{DecisionOutcome, RefusalReason};
+use latch_proto::push::{PushBody, PushKind, PushSubject};
 use latch_proto::relay::{hello_signing_input, ErrorCode, Quota, RelayDevice, RelayFrame, WorkstationFrame};
-use latch_testphone::{AgentSession, DecideOptions};
+use latch_testphone::{AgentSession, DecideOptions, Item};
 use serde_json::json;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
@@ -532,6 +535,95 @@ async fn the_end_of_an_event_that_the_relay_dropped_goes_out_again() {
     scripted.wait_until("the end of the event again", |relay| relay.resolved(&event_id) == 2).await;
     assert_eq!(scripted.logins.lock().unwrap().len(), 1, "on the same connection");
     world.stop().await;
+}
+
+/// The relay announces more than it has. A stop may be missing, so no
+/// approval counts, and after a time the phone is told so instead of nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_approval_is_refused_when_the_relay_never_ends_its_backlog() {
+    let mut world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let device = paired_device(&world, &phone);
+    world.stop_daemon().await;
+    let features = &["decision_ack", "results", "messages", "commands"];
+    let script = vec![vec![Reply::Accept; 20]];
+    let scripted = ScriptedRelay::start_with(vec![device], script, features, vec![Reply::Accept], 5).await;
+    let mut settings = common::settings(world.home.path(), Some(&format!("http://{}", scripted.address)));
+    settings.backlog_patience = Duration::from_millis(1500);
+    world.daemon = Some(Daemon::start(settings).await.unwrap());
+    world.wait_connected(true).await;
+    assert!(world.status().await.relay_problems.is_empty());
+
+    let gate = world.gate(Gate::bash("npm install left-pad"));
+    scripted.wait_until("the event", |relay| !relay.sends().is_empty()).await;
+    let event = receive(&phone, &sent_to(&scripted, &scripted.sends()[0])).await;
+    let options = DecideOptions::default();
+    let approve = move |p: &mut latch_testphone::TestPhone| p.seal_decision(&event, DecisionKind::Approve, options);
+    let (signed, envelope) = phone.with(approve).await.unwrap();
+    // As a relay does, it delivers the decision after each login, until it
+    // is acknowledged.
+    let acked = |relay: &ScriptedRelay| {
+        relay.received.lock().unwrap().iter().any(|f| matches!(f, WorkstationFrame::DecisionAck { seq: 1 }))
+    };
+    let give_up = Instant::now() + STEP;
+    let mut delivered = 0;
+    while !acked(&scripted) {
+        assert!(Instant::now() < give_up, "the decision was never dealt with");
+        assert!(!gate.is_finished(), "the approval counted although frames were missing");
+        let logins = scripted.logins.lock().unwrap().len();
+        if delivered < logins {
+            delivered = logins;
+            scripted.order(Order::Send(RelayFrame::Decision {
+                event_id: signed.decision.event_id.clone(),
+                device_id: phone.device_id.clone(),
+                seq: Some(1),
+                ciphertext: envelope.clone(),
+            }));
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(delivered >= 2, "the daemon starts the connection over first");
+    assert_eq!(world.status().await.relay_problems, [RelayProblem::BacklogUnfinished]);
+
+    // The phone is told, and the event still waits: somebody at the
+    // workstation can answer it.
+    scripted.wait_until("the result", |relay| !relay.messages().is_empty()).await;
+    let result = scripted.messages()[0].clone();
+    let Ok(WorkstationFrame::MessageSend { ciphertext, .. }) = serde_json::from_str(&result) else { panic!() };
+    match &open(&phone, "evt_other", ciphertext).await[..] {
+        [Item::DecisionResult { outcome, reason, event_over, about, .. }] => {
+            assert_eq!(*outcome, DecisionOutcome::Refused);
+            assert_eq!(*reason, Some(RefusalReason::BacklogUnfinished));
+            assert!(!event_over);
+            assert_eq!(*about, Some(DecisionRef::from(&signed.decision)));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!gate.is_finished());
+    gate.abort();
+    world.stop().await;
+}
+
+/// The envelope of an event the daemon sent, by the event's identifier.
+fn sent_to(scripted: &ScriptedRelay, event_id: &str) -> (String, Vec<u8>) {
+    match serde_json::from_str(&scripted.copies(event_id)[0]) {
+        Ok(WorkstationFrame::EventSend { deliveries, .. }) => (event_id.to_owned(), deliveries[0].ciphertext.clone()),
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn receive(phone: &Phone, sent: &(String, Vec<u8>)) -> Event {
+    match &open(phone, &sent.0, sent.1.clone()).await[..] {
+        [Item::Event(event)] => (**event).clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Gives the phone an envelope of the scripted relay, as a push would.
+async fn open(phone: &Phone, event_id: &str, envelope: Vec<u8>) -> Vec<Item> {
+    let subject = PushSubject::Event(event_id);
+    let push = PushBody::new(PushKind::Alert, subject, &phone.device_id, 1, u64::MAX, Some(&envelope));
+    phone.with(move |p| p.receive_push(push.to_json().as_bytes())).await.unwrap()
 }
 
 /// The phone shows no digits before it has the value the pairing link

@@ -82,6 +82,9 @@ pub enum LinkEvent {
         /// The identifier the error refers to, when it had one.
         reference: Option<String>,
     },
+    /// A `decision` or `message` frame that could not be read. It is one of
+    /// those the relay announced (`hello_ack.backlog`), so it counts.
+    UnreadableDelivery,
     /// The connection ended. Sent only after `Connected`.
     Disconnected,
 }
@@ -478,13 +481,14 @@ impl Task {
                     let event = match serde_json::from_str::<RelayFrame>(&text) {
                         Ok(RelayFrame::Pong { .. }) => continue,
                         Ok(frame) => LinkEvent::Frame(frame),
-                        Err(_) => match unreadable(&text) {
-                            Some(event) => event,
-                            None => {
+                        Err(_) => {
+                            let event = unreadable(&text);
+                            if !matches!(event, Some(LinkEvent::UnreadableError { .. })) {
                                 self.log.warn("relay.frame_ignored", &[("bytes", json!(text.len()))]);
-                                continue;
                             }
-                        },
+                            let Some(event) = event else { continue };
+                            event
+                        }
                     };
                     if self.events.send(event).await.is_err() {
                         return End::Stopped;
@@ -547,11 +551,14 @@ async fn write(socket: &mut Socket, text: String, limit: Duration) -> Result<(),
 /// newer relay may send frame types this version does not know.
 fn unreadable(text: &str) -> Option<LinkEvent> {
     let value: serde_json::Value = serde_json::from_str(text).ok()?;
-    if value.get("type")?.as_str()? != "error" {
-        return None;
+    match value.get("type")?.as_str()? {
+        "error" => {
+            let reference = value.get("reference").and_then(|r| r.as_str()).map(str::to_owned);
+            Some(LinkEvent::UnreadableError { reference })
+        }
+        "decision" | "message" => Some(LinkEvent::UnreadableDelivery),
+        _ => None,
     }
-    let reference = value.get("reference").and_then(|r| r.as_str()).map(str::to_owned);
-    Some(LinkEvent::UnreadableError { reference })
 }
 
 #[cfg(test)]
@@ -596,6 +603,10 @@ mod tests {
         }
         assert!(unreadable(r#"{"type":"something.new","reference":"evt_1"}"#).is_none());
         assert!(unreadable("not json").is_none());
+        // These two are counted: the relay announced them.
+        for frame in [r#"{"type":"decision","event_id":7}"#, r#"{"type":"message"}"#] {
+            assert!(matches!(unreadable(frame), Some(LinkEvent::UnreadableDelivery)), "{frame}");
+        }
     }
 
     #[test]

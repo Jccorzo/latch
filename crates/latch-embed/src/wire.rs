@@ -437,6 +437,7 @@ mod tests {
             relay_connected: true,
             relay_disconnect_reason: None,
             relay_disconnected_since_unix_ms: None,
+            relay_problems: Vec::new(),
             away_mode: reference::AwayMode::Auto,
             away: true,
             away_reason: reference::AwayReason::Idle,

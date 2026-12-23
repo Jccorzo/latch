@@ -130,6 +130,13 @@
             "null"
           ]
         },
+        "relay_problems": {
+          "description": "What is wrong with the relay besides. Absent when nothing is.",
+          "items": {
+            "$ref": "#/$defs/RelayProblem"
+          },
+          "type": "array"
+        },
         "workstation_id": {
           "type": "string"
         }
@@ -425,6 +432,16 @@
         {
           "const": "lost",
           "description": "A connection that worked has ended. The daemon is trying again.",
+          "type": "string"
+        }
+      ]
+    },
+    "RelayProblem": {
+      "description": "Something that is wrong with the relay although there is a connection, or\nwas when there last was one.",
+      "oneOf": [
+        {
+          "const": "backlog_unfinished",
+          "description": "The relay did not send everything it announced after the login. A\nphone's stop may be missing, so decisions of phones are refused.",
           "type": "string"
         }
       ]

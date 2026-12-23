@@ -832,6 +832,11 @@
           "type": "string"
         },
         {
+          "const": "backlog_unfinished",
+          "description": "The relay did not send everything it announced after the workstation\nlogged in. A stop that is newer than the decision may be missing, so\nthe decision was not carried out.",
+          "type": "string"
+        },
+        {
           "description": "A value this version does not know, kept as it was read.",
           "type": "string"
         }

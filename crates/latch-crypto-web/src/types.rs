@@ -126,6 +126,7 @@ cases!(out RefusalReason {
     InvalidComments,
     DecidedBeforeIssued,
     DeniedByPolicy,
+    BacklogUnfinished,
     Unknown
 });
 cases!(out DecisionOutcome { Accepted, Refused, TooLate, Resolved, Unknown });

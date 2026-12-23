@@ -81,7 +81,7 @@ use latch_proto::event::{
 use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX, MESSAGE_PREFIX};
 use latch_proto::local::{
     ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, GateMode, GateOutcome, LocalErrorCode, Notice,
-    Operation, Outcome, QuotaStatus, Verdict, LOCAL_PROTOCOL_VERSION,
+    Operation, Outcome, QuotaStatus, RelayProblem, Verdict, LOCAL_PROTOCOL_VERSION,
 };
 use latch_proto::notice::SessionBrokenNotice;
 use latch_proto::phone::{PhoneMessage, WorkstationMessage};
@@ -97,7 +97,7 @@ use tokio::time::Instant;
 use crate::config::Settings;
 use crate::core::{
     action_digest, no_decision, timeout_outcome, Core, Directive, Ending, LocalRefusal, OnTimeout, Pending, Raiser,
-    Resolution, TakeBackRefusal, WithdrawKey, KILL_TEXT,
+    Refusal, Resolution, TakeBackRefusal, WithdrawKey, KILL_TEXT,
 };
 use crate::display::{self, Shown};
 use crate::log::Logger;
@@ -176,9 +176,11 @@ const TELL_PAUSE: Duration = Duration::from_secs(10);
 /// Longest a request waits for the relay to send again what was not
 /// acknowledged, before it is judged.
 const BACKLOG_WAIT: Duration = Duration::from_secs(2);
-/// How long the relay gets for the next frame of what it said it sends
-/// again. After that the connection is started over.
-const BACKLOG_PATIENCE: Duration = Duration::from_secs(30);
+/// How long decisions wait for the rest of what the relay announced, all
+/// logins together that did not bring it, in times
+/// [`Settings::backlog_patience`]. Then they are refused: a stop may be
+/// missing, and nobody is helped by a wait without an end.
+const BACKLOG_ROUNDS: u32 = 4;
 /// Most devices whose last "session broken" notice is remembered. While
 /// the table is full of entries younger than ten minutes, no notice is sent
 /// about a device that is not in it.
@@ -379,8 +381,52 @@ struct Backlog {
     left: u32,
     /// The decisions that came, not looked at yet.
     decisions: Vec<IncomingDecision>,
+    began: Instant,
     last_frame: Instant,
+    stage: BacklogStage,
     over: watch::Sender<()>,
+}
+
+/// What the daemon does with a decision while announced frames are missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BacklogStage {
+    /// It is held.
+    Waiting,
+    /// It is held. No frame came for [`Settings::backlog_patience`], and the
+    /// connection is being started over: what is held here comes again.
+    StartingOver,
+    /// It is refused. This has lasted for [`BACKLOG_ROUNDS`].
+    GivenUp,
+}
+
+/// What is to be done about a backlog that does not end.
+enum BacklogStep {
+    Nothing,
+    StartOver,
+    /// Refuse the decisions that were held.
+    GiveUp(Vec<IncomingDecision>),
+}
+
+/// The decisions that can be dealt with now, oldest first.
+enum Due {
+    /// To be looked at. Everything the relay announced is here.
+    Apply(Vec<IncomingDecision>),
+    /// To be refused: something the relay announced is still missing.
+    Refuse(Vec<IncomingDecision>),
+}
+
+impl Backlog {
+    fn new(announced: u32) -> Backlog {
+        let now = Instant::now();
+        Backlog {
+            left: announced,
+            decisions: Vec::new(),
+            began: now,
+            last_frame: now,
+            stage: BacklogStage::Waiting,
+            over: watch::Sender::new(()),
+        }
+    }
 }
 
 /// A request, as far as a phone's stop is concerned with it.
@@ -500,6 +546,9 @@ pub(crate) struct State {
     save_again_at: Option<Instant>,
     /// What the relay sends again after the login, while it comes in.
     backlog: Option<Backlog>,
+    /// How long the connections lasted that ended before their backlog did.
+    /// Zero once a backlog came in whole.
+    backlog_waited: Duration,
     /// The repository policy file of the last request whose policy files
     /// could not be read. `status` reads it again to say what is wrong.
     troubled_repo_file: Option<PathBuf>,
@@ -555,6 +604,7 @@ impl State {
             unsettled: Vec::new(),
             save_again_at: None,
             backlog: None,
+            backlog_waited: Duration::ZERO,
             troubled_repo_file: None,
             notes_said: HashSet::new(),
             caller_waits: BTreeMap::new(),
@@ -573,19 +623,84 @@ impl State {
     }
 
     /// Counts a `decision` or `message` frame that came in, and returns the
-    /// decisions to look at now: `decision` itself when nothing is being
+    /// decisions to deal with now: `decision` itself when nothing is being
     /// sent again, none while more is announced, and all of them, oldest
     /// first, with the last announced frame. A message was handled before
-    /// it is counted here.
-    fn arrived(&mut self, decision: Option<IncomingDecision>) -> Vec<IncomingDecision> {
-        let Some(backlog) = &mut self.backlog else { return decision.into_iter().collect() };
+    /// it is counted here, and a frame that cannot be read is counted too.
+    fn arrived(&mut self, decision: Option<IncomingDecision>) -> Due {
+        let Some(backlog) = &mut self.backlog else { return Due::Apply(decision.into_iter().collect()) };
         backlog.decisions.extend(decision);
         backlog.left = backlog.left.saturating_sub(1);
         backlog.last_frame = Instant::now();
-        if backlog.left > 0 {
-            return Vec::new();
+        if backlog.left == 0 {
+            let held = self.backlog.take().map(|backlog| backlog.decisions).unwrap_or_default();
+            self.backlog_waited = Duration::ZERO;
+            return Due::Apply(held);
         }
-        self.backlog.take().map(|backlog| backlog.decisions).unwrap_or_default()
+        match backlog.stage {
+            BacklogStage::GivenUp => Due::Refuse(std::mem::take(&mut backlog.decisions)),
+            BacklogStage::Waiting | BacklogStage::StartingOver => Due::Apply(Vec::new()),
+        }
+    }
+
+    /// A login. `announced` is how many decisions and messages the relay
+    /// says it sends again.
+    fn backlog_begins(&mut self, announced: u32) {
+        self.backlog_lost();
+        if announced == 0 {
+            self.backlog_waited = Duration::ZERO;
+        } else {
+            self.backlog = Some(Backlog::new(announced));
+        }
+    }
+
+    /// The connection ended. Decisions that were held come again.
+    fn backlog_lost(&mut self) {
+        if let Some(backlog) = self.backlog.take() {
+            self.backlog_waited += backlog.began.elapsed();
+        }
+    }
+
+    /// Whether the relay has not brought what it announced for so long that
+    /// decisions are refused.
+    fn backlog_unfinished(&self, patience: Duration) -> bool {
+        let here = self.backlog.as_ref().map_or(Duration::ZERO, |backlog| backlog.began.elapsed());
+        self.backlog_waited + here >= patience * BACKLOG_ROUNDS
+    }
+
+    /// What the user should know about the relay besides whether there is a
+    /// connection.
+    fn relay_problems(&self, settings: &Settings) -> Vec<RelayProblem> {
+        let mut problems = Vec::new();
+        if self.backlog_unfinished(settings.backlog_patience) {
+            problems.push(RelayProblem::BacklogUnfinished);
+        }
+        problems
+    }
+
+    /// Looks at a backlog that does not end, and moves its stage.
+    fn check_backlog(&mut self, patience: Duration) -> BacklogStep {
+        let too_long = self.backlog_unfinished(patience);
+        let Some(backlog) = &mut self.backlog else { return BacklogStep::Nothing };
+        let quiet = backlog.last_frame.elapsed();
+        // Also after the limit each new connection gets its time: the relay
+        // may have recovered.
+        let gave_time = quiet >= patience || backlog.began.elapsed() >= patience * BACKLOG_ROUNDS;
+        match backlog.stage {
+            BacklogStage::Waiting if too_long && gave_time => {
+                backlog.stage = BacklogStage::GivenUp;
+                BacklogStep::GiveUp(std::mem::take(&mut backlog.decisions))
+            }
+            BacklogStage::Waiting if quiet >= patience => {
+                backlog.stage = BacklogStage::StartingOver;
+                BacklogStep::StartOver
+            }
+            BacklogStage::GivenUp if quiet >= MAX_ACCEPT_PATIENCE => {
+                backlog.stage = BacklogStage::StartingOver;
+                BacklogStep::StartOver
+            }
+            _ => BacklogStep::Nothing,
+        }
     }
 
     fn quota_used_up(&self, now_unix_ms: u64) -> bool {
@@ -1542,7 +1657,13 @@ impl Engine {
     /// Waits, for a short time, while the relay sends again what was not
     /// acknowledged: a stop may be in it.
     async fn wait_for_backlog(&self, max_wait_ms: Option<u64>) {
-        let over = self.state().backlog.as_ref().map(|backlog| backlog.over.subscribe());
+        // One that was given up is not waited for: `latch status` says that
+        // stops may be missing.
+        let over = {
+            let state = self.state();
+            let coming = state.backlog.as_ref().filter(|backlog| backlog.stage != BacklogStage::GivenUp);
+            coming.map(|backlog| backlog.over.subscribe())
+        };
         let Some(mut over) = over else { return };
         let limit = max_wait_ms.map_or(BACKLOG_WAIT, |ms| BACKLOG_WAIT.min(Duration::from_millis(ms / 10)));
         // The sender sends nothing: it goes when the backlog ends.
@@ -1830,6 +1951,7 @@ impl Engine {
             relay_connected: down.is_none(),
             relay_disconnect_reason: down.map(|(reason, _)| reason),
             relay_disconnected_since_unix_ms: down.map(|(_, since)| since),
+            relay_problems: state.relay_problems(&self.settings),
             away_mode: mode,
             away: whereabouts == Whereabouts::Away,
             away_reason,
@@ -2653,6 +2775,7 @@ impl Engine {
         let now = unix_ms();
         let mut resend = Vec::new();
         let mut restart = false;
+        let mut given_up = None;
         let commands_to_tell;
         let save_again;
         let overdue = {
@@ -2712,10 +2835,12 @@ impl Engine {
                 }
                 // The relay stopped in the middle of what it said it sends
                 // again. The decisions that came were not acknowledged, so
-                // they come again with the rest after the next login.
-                if state.backlog.as_ref().is_some_and(|backlog| backlog.last_frame.elapsed() >= BACKLOG_PATIENCE) {
-                    state.backlog = None;
-                    restart = true;
+                // they come again with the rest after the next login. Until
+                // the connection is down they stay held.
+                match state.check_backlog(self.settings.backlog_patience) {
+                    BacklogStep::Nothing => {}
+                    BacklogStep::StartOver => restart = true,
+                    BacklogStep::GiveUp(held) => given_up = Some(held),
                 }
             }
             state.wishes.forget_done(now);
@@ -2744,6 +2869,10 @@ impl Engine {
         for resolution in overdue {
             self.finish(resolution).await;
         }
+        if let Some(held) = given_up {
+            self.log.warn("relay.backlog_unfinished", &[("decisions_refused", json!(held.len()))]);
+            self.on_decisions(Due::Refuse(held)).await;
+        }
         if save_again {
             self.save_again().await;
         }
@@ -2760,10 +2889,16 @@ impl Engine {
             }
             LinkEvent::Disconnected => {
                 // Decisions that were not looked at come again.
-                self.state().backlog = None;
+                self.state().backlog_lost();
                 self.log.info("relay.offline", &[]);
             }
             LinkEvent::UnreadableError { reference } => self.on_refusal(reference, None).await,
+            // It cannot be acknowledged, so the relay sends it again after
+            // each login until its time is over.
+            LinkEvent::UnreadableDelivery => {
+                let due = self.state().arrived(None);
+                self.on_decisions(due).await;
+            }
             LinkEvent::Frame(frame) => match frame {
                 RelayFrame::EventAccepted { event_id, quota } => {
                     let ended_meanwhile = {
@@ -2865,12 +3000,7 @@ impl Engine {
                 messages: names(FEATURE_MESSAGES),
                 commands: names(FEATURE_COMMANDS),
             };
-            state.backlog = (welcome.backlog > 0).then(|| Backlog {
-                left: welcome.backlog,
-                decisions: Vec::new(),
-                last_frame: Instant::now(),
-                over: watch::Sender::new(()),
-            });
+            state.backlog_begins(welcome.backlog);
             let mut known = HashSet::new();
             for device in &welcome.devices {
                 match state.devices.get(&device.device_id) {
@@ -2957,15 +3087,22 @@ impl Engine {
     /// not acted on twice), and one from a device this daemon does not hold.
     /// The one frame it does not acknowledge is a decision it could not save
     /// its session for: that one must come again.
-    async fn on_decisions(&self, decisions: Vec<IncomingDecision>) {
+    async fn on_decisions(&self, due: Due) {
+        let (decisions, whole) = match due {
+            Due::Apply(decisions) => (decisions, true),
+            Due::Refuse(decisions) => (decisions, false),
+        };
         for decision in decisions {
-            self.on_decision(decision).await;
+            self.on_decision(decision, whole).await;
         }
     }
 
-    async fn on_decision(&self, decision: IncomingDecision) {
+    /// `whole`: everything the relay announced is here. Without it a stop
+    /// that is newer than the decision may be missing, and the decision is
+    /// not carried out.
+    async fn on_decision(&self, decision: IncomingDecision, whole: bool) {
         let IncomingDecision { event_id: frame_event_id, device_id, seq, ciphertext } = decision;
-        let Some(answer) = self.take_decision(&frame_event_id, &device_id, &ciphertext).await else {
+        let Some(answer) = self.take_decision(&frame_event_id, &device_id, &ciphertext, whole).await else {
             return;
         };
         // Everything this decision changed is saved by now. When the frame
@@ -2997,6 +3134,7 @@ impl Engine {
         frame_event_id: &str,
         device_id: &str,
         ciphertext: &[u8],
+        whole: bool,
     ) -> Option<Option<(Arc<Device>, WorkstationMessage)>> {
         let ids = [("event_id", json!(frame_event_id)), ("device_id", json!(device_id))];
         let Some(device) = self.state().devices.get(device_id).cloned() else {
@@ -3052,13 +3190,17 @@ impl Engine {
             let mut state = self.state();
             let State { core, waiters, .. } = &mut *state;
             let waiter = waiters.get(&event_id);
-            core.decide(device_id, &device.record.decision_key, &signed, unix_ms(), |edited| {
-                let waiter = waiter?;
-                match waiter.policy.evaluate(edited, &waiter.context) {
-                    PolicyDecision::Deny { reason } => Some(reason),
-                    _ => None,
-                }
-            })
+            if !whole && core.is_pending(&event_id) {
+                Err(Refusal::BacklogUnfinished)
+            } else {
+                core.decide(device_id, &device.record.decision_key, &signed, unix_ms(), |edited| {
+                    let waiter = waiter?;
+                    match waiter.policy.evaluate(edited, &waiter.context) {
+                        PolicyDecision::Deny { reason } => Some(reason),
+                        _ => None,
+                    }
+                })
+            }
         };
         match result {
             Ok(resolution) => self.finish(resolution).await.then_some(None),
@@ -3734,14 +3876,16 @@ mod tests {
             seq: Some(1),
             ciphertext: Vec::new(),
         };
-        let names = |due: Vec<IncomingDecision>| due.into_iter().map(|d| d.event_id).collect::<Vec<_>>();
+        let names = |due: Due| match due {
+            Due::Apply(decisions) => decisions.into_iter().map(|d| d.event_id).collect::<Vec<_>>(),
+            Due::Refuse(_) => panic!("refused before the limit"),
+        };
         let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 1_000);
         // Nothing announced: looked at when it comes.
         assert_eq!(names(state.arrived(Some(decision("evt_0")))), ["evt_0"]);
 
-        let over = watch::Sender::new(());
-        let waiting = over.subscribe();
-        state.backlog = Some(Backlog { left: 3, decisions: Vec::new(), last_frame: Instant::now(), over });
+        state.backlog_begins(3);
+        let waiting = state.backlog.as_ref().unwrap().over.subscribe();
         assert!(names(state.arrived(Some(decision("evt_1")))).is_empty());
         // A message is counted too. It was handled before.
         assert!(names(state.arrived(None)).is_empty());
@@ -3749,6 +3893,60 @@ mod tests {
         assert_eq!(names(state.arrived(Some(decision("evt_2")))), ["evt_1", "evt_2"]);
         assert!(waiting.has_changed().is_err(), "the wait is over with the last frame");
         assert_eq!(names(state.arrived(Some(decision("evt_3")))), ["evt_3"]);
+    }
+
+    /// The daemon cannot tell a relay that is slow from one that announced
+    /// too much. It never carries a held decision out before the rest is
+    /// here, and after a time it refuses it.
+    #[test]
+    fn a_backlog_that_does_not_end_is_given_up_and_its_decisions_are_refused() {
+        let decision = |seq: u64| {
+            let (event_id, device_id) = (format!("evt_{seq}"), "dev_1".to_owned());
+            Some(IncomingDecision { event_id, device_id, seq: Some(seq), ciphertext: Vec::new() })
+        };
+        let settings = Settings::for_home(Path::new("unused"));
+        let patience = settings.backlog_patience;
+        let ago = |time: Duration| Instant::now().checked_sub(time).expect("the computer runs for longer than this");
+        let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 1_000);
+        // Three connections on which the relay goes quiet half way.
+        for round in 1..=3 {
+            state.backlog_begins(3);
+            assert!(matches!(state.arrived(decision(round)), Due::Apply(due) if due.is_empty()));
+            assert!(matches!(state.check_backlog(patience), BacklogStep::Nothing), "the relay gets its time");
+            let backlog = state.backlog.as_mut().unwrap();
+            (backlog.began, backlog.last_frame) = (ago(patience), ago(patience));
+            assert!(matches!(state.check_backlog(patience), BacklogStep::StartOver));
+            // The connection is asked for once, and until it is down a
+            // decision is still held: the missing frame can be a stop.
+            assert!(matches!(state.check_backlog(patience), BacklogStep::Nothing));
+            assert!(matches!(state.arrived(decision(10 + round)), Due::Apply(due) if due.is_empty()));
+            assert!(state.relay_problems(&settings).is_empty());
+            state.backlog_lost();
+        }
+        // The fourth reaches the limit.
+        state.backlog_begins(4);
+        assert!(matches!(state.arrived(decision(4)), Due::Apply(due) if due.is_empty()));
+        let backlog = state.backlog.as_mut().unwrap();
+        (backlog.began, backlog.last_frame) = (ago(patience), ago(patience));
+        assert!(matches!(state.check_backlog(patience), BacklogStep::GiveUp(held) if held.len() == 1));
+        assert_eq!(state.relay_problems(&settings), [RelayProblem::BacklogUnfinished]);
+        assert!(matches!(state.arrived(decision(5)), Due::Refuse(due) if due.len() == 1));
+        // Also when nothing is connected the user can see it.
+        state.backlog_lost();
+        assert_eq!(state.relay_problems(&settings), [RelayProblem::BacklogUnfinished]);
+
+        // The next connection is held and not refused at once. This time
+        // everything comes, and all is well.
+        state.backlog_begins(2);
+        assert!(matches!(state.arrived(decision(6)), Due::Apply(due) if due.is_empty()));
+        assert!(matches!(state.arrived(None), Due::Apply(due) if due.len() == 1));
+        assert!(state.relay_problems(&settings).is_empty());
+
+        // A relay that sends a frame now and then does not go on for ever.
+        state.backlog_begins(1000);
+        state.backlog.as_mut().unwrap().began = ago(patience * BACKLOG_ROUNDS);
+        assert!(matches!(state.arrived(decision(7)), Due::Apply(due) if due.is_empty()));
+        assert!(matches!(state.check_backlog(patience), BacklogStep::GiveUp(held) if held.len() == 1));
     }
 
     #[test]

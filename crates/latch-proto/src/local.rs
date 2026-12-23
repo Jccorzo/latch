@@ -355,6 +355,16 @@ pub enum RelayDisconnectReason {
     Lost,
 }
 
+/// Something that is wrong with the relay although there is a connection, or
+/// was when there last was one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RelayProblem {
+    /// The relay did not send everything it announced after the login. A
+    /// phone's stop may be missing, so decisions of phones are refused.
+    BacklogUnfinished,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DaemonStatus {
     pub daemon_version: String,
@@ -367,6 +377,9 @@ pub struct DaemonStatus {
     /// Since when there has been no connection. Absent when connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub relay_disconnected_since_unix_ms: Option<u64>,
+    /// What is wrong with the relay besides. Absent when nothing is.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub relay_problems: Vec<RelayProblem>,
     pub away_mode: AwayMode,
     /// Whether the daemon currently considers the user away.
     pub away: bool,

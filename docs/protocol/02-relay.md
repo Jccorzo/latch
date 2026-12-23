@@ -391,11 +391,11 @@ while the workstation is offline, thinks again and stops the agent. After
 the login the approval comes first, and a workstation that acted on it at
 once would let the action run a moment before it read the stop. So:
 
-- A workstation SHOULD read all `backlog` frames before it lets an action
-  run because of one of them. The reference workstation carries out a stop
-  the moment it reads it, and looks at the decisions only after the last
-  announced frame, oldest first. A decision for a request that a stop has
-  ended is then answered `too_late`.
+- With a relay that names `commands`, a workstation MUST read all `backlog`
+  frames before it lets an action run because of one of them. The reference
+  workstation carries out a stop the moment it reads it, and looks at the
+  decisions only after the last announced frame, oldest first. A decision for
+  a request that a stop has ended is then answered `too_late`.
 - A new request of an agent that comes in while the frames are still
   arriving waits for them, for two seconds at the most and never for more
   than a tenth of the time the request may take. Then it is judged without
@@ -405,6 +405,24 @@ once would let the action run a moment before it read the stop. So:
   that came are dropped without an acknowledgement. They come again after
   the next login. When no frame comes for 30 seconds, the reference
   workstation ends the connection itself, with the same effect.
+- A `decision` or `message` frame that the workstation cannot read counts as
+  one of the announced frames.
+
+**A backlog that never ends has a limit in time.** The number can be wrong,
+through a fault or on purpose, and a workstation that waited for ever would
+carry out nothing and tell nobody. The reference workstation adds up how long
+its connections lasted while announced frames were missing. When that is two
+minutes, it still does not carry the held decisions out, because a stop may be
+missing. It answers each with the result `refused` and the reason
+`backlog_unfinished`
+([04-decisions.md](04-decisions.md#telling-the-phone-what-became-of-its-decision)),
+acknowledges it, and does the same with every decision that comes on this
+connection before the last announced frame. A stop is carried out at any time.
+`latch status` says what is wrong
+([06-local.md](06-local.md#status)). Every new connection gets its 30
+seconds again before decisions are refused on it, and after five minutes
+without a frame the workstation starts one. The first complete backlog ends
+all of this.
 
 ## Pairing frames
 

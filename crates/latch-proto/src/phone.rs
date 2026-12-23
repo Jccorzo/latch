@@ -812,6 +812,10 @@ pub enum RefusalReason {
     /// denies the action with the arguments the phone edited. The event is
     /// over: the action was denied.
     DeniedByPolicy,
+    /// The relay did not send everything it announced after the workstation
+    /// logged in. A stop that is newer than the decision may be missing, so
+    /// the decision was not carried out.
+    BacklogUnfinished,
     /// A value this version does not know, kept as it was read.
     #[serde(untagged)]
     Unknown(String),
@@ -836,7 +840,7 @@ impl RefusalReason {
     ];
 
     /// Every reason this version knows.
-    pub const ALL: [RefusalReason; 13] = [
+    pub const ALL: [RefusalReason; 14] = [
         RefusalReason::WrongTarget,
         RefusalReason::BadSignature,
         RefusalReason::ActionChanged,
@@ -850,6 +854,7 @@ impl RefusalReason {
         RefusalReason::InvalidComments,
         RefusalReason::DecidedBeforeIssued,
         RefusalReason::DeniedByPolicy,
+        RefusalReason::BacklogUnfinished,
     ];
 
     /// The name on the wire, which is also the name the vector files use.
@@ -868,6 +873,7 @@ impl RefusalReason {
             RefusalReason::InvalidComments => "invalid_comments",
             RefusalReason::DecidedBeforeIssued => "decided_before_issued",
             RefusalReason::DeniedByPolicy => "denied_by_policy",
+            RefusalReason::BacklogUnfinished => "backlog_unfinished",
             RefusalReason::Unknown(text) => text,
         }
     }

@@ -394,6 +394,9 @@ fn check_daemon(socket: &Path, checks: &mut Vec<Check>) {
                 }
             };
             push(checks, "relay", state, detail);
+            for problem in &status.relay_problems {
+                push(checks, "relay", State::Fail, crate::commands::relay_problem(problem));
+            }
             match status.devices.len() {
                 0 => push(checks, "phones", State::Note, "none paired. Run `latch pair`"),
                 count => push(checks, "phones", State::Ok, format!("{count} paired")),
