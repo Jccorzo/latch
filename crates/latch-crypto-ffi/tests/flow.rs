@@ -809,14 +809,16 @@ fn a_push_is_read_and_its_event_fetched() {
     assert_eq!(request.path, format!("/v1/events/{id}"));
     let queued = QueuedEvent {
         seq: 7,
+        entry: ProtoEntryType::Event,
         event_id: id.to_owned(),
+        message_id: None,
         kind: ProtoDeliveryKind::Alert,
         expires_at_unix_ms: 1_800_000_000_000,
         ciphertext: envelope.clone(),
     };
     let fetched = parse_event_response(serde_json::to_vec(&queued).unwrap()).unwrap();
-    assert_eq!((fetched.seq, fetched.event_id.as_str(), fetched.kind), (7, id, DeliveryKind::Alert));
-    assert_eq!(fetched.envelope, envelope);
+    assert_eq!((fetched.seq, fetched.event_id.as_deref(), fetched.kind), (7, Some(id), DeliveryKind::Alert));
+    assert_eq!((fetched.entry_type, fetched.envelope), (EntryType::Event, Some(envelope)));
 }
 
 /// The key a browser subscribes with comes from the relay, before pairing

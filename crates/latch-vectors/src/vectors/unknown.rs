@@ -273,6 +273,7 @@ pub fn generate() -> UnknownFile {
                     expires_at_unix_ms: fixtures::ISSUED_AT + 60_000,
                     ciphertext: Vec::new(),
                 }],
+                more: false,
                 paired: true,
                 pairing_reveal: None,
                 session_broken: None,

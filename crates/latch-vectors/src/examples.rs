@@ -220,14 +220,8 @@ fn push_examples(out: &mut Out, envelope: &[u8], refused: &[u8], accepted: &[u8]
         fixtures::DECIDED_AT + 3_600_000,
         Some(refused),
     );
-    let clear = PushBody::new(
-        PushKind::Clear,
-        event,
-        &device_id,
-        7,
-        fixtures::DECIDED_AT + RESULT_LIFETIME_MS,
-        Some(accepted),
-    );
+    let clear =
+        PushBody::new(PushKind::Clear, event, &device_id, 7, fixtures::DECIDED_AT + RESULT_LIFETIME_MS, Some(accepted));
     assert!(about_message.envelope.is_some() && clear.envelope.is_some(), "results fit in a push");
     out.json("phone/push-body.json", &alert);
     out.json("phone/push-body-clear.json", &clear);
@@ -906,7 +900,12 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
     }
     out.text("phone/request-headers.txt", headers);
     out.text("phone/envelope-sizes.txt", envelope_sizes(src.pairing));
-    push_examples(&mut out, &envelope_bytes(1), &result_envelope("decision_refused"), &result_envelope("decision_accepted"));
+    push_examples(
+        &mut out,
+        &envelope_bytes(1),
+        &result_envelope("decision_refused"),
+        &result_envelope("decision_accepted"),
+    );
     out.json(
         "phone/error.json",
         &ErrorBody { code: ErrorCode::NotFound, message: "no pending event with this id for this device".into() },

@@ -60,7 +60,7 @@
       ]
     },
     "QueuedEvent": {
-      "description": "One entry of the events answer: an event waiting for a device, a message\nthat is not an event, or the word that an event is over.",
+      "description": "One entry of [`DeviceEventsResponse`]: an event waiting for a device, a\nmessage that is not an event, or the word that an event is over. An\nentry with an event is also the whole answer to\n`GET /v1/events/{event_id}`.",
       "properties": {
         "ciphertext": {
           "description": "The envelope. Left out for an event that is over when the\nworkstation gave no result for this device.",
@@ -153,11 +153,15 @@
   "description": "Response of `GET /v1/devices/{device_id}/events?after={seq}`.",
   "properties": {
     "events": {
-      "description": "One page: the entries with the lowest counters above `after`. Their\norder inside the page is not promised, so a phone sorts by `seq`.",
+      "description": "One page of entries, in rising order of `seq`, from the first after\n`after`.",
       "items": {
         "$ref": "#/$defs/QueuedEvent"
       },
       "type": "array"
+    },
+    "more": {
+      "description": "True when the relay holds more than this answer has room for. The\nphone asks again at once, with the last `seq` it was given. False\nwhen absent.",
+      "type": "boolean"
     },
     "paired": {
       "description": "False until the workstation accepts the pairing.",

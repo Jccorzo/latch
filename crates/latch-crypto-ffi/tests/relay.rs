@@ -191,7 +191,8 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     let request = event_request(phone.device_id.clone(), "evt_never_sent".into()).unwrap();
     let answer = send(&net, &phone.sign(&request)).await;
     assert_eq!((answer.status, refusal(&answer).code), (404, RelayErrorCode::NotFound), "{}", answer.describe());
-    let IncomingMessage::Event { summary, event_json } = phone.open(queued.entries[0].envelope.as_ref().unwrap()) else {
+    let IncomingMessage::Event { summary, event_json } = phone.open(queued.entries[0].envelope.as_ref().unwrap())
+    else {
         panic!("the envelope holds an event");
     };
     assert_eq!(summary.event_id, event.event_id);

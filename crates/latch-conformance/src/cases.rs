@@ -1096,7 +1096,9 @@ async fn one_by_id(context: Context) -> CaseResult {
         ("another device's event", other.signed("GET", &path(&first.event_id), Vec::new()).await?),
         ("an unknown event", phone.signed("GET", &path(&new_id(EVENT_PREFIX)), Vec::new()).await?),
         ("a resolved event", {
-            workstation.send(&WorkstationFrame::EventResolved { event_id: first.event_id.clone(), deliveries: Vec::new() }).await?;
+            workstation
+                .send(&WorkstationFrame::EventResolved { event_id: first.event_id.clone(), deliveries: Vec::new() })
+                .await?;
             workstation.frames_until_pong().await?;
             phone.signed("GET", &path(&first.event_id), Vec::new()).await?
         }),

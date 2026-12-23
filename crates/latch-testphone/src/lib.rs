@@ -32,7 +32,7 @@ use latch_proto::json_text::JsonText;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
     DecisionOutcome, DecisionRequest, DeviceEventsResponse, EndedBy, EntryType, MessageRequest, PairCompleteRequest,
-    PhoneMessage, PushRegistration, RefusalReason, SessionBrokenRequest, WorkstationMessage,
+    PhoneMessage, PushRegistration, QueuedEvent, RefusalReason, SessionBrokenRequest, WorkstationMessage,
 };
 use latch_proto::push::{PushBody, PushKind};
 use latch_proto::relay::{DeliveryKind, RelayDevice};
