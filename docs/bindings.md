@@ -1186,7 +1186,7 @@ func relayTimeOf401(_ answer: Answer) throws -> Int64? {
 ```
 
 In Kotlin, `ZonedDateTime.parse(text, DateTimeFormatter.RFC_1123_DATE_TIME)`
-reads the same text. To verify: the Kotlin line was not run here.
+reads the same text. Both were run on a Mac, not on a phone.
 
 ## In a browser
 
