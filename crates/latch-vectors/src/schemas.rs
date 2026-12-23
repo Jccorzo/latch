@@ -1,6 +1,6 @@
 //! JSON Schemas for the wire types, generated from `latch-proto`.
 
-use latch_proto::command::SignedCommand;
+use latch_proto::command::{Command, SignedCommand};
 use latch_proto::decision::{Decision, SignedDecision};
 use latch_proto::event::Event;
 use latch_proto::local::{ActionInput, Operation, Outcome, Request, Response};
@@ -24,6 +24,7 @@ pub fn all() -> Vec<(&'static str, Schema)> {
         ("event.json", schema_for!(Event)),
         ("decision.json", schema_for!(Decision)),
         ("signed-decision.json", schema_for!(SignedDecision)),
+        ("command.json", schema_for!(Command)),
         ("signed-command.json", schema_for!(SignedCommand)),
         ("device-description.json", schema_for!(DeviceDescription)),
         ("workstation-frame.json", schema_for!(WorkstationFrame)),
