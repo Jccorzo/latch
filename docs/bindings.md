@@ -975,7 +975,7 @@ the push.
 // Sketch, not compiled. In the notification service extension.
 let push = try parsePushBody(body: JSONSerialization.data(withJSONObject: userInfo))
 let pairing = try loadPairing(deviceId: push.deviceId)          // which session: no other field says it
-if push.kind == .clear { removeNotification(push.eventId) }      // over; an envelope says how it ended
+if push.kind == .clear { removeNotification(push.eventId) }      // over; an envelope says how it ended. It may never come
 var envelope = push.envelope
 if envelope == nil, push.kind != .clear, let eventId = push.eventId {
     let request = try eventRequest(deviceId: push.deviceId, eventId: eventId)

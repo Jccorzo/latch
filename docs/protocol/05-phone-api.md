@@ -730,7 +730,7 @@ Each entry of `events`:
 | `seq` | The relay's delivery counter for this device. It starts at 1, and entries of every type take their number from it. **It is not the envelope's sequence number**: the relay counts deliveries; the envelope counts messages in a session |
 | `type` | What the entry is. Left out for an event. `message` or `resolved`, below |
 | `event_id` | The event's identifier, as the relay knows it. Left out for a `message` |
-| `message_id` | For a `message` only: the workstation's identifier for it |
+| `message_id` | For a `message` only: the workstation's identifier for it. The workstation uses each one once, also over its devices |
 | `kind` | `alert`, `background` or `live_activity`: how the relay announced the entry. `background` for an entry that caused no alert |
 | `expires_at_unix_ms` | When the relay drops the entry |
 | `ciphertext` | The envelope, base64url. Left out for a `resolved` entry when the workstation gave no result |
@@ -1032,7 +1032,7 @@ that is a command: `STOP`
 
 | Field | Value |
 |:--|:--|
-| `message_id` | Chosen by the phone, new for every message ([00-conventions.md](00-conventions.md#identifiers)) |
+| `message_id` | Chosen by the phone, new for every message ([00-conventions.md](00-conventions.md#identifiers)). A relay knows a message of a phone by its device and this identifier |
 | `expires_at_unix_ms` | When the relay drops the message: for a command, the command's own `expires_at_unix_ms`. At most 24 hours ahead of the relay's clock |
 | `ciphertext` | An envelope whose plaintext is a `PhoneMessage`, base64url |
 
@@ -1328,7 +1328,7 @@ define is ignored.
 |:--|:--|:--|
 | `alert` | A new event, or a message meant for the user's eyes | A notification |
 | `background` | Something for the app | Nothing |
-| `clear` | The event `e` is over. An envelope, if there is one, says how it ended | The event's notification goes away |
+| `clear` | The event `e` is over. An envelope, if there is one, says how it ended. [It may never arrive](#a-clear-may-never-arrive) | The event's notification goes away |
 
 | What the workstation sent | The push to each of its devices |
 |:--|:--|
@@ -1547,6 +1547,30 @@ clear       (any)     background                  5  -                   -      
 
 `critical` is not a "critical alert" in Apple's sense, which sounds in
 silent mode and needs a permission from Apple.
+
+### A `clear` may never arrive
+
+**A phone MUST NOT rely on a `clear`**, neither to learn a result nor to learn
+that an event is over. Both are in the events list, and the phone asks for it
+by itself
+([when](#when-a-phone-asks-after-an-answer-or-a-stop)). A `clear` that does
+arrive takes an old notification away sooner, and no more.
+
+The reason is what the system does with a push that shows nothing. Apple says
+of these pushes (`apns-push-type: background`) that the system treats them as
+low priority and does not guarantee their delivery, that it may hold back more
+when there are many, and that nobody should send more than two or three in an
+hour. It holds only the newest one: a second `clear` discards the first. When
+the user has closed the app by force, it discards what it held
+([Pushing background updates to your
+App](https://developer.apple.com/documentation/usernotifications/pushing-background-updates-to-your-app),
+read in December 2026). A busy hour has more events than that. A browser gets
+no `clear` at all. To verify: how long Android delays a message of priority
+`NORMAL`.
+
+So an app that is opened, or that handles a push, asks for the list and
+removes the notifications of the events that are over: those that an entry of
+type `resolved` names, and those whose `expires_at_unix_ms` has passed.
 
 ### Size
 
