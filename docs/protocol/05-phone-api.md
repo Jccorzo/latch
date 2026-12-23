@@ -1408,25 +1408,28 @@ The last two rows are one message, the example approval request with a diff
 of 40 changed lines: as it is, it has to be fetched, and compressed
 ([03-envelope.md](03-envelope.md#compression)) it fits.
 
-**What a workstation does.** It shapes each event so that it travels in its
-push when it can. The first of these that fits decides:
+**What a workstation does.** The first of these that works decides:
 
-1. the event as it is;
-2. the event compressed;
-3. the event without its inline patch, as it is or compressed. The patch is
-   then left out with `patch_omitted`
-   ([07-events.md](07-events.md#diff_summary)), and everything else in the
-   event is unchanged;
-4. otherwise the event stays whole, patch and all, and the phone fetches it.
+1. The event fits in its push, as it is or compressed. It travels inside.
+2. The event fits in an envelope, which holds 65,536 bytes with the
+   signature. It is sent whole, the push comes without `c`, and the phone
+   fetches it.
+3. The event is larger than that. It is sent without its inline patch
+   (`patch_omitted` and `redacted`,
+   [07-events.md](07-events.md#diff_summary)), and with everything else.
+4. It is too large without the patch as well. A note then takes the place of
+   its arguments and of most of its command, its list of paths is empty, and
+   its arguments cannot be edited.
 
-Nothing but the patch is left out to make an event fit in a push. The
-reference daemon has a setting that turns the second step off
-(`compress_events`).
-In step 3 the patch gives way, because a push that can be read at once is
-worth more than a patch that arrives later; a phone that shows a diff says
-that there is more to see at the workstation. This order was decided for the
-reference daemon, and a workstation MAY choose another one: a phone handles
-every result the same way.
+**A workstation MUST NOT leave anything out of an event to make it fit in a
+push.** A person would then be asked about a change that only the workstation
+can show, and would approve something they could not see. A phone can fetch
+the event, and it cannot answer before it has it: a decision is made from the
+event itself ([04-decisions.md](04-decisions.md)).
+
+The reference daemon has a setting that turns compression off
+(`compress_events`). A message that does not fit as it is is then always
+fetched.
 
 **What the services can read.** Apple and Google see the body: identifiers,
 the kind, the times and the length of the envelope, and not what is in it. A

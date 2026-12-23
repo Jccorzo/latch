@@ -382,7 +382,7 @@ another value (`latch-vectors` has a test that says so).
 | `secrets_hidden` | default `0`; left out when `0` | How many secrets were replaced by markers in the patch and its paths |
 | `hidden_by_repository_rules` | default `0`; left out when `0` | How many of those were found by rules that come from the repository itself and not from the workstation's own. Never more than `secrets_hidden` |
 | `nested_repositories` | default: empty; left out when empty | Paths, scrubbed, of repositories inside the working tree whose own changes are **not** in this diff |
-| `patch_omitted` | default `false`; left out when `false` | `true` when there is a patch and the event carries neither `inline_hunks` nor `external_blob` for it: it is too large, or could not be made safe to send, or was left out so that the event travels in its push ([05-phone-api.md](05-phone-api.md#size)) |
+| `patch_omitted` | default `false`; left out when `false` | `true` when there is a patch and the event carries neither `inline_hunks` nor `external_blob` for it: it is larger than `INLINE_PATCH_MAX_BYTES`, or could not be made safe to send, or the event with it is larger than an envelope. Never because the event does not fit in a push: the phone fetches it then ([05-phone-api.md](05-phone-api.md#size)) |
 
 #### Paths
 

@@ -1202,9 +1202,8 @@ fn pushed_lengths(world: &World) -> Vec<usize> {
 }
 
 /// An event with a diff travels inside its push when compressing it makes
-/// that possible. With `compress_events` off it goes without the patch, and
-/// an event that is too long without one is fetched whole. Whatever its
-/// form, the phone opens it with the same call.
+/// that possible. With `compress_events` off the phone fetches it, whole.
+/// Whatever its form, the phone opens it with the same call.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_diff_travels_in_the_push_when_compressing_it_makes_it_fit() {
     use latch_proto::event::{DiffSummary, InlineHunks};
@@ -1227,15 +1226,11 @@ async fn a_diff_travels_in_the_push_when_compressing_it_makes_it_fit() {
         let gate = world.gate(request);
         let event = phone.next_event().await;
         let length = *pushed_lengths(&world).last().unwrap();
-        assert!(length <= PUSH_ENVELOPE_MAX_BYTES, "compress={compress}: {length} bytes");
+        assert_eq!(length <= PUSH_ENVELOPE_MAX_BYTES, compress, "{length} bytes");
         let diff = event.diff_summary.as_ref().unwrap();
         assert_eq!((diff.insertions, &diff.paths[..]), (160, &["src/values.rs".to_owned()][..]));
-        if compress {
-            assert_eq!(diff.inline_hunks, Some(InlineHunks::Text(patch.clone())));
-            assert!(!diff.patch_omitted && !event.redacted);
-        } else {
-            assert!(diff.inline_hunks.is_none() && diff.patch_omitted && event.redacted);
-        }
+        assert_eq!(diff.inline_hunks, Some(InlineHunks::Text(patch.clone())));
+        assert!(!diff.patch_omitted && !event.redacted);
         phone.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
         assert_eq!(verdict(&answer(gate).await), (Verdict::Deny, DecidedBy::Phone));
 
@@ -1250,6 +1245,62 @@ async fn a_diff_travels_in_the_push_when_compressing_it_makes_it_fit() {
         assert_eq!(verdict(&answer(gate).await), (Verdict::Deny, DecidedBy::Phone));
         world.stop().await;
     }
+}
+
+/// A small command with a diff that does not fit in a push, compressed or
+/// not: the push comes without the envelope, the phone fetches the event by
+/// its identifier, and the diff is all there before anybody answers.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_diff_too_long_for_a_push_arrives_whole_when_the_phone_fetches_it() {
+    use latch_proto::event::{DiffSummary, InlineHunks};
+    use latch_proto::push::{PushBody, PushKind, PushSubject, PUSH_ENVELOPE_MAX_BYTES};
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+
+    // Words without a pattern, one on each line: about half of their length
+    // is left when they are compressed.
+    let mut state = 0x9e37_79b9_7f4a_7c15u64;
+    let mut patch = String::new();
+    while patch.len() < 6000 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let word: String = state.to_le_bytes().iter().map(|b| char::from(b'a' + b % 26)).collect();
+        patch.push_str(&format!("+{word}\n"));
+    }
+    let mut request = Gate::bash(MEDIUM);
+    request.diff = Some(DiffSummary {
+        files_changed: 1,
+        inline_hunks: Some(InlineHunks::Text(patch.clone())),
+        ..DiffSummary::default()
+    });
+    let gate = world.gate(request);
+
+    // The phone was pushed to once before, when it was paired.
+    let give_up = Instant::now() + STEP;
+    let line = loop {
+        let lines = world.relay.log_lines();
+        if let Some(line) = lines.iter().find(|l| l.contains("would push to") && l.contains("kind=Alert")) {
+            break line.clone();
+        }
+        assert!(Instant::now() < give_up, "the relay never got the event");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let length = *pushed_lengths(&world).last().unwrap();
+    assert!(length > PUSH_ENVELOPE_MAX_BYTES, "{length} bytes");
+    // What the relay would send: the event's name, and no envelope.
+    let event_id = line.split_once(": event ").unwrap().1.split(' ').next().unwrap();
+    let push = PushBody::new(PushKind::Alert, PushSubject::Event(event_id), &phone.device_id, 1, u64::MAX, None);
+    let body = push.to_json();
+    let items = phone.with(move |phone| phone.receive_push(body.as_bytes())).await.unwrap();
+    let [Item::Event(event)] = &items[..] else { panic!("{items:?}") };
+    let diff = event.diff_summary.as_ref().unwrap();
+    assert_eq!(diff.inline_hunks, Some(InlineHunks::Text(patch)));
+    assert!(!diff.patch_omitted && !event.redacted);
+
+    phone.decide(event, DecisionKind::Approve, DecideOptions::default()).await.unwrap();
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    world.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -118,7 +118,7 @@ the hash that gives the `Topic` of a Web Push request.
 | What a push moves | Not said | Nothing. A phone takes `after` only from the answer to its events request, never from a push |
 | The compression byte of an envelope | `0` only | `1`: a raw DEFLATE stream whose output is the payload, 1 to 65,536 bytes, with the limit kept while unpacking. Every receiver has to read it. Three new details of the error `envelope`: `bad compressed payload`, `empty compressed payload`, `compressed payload too large` ([03-envelope.md](03-envelope.md#compression)) |
 | `diff_summary.inline_hunks` | `{"encoding":"plain","data":"<base64url>"}` | A workstation sends a phone `{"encoding":"text","text":"<the diff>"}`. `plain` is still read ([07-events.md](07-events.md#diff_summary)) |
-| `INLINE_PATCH_MAX_BYTES` | 896 | 8,192, as a ceiling. Whether the event travels in its push is decided by the length of its envelope |
+| `INLINE_PATCH_MAX_BYTES` | 896 | 8,192, as a ceiling. Whether the event travels in its push is decided by the length of its envelope. An event that does not fit is sent whole and fetched: nothing is left out of it for the push ([05-phone-api.md](05-phone-api.md#size)) |
 | `PushRegistration`, `apns` | `token`, `live_activity_token`, `environment` | `token`, `app_id`, `live_activity` (`start_token`, and `updates` with an `activity_id` and a `token` for each of at most 8 Live Activities), `environment`. `live_activity_token` is refused ([05-phone-api.md](05-phone-api.md#pushregistration)) |
 | `PushRegistration`, `fcm` | `token` | Also `app_id`, which may be left out |
 | `PushRegistration`, `web_push` | `endpoint`, `p256dh`, `auth` | Also `key_id`, required: the relay's name for the key the subscription was made with |

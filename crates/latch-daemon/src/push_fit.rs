@@ -12,7 +12,7 @@
 //! [`form_for`] is the one place that decides, for the code that shapes an
 //! event and for the code that seals it.
 
-use latch_crypto::session::{deflated_envelope_len, Session, MAX_PAYLOAD};
+use latch_crypto::session::{deflated_envelope_len, Session, MAX_SIGNED_MESSAGE};
 use latch_crypto::CryptoError;
 use latch_proto::push::{PUSH_ENVELOPE_MAX_BYTES, PUSH_PLAINTEXT_MAX_BYTES};
 
@@ -38,7 +38,10 @@ impl Form {
 pub fn form_for(message: &[u8], compress: bool) -> Form {
     if message.len() <= PUSH_PLAINTEXT_MAX_BYTES {
         Form::Plain
-    } else if compress && message.len() < MAX_PAYLOAD && deflated_envelope_len(message) <= PUSH_ENVELOPE_MAX_BYTES {
+    } else if compress
+        && message.len() <= MAX_SIGNED_MESSAGE
+        && deflated_envelope_len(message) <= PUSH_ENVELOPE_MAX_BYTES
+    {
         Form::Deflated
     } else {
         Form::Fetched
@@ -93,6 +96,7 @@ mod tests {
         assert_eq!(form_for(noise(PUSH_PLAINTEXT_MAX_BYTES * 2).as_bytes(), true), Form::Fetched);
         // A message that is mostly repetition fits at any length an
         // envelope can carry.
-        assert_eq!(form_for(&text(60_000), true), Form::Deflated);
+        assert_eq!(form_for(&text(MAX_SIGNED_MESSAGE), true), Form::Deflated);
+        assert_eq!(form_for(&text(MAX_SIGNED_MESSAGE + 1), true), Form::Fetched);
     }
 }
