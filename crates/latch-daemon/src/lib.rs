@@ -26,6 +26,7 @@
 //! | [`presence`] | Whether somebody is at the workstation |
 //! | [`config`] | The daemon's own settings (`daemon.toml`) |
 //! | [`log`] | The log file |
+//! | [`record`] | The decision record: one line for every request that ended |
 //!
 //! The rule that matters most: **the agent never hangs because of Latch.**
 //! Every wait has a time limit, and when Latch has no decision it says so
@@ -50,6 +51,7 @@ mod engine;
 pub mod log;
 mod pairing;
 pub mod presence;
+pub mod record;
 pub mod relay;
 #[cfg(any(unix, windows))]
 mod server;

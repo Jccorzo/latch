@@ -28,6 +28,7 @@ start, and says why.
 | `away_override_min` | `720` | How long `latch away on` and `latch away off` last, in minutes. At least 1 |
 | `relay_accept_wait_ms` | `3000` | How long the relay may take to accept a request before Latch gives up on it. 100 to 60000 |
 | `relay_ca_file` | none | A PEM file with extra root certificates, for a relay with a private certificate |
+| `decision_record_keep_files` | all | How many closed files of the [decision record](privacy.md#the-decision-record) are kept, 8 MiB each. Without the key nothing of the record is ever deleted |
 | `grant_ttl_seconds` | `900` | How long a temporary permission given on the phone lasts, in seconds. 28800 (8 hours) at most. `0` turns these permissions off: the phone is offered none |
 
 `latchd --headless` sets presence to "always away" whatever the file says.

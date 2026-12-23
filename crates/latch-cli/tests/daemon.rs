@@ -409,3 +409,27 @@ fn away_for_a_time_tells_the_daemon_and_returns() {
     assert!(ran.stderr.contains("--for has no meaning"), "{}", ran.stderr);
     assert!(modes(&daemon).is_empty());
 }
+
+#[test]
+fn log_shows_the_decision_record_without_a_daemon() {
+    let scratch = Scratch::new();
+    // No record yet, and no daemon either.
+    let ran = scratch.run(&["log"]).exits(0);
+    assert!(ran.stdout.starts_with("No decisions are recorded in "), "{}", ran.stdout);
+    assert_eq!(scratch.run(&["log", "--json"]).exits(0).stdout, "");
+
+    let line = |t: u64, verdict: &str, tool: &str| json!({"v": 1, "t": t, "verdict": verdict, "decided_by": "policy", "how": "policy", "tool": tool, "waited_ms": 3});
+    let lines = [line(1_798_020_902_118, "allow", "Read"), line(1_798_020_903_118, "deny", "Bash")];
+    scratch.write("latch/decisions/decisions-1798020903000.jsonl", &format!("{}\n", lines[0]));
+    scratch.write("latch/decisions/decisions.jsonl", &format!("{}\nsomething else\n", lines[1]));
+    let ran = scratch.run(&["log"]).exits(0);
+    assert_eq!(
+        ran.stdout,
+        "2026-12-23 10:15:02Z  allow  policy  Read\n\
+         2026-12-23 10:15:03Z  deny   policy  Bash\n\
+         1 lines are not records and are not shown.\n"
+    );
+    assert_eq!(scratch.run(&["log", "-n", "1", "--json"]).exits(0).stdout, format!("{}\n", lines[1]));
+    assert_eq!(scratch.run(&["log", "--all", "--json"]).exits(0).stdout, format!("{}\n{}\n", lines[0], lines[1]));
+    scratch.run(&["log", "--all", "-n", "3"]).exits(2);
+}

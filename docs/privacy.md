@@ -105,6 +105,7 @@ mode 0600.
 | `state.json` | Away mode, and revocations the relay has not confirmed |
 | `daemon.toml`, `config.toml` | Your settings |
 | `latchd.sock`, `latchd.lock` | The socket and the lock |
+| `decisions/decisions.jsonl`, `decisions/decisions-<time>.jsonl` | The decision record: one line for every request that ended, 8 MiB a file. Never deleted unless you say so |
 | `logs/latchd.log`, `.1` to `.3` | The daemon's log, 5 MiB each |
 | `logs/hooks.log`, `.1` | The hooks' log, 1 MiB each |
 
@@ -129,9 +130,52 @@ and keys are not logged.
 `hooks.log` has the time, the harness, the hook event, the **tool name**, the
 verdict and any error. It has no command and no argument.
 
-Neither file is sent anywhere. There is no audit record: `latchd.log` says how each
-request ended and who decided, without the action, and it is rotated and can lose
-lines when the disk is slow.
+Neither file is sent anywhere. Both are for finding faults: they are rotated
+away, and `latchd.log` can lose lines when the disk is slow. What lasts is the
+decision record.
+
+## The decision record
+
+The daemon writes one line for every request that ended to
+`decisions/decisions.jsonl` in the Latch home directory, and `latch log` shows
+them. The line is written before the adapter gets its answer.
+
+A line holds:
+
+- the time, and how long the request took;
+- who asked: the harness, the session, the adapter and the repository's name;
+- the tool's name and, for a command, the name of the program it starts with
+  (`git` for `git push origin main`);
+- the SHA-256 digest of the action;
+- the risk level and the names of the reasons for it;
+- the verdict, who decided (`policy`, `phone` with the device, `local`,
+  `timeout`, `withdrawn`, or why nobody did), and how the request ended;
+- whether a temporary permission was used or given;
+- whether the session ran without permission prompts.
+
+A line never holds the command line, arguments, a path, file contents, a reason
+somebody typed, or a key. With the digest you can check whether a command you
+already know is the one that ran. The command cannot be read from it.
+
+What you should know about it:
+
+- **It is not proof against tampering.** It is a file of yours. Any program
+  that runs as you can change or delete it, and so can the agent, by a way
+  that Latch does not see. The built-in rule only stops tool calls that name
+  the Latch home directory.
+- **When it cannot be written, Latch lets nothing through.** A verdict of
+  `allow` becomes `deny`, with a reason that says so, until the record works
+  again. This is on purpose: otherwise an agent that fills the disk could
+  choose when Latch stops remembering. `latch doctor` says what is wrong.
+- **Nothing is deleted unless you say so.** A file is closed before it grows
+  past 8 MiB and gets the time in its name. `decision_record_keep_files` in
+  `daemon.toml` sets how many closed files are kept; without it all are.
+  Every tool call is a line of about 300 bytes, so a busy agent writes a few
+  megabytes a week.
+- A line is in the file before the answer is given, and is not forced to the
+  disk. A power failure can lose the last lines.
+- A request whose caller went away has a line (`abandoned`). A request the
+  daemon never got has none: when the daemon is stopped, nothing is recorded.
 
 Look at the files before you attach them to a bug report. They hold
 identifiers, and error texts can contain paths.

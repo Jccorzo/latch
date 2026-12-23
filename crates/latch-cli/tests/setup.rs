@@ -173,7 +173,7 @@ fn doctor_is_content_with_a_complete_setup() {
     let report = scratch.run(&["doctor", "--json"]).exits(0).json();
     assert_eq!(report["ok"], true);
     let names: Vec<&str> = report["checks"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["directory", "config", "daemon", "protocol", "relay", "phones", "claude"]);
+    assert_eq!(names, ["directory", "config", "record", "daemon", "protocol", "relay", "phones", "claude"]);
 }
 
 /// Runs `latch doctor --json` and gives the names and details of what failed.
@@ -240,4 +240,43 @@ fn doctor_changes_nothing() {
     scratch.run(&["doctor"]).exits(1);
     assert!(!scratch.latch_home().exists());
     assert_eq!(files(&scratch.path.join("home")).len(), 1);
+}
+
+#[test]
+fn doctor_checks_the_decision_record() {
+    let record = |scratch: &Scratch| -> (String, String) {
+        let report = scratch.run(&["doctor", "--json"]).json();
+        let check =
+            report["checks"].as_array().unwrap().iter().find(|check| check["name"] == "record").unwrap().clone();
+        (check["state"].as_str().unwrap().to_owned(), check["detail"].as_str().unwrap().to_owned())
+    };
+    let scratch = Scratch::new();
+    assert_eq!(record(&scratch), ("ok".to_owned(), "no decision is recorded yet".to_owned()));
+    scratch.write("latch/decisions/decisions.jsonl", "{}\n");
+    scratch.write("latch/decisions/decisions-1798020903000.jsonl", &"x".repeat(4096));
+    scratch.chmod("latch/decisions", 0o700);
+    scratch.chmod("latch/decisions/decisions.jsonl", 0o600);
+    let (state, detail) = record(&scratch);
+    assert_eq!(state, "ok", "{detail}");
+    assert!(detail.starts_with("2 files, 4 KiB, in ") && detail.ends_with("Read it with `latch log`"), "{detail}");
+    // The file is left as it was.
+    assert_eq!(scratch.read("latch/decisions/decisions.jsonl"), "{}\n");
+
+    scratch.chmod("latch/decisions/decisions.jsonl", 0o644);
+    let (state, detail) = record(&scratch);
+    assert_eq!(state, "fail");
+    assert!(detail.contains("open to other users (mode 644)") && detail.contains("chmod 600"), "{detail}");
+
+    // Something that is not a file of its own stands where the record goes.
+    std::fs::remove_file(scratch.latch_home().join("decisions/decisions.jsonl")).unwrap();
+    std::os::unix::fs::symlink("/dev/null", scratch.latch_home().join("decisions/decisions.jsonl")).unwrap();
+    let (state, detail) = record(&scratch);
+    assert_eq!(state, "fail");
+    assert!(detail.contains("is not a regular file") && detail.contains("lets nothing through"), "{detail}");
+
+    let scratch = Scratch::new();
+    scratch.write("latch/decisions", "");
+    let (state, detail) = record(&scratch);
+    assert_eq!(state, "fail");
+    assert!(detail.contains("is not a directory"), "{detail}");
 }

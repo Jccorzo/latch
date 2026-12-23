@@ -137,6 +137,23 @@ async fn the_latch_command_shows_status_and_pairs_a_phone() {
     let outcome = tokio::time::timeout(STEP, gate).await.unwrap().unwrap();
     assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Allow, DecidedBy::Phone));
 
+    // `latch log` shows who decided, from the record the daemon wrote, and
+    // nothing of what the command was.
+    let mut command = latch(&program, &world, &["log"]);
+    let output = blocking(move || command.output().expect("latch runs")).await;
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let line = text.lines().last().expect("a decision is shown");
+    for part in ["  allow  ", &format!("phone {}", phone.device_id), "Bash: npm", "APPROVE", &event.event_id] {
+        assert!(line.contains(part), "{part:?} is not in {text:?}");
+    }
+    assert!(!text.contains("left-pad"), "{text}");
+    let last = json_of(&program, &world, &["log", "--json", "-n", "1"]).await;
+    assert_eq!(
+        (&last["event_id"], &last["verdict"]),
+        (&serde_json::json!(event.event_id), &serde_json::json!("allow"))
+    );
+
     // A wrong code pairs nothing.
     let other_dir = world.phones.path().join("other-phone");
     let mut command = latch(&program, &world, &["pair", "--json", "--accept-code", "-"]);

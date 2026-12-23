@@ -24,6 +24,8 @@ anything fails.
 | `directory` | `does not exist yet` | Start `latchd`; it creates it |
 | | `is open to other users (mode ...)` | `chmod 700` on it |
 | | `belongs to another user` | Use a directory of your own. `latchd` was perhaps started with `sudo` |
+| `record` | `is not a directory`, `is not a regular file`, `cannot be written` | Move away what stands in the place of `decisions/` or `decisions.jsonl`, or free space on the disk. Until then `latchd` lets nothing through |
+| | `is open to other users (mode ...)` | `chmod 700` on the directory, `chmod 600` on the file |
 | `config` | file, line and column | Fix `config.toml`. Until then everything is asked, except what a deny rule that can still be read denies |
 | `socket` | `the daemon's socket ...` | Restart `latchd` |
 | `daemon` | `the daemon is not running` | Start it with `latchd` |
@@ -69,6 +71,7 @@ Useful events in `latchd.log`:
 | `gate.unreadable` | A call was too large to read, or could not be parsed, and was denied. `why` says which |
 | `socket.request_too_large` | A request that asks for no decision was too large and got an error |
 | `policy.config` | A policy file could not be used, or settings of a repository were ignored |
+| `record.failed` | A line of the decision record could not be written. While this lasts, nothing is let through |
 
 ## The daemon does not start
 

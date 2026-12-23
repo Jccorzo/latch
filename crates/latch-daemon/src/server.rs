@@ -293,6 +293,19 @@ fn plain_member(text: &str) -> Option<(&str, &str, &str)> {
     Some((key, value, rest))
 }
 
+/// The line of the decision record for a `gate` that could not be read.
+/// Nothing is known of who asked and for what.
+fn unread_entry() -> crate::record::Entry {
+    use latch_proto::local::{DecidedBy, Verdict};
+    crate::record::Entry {
+        t: latch_proto::ids::unix_ms(),
+        verdict: Verdict::Deny,
+        decided_by: DecidedBy::Policy,
+        how: "unreadable".to_owned(),
+        ..crate::record::Entry::unread()
+    }
+}
+
 /// The answer to a `gate` that could not be read: `deny`, in every mode.
 fn unread_gate(reason: String) -> Outcome {
     use latch_proto::local::{DecidedBy, GateOutcome, Verdict};
@@ -364,6 +377,9 @@ async fn connection(stream: Stream, engine: Arc<Engine>, in_flight: Arc<InFlight
                     engine.log.warn("socket.request_too_large", &[("limit", json!(max))]);
                     bad_request(format!("the request is larger than {max} bytes"))
                 };
+                if head.is_gate() {
+                    engine.record(unread_entry()).await;
+                }
                 respond(&writer, head.id.unwrap_or_default(), outcome).await;
                 continue;
             }
@@ -384,6 +400,9 @@ async fn connection(stream: Stream, engine: Arc<Engine>, in_flight: Arc<InFlight
                 } else {
                     bad_request(format!("the request could not be read: {e}"))
                 };
+                if head.is_gate() {
+                    engine.record(unread_entry()).await;
+                }
                 respond(&writer, head.id.unwrap_or_default(), outcome).await;
                 continue;
             }

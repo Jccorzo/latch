@@ -17,7 +17,8 @@ See the [latch-compat notes](../crates/latch-compat/README.md) and
 
 ## latch
 
-Talks to a running `latchd`. Exit codes: 0 the command did what was asked, 1 it
+Talks to a running `latchd`; `latch log`, `latch doctor` and `latch hook` also
+work without one. Exit codes: 0 the command did what was asked, 1 it
 did not and the reason is printed, 2 the command line was not understood.
 `latch hook` always exits with 0.
 
@@ -37,6 +38,7 @@ turns colours off.
 | `latch away <mode> --for DURATION` | Keeps the mode for a time such as `30m`, `2h` or `1h30m`, 30 days at most, then goes back to `auto`. The daemon keeps the time and the command returns at once. `latch away auto` goes back early. Not with `auto` |
 | `latch approve [event_id]` | Allows a waiting request. The identifier can be left out when exactly one waits |
 | `latch deny [event_id] [--reason TEXT]` | Denies it. The agent reads the text |
+| `latch log [-n COUNT] [--all] [--json]` | Shows the [decision record](privacy.md#the-decision-record): the last 20 requests that ended, or `COUNT` of them, or all that are kept. One line each: the time (UTC), the verdict, who decided, the tool, the risk, and how it ended. `--json` prints the lines as they are in the files. It reads the files itself and needs no daemon |
 | `latch doctor [--json]` | Checks the set-up. See [troubleshooting.md](troubleshooting.md#latch-doctor) |
 | `latch hook claude`, `latch hook codex` | Called by the agent's hook. Reads one event from standard input |
 | `latch completions <shell>` | Prints a completion script |

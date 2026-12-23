@@ -430,7 +430,7 @@ are explained in [protocol/open-items.md](protocol/open-items.md).
 | A call too large to read, or one that cannot be parsed, ends with no decision | Closed: it is denied in every mode |
 | In bypass mode a withdrawn request runs unasked | Closed for other programs: only the caller that raised a request can withdraw it, by its connection or by a key it chose. `withdraw` still answers `ask` in every mode, because the adapter itself says the question is settled |
 | Revoking a phone leaves the grants it gave | Closed. Each grant is stored with the device that gave it and ends when that device is revoked or replaced, in memory and in `grants.json`. A stored grant of a device that is not paired is not restored at start |
-| No lasting record of who decided what. `latchd.log` is rotated, and drops lines when it cannot keep up | Open. A log for finding faults, not an audit record |
+| No lasting record of who decided what | Closed: the decision record (`decisions/`, `latch log`) has one line for every request that ended, written before the answer. It is a plain file: a program that runs as you can change it |
 | No visible notice when a hook gives up | Open. `logs/hooks.log` only |
 | A `.latch.toml` that does not parse replaced your own rules, deny rules included | Closed. Your own file stays in force and everything else is asked about. A broken `config.toml` keeps the deny rules that can still be read |
 | Low-risk commands run repository code without a question, and skip the harness's prompt | Open. Use `ask_bash_patterns` |

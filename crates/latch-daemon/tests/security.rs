@@ -376,6 +376,14 @@ async fn a_gate_request_the_daemon_cannot_read_is_denied_in_every_mode() {
     .await;
     let log = world.log();
     assert!(log.contains("gate.unreadable") && !log.contains("aaaa"), "the log names the event and not the content");
+    // Each of them has its line in the decision record, with nothing of
+    // the request in it.
+    let lines = decision_record(&world);
+    assert_eq!(lines.len(), 10, "{lines:?}");
+    for line in &lines {
+        assert_eq!((&line["verdict"], &line["how"]), (&json!("deny"), &json!("unreadable")), "{line}");
+        assert_eq!((&line["tool"], &line["session_id"]), (&Value::Null, &Value::Null), "{line}");
+    }
     world.stop().await;
 }
 
@@ -433,5 +441,267 @@ async fn a_call_the_policy_check_cannot_finish_is_denied_in_every_mode() {
     // A caller that itself leaves no time gets "no decision", as before.
     let outcome = world.gate(Gate::bash(&command).max_wait(1)).await.unwrap();
     assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Ask, DecidedBy::Offline), "{outcome:?}");
+    world.stop().await;
+}
+
+/// A decision with the presence that a high risk needs.
+fn biometric() -> DecideOptions {
+    DecideOptions { presence: latch_proto::decision::UserPresence::Biometric, ..DecideOptions::default() }
+}
+
+/// The lines of the decision record, oldest first.
+fn decision_record(world: &World) -> Vec<Value> {
+    let path = world.home.path().join("decisions").join("decisions.jsonl");
+    let text = std::fs::read_to_string(&path).unwrap_or_default();
+    text.lines().map(|line| serde_json::from_str(line).unwrap_or_else(|e| panic!("{e}: {line:?}"))).collect()
+}
+
+/// Lower-case hexadecimal.
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Who decided what is the question a user asks afterwards. Every request
+/// that ended leaves one line that answers it, and no line holds what the
+/// action was: the record is a plain file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_ended_request_leaves_one_line_in_the_decision_record() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let device_id = world.status().await.devices[0].device_id.clone();
+    let secret = common::fake_secret();
+
+    // 1. Policy allows.
+    let low = world.gate(Gate::bash("ls -la")).await.unwrap();
+    assert_eq!((low.verdict, low.decided_by), (Verdict::Allow, DecidedBy::Policy));
+    // The line is there before the answer: nothing else has to happen.
+    assert_eq!(decision_record(&world).len(), 1, "the line is written before the answer is given");
+    // 2. The built-in rule denies.
+    let tamper = world.gate(Gate::bash("latch away off").bypass()).await.unwrap();
+    assert_eq!((tamper.verdict, tamper.decided_by), (Verdict::Deny, DecidedBy::Policy));
+    // 3. The phone approves an action that holds a secret, in a directory
+    //    with a name.
+    let risky = format!("git push https://example.com/private.git main --push-option 'token={secret}'");
+    let mut gate = Gate::bash(&risky);
+    gate.cwd = Some("/srv/private-project".into());
+    let digest = hex(&latch_daemon::core::action_digest(&gate.action()));
+    let gate = world.gate(gate);
+    let event = phone.next_event().await;
+    phone.decide(&event, DecisionKind::Approve, biometric()).await.unwrap();
+    assert_eq!(gate.await.unwrap().decided_by, DecidedBy::Phone);
+    // 4. The phone gives a grant, and the grant lets the next call run.
+    give_grant(&world, &phone, &[], MEDIUM).await;
+    // 5. Somebody at the workstation denies, with words of their own.
+    let gate = world.gate(Gate::bash(HIGH));
+    let local = phone.next_event().await;
+    let deny = Operation::Resolve { event_id: None, allow: false, reason: Some(format!("not with {secret}")) };
+    assert!(matches!(world.call(deny).await, Outcome::Ok));
+    assert_eq!(gate.await.unwrap().decided_by, DecidedBy::Local);
+    // 6. Nobody answers in the caller's time.
+    let silent = world.gate(Gate::bash(HIGH).bypass().max_wait(300)).await.unwrap();
+    assert_eq!((silent.verdict, silent.decided_by), (Verdict::Deny, DecidedBy::Timeout));
+    // 7. The adapter takes its request back.
+    let key = key();
+    let mut gate = Gate::bash(HIGH);
+    gate.withdraw_key = Some(key.clone());
+    let gate = world.gate(gate);
+    let withdrawn = phone.next_event().await;
+    let take_back = Operation::Withdraw { event_id: None, withdraw_key: Some(key.clone()) };
+    assert!(matches!(world.call(take_back).await, Outcome::Ok));
+    assert_eq!(gate.await.unwrap().decided_by, DecidedBy::Withdrawn);
+
+    let lines = decision_record(&world);
+    let seen: Vec<(&str, &str, &str)> = lines
+        .iter()
+        .map(|line| {
+            (line["verdict"].as_str().unwrap(), line["decided_by"].as_str().unwrap(), line["how"].as_str().unwrap())
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("allow", "policy", "policy"),
+            ("deny", "policy", "policy"),
+            ("allow", "phone", "APPROVE"),
+            ("allow", "phone", "APPROVE_PATTERN"),
+            ("allow", "policy", "policy"),
+            ("deny", "local", "local"),
+            ("deny", "timeout", "expired"),
+            ("ask", "withdrawn", "withdrawn"),
+        ],
+        "{lines:#?}"
+    );
+    for line in &lines {
+        assert_eq!(
+            (&line["v"], &line["harness"], &line["session_id"]),
+            (&json!(1), &json!("claude-code"), &json!("session-1"))
+        );
+        assert_eq!((&line["tool"], &line["adapter"]), (&json!("Bash"), &json!("test-adapter")));
+        assert!(line["t"].as_u64().unwrap() > 1_600_000_000_000, "{line}");
+        assert_eq!(line["action_sha256"].as_str().unwrap().len(), 64, "{line}");
+    }
+    // The label is the program's name and nothing after it.
+    let labels: Vec<&str> = lines.iter().map(|line| line["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, ["ls", "latch", "git", "npm", "npm", "git", "git", "git"]);
+    // What the risk was, also where policy decided alone.
+    assert_eq!(lines[0]["risk_level"], "LOW");
+    assert_eq!(lines[1]["risk_reasons"], json!(["latch_tampering"]), "{}", lines[1]);
+    assert_eq!(lines[1]["bypass_mode"], true);
+    assert!(lines[2]["risk_reasons"].as_array().is_some_and(|reasons| !reasons.is_empty()), "{}", lines[2]);
+    // Which request, which phone, which grant.
+    assert_eq!((&lines[2]["event_id"], &lines[2]["device_id"]), (&json!(event.event_id), &json!(device_id)));
+    assert_eq!(lines[2]["action_sha256"], json!(digest));
+    assert_eq!((&lines[3]["grant"], &lines[3]["device_id"]), (&json!("created"), &json!(device_id)));
+    assert_eq!((&lines[4]["grant"], &lines[4]["event_id"]), (&json!("used"), &Value::Null));
+    assert_eq!((&lines[5]["event_id"], &lines[5]["device_id"]), (&json!(local.event_id), &Value::Null));
+    assert_eq!(lines[7]["event_id"], json!(withdrawn.event_id));
+    for line in [&lines[0], &lines[1], &lines[2], &lines[5]] {
+        assert_eq!(line["grant"], Value::Null, "{line}");
+    }
+
+    // Nothing of the action itself: no argument, no directory, no secret,
+    // no words a person typed, no key.
+    let text = std::fs::read_to_string(world.home.path().join("decisions").join("decisions.jsonl")).unwrap();
+    let hidden = [
+        &secret,
+        "token",
+        "example.com",
+        "private",
+        "push-option",
+        "left-pad",
+        "origin",
+        "-la",
+        "away off",
+        "not with",
+        &key,
+    ];
+    for hidden in hidden {
+        assert!(!text.contains(hidden), "the record holds {hidden:?}");
+    }
+
+    // Only the owner reads it.
+    let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+    let dir = world.home.path().join("decisions");
+    assert_eq!((mode(&dir), mode(&dir.join("decisions.jsonl"))), (0o700, 0o600));
+    world.stop().await;
+}
+
+/// A decision that cannot be recorded is not a decision to let something
+/// run. Latch says so, and lets it run again once the record works.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_is_let_through_while_the_decision_record_cannot_be_written() {
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let dir = world.home.path().join("decisions");
+    assert_eq!(world.gate(Gate::bash("ls")).await.unwrap().verdict, Verdict::Allow);
+
+    // Something is in the way of the record. (A file where the directory
+    // was: this stops every user, the superuser included.)
+    std::fs::rename(&dir, world.home.path().join("moved-away")).unwrap();
+    std::fs::write(&dir, b"").unwrap();
+    for bypass in [false, true] {
+        let mut gate = Gate::bash("ls");
+        gate.bypass_mode = bypass;
+        let outcome = world.gate(gate).await.unwrap();
+        assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Deny, DecidedBy::Policy), "{outcome:?}");
+        let reason = outcome.reason.unwrap();
+        assert!(reason.contains("decision record") && reason.contains("latch doctor"), "{reason}");
+    }
+    // An approval on the phone lets nothing run either.
+    let gate = world.gate(Gate::bash(HIGH));
+    let event = phone.next_event().await;
+    phone.decide(&event, DecisionKind::Approve, biometric()).await.unwrap();
+    let outcome = gate.await.unwrap();
+    assert_eq!(outcome.verdict, Verdict::Deny, "{outcome:?}");
+    assert!(outcome.reason.unwrap().contains("decision record"));
+    // A denial stays a denial, and "no decision" stays the harness's own
+    // prompt: neither lets anything run on Latch's word.
+    let tamper = world.gate(Gate::bash("latch away off")).await.unwrap();
+    assert_eq!(tamper.verdict, Verdict::Deny);
+    assert!(!tamper.reason.unwrap().contains("decision record"));
+    let off = Operation::Away { mode: latch_proto::local::AwayMode::Off, duration_ms: None };
+    assert!(!matches!(world.call(off).await, Outcome::Error { .. }));
+    let unsent = world.gate(Gate::bash(HIGH)).await.unwrap();
+    assert_eq!((unsent.verdict, unsent.decided_by), (Verdict::Ask, DecidedBy::Present), "{unsent:?}");
+    world.wait_for_log(&["record.failed"]).await;
+
+    // The way is clear again.
+    std::fs::remove_file(&dir).unwrap();
+    assert_eq!(world.gate(Gate::bash("ls")).await.unwrap().verdict, Verdict::Allow);
+    assert_eq!(decision_record(&world).len(), 1, "a new file is started");
+    world.stop().await;
+}
+
+/// The record does not grow without end, and nothing of it is deleted
+/// unless a setting says how much to keep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_decision_record_is_rotated_and_old_files_stay_unless_a_setting_says_otherwise() {
+    let files = |world: &World| {
+        let mut names: Vec<String> = std::fs::read_dir(world.home.path().join("decisions"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    // Every file takes two lines here.
+    let world = World::start_with(latch_dev_relay::Config::default(), |settings| settings.record_max_bytes = 700).await;
+    for _ in 0..7 {
+        assert_eq!(world.gate(Gate::bash("ls")).await.unwrap().verdict, Verdict::Allow);
+    }
+    let kept = files(&world);
+    assert!(kept.len() >= 4 && kept.contains(&"decisions.jsonl".to_owned()), "{kept:?}");
+    let lines: usize = kept
+        .iter()
+        .map(|name| std::fs::read_to_string(world.home.path().join("decisions").join(name)).unwrap().lines().count())
+        .sum();
+    assert_eq!(lines, 7, "no line is lost in a rotation: {kept:?}");
+    world.stop().await;
+
+    let world = World::start_with(latch_dev_relay::Config::default(), |settings| {
+        settings.record_max_bytes = 700;
+        settings.record_keep_files = Some(1);
+    })
+    .await;
+    for _ in 0..7 {
+        assert_eq!(world.gate(Gate::bash("ls")).await.unwrap().verdict, Verdict::Allow);
+    }
+    assert_eq!(files(&world).len(), 2, "the file in use and one before it: {:?}", files(&world));
+    world.stop().await;
+}
+
+/// A caller that goes away gets no answer. Its request ended all the same,
+/// and the record says so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_whose_caller_went_away_is_in_the_decision_record() {
+    let world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let (mut adapter, line) = (Raw::open(&world.socket()), gate_line("g1", &Gate::bash(HIGH).bypass(), None));
+    let adapter = blocking(move || {
+        adapter.send(&line);
+        adapter
+    })
+    .await;
+    let event = phone.next_event().await;
+    assert!(decision_record(&world).is_empty(), "the request still waits");
+    drop(adapter);
+    world.wait_for_log(&["gate.abandoned"]).await;
+    let mut lines = Vec::new();
+    for _ in 0..100 {
+        lines = decision_record(&world);
+        if !lines.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let line = &lines[0];
+    assert_eq!((&line["how"], &line["event_id"]), (&json!("abandoned"), &json!(event.event_id)), "{line}");
+    assert_eq!(
+        (&line["verdict"], &line["decided_by"], &line["label"]),
+        (&json!("ask"), &json!("withdrawn"), &json!("git"))
+    );
     world.stop().await;
 }

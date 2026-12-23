@@ -35,6 +35,7 @@ pub fn run(ui: &Ui, as_json: bool) -> Result<(), Failure> {
     let mut checks = Vec::new();
     check_home(&latch_home(), &mut checks);
     check_config(&latch_home().join("config.toml"), &mut checks);
+    check_record(&latch_home().join("decisions"), &mut checks);
     check_daemon(&default_socket_path(), &mut checks);
     check_claude(&mut checks);
 
@@ -115,6 +116,61 @@ fn check_config(path: &Path, checks: &mut Vec<Check>) {
         ),
         Err(error) => push(checks, name, State::Fail, safe(&error.to_string())),
     }
+}
+
+/// The decision record: the daemon lets nothing through while it cannot
+/// write it, so a record that cannot be written is a failure.
+fn check_record(dir: &Path, checks: &mut Vec<Check>) {
+    let name = "record";
+    let shown = safe(&dir.display().to_string());
+    let found = match std::fs::symlink_metadata(dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            push(checks, name, State::Ok, "no decision is recorded yet");
+            return;
+        }
+        Err(error) => return push(checks, name, State::Fail, format!("cannot look at {shown}: {error}")),
+        Ok(found) => found,
+    };
+    let stops = "latchd lets nothing through while it cannot write its record";
+    if !found.is_dir() {
+        return push(checks, name, State::Fail, format!("{shown} is not a directory; {stops}. Move it away"));
+    }
+    if let Some(problem) = access_problem(&found) {
+        return push(checks, name, State::Fail, format!("{shown} {problem}; run `chmod 700` on it"));
+    }
+    let file = dir.join("decisions.jsonl");
+    match std::fs::symlink_metadata(&file) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return push(checks, name, State::Fail, format!("cannot look at the record in {shown}: {error}")),
+        Ok(found) if !found.is_file() => {
+            let what = format!("decisions.jsonl in {shown} is not a regular file; {stops}. Move it away");
+            return push(checks, name, State::Fail, what);
+        }
+        Ok(found) => {
+            if let Some(problem) = access_problem(&found) {
+                let what = format!("decisions.jsonl in {shown} {problem}; run `chmod 600` on it");
+                return push(checks, name, State::Fail, what);
+            }
+            // Opened and closed again: nothing is written.
+            if let Err(error) = std::fs::OpenOptions::new().append(true).open(&file) {
+                let what = format!("decisions.jsonl in {shown} cannot be written ({error}); {stops}");
+                return push(checks, name, State::Fail, what);
+            }
+        }
+    }
+    let (mut files, mut bytes) = (0u64, 0u64);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().ends_with(".jsonl") {
+            files += 1;
+            bytes += entry.metadata().map(|found| found.len()).unwrap_or(0);
+        }
+    }
+    let size = match bytes {
+        0..=1023 => format!("{bytes} bytes"),
+        1024..=1_048_575 => format!("{} KiB", bytes / 1024),
+        _ => format!("{} MiB", bytes / 1_048_576),
+    };
+    push(checks, name, State::Ok, format!("{files} files, {size}, in {shown}. Read it with `latch log`"));
 }
 
 /// Leaves out what stands between double quotes. That is how the parser

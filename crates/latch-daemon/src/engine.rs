@@ -79,6 +79,7 @@ use crate::display::{self, Shown};
 use crate::log::Logger;
 use crate::pairing::Slot;
 use crate::presence::{AwayState, Presence, Whereabouts};
+use crate::record::{command_label, Entry, Recorder, RECORD_FAILED};
 use crate::relay::{Link, LinkEvent, SendError, Welcome, MAX_FRAME_BYTES};
 use crate::store::{DaemonState, DeviceRecord, GrantRecord, Identity, Store, StoreError};
 use crate::suggest::suggest_grants;
@@ -231,9 +232,35 @@ pub(crate) struct Refused {
 /// The relay's answer to `pair.init`: the slot and its expiry, or why not.
 pub(crate) type SlotAnswer = Result<(String, u64), &'static str>;
 
+/// The answer to a waiting request, with what the decision record says of
+/// how it came about.
+struct Answered {
+    outcome: GateOutcome,
+    /// How the event ended: the kind of a phone's decision, `local`,
+    /// `expired` or `withdrawn`.
+    how: &'static str,
+    /// The phone that decided.
+    device_id: Option<String>,
+    /// The decision gave a temporary grant, and it was stored.
+    grant_created: bool,
+}
+
+impl Answered {
+    /// Notes in the entry of the decision record how the answer came
+    /// about, and gives the answer.
+    fn noted_in(self, entry: &mut Entry) -> GateOutcome {
+        entry.how = self.how.to_owned();
+        entry.device_id = self.device_id;
+        if self.grant_created {
+            entry.grant = Some("created");
+        }
+        self.outcome
+    }
+}
+
 /// A hook that waits for the answer to an event.
 struct Waiter {
-    answer: oneshot::Sender<GateOutcome>,
+    answer: oneshot::Sender<Answered>,
     /// The policy the request was judged with, for judging edited arguments.
     policy: Arc<Policy>,
     context: Context,
@@ -416,6 +443,8 @@ pub(crate) struct Engine {
     presence: Arc<dyn Presence>,
     pub(crate) link: Link,
     scrub: Arc<ScrubOptions>,
+    /// Writes the decision record.
+    recorder: Arc<Recorder>,
     state: Mutex<State>,
     /// Held while envelopes are sealed and queued, so that they reach the
     /// relay in sealing order.
@@ -475,6 +504,44 @@ struct Prepared {
     problems: Vec<String>,
     /// The repository's policy file, when the request came from one.
     repo_file: Option<PathBuf>,
+    /// For the decision record: the action's digest, the name of the
+    /// program a command starts with, the risk policy gave the action, and
+    /// whether a temporary grant is what let it run.
+    digest: [u8; 32],
+    label: Option<String>,
+    risk: (RiskLevel, Vec<String>),
+    grant_used: bool,
+}
+
+/// Writes the line of a request whose caller went away before the answer,
+/// so that such a request leaves its line too.
+struct Unrecorded<'a> {
+    engine: &'a Engine,
+    entry: Entry,
+    started: Instant,
+    done: bool,
+}
+
+impl Drop for Unrecorded<'_> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let mut entry = std::mem::replace(&mut self.entry, Entry::unread());
+        entry.t = unix_ms();
+        entry.waited_ms = self.started.elapsed().as_millis() as u64;
+        let (recorder, log) = (self.engine.recorder.clone(), self.engine.log.clone());
+        let write = move || {
+            if let Err(e) = recorder.write(&entry) {
+                log.error("record.failed", &[("error", json!(e.to_string()))]);
+            }
+        };
+        // Off the async threads when there is a runtime to take it.
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => drop(runtime.spawn_blocking(write)),
+            Err(_) => write(),
+        }
+    }
 }
 
 /// Withdraws a waiting event when the request that waits on it goes away,
@@ -563,7 +630,9 @@ impl Engine {
         state: State,
         stop: watch::Sender<bool>,
     ) -> Arc<Engine> {
+        let recorder = Recorder::new(&settings.home, settings.record_max_bytes, settings.record_keep_files);
         Arc::new(Engine {
+            recorder: Arc::new(recorder),
             settings,
             log,
             store,
@@ -839,7 +908,8 @@ impl Engine {
             ],
         );
         if let Some(waiter) = waiter {
-            let _ = waiter.answer.send(outcome);
+            let device_id = device.map(str::to_owned);
+            let _ = waiter.answer.send(Answered { outcome, how, device_id, grant_created: changed.is_some() });
         }
         changed
     }
@@ -1154,6 +1224,24 @@ impl Engine {
             let policy = Arc::new(Policy::new(config).with_latch_home(home.to_string_lossy()));
             reached_action.store(true, Ordering::SeqCst);
             let decision = policy.evaluate_with_grants(&action, &context, &grants);
+            // For the decision record. The risk comes with `Ask`; for the
+            // other answers it is worked out here. A grant was used when
+            // the action runs with the grants and would not without them.
+            let digest = action_digest(&action);
+            let risk = match &decision {
+                PolicyDecision::Ask { risk_level, risk_reasons } => (risk_level.clone(), risk_reasons.clone()),
+                _ => {
+                    let assessment = policy.assess(&action, &context);
+                    (assessment.risk_level, assessment.reasons.iter().map(|r| r.as_str().to_owned()).collect())
+                }
+            };
+            let grant_used = matches!(decision, PolicyDecision::Allow { .. })
+                && grants.active(&context).next().is_some()
+                && !matches!(policy.evaluate(&action, &context), PolicyDecision::Allow { .. });
+            // A name the scrubber would change is not kept.
+            let label = action.command.as_deref().and_then(command_label).filter(|label| {
+                display::show_text(label, Some(&*scrub), usize::MAX).is_ok_and(|shown| shown == *label)
+            });
             let options = general.redact_secrets.then_some(&*scrub);
             // Only an action that will be sent needs to be made showable.
             let shown = match decision {
@@ -1186,6 +1274,10 @@ impl Engine {
                 locked_down,
                 problems,
                 repo_file,
+                digest,
+                label,
+                risk,
+                grant_used,
             }
         });
         let (error, failure) = match tokio::time::timeout(limit, task).await {
@@ -1198,7 +1290,53 @@ impl Engine {
         Err(if on_action { failure } else { PrepareFailure::BeforeTheAction })
     }
 
+    /// Answers one `gate` request. The line of the decision record is
+    /// written before the answer is returned; see [`crate::record`].
     async fn gate(self: &Arc<Self>, call: GateCall) -> GateOutcome {
+        let started = Instant::now();
+        let entry = Entry::begin(&call.agent, &call.action.tool, call.mode == GateMode::ObserveOnly);
+        let mut unrecorded = Unrecorded { engine: self, entry, started, done: false };
+        let outcome = self.decide(call, &mut unrecorded.entry).await;
+        let mut entry = std::mem::replace(&mut unrecorded.entry, Entry::unread());
+        unrecorded.done = true;
+        entry.verdict = outcome.verdict;
+        entry.decided_by = outcome.decided_by;
+        if entry.event_id.is_none() {
+            entry.event_id = outcome.event_id.clone();
+        }
+        entry.t = unix_ms();
+        entry.waited_ms = started.elapsed().as_millis() as u64;
+        if self.record(entry).await || outcome.verdict != Verdict::Allow {
+            return outcome;
+        }
+        // Nothing runs on Latch's word without its line: `RECORD_FAILED`
+        // says why.
+        GateOutcome {
+            reason: Some(RECORD_FAILED.to_owned()),
+            event_id: outcome.event_id,
+            ..GateOutcome::new(Verdict::Deny, DecidedBy::Policy)
+        }
+    }
+
+    /// Writes one line of the decision record, off the async threads and
+    /// with a time limit. `false`, and a line in the log, when it could not
+    /// be written.
+    pub(crate) async fn record(&self, entry: Entry) -> bool {
+        let recorder = self.recorder.clone();
+        let task = tokio::task::spawn_blocking(move || recorder.write(&entry));
+        let error = match tokio::time::timeout(SAVE_LIMIT, task).await {
+            Ok(Ok(Ok(()))) => return true,
+            Ok(Ok(Err(e))) => e.to_string(),
+            Ok(Err(_)) => "the write panicked".to_owned(),
+            Err(_) => "the write took too long".to_owned(),
+        };
+        self.log.error("record.failed", &[("error", json!(error))]);
+        false
+    }
+
+    /// Decides one `gate` request, and notes in `entry` what the decision
+    /// record says of it besides the answer.
+    async fn decide(self: &Arc<Self>, call: GateCall, entry: &mut Entry) -> GateOutcome {
         let GateCall { agent, action, capabilities, diff, max_wait_ms, mode, raiser } = call;
         let started = Instant::now();
         let now = unix_ms();
@@ -1214,6 +1352,7 @@ impl Engine {
                     "gate.directive",
                     &[("harness", json!(agent.harness)), ("stop_run", json!(directive.stop_run))],
                 );
+                entry.how = "stopped".to_owned();
                 return GateOutcome {
                     reason: directive.reason,
                     stop_run: directive.stop_run,
@@ -1234,6 +1373,7 @@ impl Engine {
                 if failure == PrepareFailure::Broke
                     || (failure == PrepareFailure::TookTooLong && prepare_limit >= own_limit) =>
             {
+                entry.how = "not_judged".to_owned();
                 return GateOutcome {
                     reason: Some(NOT_JUDGED.to_owned()),
                     ..GateOutcome::new(Verdict::Deny, DecidedBy::Policy)
@@ -1242,8 +1382,17 @@ impl Engine {
             // The policy files could not be read in time, or the caller
             // left too little time: Latch's own failure, with the answer
             // such a failure always had.
-            Err(_) => return no_decision(DecidedBy::Offline, bypass, None, "the policy check failed"),
+            Err(_) => {
+                entry.how = "check_failed".to_owned();
+                return no_decision(DecidedBy::Offline, bypass, None, "the policy check failed");
+            }
         };
+        entry.set_digest(&prepared.digest);
+        entry.label = prepared.label.clone();
+        entry.risk_level = Some(prepared.risk.0.clone());
+        entry.risk_reasons = prepared.risk.1.clone();
+        entry.grant = prepared.grant_used.then_some("used");
+        entry.how = "policy".to_owned();
         if prepared.locked_down || prepared.ignored_settings > 0 {
             self.log.warn(
                 "policy.config",
@@ -1281,8 +1430,12 @@ impl Engine {
                     ("reasons", json!(risk_reasons)),
                 ],
             );
+            entry.how = "observed".to_owned();
             return by_policy(Verdict::Ask, None);
         }
+        // Until an event is made, every answer from here on means that a
+        // person had to decide and no phone was asked.
+        entry.how = "not_sent".to_owned();
 
         // Policy says a person must decide. Can a phone be asked?
         let local = |cause: DecidedBy, why: &str| {
@@ -1333,6 +1486,7 @@ impl Engine {
         if started.elapsed() >= wait {
             // No time is left to ask anyone.
             self.log.info("gate.not_sent", &[("cause", json!("timeout")), ("bypass_mode", json!(bypass))]);
+            entry.how = "expired".to_owned();
             return timeout_outcome(on_timeout, bypass, None);
         }
         let deadline = started + wait;
@@ -1373,7 +1527,7 @@ impl Engine {
             integrity: Integrity {
                 // Over the real action, not the shown one: this is what
                 // binds a decision to what will run.
-                action_sha256: Some(action_digest(&action)),
+                action_sha256: Some(prepared.digest),
                 pre_image_tree_sha256: None,
                 issued_at_unix_ms: now,
                 expires_at_unix_ms: expires_at,
@@ -1425,6 +1579,7 @@ impl Engine {
                 }
             }
             let why = "the adapter cannot hold this action, so the phone was only told about it";
+            entry.how = "notice".to_owned();
             return no_decision(DecidedBy::CannotBlock, bypass, Some(event_id), why);
         }
 
@@ -1441,6 +1596,9 @@ impl Engine {
             state.acks.insert(event_id.clone(), ack);
         }
         let mut guard = GateGuard { engine: self, event_id: &event_id, armed: true };
+        // The event exists. Should the caller go away now, the line names it.
+        entry.event_id = Some(event_id.clone());
+        entry.how = "abandoned".to_owned();
         self.log.info(
             "gate.sent",
             &[
@@ -1470,11 +1628,16 @@ impl Engine {
                 loop {
                     tokio::select! {
                         biased;
-                        outcome = &mut answered => {
+                        answer = &mut answered => {
                             guard.armed = false;
-                            return outcome.unwrap_or_else(|_| {
-                                no_decision(DecidedBy::Offline, bypass, Some(event_id.clone()), "the Latch daemon is stopping")
-                            });
+                            return match answer {
+                                Ok(answer) => answer.noted_in(entry),
+                                Err(_) => {
+                                    entry.how = "withdrawn".to_owned();
+                                    let why = "the Latch daemon is stopping";
+                                    no_decision(DecidedBy::Offline, bypass, Some(event_id.clone()), why)
+                                }
+                            };
                         }
                         ack = &mut acked, if !accepted => match ack {
                             Ok(Err(refused)) => break self.withdraw(&event_id, refused.cause, refused.why),
@@ -1505,8 +1668,11 @@ impl Engine {
         // Either we ended the event just now, or something else did at the
         // same moment and is about to answer.
         match tokio::time::timeout(Duration::from_secs(2), answered).await {
-            Ok(Ok(outcome)) => outcome,
-            _ => no_decision(DecidedBy::Timeout, bypass, Some(event_id.clone()), "nobody answered in time"),
+            Ok(Ok(answer)) => answer.noted_in(entry),
+            _ => {
+                entry.how = "expired".to_owned();
+                no_decision(DecidedBy::Timeout, bypass, Some(event_id.clone()), "nobody answered in time")
+            }
         }
     }
 

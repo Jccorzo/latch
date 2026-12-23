@@ -85,6 +85,18 @@ pub enum Command {
         #[arg(long)]
         reason: Option<String>,
     },
+    /// Show the decision record: what was asked for and who decided
+    Log {
+        /// How many of the last decisions to show
+        #[arg(long, short = 'n', value_name = "COUNT", default_value_t = 20)]
+        lines: usize,
+        /// Show every decision that is kept
+        #[arg(long, conflicts_with = "lines")]
+        all: bool,
+        /// Print the lines as they are in the record, one JSON object each
+        #[arg(long)]
+        json: bool,
+    },
     /// Check that everything is in place
     Doctor {
         /// Print JSON
@@ -119,6 +131,7 @@ impl Command {
             Command::Pair { json, .. }
             | Command::Devices { json, .. }
             | Command::Status { json }
+            | Command::Log { json, .. }
             | Command::Doctor { json } => *json,
             _ => false,
         }

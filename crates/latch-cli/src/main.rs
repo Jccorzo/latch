@@ -1,8 +1,9 @@
 //! The `latch` command.
 //!
 //! This program sets Latch up on a workstation and controls the daemon,
-//! `latchd`. It talks only to the daemon's local socket, through
-//! `latch-client`. It never uses the network and it collects nothing.
+//! `latchd`. It talks to the daemon's local socket, through `latch-client`,
+//! and it reads files in the Latch home directory (`latch doctor`, `latch
+//! log`). It never uses the network and it collects nothing.
 //!
 //! Exit codes:
 //!
@@ -25,6 +26,7 @@ mod duration;
 mod harness;
 mod hook;
 mod init;
+mod log;
 mod pair;
 mod qr;
 mod ui;
@@ -65,6 +67,8 @@ fn run(command: Command, ui: &Ui) -> Result<(), Failure> {
             clap_complete::generate(*shell, &mut Cli::command(), "latch", &mut std::io::stdout());
             return Ok(());
         }
+        // The record is a file: reading it needs no daemon and no socket.
+        Command::Log { lines, all, json } => return log::run(ui, *lines, *all, *json),
         Command::CodexServer(_) => return Err(not_built("codex-server")),
         Command::AcpWrap(_) => return Err(not_built("acp-wrap")),
         Command::McpGate(_) => return Err(not_built("mcp-gate")),
@@ -96,6 +100,7 @@ fn run(command: Command, ui: &Ui) -> Result<(), Failure> {
         // is nothing a harness runs, and success is still the safe answer.
         Command::Hook(_) => Ok(()),
         Command::Completions { .. }
+        | Command::Log { .. }
         | Command::CodexServer(_)
         | Command::AcpWrap(_)
         | Command::McpGate(_)
