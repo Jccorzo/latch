@@ -18,12 +18,12 @@ use latch_proto::event::RiskLevel;
 use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX, EVENT_PREFIX, MESSAGE_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
 use latch_proto::notice::SessionBrokenNotice;
 use latch_proto::phone::{
-    DecisionOutcome, DeviceEventsResponse, EndedBy, EntryType, PushEnvironment, PushRegistration, QueuedEvent,
+    http_status, DecisionOutcome, DeviceEventsResponse, EndedBy, EntryType, MessageRequest, PushEnvironment, PushRegistration, QueuedEvent,
     RefusalReason, SessionBrokenRequest, WorkstationMessage, MAX_CLOCK_SKEW_MS,
 };
 use latch_proto::relay::{
-    Delivery, DeliveryKind, ErrorCode, RelayFrame, WorkstationFrame, FEATURE_DECISION_ACK, FEATURE_MESSAGES,
-    FEATURE_RESULTS, MAX_MESSAGE_LIFETIME_MS, MAX_UNACKNOWLEDGED_DECISIONS,
+    Delivery, DeliveryKind, ErrorCode, RelayFrame, WorkstationFrame, FEATURE_COMMANDS, FEATURE_DECISION_ACK,
+    FEATURE_MESSAGES, FEATURE_RESULTS, MAX_MESSAGE_LIFETIME_MS, MAX_UNACKNOWLEDGED_DECISIONS,
 };
 use latch_proto::PROTOCOL_VERSION;
 use sha2::{Digest, Sha256};
@@ -187,6 +187,21 @@ pub(crate) const CASES: &[Case] = &[
         "message.round_trip",
         "message.send is accepted, stored once, listed with the events and gone once fetched",
         message_round_trip
+    ),
+    case!(
+        "phone_message.round_trip",
+        "A phone's message reaches the workstation unchanged, and is not delivered again after message.ack",
+        phone_message_round_trip
+    ),
+    case!(
+        "phone_message.one_order_with_decisions",
+        "Stored messages and decisions come again after every login, in the order they arrived",
+        phone_message_order
+    ),
+    case!(
+        "phone_message.refusals",
+        "A phone's message with other bytes under a known identifier, or with a wrong life, is refused",
+        phone_message_refusals
     ),
     case!("message.refusals", "A message for a foreign device, or with a wrong life, is refused", message_refusals),
     case!("decision.unknown_event", "A decision for an unknown event is refused", decision_unknown_event),
@@ -1673,6 +1688,172 @@ async fn message_refusals(context: Context) -> CaseResult {
         "a message is handed out after its expires_at_unix_ms"
     );
     Ok("messages for foreign devices, with too long a life or already expired were refused; an expired one is not handed out".to_owned())
+}
+
+/// The identifiers of the `message` frames from `device` among `frames`.
+fn messages_from<'a>(frames: &'a [RelayFrame], device: &str) -> Vec<&'a str> {
+    frames
+        .iter()
+        .filter_map(|f| match f {
+            RelayFrame::Message { device_id, message_id, .. } if device_id == device => Some(message_id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+async fn phone_message_round_trip(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    needs(&workstation, FEATURE_COMMANDS)?;
+    let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    let before = workstation.deliver(&phone.device_id, &event).await?;
+
+    let (signed, request) = phone.seal_stop(&workstation.id)?;
+    let response = phone.post_message(&request).await?;
+    ensure!(response.ok(), "a phone's message was refused: {}", response.describe());
+    let wanted = request.message_id.clone();
+    let (device_id, forwarded) = workstation
+        .wait_for("message", |frame| match frame {
+            RelayFrame::Message { device_id, message_id, ciphertext } if *message_id == wanted => {
+                Some((device_id.clone(), ciphertext.clone()))
+            }
+            _ => None,
+        })
+        .await?;
+    ensure!(device_id == phone.device_id, "the message frame names device {device_id}, not the one that sent it");
+    ensure!(forwarded == request.ciphertext, "the message was changed in transit");
+    let opened = workstation.open_command(&device_id, &forwarded)?;
+    ensure!(opened == signed, "the workstation opened another command than the phone signed");
+    let key = workstation.devices[&device_id].decision_key.clone();
+    latch_crypto::command::check(&opened, &workstation.id, &device_id, &key, workstation.relay_now())
+        .map_err(|e| format!("latch_crypto::command::check refused the command: {}", e.as_wire()))?;
+
+    // The phone repeats its request: taken, and not passed on twice.
+    let response = phone.post_message(&request).await?;
+    ensure!(response.ok(), "the same message posted again was refused: {}", response.describe());
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(messages_from(&seen, &phone.device_id).is_empty(), "a message posted twice was passed on twice");
+
+    // An acknowledgement has no answer, whatever it names.
+    workstation.ack_message(&phone.device_id, &new_id(MESSAGE_PREFIX)).await?;
+    workstation.ack_message(&new_id(DEVICE_PREFIX), &request.message_id).await?;
+    workstation.ack_message(&phone.device_id, &request.message_id).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(seen.is_empty(), "message.ack was answered: {seen:?}");
+    workstation.reconnect().await?;
+    ensure!(workstation.hello.backlog == 0, "hello_ack.backlog is {} with nothing stored", workstation.hello.backlog);
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(messages_from(&seen, &phone.device_id).is_empty(), "an acknowledged message was delivered again");
+    // And the phone's request once more, now that the relay is done with it.
+    let response = phone.post_message(&request).await?;
+    ensure!(response.ok(), "an acknowledged message posted again was refused: {}", response.describe());
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(messages_from(&seen, &phone.device_id).is_empty(), "an acknowledged message was delivered again");
+
+    let next = workstation.approval_event(Duration::from_secs(120), RiskLevel::Low);
+    let after = workstation.deliver(&phone.device_id, &next).await?;
+    ensure!(
+        after.pushes_used == before.pushes_used + 1,
+        "pushes_used went from {} to {} over a phone's message and one event",
+        before.pushes_used,
+        after.pushes_used
+    );
+    Ok("a signed STOP arrived unchanged, once, passed latch_crypto::command::check, and counted against no quota"
+        .to_owned())
+}
+
+async fn phone_message_order(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    needs(&workstation, FEATURE_COMMANDS)?;
+    let mut envelopes = Vec::new();
+    for _ in 0..2 {
+        let event = workstation.approval_event(Duration::from_secs(120), RiskLevel::Medium);
+        workstation.deliver(&phone.device_id, &event).await?;
+        let (_, ciphertext) = phone.seal_decision(&event, DecisionKind::Approve, UserPresence::DeviceUnlocked)?;
+        envelopes.push((event.event_id, ciphertext));
+    }
+    let (_, stop) = phone.seal_stop(&workstation.id)?;
+
+    // While the workstation is away: an approval, a stop, an approval.
+    workstation.disconnect().await;
+    for (index, (event_id, ciphertext)) in envelopes.iter().enumerate() {
+        let response = phone.post_decision(event_id, ciphertext.clone()).await?;
+        ensure!(response.ok(), "a decision was refused: {}", response.describe());
+        if index == 0 {
+            let response = phone.post_message(&stop).await?;
+            ensure!(response.ok(), "a message was refused while the workstation is away: {}", response.describe());
+        }
+    }
+    let names = |frames: &[RelayFrame], count: usize| -> Vec<String> {
+        let name = |f: &RelayFrame| match f {
+            RelayFrame::Decision { event_id, .. } => event_id.clone(),
+            RelayFrame::Message { message_id, .. } => message_id.clone(),
+            other => format!("{other:?}"),
+        };
+        frames.iter().take(count).map(name).collect()
+    };
+    let wanted = [envelopes[0].0.clone(), stop.message_id.clone(), envelopes[1].0.clone()];
+    for login in 1..=2 {
+        workstation.reconnect().await?;
+        ensure!(
+            workstation.hello.backlog == 3,
+            "hello_ack.backlog is {} with two decisions and a message stored (login {login})",
+            workstation.hello.backlog
+        );
+        let seen = workstation.frames_until_pong().await?;
+        ensure!(
+            names(&seen, 3) == wanted,
+            "after login {login} the first three frames are {:?}, not {wanted:?} in the order of arrival",
+            names(&seen, 3)
+        );
+    }
+    workstation.ack_message(&phone.device_id, &stop.message_id).await?;
+    workstation.reconnect().await?;
+    ensure!(workstation.hello.backlog == 2, "hello_ack.backlog is {} after message.ack", workstation.hello.backlog);
+    let seen = workstation.frames_until_pong().await?;
+    let left = [envelopes[0].0.clone(), envelopes[1].0.clone()];
+    ensure!(names(&seen, 2) == left, "after message.ack the first two frames are {:?}", names(&seen, 2));
+    Ok("an approval, a stop and an approval came in that order after each login, and hello_ack counted them".to_owned())
+}
+
+async fn phone_message_refusals(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    needs(&workstation, FEATURE_COMMANDS)?;
+    let (_, stranger) = paired(&context).await?;
+    let now = workstation.relay_now();
+    let message = |life_ms: i64, fill: u8| MessageRequest {
+        message_id: new_id(MESSAGE_PREFIX),
+        expires_at_unix_ms: now.saturating_add_signed(life_ms),
+        ciphertext: vec![fill; 40],
+    };
+    let expect = |response: &HttpResponse, code: ErrorCode, what: &str| -> Result<(), Stop> {
+        let status = http_status(&code);
+        ensure!(response.status == status, "{what}: expected {status}, got {}", response.describe());
+        Ok(())
+    };
+
+    let taken = message(60_000, 1);
+    let response = phone.post_message(&taken).await?;
+    ensure!(response.ok(), "a message was refused: {}", response.describe());
+    let other = MessageRequest { ciphertext: vec![2; 40], ..taken.clone() };
+    expect(&phone.post_message(&other).await?, ErrorCode::BadRequest, "other bytes under a known message_id")?;
+    expect(&phone.post_message(&message(-600_000, 3)).await?, ErrorCode::Expired, "a message whose time is over")?;
+    let too_long = message(MAX_MESSAGE_LIFETIME_MS as i64 + 600_000, 4);
+    expect(&phone.post_message(&too_long).await?, ErrorCode::BadRequest, "a message that asks for more than a day")?;
+    // For another device's address, signed by this one.
+    let body = serde_json::to_vec(&message(60_000, 5)).expect("requests serialise");
+    let path = format!("/v1/devices/{}/messages", stranger.device_id);
+    let response = phone.signed("POST", &path, body.clone()).await?;
+    ensure!(response.refused(), "a message was taken in another device's name: {}", response.describe());
+    let own = format!("/v1/devices/{}/messages", phone.device_id);
+    let response = phone.signed_with("POST", &own, body, Tamper::WrongBody).await?;
+    ensure!(auth_refused(&response), "a message with a signature over another body: {}", response.describe());
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        messages_from(&seen, &phone.device_id) == [taken.message_id.as_str()],
+        "the workstation was handed {:?}, not only the message that was taken",
+        messages_from(&seen, &phone.device_id)
+    );
+    Ok("other bytes under a known identifier, a wrong life and a foreign device were refused".to_owned())
 }
 
 async fn decision_unknown_event(context: Context) -> CaseResult {

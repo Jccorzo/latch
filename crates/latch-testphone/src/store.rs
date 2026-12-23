@@ -61,6 +61,18 @@ pub(crate) struct State {
     /// When this phone last sent a "session broken" notice.
     #[serde(default)]
     pub last_notice_unix_ms: Option<u64>,
+    /// The agent session of the newest event that named one.
+    #[serde(default)]
+    pub last_session: Option<AgentSession>,
+}
+
+/// One agent session, by the names an event gave it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentSession {
+    /// `agent.harness` of the event.
+    pub harness: String,
+    /// `agent.session_id` of the event.
+    pub session_id: String,
 }
 
 impl State {
@@ -90,6 +102,7 @@ impl State {
             pending: Vec::new(),
             broken_since_unix_ms: None,
             last_notice_unix_ms: None,
+            last_session: None,
         }
     }
 }

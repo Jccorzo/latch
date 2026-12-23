@@ -11,14 +11,17 @@ use latch_crypto::decision::SoftwareDecisionKey;
 use latch_crypto::keys::{AgreementKeypair, SigningIdentity};
 use latch_crypto::pairing::{self, PairingOffer, PendingCode};
 use latch_crypto::session::Session;
+use latch_proto::command::{Command, CommandKind, SignedCommand, MAX_COMMAND_LIFETIME_MS};
 use latch_proto::decision::{Decision, DecisionKind, SignedDecision, UserPresence};
 use latch_proto::encoding::b64_encode;
 use latch_proto::event::{Action, AgentInfo, Capabilities, Event, EventType, Integrity, RiskLevel, WorkstationRef};
-use latch_proto::ids::{device_id_for_key, new_id, unix_ms, EVENT_PREFIX, WORKSTATION_PREFIX};
+use latch_proto::ids::{
+    device_id_for_key, new_id, unix_ms, COMMAND_PREFIX, EVENT_PREFIX, MESSAGE_PREFIX, WORKSTATION_PREFIX,
+};
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
-    request_signing_input, DecisionRequest, DeviceEventsResponse, PairCompleteRequest, PhoneMessage, PushRegistration,
-    WorkstationMessage, HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
+    request_signing_input, DecisionRequest, DeviceEventsResponse, MessageRequest, PairCompleteRequest, PhoneMessage,
+    PushRegistration, WorkstationMessage, HEADER_DEVICE, HEADER_SIGNATURE, HEADER_TIMESTAMP,
 };
 use latch_proto::relay::{
     hello_signing_input, Delivery, DeliveryKind, ErrorCode, Quota, RelayDevice, RelayFrame, Urgency, WorkstationFrame,
@@ -429,17 +432,33 @@ impl Workstation {
         self.hello.features.iter().any(|f| f == feature)
     }
 
+    fn open_from(&mut self, device_id: &str, ciphertext: &[u8]) -> Result<PhoneMessage, String> {
+        let device = self.devices.get_mut(device_id).ok_or_else(|| format!("no session with {device_id}"))?;
+        let plaintext = device.session.open(ciphertext).map_err(|e| format!("the envelope does not open: {e}"))?;
+        serde_json::from_slice(&plaintext).map_err(|e| format!("the message is not readable: {e}"))
+    }
+
     /// Opens a decision envelope from a device.
     pub fn open_decision(&mut self, device_id: &str, ciphertext: &[u8]) -> Result<SignedDecision, String> {
-        let device = self.devices.get_mut(device_id).ok_or_else(|| format!("no session with {device_id}"))?;
-        let plaintext =
-            device.session.open(ciphertext).map_err(|e| format!("the decision envelope does not open: {e}"))?;
-        match serde_json::from_slice(&plaintext).map_err(|e| format!("the decision is not readable: {e}"))? {
+        match self.open_from(device_id, ciphertext)? {
             PhoneMessage::Decision { decision } => Ok(*decision),
-            PhoneMessage::Unknown(message) => {
-                Err(format!("a message of type {:?} where a decision was expected", message.type_name()))
-            }
+            other => Err(format!("a message where a decision was expected: {other:?}")),
         }
+    }
+
+    /// Opens a command envelope from a device.
+    pub fn open_command(&mut self, device_id: &str, ciphertext: &[u8]) -> Result<SignedCommand, String> {
+        match self.open_from(device_id, ciphertext)? {
+            PhoneMessage::Command { command } => Ok(*command),
+            other => Err(format!("a message where a command was expected: {other:?}")),
+        }
+    }
+
+    /// Tells the relay that the workstation is done with a message of a
+    /// phone (`message.ack`).
+    pub async fn ack_message(&mut self, device_id: &str, message_id: &str) -> Result<(), String> {
+        let frame = WorkstationFrame::MessageAck { device_id: device_id.to_owned(), message_id: message_id.to_owned() };
+        self.send(&frame).await
     }
 }
 
@@ -709,6 +728,36 @@ impl Phone {
             .seal(&serde_json::to_vec(&message).expect("messages serialise"))
             .map_err(|e| format!("cannot seal: {e}"))?;
         Ok((signed, ciphertext))
+    }
+
+    /// Signs a stop for a session of the workstation and seals it.
+    pub fn seal_stop(&mut self, workstation_id: &str) -> Result<(SignedCommand, MessageRequest), String> {
+        let now = unix_ms();
+        let signed = self.decision_key.sign_command(Command {
+            command_id: new_id(COMMAND_PREFIX),
+            workstation_id: workstation_id.to_owned(),
+            device_id: self.device_id.clone(),
+            command: CommandKind::Stop,
+            harness: "conformance".to_owned(),
+            session_id: "session".to_owned(),
+            issued_at_unix_ms: now,
+            expires_at_unix_ms: now + MAX_COMMAND_LIFETIME_MS,
+            nonce: latch_crypto::keys::random_bytes::<16>().to_vec(),
+            user_presence: UserPresence::DeviceUnlocked,
+        });
+        let message = PhoneMessage::Command { command: Box::new(signed.clone()) };
+        let session = self.session.as_mut().ok_or("the phone has no session")?;
+        let ciphertext = session
+            .seal(&serde_json::to_vec(&message).expect("messages serialise"))
+            .map_err(|e| format!("cannot seal: {e}"))?;
+        let expires_at_unix_ms = signed.command.expires_at_unix_ms;
+        Ok((signed, MessageRequest { message_id: new_id(MESSAGE_PREFIX), expires_at_unix_ms, ciphertext }))
+    }
+
+    /// Posts a message for the workstation that answers no event.
+    pub async fn post_message(&self, request: &MessageRequest) -> Result<HttpResponse, String> {
+        let body = serde_json::to_vec(request).expect("requests serialise");
+        self.signed("POST", &format!("/v1/devices/{}/messages", self.device_id), body).await
     }
 
     /// Posts a sealed decision for an event.

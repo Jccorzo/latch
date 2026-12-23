@@ -2,8 +2,8 @@
 //!
 //! [`TestPhone`] speaks the phone's side of the protocol as `latch-proto` and
 //! `latch-crypto` define it: it answers a pairing link, fetches and opens
-//! events, and sends signed, sealed decisions. [`auto`] answers events from a
-//! fixed policy or a script.
+//! events, and sends signed, sealed decisions and stops. [`auto`] answers
+//! events from a fixed policy or a script.
 //!
 //! It is not a safe way to approve real work. Its decision key is a file on
 //! disk, not a key held in phone hardware, and "biometric" presence is just a
@@ -22,20 +22,23 @@ use latch_crypto::keys::{random_bytes, AgreementKeypair, SigningIdentity};
 use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowed, sign_session_broken};
 use latch_crypto::session::{EnvelopeHeader, Role, Session};
 use latch_crypto::CryptoError;
+use latch_proto::command::{
+    Command, CommandKind, CommandOutcome, CommandRefusal, SignedCommand, MAX_COMMAND_LIFETIME_MS,
+};
 use latch_proto::decision::{Decision, DecisionKind, LineComment, PatternGrant, SignedDecision, UserPresence};
 use latch_proto::event::{BlobRef, Event};
-use latch_proto::ids::unix_ms;
+use latch_proto::ids::{new_id, unix_ms, COMMAND_PREFIX, MESSAGE_PREFIX};
 use latch_proto::json_text::JsonText;
 use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use latch_proto::phone::{
-    DecisionOutcome, DecisionRequest, DeviceEventsResponse, EndedBy, EntryType, PairCompleteRequest, PhoneMessage,
-    PushRegistration, RefusalReason, SessionBrokenRequest, WorkstationMessage,
+    DecisionOutcome, DecisionRequest, DeviceEventsResponse, EndedBy, EntryType, MessageRequest, PairCompleteRequest,
+    PhoneMessage, PushRegistration, RefusalReason, SessionBrokenRequest, WorkstationMessage,
 };
 use latch_proto::relay::RelayDevice;
 use sha2::{Digest, Sha256};
 
 pub use error::{Error, Result};
-pub use store::PendingEvent;
+pub use store::{AgentSession, PendingEvent};
 
 use http::{path_segment, RelayClient, Signer};
 use store::{State, Store};
@@ -73,6 +76,13 @@ pub enum Item {
         reason: Option<RefusalReason>,
         event_over: bool,
         decided_by: Option<EndedBy>,
+    },
+    /// The workstation says what became of a stop this phone sent.
+    CommandResult {
+        command_id: String,
+        outcome: CommandOutcome,
+        reason: Option<CommandRefusal>,
+        until_unix_ms: Option<u64>,
     },
     /// A message of a type this version does not know. It was opened, so
     /// the session moved on; nothing else is done with it.
@@ -324,6 +334,11 @@ impl TestPhone {
         self.state.pending.iter().find(|p| p.event.event_id == event_id)
     }
 
+    /// The agent session of the newest event that named one.
+    pub fn last_session(&self) -> Option<&AgentSession> {
+        self.state.last_session.as_ref()
+    }
+
     /// Makes a new state current, after it is safely on disk. If saving fails
     /// the phone keeps the old state, in memory as on disk.
     fn commit(&mut self, mut state: State, session: Session) -> Result<()> {
@@ -423,6 +438,10 @@ impl TestPhone {
                 Item::Paired { workstation_id, workstation_label }
             }
             Ok(WorkstationMessage::Event { event }) => {
+                if let Some(agent) = &event.agent {
+                    let (harness, session_id) = (agent.harness.clone(), agent.session_id.clone());
+                    state.last_session = Some(AgentSession { harness, session_id });
+                }
                 if !event.event_type.accepted_decisions().is_empty() {
                     // A workstation may send an event again; the newest wins.
                     state.pending.retain(|p| p.event.event_id != event.event_id);
@@ -441,6 +460,9 @@ impl TestPhone {
                     }
                 }
                 Item::DecisionResult { event_id, outcome, reason, event_over, decided_by }
+            }
+            Ok(WorkstationMessage::CommandResult { command_id, outcome, reason, until_unix_ms }) => {
+                Item::CommandResult { command_id, outcome, reason, until_unix_ms }
             }
             Ok(WorkstationMessage::Unknown(message)) => {
                 Item::UnknownMessage { message_type: message.type_name().to_owned() }
@@ -560,6 +582,60 @@ impl TestPhone {
             pending.answered = Some(kind);
             self.commit(state, self.session.clone())?;
         }
+        Ok(signed)
+    }
+
+    /// A stop for one agent session, as the phone would sign it now. A test
+    /// changes a field of it to see how a workstation takes that.
+    pub fn stop_command(&self, session: &AgentSession, presence: UserPresence) -> Command {
+        let now = unix_ms();
+        Command {
+            command_id: new_id(COMMAND_PREFIX),
+            workstation_id: self.state.workstation_id.clone(),
+            device_id: self.state.device_id.clone(),
+            command: CommandKind::Stop,
+            harness: session.harness.clone(),
+            session_id: session.session_id.clone(),
+            issued_at_unix_ms: now,
+            expires_at_unix_ms: now + MAX_COMMAND_LIFETIME_MS,
+            nonce: random_bytes::<16>().to_vec(),
+            user_presence: presence,
+        }
+    }
+
+    /// Signs and seals a command without sending it. The session moves on
+    /// and is saved. [`TestPhone::send_message`] sends the message; sending
+    /// the same one twice is how a phone repeats a request.
+    pub fn seal_command(&mut self, command: Command) -> Result<(SignedCommand, MessageRequest)> {
+        let signed = self.decision_key.sign_command(command);
+        let message = PhoneMessage::Command { command: Box::new(signed.clone()) };
+        let plaintext = serde_json::to_vec(&message).map_err(|e| Error::BadState(e.to_string()))?;
+        let request = self.seal_message(&plaintext, signed.command.expires_at_unix_ms)?;
+        Ok((signed, request))
+    }
+
+    /// Seals `plaintext` as a message that answers no event. For tests of
+    /// what a workstation does with one it cannot read.
+    pub fn seal_message(&mut self, plaintext: &[u8], expires_at_unix_ms: u64) -> Result<MessageRequest> {
+        let mut session = self.session.clone();
+        let ciphertext = session.seal(plaintext)?;
+        self.commit(self.state.clone(), session)?;
+        Ok(MessageRequest { message_id: new_id(MESSAGE_PREFIX), expires_at_unix_ms, ciphertext })
+    }
+
+    /// Sends a message for the workstation. Success means that the relay
+    /// keeps it, not that the workstation has it.
+    pub fn send_message(&self, request: &MessageRequest) -> Result<()> {
+        let path = format!("/v1/devices/{}/messages", path_segment(&self.state.device_id)?);
+        self.client.post_json(&path, request, Some(&self.signer()))
+    }
+
+    /// Stops an agent session: signs, seals and sends the command, and
+    /// returns what was signed. What became of it comes as an
+    /// [`Item::CommandResult`] with the same identifier.
+    pub fn stop(&mut self, session: &AgentSession, presence: UserPresence) -> Result<SignedCommand> {
+        let (signed, request) = self.seal_command(self.stop_command(session, presence))?;
+        self.send_message(&request)?;
         Ok(signed)
     }
 

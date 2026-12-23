@@ -6,11 +6,12 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use latch_proto::command::{CommandOutcome, CommandRefusal};
 use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence};
 use latch_proto::event::{Event, EventType, HunkEncoding, RiskLevel};
 use latch_proto::phone::{DecisionOutcome, EndedBy, RefusalReason};
 use latch_testphone::auto::{self, AutoOptions, Policy, Report, Verb};
-use latch_testphone::{DecideOptions, Error, Item, TestPhone};
+use latch_testphone::{AgentSession, DecideOptions, Error, Item, TestPhone};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -70,7 +71,7 @@ enum Command {
         #[arg(long, value_name = "SECONDS")]
         wait: Option<u64>,
         /// Print one JSON object with `pending`, `received`, `resolved`,
-        /// `results` and `failed`.
+        /// `results`, `commands` and `failed`.
         #[arg(long)]
         json: bool,
     },
@@ -121,6 +122,26 @@ enum Command {
     Revert(Target),
     /// Stop the run.
     Kill(Target),
+    /// Stop an agent at any time, whether or not it waits for an answer,
+    /// and wait for the workstation to say what became of it.
+    Stop {
+        #[command(flatten)]
+        state: StateArg,
+        /// The agent's harness, as an event names it. Left out, with
+        /// `--session`: the session of the newest event this phone has
+        /// opened.
+        #[arg(long, value_name = "NAME", requires = "session")]
+        harness: Option<String>,
+        /// The agent's session, as an event names it.
+        #[arg(long, value_name = "ID", requires = "harness")]
+        session: Option<String>,
+        /// How the phone claims its owner confirmed the stop.
+        #[arg(long, value_enum, default_value = "unlocked")]
+        presence: Presence,
+        /// Seconds to wait for the workstation's answer.
+        #[arg(long, value_name = "SECONDS", default_value_t = 10)]
+        wait: u64,
+    },
     /// Pause the run.
     Pause(Target),
     /// Let a detected loop go on.
@@ -230,6 +251,10 @@ fn run(command: Command) -> CliResult {
         }
         Command::Revert(target) => decide(&target, |_| Some(DecisionKind::Revert), DecideOptions::default()),
         Command::Kill(target) => decide_verb(&target, Verb::Kill, None),
+        Command::Stop { state, harness, session, presence, wait } => {
+            let session = harness.zip(session).map(|(harness, session_id)| AgentSession { harness, session_id });
+            stop(&state, session, presence.into(), Duration::from_secs(wait))
+        }
         Command::Pause(target) => decide_verb(&target, Verb::Pause, None),
         Command::Continue(target) => decide_verb(&target, Verb::Continue, None),
         Command::Auto { state, policy, max_events, idle_timeout, presence } => {
@@ -362,12 +387,22 @@ fn events_json(phone: &TestPhone, items: &[Item]) -> serde_json::Value {
             _ => None,
         })
         .collect();
+    let commands: Vec<serde_json::Value> = items
+        .iter()
+        .filter_map(|i| match i {
+            Item::CommandResult { command_id, outcome, reason, until_unix_ms } => Some(serde_json::json!({
+                "command_id": command_id, "outcome": outcome, "reason": reason, "until_unix_ms": until_unix_ms
+            })),
+            _ => None,
+        })
+        .collect();
     serde_json::json!({
         "paired": phone.is_paired(),
         "pending": phone.pending(),
         "received": received,
         "resolved": resolved,
         "results": results,
+        "commands": commands,
         "failed": failed,
         "forged": forged,
         "broken_since_unix_ms": phone.broken_since(),
@@ -434,6 +469,46 @@ fn decide_with(
     phone.decide(&event, kind, options)?;
     println!("sent {} for {}", kind.as_wire(), clean(&event.event_id));
     Ok(())
+}
+
+/// Sends a stop and waits for its result. The exit code says whether the
+/// workstation took the stop, not whether the agent has ended.
+fn stop(state: &StateArg, session: Option<AgentSession>, presence: UserPresence, wait: Duration) -> CliResult {
+    let mut phone = TestPhone::open(&state.state)?;
+    let session = match session {
+        Some(session) => session,
+        None => phone
+            .last_session()
+            .cloned()
+            .ok_or("this phone has opened no event that names a session; name it with --harness and --session")?,
+    };
+    let sent = phone.stop(&session, presence)?.command;
+    let (id, name) = (clean(&sent.command_id), clean(&session.session_id));
+    println!("sent {id}: stop session {name} of {}", clean(&session.harness));
+    let deadline = Instant::now() + wait;
+    loop {
+        let items = match phone.poll() {
+            Ok(poll) => poll.items,
+            Err(e) if e.is_temporary() => {
+                eprintln!("{}; trying again", clean(&e.to_string()));
+                Vec::new()
+            }
+            Err(e) => return Err(e.into()),
+        };
+        items.iter().for_each(print_item);
+        let result = items.iter().find_map(|item| match item {
+            Item::CommandResult { command_id, outcome, .. } if *command_id == sent.command_id => Some(outcome),
+            _ => None,
+        });
+        match result {
+            Some(CommandOutcome::Refused) => return Err("the workstation did not carry out the stop".into()),
+            Some(_) => return Ok(()),
+            None if Instant::now() >= deadline => {
+                return Err("the relay keeps the stop; the workstation has not answered yet".into())
+            }
+            None => std::thread::sleep(POLL_INTERVAL),
+        }
+    }
 }
 
 fn diff(event_id: &str, state: &StateArg) -> CliResult {
@@ -510,6 +585,33 @@ fn describe_result(
     line
 }
 
+/// One line for the result of a stop. It claims no more than the
+/// workstation did.
+fn describe_command(
+    command_id: &str,
+    outcome: &CommandOutcome,
+    reason: Option<&CommandRefusal>,
+    until_unix_ms: Option<u64>,
+) -> String {
+    let id = clean(command_id);
+    match outcome {
+        CommandOutcome::Stopped => format!("{id}: the agent asked for something, was refused, and its run was ended\n"),
+        CommandOutcome::Told => format!(
+            "{id}: the agent asked for something and was refused; it was told to stop, and Latch cannot end its run\n"
+        ),
+        CommandOutcome::Kept => {
+            let left = until_unix_ms.map(|until| until.saturating_sub(latch_proto::ids::unix_ms()) / 60_000);
+            let left = left.map(|minutes| format!(", within {minutes} min")).unwrap_or_default();
+            format!("{id}: the agent asks for nothing right now; it is stopped at its next request{left}\n")
+        }
+        CommandOutcome::Refused => {
+            let why = reason.map(|r| format!(": {}", clean(r.as_wire()))).unwrap_or_default();
+            format!("{id}: the workstation refused the stop{why}\n")
+        }
+        CommandOutcome::Unknown(other) => format!("{id}: the workstation answered {:?}\n", clean(other)),
+    }
+}
+
 fn describe_item(item: &Item) -> String {
     match item {
         Item::Paired { workstation_id, workstation_label } => {
@@ -519,6 +621,9 @@ fn describe_item(item: &Item) -> String {
         Item::Resolved(id) => format!("resolved {}\n", clean(id)),
         Item::DecisionResult { event_id, outcome, reason, event_over, decided_by } => {
             describe_result(event_id, outcome, reason.as_ref(), *event_over, decided_by.as_ref())
+        }
+        Item::CommandResult { command_id, outcome, reason, until_unix_ms } => {
+            describe_command(command_id, outcome, reason.as_ref(), *until_unix_ms)
         }
         Item::UnknownMessage { message_type } => {
             format!("a message of a type this version does not know ({}); ignored\n", clean(message_type))
