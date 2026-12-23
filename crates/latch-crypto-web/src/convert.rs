@@ -32,9 +32,15 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use js_sys::{Array, JsString, Object, Reflect, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue};
 
+/// A value of the other side: here, a JavaScript value. `types.rs` and
+/// `macros.rs` are written against this name and the items below, so that
+/// the same lists of fields and cases serve the native program that the
+/// package's tests compare this module with (`native/json.rs`).
+pub(crate) type Value = JsValue;
+
 /// Reads a value that JavaScript gave. `None` when it is not of this type.
 pub(crate) trait FromJs: Sized {
-    fn from_js(value: &JsValue) -> Option<Self>;
+    fn from_js(value: &Value) -> Option<Self>;
 
     /// What a record field of this type holds when the property is missing.
     /// `None` for every type but an optional one: the field is required.
@@ -45,7 +51,7 @@ pub(crate) trait FromJs: Sized {
 
 /// Writes a value for JavaScript.
 pub(crate) trait ToJs {
-    fn to_js(&self) -> JsValue;
+    fn to_js(&self) -> Value;
 
     /// False when a record leaves the property out instead of writing this
     /// value: an optional field that holds nothing.
@@ -81,35 +87,41 @@ fn take_input(bytes: usize) -> Option<()> {
 }
 
 impl FromJs for String {
-    fn from_js(value: &JsValue) -> Option<Self> {
+    fn from_js(value: &Value) -> Option<Self> {
         let text: &JsString = value.dyn_ref()?;
         // `length` counts UTF-16 units, and one unit is at most three bytes
         // of UTF-8.
         take_input((text.length() as usize).checked_mul(3)?)?;
-        value.as_string()
+        let read = value.as_string()?;
+        // A JavaScript string may hold half of a surrogate pair, which is
+        // no character. The conversion replaces it with U+FFFD instead of
+        // failing, so the text is written back and compared: a string that
+        // does not come back the same is not text, and is refused. Without
+        // this, text the caller meant to sign could be changed on the way.
+        (JsValue::from_str(&read) == *value).then_some(read)
     }
 }
 
 impl ToJs for String {
-    fn to_js(&self) -> JsValue {
+    fn to_js(&self) -> Value {
         JsValue::from_str(self)
     }
 }
 
 impl FromJs for bool {
-    fn from_js(value: &JsValue) -> Option<Self> {
+    fn from_js(value: &Value) -> Option<Self> {
         value.as_bool()
     }
 }
 
 impl ToJs for bool {
-    fn to_js(&self) -> JsValue {
+    fn to_js(&self) -> Value {
         JsValue::from_bool(*self)
     }
 }
 
 impl FromJs for Vec<u8> {
-    fn from_js(value: &JsValue) -> Option<Self> {
+    fn from_js(value: &Value) -> Option<Self> {
         let bytes: &Uint8Array = value.dyn_ref()?;
         take_input(bytes.length() as usize)?;
         Some(bytes.to_vec())
@@ -117,13 +129,13 @@ impl FromJs for Vec<u8> {
 }
 
 impl ToJs for Vec<u8> {
-    fn to_js(&self) -> JsValue {
+    fn to_js(&self) -> Value {
         Uint8Array::new_from_slice(self).into()
     }
 }
 
 impl FromJs for u64 {
-    fn from_js(value: &JsValue) -> Option<Self> {
+    fn from_js(value: &Value) -> Option<Self> {
         // Only a `bigint` in range: `try_from` refuses a number, a negative
         // value and one that does not fit in 64 bits.
         u64::try_from(value.clone()).ok()
@@ -131,7 +143,7 @@ impl FromJs for u64 {
 }
 
 impl ToJs for u64 {
-    fn to_js(&self) -> JsValue {
+    fn to_js(&self) -> Value {
         JsValue::from(*self)
     }
 }
@@ -143,25 +155,25 @@ fn whole_number(value: &JsValue, max: f64) -> Option<f64> {
 }
 
 impl FromJs for u32 {
-    fn from_js(value: &JsValue) -> Option<Self> {
+    fn from_js(value: &Value) -> Option<Self> {
         whole_number(value, u32::MAX as f64).map(|number| number as u32)
     }
 }
 
 impl ToJs for u32 {
-    fn to_js(&self) -> JsValue {
+    fn to_js(&self) -> Value {
         JsValue::from(*self)
     }
 }
 
 impl FromJs for u16 {
-    fn from_js(value: &JsValue) -> Option<Self> {
+    fn from_js(value: &Value) -> Option<Self> {
         whole_number(value, u16::MAX as f64).map(|number| number as u16)
     }
 }
 
 impl<T: FromJs> FromJs for Option<T> {
-    fn from_js(value: &JsValue) -> Option<Self> {
+    fn from_js(value: &Value) -> Option<Self> {
         if value.is_null_or_undefined() {
             return Some(None);
         }
@@ -174,7 +186,7 @@ impl<T: FromJs> FromJs for Option<T> {
 }
 
 impl<T: ToJs> ToJs for Option<T> {
-    fn to_js(&self) -> JsValue {
+    fn to_js(&self) -> Value {
         match self {
             Some(value) => value.to_js(),
             None => JsValue::UNDEFINED,
@@ -186,43 +198,37 @@ impl<T: ToJs> ToJs for Option<T> {
     }
 }
 
-/// Counts a list of `items` against what the call may take in.
-pub(crate) fn take_list(items: u32) -> Option<()> {
-    take_input((items as usize).checked_mul(64)?)
+/// Writes a list.
+pub(crate) fn list_out<'a, T: ToJs + 'a>(items: impl Iterator<Item = &'a T>) -> Value {
+    let array = Array::new();
+    for item in items {
+        array.push(&item.to_js());
+    }
+    array.into()
 }
 
-/// A list: `out` writes it for JavaScript, `in` reads it. `Vec<u8>` is not
-/// a list: it is bytes, and has its own implementation above.
-macro_rules! list_of {
-    (out $($item:ty),* $(,)?) => {$(
-        impl crate::convert::ToJs for Vec<$item> {
-            fn to_js(&self) -> wasm_bindgen::JsValue {
-                let array = js_sys::Array::new();
-                for item in self {
-                    array.push(&crate::convert::ToJs::to_js(item));
-                }
-                array.into()
-            }
-        }
-    )*};
-    (in $($item:ty),* $(,)?) => {$(
-        impl crate::convert::FromJs for Vec<$item> {
-            fn from_js(value: &wasm_bindgen::JsValue) -> Option<Self> {
-                if !js_sys::Array::is_array(value) {
-                    return None;
-                }
-                let array: &js_sys::Array = wasm_bindgen::JsCast::unchecked_ref(value);
-                // An item costs at least this much, so that a long list of
-                // empty items is counted too.
-                crate::convert::take_list(array.length())?;
-                (0..array.length()).map(|index| <$item as crate::convert::FromJs>::from_js(&array.get(index))).collect()
-            }
-        }
-    )*};
+/// Reads a list. `None` when `value` is not an array.
+pub(crate) fn list_in<T: FromJs>(value: &Value) -> Option<Vec<T>> {
+    if !Array::is_array(value) {
+        return None;
+    }
+    let array: &Array = value.unchecked_ref();
+    // An item costs at least this much, so that a long list of empty items
+    // is counted too.
+    take_input((array.length() as usize).checked_mul(64)?)?;
+    (0..array.length()).map(|index| T::from_js(&array.get(index))).collect()
 }
-pub(crate) use list_of;
 
-list_of!(out String);
+/// A string.
+pub(crate) fn text(text: &str) -> Value {
+    JsValue::from_str(text)
+}
+
+/// The string `value` is, if it is one. For the names of cases, which are
+/// short: a string that is an argument goes through `String::from_js`.
+pub(crate) fn as_text(value: &Value) -> Option<String> {
+    String::from_js(value)
+}
 
 /// The name of a record field in JavaScript: `relay_url` is `relayUrl`.
 pub(crate) fn camel_case(snake: &str) -> String {
@@ -273,12 +279,12 @@ impl Out {
     }
 
     /// Sets a property by its JavaScript name.
-    pub fn set(&self, name: &str, value: &JsValue) {
+    pub fn set(&self, name: &str, value: &Value) {
         // Setting a property of a new plain object does not fail.
         let _ = Reflect::set(&self.0, &JsValue::from_str(name), value);
     }
 
-    pub fn done(self) -> JsValue {
+    pub fn done(self) -> Value {
         self.0.into()
     }
 }
@@ -290,7 +296,7 @@ impl<'a> In<'a> {
     /// `None` when `value` is not an object, is an array or bytes, or has a
     /// property that is none of `fields` (Rust names) or `extra`
     /// (JavaScript names).
-    pub fn new(value: &'a JsValue, fields: &[&str], extra: &[&str]) -> Option<Self> {
+    pub fn new(value: &'a Value, fields: &[&str], extra: &[&str]) -> Option<Self> {
         if !value.is_object() || Array::is_array(value) || value.is_instance_of::<Uint8Array>() {
             return None;
         }
@@ -319,75 +325,3 @@ impl<'a> In<'a> {
         T::from_js(&value)
     }
 }
-
-/// A record: a plain object with one property for each field.
-///
-/// `out` writes it for JavaScript, `in` reads it from JavaScript, and a
-/// type that goes both ways has both. The pattern and the literal below
-/// name every field of the Rust type, so a field added to a record in
-/// `latch-crypto-ffi` does not compile here until it is listed.
-macro_rules! record {
-    (out $name:ident { $($field:ident),* $(,)? }) => {
-        impl crate::convert::ToJs for $name {
-            fn to_js(&self) -> wasm_bindgen::JsValue {
-                let $name { $($field),* } = self;
-                let out = crate::convert::Out::new();
-                $( out.field(stringify!($field), $field); )*
-                out.done()
-            }
-        }
-    };
-    (in $name:ident { $($field:ident),* $(,)? }) => {
-        impl crate::convert::FromJs for $name {
-            fn from_js(value: &wasm_bindgen::JsValue) -> Option<Self> {
-                let object = crate::convert::In::new(value, &[$(stringify!($field)),*], &[])?;
-                Some($name { $($field: object.field(stringify!($field))?),* })
-            }
-        }
-    };
-    (both $name:ident { $($field:ident),* $(,)? }) => {
-        crate::convert::record!(out $name { $($field),* });
-        crate::convert::record!(in $name { $($field),* });
-    };
-}
-pub(crate) use record;
-
-/// An enumeration without fields: a string.
-///
-/// `out`, `in` and `both` as for [`record`]. The `match` names every case
-/// of the Rust type, so a case added in `latch-crypto-ffi` does not compile
-/// here until it is listed.
-macro_rules! cases {
-    (out $name:ident { $($case:ident),* $(,)? }) => {
-        impl crate::convert::ToJs for $name {
-            fn to_js(&self) -> wasm_bindgen::JsValue {
-                let case = match self {
-                    $( $name::$case => stringify!($case), )*
-                };
-                wasm_bindgen::JsValue::from_str(&crate::convert::case_name(case))
-            }
-        }
-    };
-    (in $name:ident { $($case:ident),* $(,)? }) => {
-        impl crate::convert::FromJs for $name {
-            fn from_js(value: &wasm_bindgen::JsValue) -> Option<Self> {
-                let text = value.as_string()?;
-                // Naming the type's cases here keeps this list complete.
-                let _complete = |case: $name| match case {
-                    $( $name::$case => (), )*
-                };
-                $(
-                    if text == crate::convert::case_name(stringify!($case)) {
-                        return Some($name::$case);
-                    }
-                )*
-                None
-            }
-        }
-    };
-    (both $name:ident { $($case:ident),* $(,)? }) => {
-        crate::convert::cases!(out $name { $($case),* });
-        crate::convert::cases!(in $name { $($case),* });
-    };
-}
-pub(crate) use cases;

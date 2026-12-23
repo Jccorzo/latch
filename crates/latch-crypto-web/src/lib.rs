@@ -30,4 +30,6 @@ mod api;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod convert;
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod macros;
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 mod types;

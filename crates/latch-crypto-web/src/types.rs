@@ -9,9 +9,9 @@
 //! from, so the three bindings cannot name a thing differently.
 
 use latch_crypto_ffi::*;
-use wasm_bindgen::JsValue;
 
-use crate::convert::{cases, list_of, record, FromJs, In, Out, ToJs};
+use crate::convert::{case_name, text, FromJs, In, Out, ToJs, Value};
+use crate::macros::{cases, list_of, record};
 
 record!(out Versions { binding_version, protocol_version, schema_version });
 record!(both DeviceKeys { auth_key, agreement_key });
@@ -116,13 +116,13 @@ cases!(out RefusalReason {
     InvalidComments
 });
 
-list_of!(out HttpHeader, QueuedEnvelope, DecisionKind, PatternGrant);
+list_of!(out String, HttpHeader, QueuedEnvelope, DecisionKind, PatternGrant);
 list_of!(in LineComment);
 
 // `comments` may be left out, as in Swift and Kotlin, where it has the
 // default of an empty list. Every other field follows the rule for records.
 impl FromJs for DecisionOptions {
-    fn from_js(value: &JsValue) -> Option<Self> {
+    fn from_js(value: &Value) -> Option<Self> {
         let fields = ["user_presence", "steer_text", "pattern_grant", "edited_args_json", "comments"];
         let object = In::new(value, &fields, &[])?;
         Some(DecisionOptions {
@@ -142,12 +142,12 @@ const TYPE: &str = "type";
 /// The case of an enumeration with fields, by its Rust name.
 fn case(name: &str) -> Out {
     let out = Out::new();
-    out.set(TYPE, &JsValue::from_str(&crate::convert::case_name(name)));
+    out.set(TYPE, &text(&case_name(name)));
     out
 }
 
 impl FromJs for PushRegistration {
-    fn from_js(value: &JsValue) -> Option<Self> {
+    fn from_js(value: &Value) -> Option<Self> {
         let case: String =
             In::new(value, &[], &[TYPE, "token", "liveActivityToken", "environment", "endpoint", "p256dh", "auth"])?
                 .get(TYPE)?;
@@ -179,7 +179,7 @@ impl FromJs for PushRegistration {
 }
 
 impl ToJs for IncomingMessage {
-    fn to_js(&self) -> JsValue {
+    fn to_js(&self) -> Value {
         match self {
             IncomingMessage::Paired { workstation_id, workstation_label } => {
                 let out = case("Paired");

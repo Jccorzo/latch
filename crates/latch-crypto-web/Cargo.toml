@@ -43,7 +43,8 @@ zeroize.workspace = true
 # describes, and play the other side for the package's tests.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 latch-proto.workspace = true
-latch-crypto = { path = "../latch-crypto", version = "0.0.1", features = ["software-signer"] }
+latch-crypto = { workspace = true, features = ["software-signer"] }
+# With UniFFI: the native bindings, as Swift and Kotlin get them.
 latch-crypto-ffi = { path = "../latch-crypto-ffi", version = "0.0.1" }
 # The same reader of a built library's surface that writes the Swift and
 # Kotlin sources. `default-features = false` leaves out `cargo-metadata`, as
@@ -53,3 +54,13 @@ uniffi_meta = "=0.33.0"
 serde.workspace = true
 serde_json.workspace = true
 hex.workspace = true
+
+# `examples/peer.rs` runs the reference relay and a real daemon for the
+# package's end-to-end tests. The daemon's local socket is a Unix socket
+# there, so these are for Unix only.
+[target.'cfg(unix)'.dev-dependencies]
+latch-daemon = { path = "../latch-daemon", version = "0.0.1" }
+latch-dev-relay = { path = "../latch-dev-relay" }
+latch-client.workspace = true
+tokio = { version = "1.44", features = ["rt-multi-thread", "time"] }
+tempfile = "3.27"

@@ -287,11 +287,18 @@ pub fn read() -> Surface {
 }
 
 impl Surface {
-    /// A type in TypeScript.
+    /// A type in TypeScript, where the module writes the value: a result,
+    /// or a field of a record.
+    ///
+    /// Bytes the module returns are `Uint8Array<ArrayBuffer>`: an array
+    /// over memory of its own, which is what WebCrypto's functions take
+    /// (`BufferSource`). The plain `Uint8Array` of TypeScript 5.7 and newer
+    /// may also be a view of shared memory, and WebCrypto's types refuse
+    /// that.
     fn ts(kind: &Kind) -> String {
         match kind {
             Kind::String => "string".into(),
-            Kind::Bytes => "Uint8Array".into(),
+            Kind::Bytes => "Uint8Array<ArrayBuffer>".into(),
             Kind::U64 => "bigint".into(),
             Kind::U32 | Kind::U16 => "number".into(),
             Kind::Boolean => "boolean".into(),
@@ -308,6 +315,16 @@ impl Surface {
     fn ts_inner(kind: &Kind) -> String {
         match kind {
             Kind::Optional(inner) => Self::ts(inner),
+            other => Self::ts(other),
+        }
+    }
+
+    /// The type of an argument. Bytes given to the module are any
+    /// `Uint8Array`: the module copies them.
+    fn ts_arg(kind: &Kind) -> String {
+        match kind {
+            Kind::Bytes => "Uint8Array".into(),
+            Kind::Optional(inner) if **inner == Kind::Bytes => "Uint8Array | undefined".into(),
             other => Self::ts(other),
         }
     }
@@ -511,9 +528,9 @@ impl Surface {
                 .enumerate()
                 .map(|(index, arg)| {
                     if index >= required {
-                        format!("{}?: {}", arg.name, Self::ts_inner(&arg.kind))
+                        format!("{}?: {}", arg.name, Self::ts_arg(&arg.kind).trim_end_matches(" | undefined"))
                     } else {
-                        format!("{}: {}", arg.name, Self::ts(&arg.kind))
+                        format!("{}: {}", arg.name, Self::ts_arg(&arg.kind))
                     }
                 })
                 .collect();
