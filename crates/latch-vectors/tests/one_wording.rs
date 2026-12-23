@@ -8,7 +8,8 @@ const START: &str = "**When the user stops an agent, the phone sends no older de
 
 /// The paragraph that begins with [`START`], on one line.
 fn rule_in(document: &str) -> String {
-    let text = std::fs::read_to_string(docs_dir().join(document)).unwrap();
+    // Git on Windows checks some of these files out with other line ends.
+    let text = std::fs::read_to_string(docs_dir().join(document)).unwrap().replace("\r\n", "\n");
     let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
     let paragraphs: Vec<String> = text.split("\n\n").map(words).filter(|text| text.starts_with(START)).collect();
     assert_eq!(paragraphs.len(), 1, "{document} has the rule once");
