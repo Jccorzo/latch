@@ -9,7 +9,7 @@ early development and its cryptography has had no external review.
 | Linux, x86-64 | Developed and tested here |
 | Linux, arm64 | Built by the release workflow; not tried by a person |
 | macOS 11 or newer, Apple silicon and Intel | Built by the release workflow; not tried on a real Mac |
-| Windows | Not supported: the programs start, but the daemon stops at once. Use WSL, which counts as Linux |
+| Windows | Not supported: `latch` refuses to run, and the daemon's code for Windows has not been tried by a person. Use WSL, which counts as Linux |
 
 There are two programs. `latch` is the command you use, and the one your coding
 agent's hooks call. `latchd` is the daemon that holds the keys and talks to the
@@ -208,6 +208,8 @@ change. If you move `latch`, run `latch init` again.
 | `~/.latch/grants.json`, `state.json` | Temporary allow rules; away mode and revocations not sent yet | `latchd` |
 | `~/.latch/latchd.lock`, `latchd.sock` | Lock and local socket | `latchd` |
 | `~/.latch/logs/` | `latchd.log` and older copies, `hooks.log` | `latchd`, `latch hook` |
+| `~/.latch/cache/` | The version of Claude Code that was found | `latch hook` |
+| `~/.latch/shims/` | Stand-ins for commands, if you use them | `latch-shim install` |
 | `~/.latch/daemon.toml`, `config.toml` | Your settings, if you make them | You |
 | `~/.claude/settings.json` | Hooks for Claude Code | `latch init`, after asking |
 | `~/.claude/settings.json.latch-backup` | The file as it was before Latch first changed it | `latch init` |
