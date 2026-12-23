@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use latch_daemon::config::{RelayUrl, Settings};
 use latch_daemon::Daemon;
 use latch_dev_relay::{Relay, RelayHandle};
+use latch_proto::command::{CommandOutcome, CommandRefusal};
 use latch_proto::decision::{DecisionKind, SignedDecision};
 use latch_proto::event::{AgentInfo, Capabilities, Event};
 use latch_proto::local::{ActionInput, DaemonStatus, GateOutcome, Operation, Outcome};
@@ -189,6 +190,7 @@ pub struct Gate {
     pub cwd: Option<String>,
     pub diff: Option<latch_proto::event::DiffSummary>,
     pub withdraw_key: Option<String>,
+    pub can_cancel: bool,
 }
 
 impl Gate {
@@ -202,7 +204,19 @@ impl Gate {
             cwd: None,
             diff: None,
             withdraw_key: None,
+            can_cancel: false,
         }
+    }
+
+    pub fn session(mut self, session_id: &str) -> Gate {
+        self.session_id = session_id.to_owned();
+        self
+    }
+
+    /// The harness lets Latch end the run.
+    pub fn can_cancel(mut self) -> Gate {
+        self.can_cancel = true;
+        self
     }
 
     pub fn bypass(mut self) -> Gate {
@@ -239,7 +253,7 @@ impl Gate {
                 agent_type: None,
             },
             action: self.action(),
-            capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: false },
+            capabilities: Capabilities { can_block: true, can_steer: true, can_edit_args: true, can_cancel: self.can_cancel },
             diff: self.diff.clone(),
             max_wait_ms: self.max_wait_ms,
             mode: Default::default(),
@@ -299,6 +313,10 @@ pub struct Phone {
 /// event is over, and what ended it.
 pub type ResultSeen = (DecisionOutcome, Option<RefusalReason>, bool, Option<EndedBy>);
 
+/// What a `command_result` message said: outcome, reason, and until when a
+/// stop is kept.
+pub type CommandSeen = (CommandOutcome, Option<CommandRefusal>, Option<u64>);
+
 impl Phone {
     /// Wraps a phone that was paired by other means.
     pub fn new(phone: TestPhone) -> Phone {
@@ -332,7 +350,7 @@ impl Phone {
                 for item in phone.poll().expect("the phone can poll").items {
                     if found.is_none() && wanted(&item) {
                         found = Some(item);
-                    } else if matches!(item, Item::DecisionResult { .. } | Item::Resolved(_)) {
+                    } else if matches!(item, Item::DecisionResult { .. } | Item::CommandResult { .. } | Item::Resolved(_)) {
                         kept.push(item);
                     }
                 }
@@ -382,6 +400,17 @@ impl Phone {
         match self.wait_result(event_id).await {
             (DecisionOutcome::Refused, Some(reason), false, None) => reason,
             other => panic!("not a refusal that leaves the event open: {other:?}"),
+        }
+    }
+
+    /// Waits until the workstation tells the phone what became of a stop.
+    pub async fn wait_command(&self, command_id: &str) -> CommandSeen {
+        let command_id = command_id.to_owned();
+        let found =
+            self.wait_for(move |item| matches!(item, Item::CommandResult { command_id: id, .. } if *id == command_id));
+        match found.await {
+            Item::CommandResult { outcome, reason, until_unix_ms, .. } => (outcome, reason, until_unix_ms),
+            other => panic!("{other:?}"),
         }
     }
 

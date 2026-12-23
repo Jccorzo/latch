@@ -1454,6 +1454,62 @@ mod tests {
     }
 
     #[test]
+    fn a_stop_ends_what_waits_in_its_session_and_nothing_else() {
+        let mut core = Core::new();
+        assert!(core.register(pending("evt_1", RiskLevel::High, &["dev_a", "dev_b"], false)));
+        let mut able = pending("evt_2", RiskLevel::Low, &["dev_a"], false);
+        able.event.capabilities.can_cancel = true;
+        assert!(core.register(able));
+        // Another session of the same harness, and the same name under
+        // another harness.
+        for (event_id, harness, session_id) in [("evt_3", "claude-code", "s2"), ("evt_4", "codex", "s1")] {
+            let mut other = pending(event_id, RiskLevel::High, &["dev_a"], false);
+            let agent = other.event.agent.as_mut().unwrap();
+            (agent.harness, agent.session_id) = (harness.into(), session_id.into());
+            assert!(core.register(other));
+        }
+        // A notice of an action that already runs, and a loop notice.
+        let mut notice = pending("evt_5", RiskLevel::High, &["dev_a"], false);
+        notice.has_waiter = false;
+        assert!(core.register(notice.clone()));
+        notice.event.event_id = "evt_6".into();
+        notice.event.event_type = EventType::LoopDetected;
+        assert!(core.register(notice));
+
+        let session = SessionName::of("claude-code", "s1");
+        let stopped = core.stop_session(&session, "dev_a");
+        assert_eq!(stopped.given, Some(true), "one of the two requests can end the run");
+        let ended: Vec<&str> = stopped.ended.iter().map(|r| r.event_id.as_str()).collect();
+        assert_eq!(ended, ["evt_1", "evt_2", "evt_6"]);
+        for resolution in &stopped.ended {
+            assert_eq!(resolution.outcome.verdict, Verdict::Deny);
+            assert_eq!(resolution.outcome.decided_by, DecidedBy::Phone);
+            assert!(resolution.outcome.stop_run && resolution.directive.is_none() && resolution.grant.is_none());
+            assert_eq!(resolution.outcome.reason.as_deref(), Some(KILL_TEXT));
+        }
+        // Both phones learn who ended the request.
+        let by = |device: &str| match stopped.ended[0].result_for(device) {
+            WorkstationMessage::DecisionResult { outcome, event_over, decided_by, .. } => {
+                (outcome, event_over, decided_by)
+            }
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(by("dev_a"), (DecisionOutcome::Resolved, true, Some(EndedBy::ThisDevice)));
+        assert_eq!(by("dev_b"), (DecisionOutcome::Resolved, true, Some(EndedBy::OtherDevice)));
+        assert_eq!(core.len(), 3);
+
+        // An approval of the stopped request that comes later finds nothing.
+        let phone = Phone::new("dev_a");
+        let event = pending("evt_1", RiskLevel::High, &["dev_a"], false).event;
+        let late = phone.sign(phone.decision(&event, DecisionKind::Approve, UserPresence::Biometric));
+        let refused = core.decide("dev_a", &phone.public(), &late, T0 + 10, never_denied);
+        assert_eq!(refused, Err(Refusal::AlreadyDecided));
+        // Nothing waits: nobody was given the stop.
+        let again = core.stop_session(&session, "dev_a");
+        assert!(again.given.is_none() && again.ended.is_empty());
+    }
+
+    #[test]
     fn stopping_ends_everything_and_status_lists_what_waits() {
         let mut core = Core::new();
         assert!(core.register(pending("evt_1", RiskLevel::High, &["dev_a"], false)));

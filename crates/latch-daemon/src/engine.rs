@@ -3228,6 +3228,31 @@ mod tests {
     }
 
     #[test]
+    fn decisions_wait_until_everything_that_was_announced_is_in() {
+        let decision = |event_id: &str| IncomingDecision {
+            event_id: event_id.into(),
+            device_id: "dev_1".into(),
+            seq: Some(1),
+            ciphertext: Vec::new(),
+        };
+        let names = |due: Vec<IncomingDecision>| due.into_iter().map(|d| d.event_id).collect::<Vec<_>>();
+        let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 1_000);
+        // Nothing announced: looked at when it comes.
+        assert_eq!(names(state.arrived(Some(decision("evt_0")))), ["evt_0"]);
+
+        let over = watch::Sender::new(());
+        let waiting = over.subscribe();
+        state.backlog = Some(Backlog { left: 3, decisions: Vec::new(), last_frame: Instant::now(), over });
+        assert!(names(state.arrived(Some(decision("evt_1")))).is_empty());
+        // A message is counted too. It was handled before.
+        assert!(names(state.arrived(None)).is_empty());
+        assert!(waiting.has_changed().is_ok(), "a request goes on waiting");
+        assert_eq!(names(state.arrived(Some(decision("evt_2")))), ["evt_1", "evt_2"]);
+        assert!(waiting.has_changed().is_err(), "the wait is over with the last frame");
+        assert_eq!(names(state.arrived(Some(decision("evt_3")))), ["evt_3"]);
+    }
+
+    #[test]
     fn stored_grants_come_back_and_expired_ones_do_not() {
         use latch_proto::decision::GrantScope;
         let record = |pattern: &str, created: u64, ttl: u32| GrantRecord {
