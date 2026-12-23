@@ -97,7 +97,7 @@ use tokio::time::Instant;
 use crate::config::Settings;
 use crate::core::{
     action_digest, no_decision, timeout_outcome, Core, Directive, Ending, LocalRefusal, OnTimeout, Pending, Raiser,
-    Refusal, Resolution, TakeBackRefusal, WithdrawKey, KILL_TEXT,
+    Resolution, Stops, TakeBackRefusal, WithdrawKey, KILL_TEXT,
 };
 use crate::display::{self, Shown};
 use crate::log::Logger;
@@ -416,7 +416,7 @@ enum BacklogStage {
 enum BacklogStep {
     Nothing,
     StartOver,
-    /// Refuse the decisions that were held.
+    /// Deal with the decisions that were held as with [`Due::Incomplete`].
     GiveUp(Vec<IncomingDecision>),
 }
 
@@ -424,8 +424,9 @@ enum BacklogStep {
 enum Due {
     /// To be looked at. Everything the relay announced is here.
     Apply(Vec<IncomingDecision>),
-    /// To be refused: something the relay announced is still missing.
-    Refuse(Vec<IncomingDecision>),
+    /// To be looked at although something the relay announced is still
+    /// missing, which may be a stop: none of them lets an action run.
+    Incomplete(Vec<IncomingDecision>),
 }
 
 impl Backlog {
@@ -659,7 +660,7 @@ impl State {
             return Due::Apply(held);
         }
         match backlog.stage {
-            BacklogStage::GivenUp => Due::Refuse(std::mem::take(&mut backlog.decisions)),
+            BacklogStage::GivenUp => Due::Incomplete(std::mem::take(&mut backlog.decisions)),
             BacklogStage::Waiting | BacklogStage::StartingOver => Due::Apply(Vec::new()),
         }
     }
@@ -2902,8 +2903,8 @@ impl Engine {
             self.finish(resolution).await;
         }
         if let Some(held) = given_up {
-            self.log.warn("relay.backlog_unfinished", &[("decisions_refused", json!(held.len()))]);
-            self.on_decisions(Due::Refuse(held)).await;
+            self.log.warn("relay.backlog_unfinished", &[("decisions_held", json!(held.len()))]);
+            self.on_decisions(Due::Incomplete(held)).await;
         }
         if save_again {
             self.save_again().await;
@@ -3128,21 +3129,18 @@ impl Engine {
     /// The one frame it does not acknowledge is a decision it could not save
     /// its session for: that one must come again.
     async fn on_decisions(&self, due: Due) {
-        let (decisions, whole) = match due {
-            Due::Apply(decisions) => (decisions, true),
-            Due::Refuse(decisions) => (decisions, false),
+        let (decisions, stops) = match due {
+            Due::Apply(decisions) => (decisions, Stops::AllRead),
+            Due::Incomplete(decisions) => (decisions, Stops::MayBeMissing),
         };
         for decision in decisions {
-            self.on_decision(decision, whole).await;
+            self.on_decision(decision, stops).await;
         }
     }
 
-    /// `whole`: everything the relay announced is here. Without it a stop
-    /// that is newer than the decision may be missing, and the decision is
-    /// not carried out.
-    async fn on_decision(&self, decision: IncomingDecision, whole: bool) {
+    async fn on_decision(&self, decision: IncomingDecision, stops: Stops) {
         let IncomingDecision { event_id: frame_event_id, device_id, seq, ciphertext } = decision;
-        let Some(answer) = self.take_decision(&frame_event_id, &device_id, &ciphertext, whole).await else {
+        let Some(answer) = self.take_decision(&frame_event_id, &device_id, &ciphertext, stops).await else {
             return;
         };
         // Everything this decision changed is saved by now. When the frame
@@ -3174,7 +3172,7 @@ impl Engine {
         frame_event_id: &str,
         device_id: &str,
         ciphertext: &[u8],
-        whole: bool,
+        stops: Stops,
     ) -> Option<Option<(Arc<Device>, WorkstationMessage)>> {
         let ids = [("event_id", json!(frame_event_id)), ("device_id", json!(device_id))];
         let Some(device) = self.state().devices.get(device_id).cloned() else {
@@ -3230,17 +3228,13 @@ impl Engine {
             let mut state = self.state();
             let State { core, waiters, .. } = &mut *state;
             let waiter = waiters.get(&event_id);
-            if !whole && core.is_pending(&event_id) {
-                Err(Refusal::BacklogUnfinished)
-            } else {
-                core.decide(device_id, &device.record.decision_key, &signed, unix_ms(), |edited| {
-                    let waiter = waiter?;
-                    match waiter.policy.evaluate(edited, &waiter.context) {
-                        PolicyDecision::Deny { reason } => Some(reason),
-                        _ => None,
-                    }
-                })
-            }
+            core.decide(device_id, &device.record.decision_key, &signed, unix_ms(), stops, |edited| {
+                let waiter = waiter?;
+                match waiter.policy.evaluate(edited, &waiter.context) {
+                    PolicyDecision::Deny { reason } => Some(reason),
+                    _ => None,
+                }
+            })
         };
         match result {
             Ok(resolution) => self.finish(resolution).await.then_some(None),
@@ -4006,7 +4000,7 @@ mod tests {
         };
         let names = |due: Due| match due {
             Due::Apply(decisions) => decisions.into_iter().map(|d| d.event_id).collect::<Vec<_>>(),
-            Due::Refuse(_) => panic!("refused before the limit"),
+            Due::Incomplete(_) => panic!("refused before the limit"),
         };
         let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 1_000);
         // Nothing announced: looked at when it comes.
@@ -4058,7 +4052,7 @@ mod tests {
         (backlog.began, backlog.last_frame) = (ago(patience), ago(patience));
         assert!(matches!(state.check_backlog(patience), BacklogStep::GiveUp(held) if held.len() == 1));
         assert_eq!(state.relay_problems(&settings), [RelayProblem::BacklogUnfinished]);
-        assert!(matches!(state.arrived(decision(5)), Due::Refuse(due) if due.len() == 1));
+        assert!(matches!(state.arrived(decision(5)), Due::Incomplete(due) if due.len() == 1));
         // Also when nothing is connected the user can see it.
         state.backlog_lost();
         assert_eq!(state.relay_problems(&settings), [RelayProblem::BacklogUnfinished]);

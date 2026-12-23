@@ -433,7 +433,7 @@ An adapter therefore claims a capability here only if it acts on
 
 | Name in `relay_problems` | Meaning |
 |:--|:--|
-| `backlog_unfinished` | For two minutes of connection the relay has not sent everything it announced after the login. A phone's stop may be missing, so the daemon refuses the decisions of phones ([02-relay.md](02-relay.md#what-a-relay-sends-again-after-a-login)). It goes away with the next login after which everything came |
+| `backlog_unfinished` | For two minutes of connection the relay has not sent everything it announced after the login. A phone's stop may be missing, so the daemon refuses the decisions of phones that let an action run. It takes a denial ([02-relay.md](02-relay.md#what-a-relay-sends-again-after-a-login)). It goes away with the next login after which everything came |
 | `clock_differs` | At the last login the relay's clock (`server_time_unix_ms`) and this computer's were more than five minutes apart. One of the two is wrong. Requests, answers and results can count as too old because of it |
 
 | `away_reason` | `away` | Meaning |

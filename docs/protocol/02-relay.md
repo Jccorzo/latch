@@ -407,18 +407,31 @@ once would let the action run a moment before it read the stop. So:
   the next login. When no frame comes for 30 seconds, the reference
   workstation ends the connection itself, with the same effect.
 - A `decision` or `message` frame that the workstation cannot read counts as
-  one of the announced frames.
+  one of the announced frames. It may have been a stop, and the workstation
+  carries out the older approvals all the same: one broken frame would block
+  every answer for as long as the relay delivers it, and no waiting makes it
+  readable. The frame is not acknowledged. If it was a stop, its phone gets
+  no result and says so
+  ([04-decisions.md](04-decisions.md#when-no-result-comes)).
 
 **A backlog that never ends has a limit in time.** The number can be wrong,
 through a fault or on purpose, and a workstation that waited for ever would
 carry out nothing and tell nobody. The reference workstation adds up how long
 its connections lasted while announced frames were missing. When that is two
-minutes, it still does not carry the held decisions out, because a stop may be
-missing. It answers each with the result `refused` and the reason
-`backlog_unfinished`
-([04-decisions.md](04-decisions.md#telling-the-phone-what-became-of-its-decision)),
-acknowledges it, and does the same with every decision that comes on this
-connection before the last announced frame. A stop is carried out at any time.
+minutes, it looks at the held decisions, oldest first, although a stop may be
+missing:
+
+- One that lets the action run (the column "Lets the action run" in
+  [04-decisions.md](04-decisions.md#decision-kinds)) is not carried out.
+  When nothing else is wrong with it, it is answered with the result
+  `refused` and the reason `backlog_unfinished`
+  ([04-decisions.md](04-decisions.md#telling-the-phone-what-became-of-its-decision)).
+- One that lets nothing run, such as `DENY` or `KILL`, counts: it is right
+  whatever is missing.
+
+It acknowledges both, and does the same at once with every decision that comes
+on this connection before the last announced frame. A stop is carried out at
+any time, also in the first two minutes.
 `latch status` says what is wrong
 ([06-local.md](06-local.md#status)). Every new connection gets its 30
 seconds again before decisions are refused on it, and after five minutes

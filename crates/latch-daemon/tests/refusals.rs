@@ -620,6 +620,7 @@ async fn the_end_of_an_event_that_the_relay_dropped_goes_out_again() {
 
 /// The relay announces more than it has. A stop may be missing, so no
 /// approval counts, and after a time the phone is told so instead of nothing.
+/// "No" counts: it is right whatever is missing.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_approval_is_refused_when_the_relay_never_ends_its_backlog() {
     let mut world = World::start().await;
@@ -639,7 +640,8 @@ async fn an_approval_is_refused_when_the_relay_never_ends_its_backlog() {
     scripted.wait_until("the event", |relay| !relay.sends().is_empty()).await;
     let event = receive(&phone, &sent_to(&scripted, &scripted.sends()[0])).await;
     let options = DecideOptions::default();
-    let approve = move |p: &mut latch_testphone::TestPhone| p.seal_decision(&event, DecisionKind::Approve, options);
+    let same = event.clone();
+    let approve = move |p: &mut latch_testphone::TestPhone| p.seal_decision(&same, DecisionKind::Approve, options);
     let (signed, envelope) = phone.with(approve).await.unwrap();
     // The connection breaks. From now on the relay announces five frames
     // and has one.
@@ -686,7 +688,14 @@ async fn an_approval_is_refused_when_the_relay_never_ends_its_backlog() {
         other => panic!("{other:?}"),
     }
     assert!(!gate.is_finished());
-    gate.abort();
+
+    let options = DecideOptions::default();
+    let deny = move |p: &mut latch_testphone::TestPhone| p.seal_decision(&event, DecisionKind::Deny, options);
+    let (signed, ciphertext) = phone.with(deny).await.unwrap();
+    let (event_id, device_id) = (signed.decision.event_id.clone(), phone.device_id.clone());
+    scripted.order(Order::Send(RelayFrame::Decision { event_id, device_id, seq: Some(2), ciphertext }));
+    let outcome = tokio::time::timeout(STEP, gate).await.expect("the denial counts").unwrap();
+    assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Deny, DecidedBy::Phone));
     world.stop().await;
 }
 

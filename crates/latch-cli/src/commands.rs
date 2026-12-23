@@ -112,8 +112,8 @@ pub fn status(ui: &Ui, json: bool) -> Result<(), Failure> {
 pub fn relay_problem(problem: &RelayProblem) -> &'static str {
     match problem {
         RelayProblem::BacklogUnfinished => {
-            "the relay does not send everything it announced. A stop from a phone may be missing, so answers from \
-             phones are refused. Answer here, with `latch approve` or `latch deny`"
+            "the relay does not send everything it announced. A stop from a phone may be missing, so approvals \
+             from phones are refused. Approve here, with `latch approve`"
         }
         RelayProblem::ClockDiffers => {
             "the relay's clock and this computer's are more than five minutes apart, so requests and answers can \

@@ -764,13 +764,15 @@ There is one exception to `accepted`. When the phone edited the arguments
 action was denied and the event is over: `refused` with the reason
 `denied_by_policy`, `event_over` true and `decided_by` `policy`.
 
-`backlog_unfinished` says that nothing was wrong with the decision. The relay
-announced more than it sent after the workstation's login, so a stop that is
-newer than the decision may be missing, and the workstation did not carry the
-decision out ([02-relay.md](02-relay.md#what-a-relay-sends-again-after-a-login)).
-The event still waits. A phone says that the connection to the workstation is
-not complete, and that the user can answer there. It does not send the
-decision again by itself.
+`backlog_unfinished` says that nothing was wrong with the decision, and that
+it would have let the action run. The relay announced more than it sent after
+the workstation's login, so a stop that is newer than the decision may be
+missing, and the workstation did not carry the decision out
+([02-relay.md](02-relay.md#what-a-relay-sends-again-after-a-login)). A decision
+that lets nothing run is never refused for this. The event still waits. A
+phone says that the connection to the workstation is not complete, that the
+user can still deny, and that the action can be allowed at the workstation.
+It does not send the decision again by itself.
 
 `accepted` says that the workstation took the decision as the answer to the
 request. It does not say that the action succeeded, or that the agent has run

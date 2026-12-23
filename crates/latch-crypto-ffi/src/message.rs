@@ -343,8 +343,9 @@ pub enum RefusalReason {
     /// over: the action was denied.
     DeniedByPolicy,
     /// The relay did not send everything it announced to the workstation, so
-    /// a stop that is newer than the decision may be missing. The event
-    /// still waits: it can be answered on the workstation.
+    /// a stop that is newer than the decision may be missing, and the
+    /// decision would have let the action run. The event still waits: this
+    /// phone can deny, and the workstation can allow.
     BacklogUnfinished,
     /// A reason this version does not know. Show the decision as refused,
     /// without a reason.

@@ -814,7 +814,7 @@ pub enum RefusalReason {
     DeniedByPolicy,
     /// The relay did not send everything it announced after the workstation
     /// logged in. A stop that is newer than the decision may be missing, so
-    /// the decision was not carried out.
+    /// the decision, which lets the action run, was not carried out.
     BacklogUnfinished,
     /// A value this version does not know, kept as it was read.
     #[serde(untagged)]

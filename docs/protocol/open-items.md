@@ -681,8 +681,11 @@ result.
   workstation waits and tries again when a relay answers `rate_limited`, so
   a result over the limit is late and not lost, for up to an hour.
 - A workstation waits two minutes of connection for a backlog that does not
-  end, then it refuses the decisions of phones. Long enough for four tries of
-  30 seconds; short enough that a user who waits for an agent learns of it.
+  end, then it refuses the decisions of phones that let an action run. Long
+  enough for four tries of 30 seconds; short enough that a user who waits for
+  an agent learns of it. A denial that comes in these two minutes waits with
+  the others, so that decisions are read in the order of their arrival: the
+  agent waits too, and nothing runs meanwhile.
 - `accepted` is sent although the workstation could not write its own
   decision record: the record is for the user's later reading, and the
   action was released.
