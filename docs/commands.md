@@ -33,7 +33,7 @@ turns colours off.
 | `latch pair --json --accept-code CODE` | The same with one JSON object per line: `started`, `code`, `paired`. `code` has the phone's `platform`, and `replaces_device_id` when the phone was paired before; `paired` then has `replaced_device_id` |
 | `latch devices [list] [--json]` | Lists paired phones. A phone that reported that its keys no longer work is marked `BROKEN since` a date; pair it again |
 | `latch devices revoke <device_id> [--json]` | Removes a phone and its keys. Temporary permissions that it gave end at once |
-| `latch status [--json]` | The daemon, the relay connection and why it is down, away mode and until when, a mistake in a policy file, phones, waiting requests, and the push quota |
+| `latch status [--json]` | The daemon, the relay connection and why it is down, away mode and until when, a mistake in a policy file or a setting in it that does nothing, phones, waiting requests, and the push quota |
 | `latch away [on\|off\|auto]` | `on`: always send to the phone. `off`: never. `auto`: what `presence` in `daemon.toml` says. The default is `on` |
 | `latch away <mode> --for DURATION` | Keeps the mode for a time such as `30m`, `2h` or `1h30m`, 30 days at most, then goes back to `auto`. The daemon keeps the time and the command returns at once. `latch away auto` goes back early. Not with `auto` |
 | `latch approve [event_id]` | Allows a waiting request. The identifier can be left out when exactly one waits |
@@ -81,6 +81,7 @@ The daemon. It moves to the background once its socket answers, and waits up to
 | `--relay URL` | The relay. Wins over `daemon.toml` |
 | `--foreground` | Stay in the terminal, and write the log there as well |
 | `--headless` | Nobody sits at this machine: always treat the user as away |
+| `--check-config` | Reads `daemon.toml`, says whether `latchd` would start with it, and exits with 0 or 1. Starts nothing. `latch doctor` uses it |
 | `-h`, `--help`; `-V`, `--version` | |
 
 To stop it, press Ctrl-C with `--foreground`, or send the process a normal

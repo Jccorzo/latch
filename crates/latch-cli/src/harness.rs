@@ -1,5 +1,5 @@
-//! What `latch init` and `latch doctor` need to know about a harness. Only
-//! Claude Code so far.
+//! What `latch init` and `latch doctor` need to know about a harness: Claude
+//! Code, which both handle, and Codex, which only `latch doctor` looks at.
 
 use std::path::{Path, PathBuf};
 
@@ -46,6 +46,10 @@ pub struct Hooks {
     pub programs: Vec<String>,
     /// The settings file turns every hook off.
     pub disabled: bool,
+    /// The top-level keys of the file.
+    pub top_level_keys: Vec<String>,
+    /// How many events should have a hook.
+    wanted: usize,
     commands: Vec<(String, String)>,
 }
 
@@ -57,18 +61,42 @@ impl Hooks {
 
     /// True when there is no Latch hook at all.
     pub fn none(&self) -> bool {
-        self.missing.len() == HOOK_EVENTS.len()
+        self.missing.len() == self.wanted
     }
 }
 
+/// Latch's hooks in Claude Code's settings file.
 pub fn read_hooks(settings: &Path) -> Result<Hooks, SettingsError> {
-    let installed = installed_events(settings)?;
-    let missing = HOOK_EVENTS.iter().copied().filter(|event| !installed.iter().any(|i| i == event)).collect();
+    read_hooks_of(settings, "claude", HOOK_EVENTS, installed_events(settings)?)
+}
+
+/// Codex as found on this machine.
+pub fn find_codex() -> latch_adapters::codex::Detection {
+    latch_adapters::codex::detect()
+}
+
+/// Latch's hooks in Codex's `hooks.json`.
+pub fn read_codex_hooks(hooks_file: &Path) -> Result<Hooks, SettingsError> {
+    use latch_adapters::codex;
+    read_hooks_of(hooks_file, "codex", codex::HOOK_EVENTS, codex::installed_events(hooks_file)?)
+}
+
+/// Reads the hooks that run `latch hook <harness>` from a file laid out
+/// like Claude Code's settings. `installed` are the events that have one.
+fn read_hooks_of(
+    settings: &Path,
+    harness: &str,
+    events: &'static [&'static str],
+    installed: Vec<String>,
+) -> Result<Hooks, SettingsError> {
+    let missing = events.iter().copied().filter(|event| !installed.iter().any(|i| i == event)).collect();
     let root = load(settings)?.root;
     let mut hooks = Hooks {
         missing,
         programs: Vec::new(),
         disabled: root.get("disableAllHooks") == Some(&Node::Bool(true)),
+        top_level_keys: root.as_object().into_iter().flatten().map(|(key, _)| key.clone()).collect(),
+        wanted: events.len(),
         commands: Vec::new(),
     };
     for (event, groups) in root.get("hooks").and_then(Node::as_object).into_iter().flatten() {
@@ -79,7 +107,7 @@ pub fn read_hooks(settings: &Path) -> Result<Hooks, SettingsError> {
             .filter_map(|group| group.get("hooks").and_then(Node::as_array))
             .flatten();
         for command in handlers.filter_map(|handler| handler.get("command").and_then(Node::as_str)) {
-            let Some(program) = latch_program(command) else { continue };
+            let Some(program) = latch_program(command, harness) else { continue };
             hooks.commands.push((event.clone(), command.to_owned()));
             if !hooks.programs.contains(&program) {
                 hooks.programs.push(program);
@@ -89,11 +117,10 @@ pub fn read_hooks(settings: &Path) -> Result<Hooks, SettingsError> {
     Ok(hooks)
 }
 
-/// The program in `<program> hook claude`, when it is named `latch`.
-fn latch_program(command: &str) -> Option<String> {
+/// The program in `<program> hook <harness>`, when it is named `latch`.
+fn latch_program(command: &str, harness: &str) -> Option<String> {
     let mut words = shellwords::split(command)?;
-    let is_hook =
-        words.len() == 3 && words[1] == "hook" && words[2] == "claude" && is_named_latch(Path::new(&words[0]));
+    let is_hook = words.len() == 3 && words[1] == "hook" && words[2] == harness && is_named_latch(Path::new(&words[0]));
     is_hook.then(|| words.swap_remove(0))
 }
 

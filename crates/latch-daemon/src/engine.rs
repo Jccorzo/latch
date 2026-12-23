@@ -51,7 +51,7 @@ use std::time::Duration;
 
 use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowed, sign_session_broken};
 use latch_crypto::session::{EnvelopeHeader, Role, Session};
-use latch_policy::{Config as PolicyConfig, Context, General, GrantStore, Policy, PolicyDecision};
+use latch_policy::{Config as PolicyConfig, Context, Feature, General, GrantStore, Policy, PolicyDecision};
 use latch_proto::decision::PatternGrant;
 use latch_proto::event::{
     Action, AgentInfo, Attention, Capabilities, DiffSummary, Event, EventType, Integrity, RiskLevel, RunSummary,
@@ -87,6 +87,34 @@ use crate::suggest::suggest_grants;
 /// Most devices one workstation pairs with. The relay takes at most this
 /// many deliveries in one `event.send`.
 pub(crate) const MAX_DEVICES: usize = 16;
+/// The parts of Latch that have settings in the policy files and that this
+/// daemon has the code for. None yet: the grace period, loop detection, the
+/// shim's settings and a second approver are not built. A setting for one of
+/// them is accepted and does nothing, and the user is told so.
+const BUILT_FEATURES: &[Feature] = &[];
+/// Most notes about settings that are remembered as said.
+const MAX_NOTES_KEPT: usize = 256;
+/// Most harnesses whose wait is remembered.
+const MAX_CALLERS_KEPT: usize = 16;
+
+/// The accepted settings in `config` that do nothing in this daemon, each
+/// in words for the user.
+fn settings_without_effect(config: &PolicyConfig) -> Vec<String> {
+    config.settings_without_effect(BUILT_FEATURES).iter().map(ToString::to_string).collect()
+}
+
+/// Says, in words for the user, that the user's time limit for approvals
+/// is never reached for a harness whose requests wait `wait_ms` at most.
+/// `None` when the limit is reached, and for the defaults: those are not a
+/// setting of the user's, and the documentation says what they do.
+fn unreachable_timeout(general: &General, harness: &str, wait_ms: u64) -> Option<String> {
+    let default = General::default();
+    let is_default = general.approval_timeout_min == default.approval_timeout_min
+        && general.default_timeout_action == default.default_timeout_action;
+    let found = general.unreachable_timeout(Duration::from_millis(wait_ms)).filter(|_| !is_default)?;
+    Some(format!("for {}: {found}", display::show_name(harness)))
+}
+
 /// What the agent is told when the policy check of its call did not end.
 const NOT_JUDGED: &str = "Latch could not finish checking this call. Make it smaller or simpler, or ask the user.";
 /// How long one write to the state directory may take.
@@ -291,6 +319,12 @@ pub(crate) struct State {
     /// The repository policy file of the last request whose policy files
     /// could not be read. `status` reads it again to say what is wrong.
     troubled_repo_file: Option<PathBuf>,
+    /// What the log was told about settings that have no effect, so that
+    /// each is said once and not with every request.
+    notes_said: HashSet<String>,
+    /// The longest wait each harness's requests gave, in milliseconds, by
+    /// harness. `status` checks the user's time limit against them.
+    caller_waits: BTreeMap<String, u64>,
     /// When a "session broken" notice was last sent about a device, by
     /// device identifier. Bounded by [`MAX_NOTICE_TIMES`].
     notice_times: HashMap<String, u64>,
@@ -330,6 +364,8 @@ impl State {
             slot_requests: HashMap::new(),
             directives: HashMap::new(),
             troubled_repo_file: None,
+            notes_said: HashSet::new(),
+            caller_waits: BTreeMap::new(),
             notice_times: HashMap::new(),
         }
     }
@@ -482,7 +518,7 @@ struct GateCall {
 }
 
 /// Longest text of a configuration problem in `status`.
-const MAX_PROBLEM_CHARS: usize = 300;
+const MAX_PROBLEM_CHARS: usize = 500;
 /// The answer to a withdraw key of the wrong form. It never repeats the key.
 const BAD_WITHDRAW_KEY: &str = "`withdraw_key` must be 22 to 128 characters from A-Z, a-z, 0-9, `-` and `_`";
 
@@ -504,6 +540,9 @@ struct Prepared {
     problems: Vec<String>,
     /// The repository's policy file, when the request came from one.
     repo_file: Option<PathBuf>,
+    /// The accepted settings that do nothing, and the files they are from.
+    notes: Vec<String>,
+    files: Vec<String>,
     /// For the decision record: the action's digest, the name of the
     /// program a command starts with, the risk policy gave the action, and
     /// whether a temporary grant is what let it run.
@@ -1053,6 +1092,64 @@ impl Engine {
         }
     }
 
+    /// Writes to the log the settings that do nothing, each once. `notes`
+    /// are those of the policy files `files`, as just read: a note of these
+    /// files that no longer holds is forgotten, so that it is said again
+    /// should the setting come back.
+    fn say_notes(&self, files: &[String], notes: &[String]) {
+        let new: Vec<&String> = {
+            let mut state = self.state();
+            state.notes_said.retain(|said| notes.contains(said) || !files.iter().any(|file| said.starts_with(file)));
+            if state.notes_said.len() >= MAX_NOTES_KEPT {
+                state.notes_said.clear();
+            }
+            notes.iter().filter(|note| state.notes_said.insert((*note).clone())).collect()
+        };
+        for note in new {
+            self.log.warn("policy.setting_without_effect", &[("note", json!(note))]);
+        }
+    }
+
+    /// Remembers how long a harness's requests wait, and writes to the log,
+    /// once, when the user's time limit is longer than that.
+    fn note_caller_wait(&self, harness: &str, wait_ms: u64, general: &General) {
+        let note = unreachable_timeout(general, harness, wait_ms);
+        let new = {
+            let mut state = self.state();
+            if state.caller_waits.len() < MAX_CALLERS_KEPT || state.caller_waits.contains_key(harness) {
+                let longest = state.caller_waits.entry(harness.to_owned()).or_insert(0);
+                *longest = (*longest).max(wait_ms);
+            }
+            if state.notes_said.len() >= MAX_NOTES_KEPT {
+                state.notes_said.clear();
+            }
+            note.filter(|note| state.notes_said.insert(note.clone()))
+        };
+        if let Some(note) = new {
+            self.log.warn("policy.unreachable_timeout", &[("note", json!(note))]);
+        }
+    }
+
+    /// Reads the user's policy file when the daemon starts, and writes to
+    /// the log what is wrong with it and which of its settings do nothing.
+    /// The files are read again for every request; this is so that the log
+    /// says it before the first one.
+    pub(crate) async fn check_policy_at_start(&self) {
+        let user_file = self.settings.home.join("config.toml");
+        let name = user_file.display().to_string();
+        let read = tokio::task::spawn_blocking(move || {
+            PolicyConfig::load(Some(&user_file), None).map(|config| settings_without_effect(&config))
+        });
+        match read.await {
+            Ok(Ok(notes)) => self.say_notes(&[name], &notes),
+            Ok(Err(e)) => self.log.warn(
+                "policy.config",
+                &[("locked_down", json!(true)), ("problems", json!([e.to_string()])), ("at_start", json!(true))],
+            ),
+            Err(_) => {}
+        }
+    }
+
     fn device_summaries(&self) -> Vec<latch_proto::local::DeviceSummary> {
         let mut devices: Vec<_> = self.state().devices.values().map(|d| d.summary()).collect();
         devices.sort_by(|a, b| (a.paired_at_unix_ms, &a.device_id).cmp(&(b.paired_at_unix_ms, &b.device_id)));
@@ -1070,11 +1167,21 @@ impl Engine {
         // and the repository file that the last request could not use.
         let user_file = self.settings.home.join("config.toml");
         let repo_file = self.state().troubled_repo_file.clone();
-        let problem = tokio::task::spawn_blocking(move || {
-            PolicyConfig::load(Some(&user_file), repo_file.as_deref()).err().map(|e| e.to_string())
-        })
-        .await
-        .unwrap_or(None);
+        let read = tokio::task::spawn_blocking(move || PolicyConfig::load(Some(&user_file), repo_file.as_deref()));
+        // A file that cannot be used comes first. With the files in order,
+        // the settings in them that do nothing are named.
+        let (problem, notes) = match read.await {
+            Ok(Err(e)) => (Some(e.to_string()), Vec::new()),
+            Ok(Ok(config)) => {
+                let mut notes = settings_without_effect(&config);
+                let waits = self.state().caller_waits.clone();
+                notes.extend(
+                    waits.iter().filter_map(|(harness, ms)| unreachable_timeout(&config.general, harness, *ms)),
+                );
+                (None, notes)
+            }
+            Err(_) => (None, Vec::new()),
+        };
         let devices = self.device_summaries();
         let state = self.state();
         let mode = state.away.mode(now);
@@ -1087,10 +1194,16 @@ impl Engine {
             (AwayMode::Auto, _) => AwayReason::Active,
         };
         let down = if self.link.is_connected() { None } else { self.link.down() };
-        let problem = problem.map(|problem| {
-            let text = format!("{problem}. Until this is fixed, every action is asked about");
-            text.chars().filter(|c| !c.is_control()).take(MAX_PROBLEM_CHARS).collect::<String>()
-        });
+        let problem = match (problem, notes.split_first()) {
+            (Some(problem), _) => Some(format!("{problem}. Until this is fixed, every action is asked about")),
+            (None, Some((first, []))) => Some(first.clone()),
+            (None, Some((first, more))) => {
+                Some(format!("{first} ({} more of this kind: `latch doctor` lists them)", more.len()))
+            }
+            (None, None) => None,
+        };
+        let problem =
+            problem.map(|text| text.chars().filter(|c| !c.is_control()).take(MAX_PROBLEM_CHARS).collect::<String>());
         DaemonStatus {
             daemon_version: env!("CARGO_PKG_VERSION").to_owned(),
             workstation_id: self.identity.workstation_id.clone(),
@@ -1211,6 +1324,9 @@ impl Engine {
             let problems: Vec<String> = problems.iter().map(ToString::to_string).collect();
             let general = config.general.clone();
             let ignored_settings = config.ignored.len();
+            let notes = settings_without_effect(&config);
+            let files: Vec<String> =
+                [Some(&user_file), repo_file.as_ref()].into_iter().flatten().map(|f| f.display().to_string()).collect();
             let context = Context {
                 working_directory: action.cwd.clone().or_else(|| agent.worktree.clone()),
                 repository_root: root.map(|r| r.to_string_lossy().into_owned()),
@@ -1274,6 +1390,8 @@ impl Engine {
                 locked_down,
                 problems,
                 repo_file,
+                notes,
+                files,
                 digest,
                 label,
                 risk,
@@ -1405,6 +1523,12 @@ impl Engine {
         }
         // Remembered so that `status` can say what is wrong with it.
         self.state().troubled_repo_file = prepared.locked_down.then(|| prepared.repo_file.clone()).flatten();
+        self.say_notes(&prepared.files, &prepared.notes);
+        // A caller that holds the action back waits `max_wait_ms` at most.
+        // A time limit of the user's that is longer never ends a request.
+        if let Some(wait_ms) = max_wait_ms.filter(|_| capabilities.can_block && !observe_only) {
+            self.note_caller_wait(&agent.harness, wait_ms, &prepared.general);
+        }
         let by_policy = |verdict, reason| GateOutcome { reason, ..GateOutcome::new(verdict, DecidedBy::Policy) };
         let (risk_level, risk_reasons) = match prepared.decision {
             PolicyDecision::Allow { .. } => {

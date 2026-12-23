@@ -2,6 +2,7 @@
 //!
 //! ```text
 //! latchd [--home <dir>] [--relay <url>] [--foreground] [--headless]
+//! latchd --check-config [--home <dir>] [--relay <url>]
 //! ```
 //!
 //! Without `--foreground`, `latchd` starts itself again in the background,
@@ -24,6 +25,8 @@ Options:
   --relay <url>   Use this relay instead of the one in daemon.toml
   --foreground    Stay in the foreground and also log to standard error
   --headless      Nobody is ever at this machine's keyboard: always ask the phone
+  --check-config  Read daemon.toml, say whether latchd would start with it, and
+                  exit: 0 when it would, 1 when not. Starts nothing
   --version       Print the version
   --help          Print this text
 ";
@@ -33,6 +36,7 @@ struct Args {
     relay: Option<String>,
     foreground: bool,
     headless: bool,
+    check_config: bool,
 }
 
 enum Parsed {
@@ -41,7 +45,7 @@ enum Parsed {
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
-    let mut parsed = Args { home: None, relay: None, foreground: false, headless: false };
+    let mut parsed = Args { home: None, relay: None, foreground: false, headless: false, check_config: false };
     let mut args = args;
     while let Some(arg) = args.next() {
         let (name, inline) = match arg.split_once('=') {
@@ -54,6 +58,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Parsed, String> {
             "--relay" => parsed.relay = Some(value("--relay")?),
             "--foreground" => parsed.foreground = true,
             "--headless" => parsed.headless = true,
+            "--check-config" => parsed.check_config = true,
             "--version" | "-V" => return Ok(Parsed::Print(format!("latchd {}\n", env!("CARGO_PKG_VERSION")))),
             "--help" | "-h" => return Ok(Parsed::Print(USAGE.to_owned())),
             other => return Err(format!("unknown option {other:?}")),
@@ -209,15 +214,18 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let result = settings(&args).and_then(
-        |settings| {
-            if args.foreground {
-                run(settings)
-            } else {
-                start_in_background(&settings)
-            }
-        },
-    );
+    let result = settings(&args).and_then(|settings| {
+        if args.check_config {
+            // Only the reading above: nothing is started or created.
+            let relay = settings.relay.as_ref().map(|relay| relay.base_url());
+            println!("the settings are valid; the relay is {}", relay.as_deref().unwrap_or("not set"));
+            Ok(())
+        } else if args.foreground {
+            run(settings)
+        } else {
+            start_in_background(&settings)
+        }
+    });
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
@@ -260,14 +268,20 @@ mod tests {
     fn flags_override_the_file() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("daemon.toml"), "relay = \"https://relay.example\"\n").unwrap();
-        let from_file =
-            settings(&Args { home: Some(dir.path().to_owned()), relay: None, foreground: false, headless: false });
+        let from_file = settings(&Args {
+            home: Some(dir.path().to_owned()),
+            relay: None,
+            foreground: false,
+            headless: false,
+            check_config: false,
+        });
         assert_eq!(from_file.unwrap().relay.unwrap().signing_host(), "relay.example");
         let overridden = settings(&Args {
             home: Some(dir.path().to_owned()),
             relay: Some("http://localhost:8787".into()),
             foreground: true,
             headless: true,
+            check_config: false,
         })
         .unwrap();
         assert_eq!(overridden.relay.unwrap().signing_host(), "localhost:8787");
@@ -277,6 +291,7 @@ mod tests {
             relay: Some("http://relay.example".into()),
             foreground: false,
             headless: false,
+            check_config: false,
         });
         assert!(refused.is_err());
     }

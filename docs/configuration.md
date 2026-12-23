@@ -57,7 +57,18 @@ controls its `.latch.toml`, so that file cannot give an agent more freedom:
 A repository's `ask_threshold` also lowers the threshold of bypass mode.
 
 What is ignored is counted in the daemon log (`policy.config`,
-`ignored_repository_settings`). No command shows you which settings they were.
+`ignored_repository_settings`). `latch doctor`, run inside the repository,
+names each ignored setting with its line.
+
+**Settings that do nothing.** Some keys are accepted and have no effect in
+this release: `local_grace_sec`, everything in `[loop_detection]` and
+`[shim]`, and the second approver that `escalate_paths` was made for (the
+paths themselves do ask). The tables below mark them. So that you do not
+count on a guard that is not there, Latch tells you when a file has one:
+`latchd` writes `policy.setting_without_effect` to its log when it starts
+and when the setting appears, `latch status` shows it in the `Config` line,
+and `latch doctor` lists every one. The same three places say when
+`approval_timeout_min` is longer than the hooks wait.
 
 Two limits of this rule:
 

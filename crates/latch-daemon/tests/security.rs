@@ -705,3 +705,57 @@ async fn a_request_whose_caller_went_away_is_in_the_decision_record() {
     );
     world.stop().await;
 }
+
+/// A setting that is accepted and does nothing is a guard the user thinks
+/// is there. The daemon says so where the user looks: in its log, when it
+/// starts and when the file changes, and in `status`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn settings_that_do_nothing_are_shown_in_the_log_and_in_status() {
+    const GRACE: &str = "`local_grace_sec`: the grace period is not built yet, so this has no effect";
+    const LOOPS: &str = "`max_identical_failures`: loop detection is not built yet, so this has no effect";
+    let world = World::start_with(latch_dev_relay::Config::default(), |settings| {
+        std::fs::write(settings.home.join("config.toml"), "[general]\nlocal_grace_sec = 10\n").unwrap();
+    })
+    .await;
+    let _phone = world.pair("Test phone").await;
+    // At start.
+    let log = world.wait_for_log(&["policy.setting_without_effect", "local_grace_sec"]).await;
+    assert!(log.contains(GRACE) && log.contains("line 2"), "{log}");
+    // In status, in words for the user, and without the claim that the
+    // policy is now strict: it is not.
+    let problem = world.status().await.config_problem.expect("status names the setting");
+    assert!(problem.contains(GRACE) && problem.contains("config.toml, line 2"), "{problem}");
+    assert!(!problem.contains("asked about"), "{problem}");
+    assert_eq!(world.gate(Gate::bash("ls")).await.unwrap().verdict, Verdict::Allow, "the policy is not strict");
+    assert_eq!(world.log().matches("policy.setting_without_effect").count(), 1, "said once, not with every request");
+
+    // The file changes: the policy files are read for every request, and
+    // what is new in them is said then.
+    std::fs::write(world.home.path().join("config.toml"), "[loop_detection]\nmax_identical_failures = 3\n").unwrap();
+    world.gate(Gate::bash("ls")).await.unwrap();
+    let log = world.wait_for_log(&["policy.setting_without_effect", "max_identical_failures"]).await;
+    assert!(log.contains(LOOPS), "{log}");
+    let problem = world.status().await.config_problem.expect("status names the setting");
+    assert!(problem.contains(LOOPS) && !problem.contains("local_grace_sec"), "{problem}");
+
+    // A time limit that a hook never waits for. The caller here waits ten
+    // minutes at most, like the hooks, and the user set forty.
+    let timeout = "[general]\napproval_timeout_min = 40\ndefault_timeout_action = \"fallback_local\"\n";
+    std::fs::write(world.home.path().join("config.toml"), timeout).unwrap();
+    assert_eq!(world.status().await.config_problem, None, "no caller is known yet: nothing to say");
+    let gate = world.gate(Gate::bash(HIGH).max_wait(600_000));
+    world.wait_for_log(&["gate.sent"]).await;
+    let log = world.wait_for_log(&["policy.unreachable_timeout", "approval_timeout_min = 40"]).await;
+    assert!(log.contains("claude-code") && log.contains("has no effect here"), "{log}");
+    let problem = world.status().await.config_problem.expect("status names the limit");
+    assert!(problem.contains("`approval_timeout_min = 40`") && problem.contains("claude-code"), "{problem}");
+    assert!(problem.contains("The longest limit that works is 9."), "{problem}");
+    assert!(matches!(world.call(Operation::Resolve { event_id: None, allow: false, reason: None }).await, Outcome::Ok));
+    gate.await.unwrap();
+
+    // The defaults are not a setting of the user's: nothing is said of them.
+    std::fs::write(world.home.path().join("config.toml"), "").unwrap();
+    world.gate(Gate::bash("ls").max_wait(600_000)).await.unwrap();
+    assert_eq!(world.status().await.config_problem, None);
+    world.stop().await;
+}

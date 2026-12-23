@@ -230,6 +230,7 @@ impl Daemon {
         );
         let socket_path = home.join("latchd.sock");
         let engine = Engine::new(settings, log, store, identity, presence, link, scrub, state, stop.clone());
+        engine.check_policy_at_start().await;
         let dispatcher = tokio::spawn(engine.clone().run(incoming, stopped.clone()));
 
         #[cfg(any(unix, windows))]

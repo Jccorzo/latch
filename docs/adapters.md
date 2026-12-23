@@ -122,8 +122,9 @@ because Latch does not know what they do.
 
 ### Codex
 
-`latch hook codex` works, but `latch init` does not install it and `latch doctor`
-does not check it. Add this to `~/.codex/hooks.json`, with the full path of your
+`latch hook codex` works, but `latch init` does not install it. `latch doctor`
+checks the file once it has Latch's hooks; it cannot see whether you approved
+them inside Codex. Add this to `~/.codex/hooks.json`, with the full path of your
 `latch`:
 
 ```json
