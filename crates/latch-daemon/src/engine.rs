@@ -306,6 +306,32 @@ fn later(times: u32, longest: Duration) -> Duration {
     RETRY_MIN.saturating_mul(1 << times.saturating_sub(1).min(16)).min(longest)
 }
 
+/// When a frame that the relay put off goes out again. It starts empty: the
+/// frame was not put off.
+#[derive(Default)]
+pub(crate) struct Again {
+    times: u32,
+    at: Option<Instant>,
+}
+
+impl Again {
+    /// The relay said "later" once more.
+    pub(crate) fn put_off(&mut self) {
+        self.times = self.times.saturating_add(1);
+        self.at = Some(Instant::now() + later(self.times, RETRY_MAX));
+    }
+
+    /// Whether the frame goes out now. True once for each "later".
+    pub(crate) fn is_due(&mut self) -> bool {
+        self.at.take_if(|at| *at <= Instant::now()).is_some()
+    }
+
+    /// Whether the relay said "later" at least once.
+    pub(crate) fn was_put_off(&self) -> bool {
+        self.times > 0
+    }
+}
+
 impl Outgoing {
     fn sent_again(&mut self) {
         self.sends += 1;
@@ -484,6 +510,12 @@ pub(crate) struct Refused {
 /// The relay's answer to `pair.init`: the slot and its expiry, or why not.
 pub(crate) type SlotAnswer = Result<(String, u64), &'static str>;
 
+/// A `pair.init` the relay has not answered.
+pub(crate) struct SlotRequest {
+    pub(crate) answer: oneshot::Sender<SlotAnswer>,
+    pub(crate) again: Again,
+}
+
 /// The answer to a waiting request, with what the decision record says of
 /// how it came about.
 struct Answered {
@@ -557,7 +589,7 @@ pub(crate) struct State {
     /// The version of `grant_records` that is on disk.
     grants_saved: u64,
     pub(crate) slots: HashMap<String, Slot>,
-    pub(crate) slot_requests: HashMap<String, oneshot::Sender<SlotAnswer>>,
+    pub(crate) slot_requests: HashMap<String, SlotRequest>,
     /// What phones asked for whole sessions: stops, and answers to loop
     /// notices. Also on disk.
     wishes: Wishes,
@@ -2872,6 +2904,14 @@ impl Engine {
                         resend.push(kept.frame_for(can));
                     }
                 }
+                for (request_id, request) in &mut state.slot_requests {
+                    if request.again.is_due() {
+                        resend.push(WorkstationFrame::PairInit { request_id: request_id.clone() });
+                    }
+                }
+                for (slot_id, slot) in &mut state.slots {
+                    resend.extend(slot.reveal_when_due(slot_id));
+                }
                 // The relay stopped in the middle of what it said it sends
                 // again. The decisions that came were not acknowledged, so
                 // they come again with the rest after the next login. Until
@@ -2992,8 +3032,8 @@ impl Engine {
                 }
                 RelayFrame::Error { code, reference, .. } => self.on_refusal(reference, Some(code)).await,
                 RelayFrame::PairSlot { request_id, slot_id, expires_at_unix_ms } => {
-                    if let Some(waiting) = self.state().slot_requests.remove(&request_id) {
-                        let _ = waiting.send(Ok((slot_id, expires_at_unix_ms)));
+                    if let Some(request) = self.state().slot_requests.remove(&request_id) {
+                        let _ = request.answer.send(Ok((slot_id, expires_at_unix_ms)));
                     }
                 }
                 RelayFrame::PairCompleted { slot_id, device, handshake } => {
@@ -3434,12 +3474,18 @@ impl Engine {
         let now = unix_ms();
         let (rollback, refused) = {
             let mut state = self.state();
-            if let Some(waiting) = state.slot_requests.remove(&reference) {
-                let _ = waiting.send(Err("the relay refused to open a pairing slot"));
+            if let Some(request) = state.slot_requests.get_mut(&reference) {
+                if goes_out_again(code.as_ref()) {
+                    request.again.put_off();
+                } else if let Some(request) = state.slot_requests.remove(&reference) {
+                    let _ = request.answer.send(Err("the relay refused to open a pairing slot"));
+                }
                 return;
             }
             if let Some(slot) = state.slots.get_mut(&reference) {
                 match code {
+                    // "Later" ends nothing: the user is still at it.
+                    _ if goes_out_again(code.as_ref()) => slot.put_off(),
                     Some(ErrorCode::Expired) => {
                         slot.fail_with(LocalErrorCode::Expired, "the pairing link expired before a phone answered")
                     }

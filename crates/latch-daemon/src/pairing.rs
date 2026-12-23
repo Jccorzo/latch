@@ -39,7 +39,7 @@ use latch_proto::relay::{RelayDevice, WorkstationFrame};
 use serde_json::json;
 use tokio::sync::{oneshot, watch};
 
-use crate::engine::{Device, Engine, MAX_DEVICES};
+use crate::engine::{Again, Device, Engine, SlotRequest, MAX_DEVICES};
 use crate::store::{valid_device_id, DeviceRecord};
 
 /// Most pairing attempts that may be open at the same time.
@@ -69,12 +69,21 @@ pub(crate) struct Slot {
     offer: Option<PairingOffer>,
     pub(crate) expires_at_unix_ms: u64,
     stage: Stage,
+    /// The relay put off the frame that belongs to the stage: the value for
+    /// the phone, or the `pair.accept`.
+    again: Again,
     changed: watch::Sender<()>,
 }
 
 impl Slot {
     fn new(offer: PairingOffer, expires_at_unix_ms: u64) -> Slot {
-        Slot { offer: Some(offer), expires_at_unix_ms, stage: Stage::Waiting, changed: watch::channel(()).0 }
+        Slot {
+            offer: Some(offer),
+            expires_at_unix_ms,
+            stage: Stage::Waiting,
+            again: Again::default(),
+            changed: watch::channel(()).0,
+        }
     }
 
     /// Ends the attempt because the daemon or the relay refused the
@@ -99,6 +108,18 @@ impl Slot {
             }
             _ => None,
         }
+    }
+
+    /// The relay said "later" to a frame about this slot. That is no word
+    /// against the pairing: nothing ends.
+    pub(crate) fn put_off(&mut self) {
+        self.again.put_off();
+    }
+
+    /// The value for the phone, when the relay put it off and the wait is
+    /// over.
+    pub(crate) fn reveal_when_due(&mut self, slot_id: &str) -> Option<WorkstationFrame> {
+        self.again.is_due().then(|| self.reveal(slot_id)).flatten()
     }
 
     /// Whether this is the answer that was accepted before, delivered again.
@@ -175,7 +196,7 @@ impl Engine {
             if state.devices.len() >= MAX_DEVICES {
                 return error(LocalErrorCode::PairingRefused, "too many devices are paired; revoke one first");
             }
-            state.slot_requests.insert(request_id.clone(), answer);
+            state.slot_requests.insert(request_id.clone(), SlotRequest { answer, again: Again::default() });
         }
         let sent = self.link.send(&WorkstationFrame::PairInit { request_id: request_id.clone() });
         let slot = match sent {
@@ -189,8 +210,12 @@ impl Engine {
                 return error(LocalErrorCode::RelayUnavailable, why);
             }
             Ok(Err(_)) | Err(_) => {
-                self.state().slot_requests.remove(&request_id);
-                return error(LocalErrorCode::RelayUnavailable, "the relay did not open a pairing slot in time");
+                let request = self.state().slot_requests.remove(&request_id);
+                let why = match request.is_some_and(|request| request.again.was_put_off()) {
+                    true => "the relay is busy and opened no pairing slot; try again in a moment",
+                    false => "the relay did not open a pairing slot in time",
+                };
+                return error(LocalErrorCode::RelayUnavailable, why);
             }
         };
         let offer = PairingOffer::new(
@@ -311,7 +336,11 @@ impl Engine {
                 return error(LocalErrorCode::NotFound, "no such pairing attempt");
             };
             match std::mem::replace(&mut slot.stage, Stage::Confirming) {
-                Stage::Answered { accepted, .. } => *accepted,
+                Stage::Answered { accepted, .. } => {
+                    // From here on "later" is about the `pair.accept`.
+                    slot.again = Again::default();
+                    *accepted
+                }
                 other => {
                     let (code, message) = match &other {
                         Stage::Failed(code, why) => (*code, *why),
@@ -381,7 +410,7 @@ impl Engine {
             device: RelayDevice { device_id: device_id.clone(), auth_key: described.auth_key },
         };
         let mut refused_by_relay = false;
-        let why = match self.send_paired(&device, accept_frame).await {
+        let mut why = match self.send_paired(&device, accept_frame).await {
             Err(why) => Some(why),
             Ok((event_id, acked)) => match tokio::time::timeout(self.settings.relay_request_timeout, acked).await {
                 Ok(Ok(Ok(()))) => None,
@@ -395,6 +424,14 @@ impl Engine {
                 }
             },
         };
+        // A relay that put off the `pair.accept` does not know the device,
+        // and refuses the envelope for it. It said nothing against the
+        // pairing.
+        let put_off = self.state().slots.get(slot_id).is_some_and(|slot| slot.again.was_put_off());
+        if why.is_some() && put_off {
+            refused_by_relay = false;
+            why = Some("the relay is busy and did not take the pairing; pair again in a moment");
+        }
         if let Some(why) = why {
             self.undo_pairing(&device).await;
             self.state().slots.remove(slot_id);

@@ -71,6 +71,8 @@ struct ScriptedRelay {
     clock_ahead_ms: Arc<AtomicU64>,
     /// The `backlog` of its next `hello_ack`.
     backlog: Arc<AtomicU32>,
+    /// How many more `pair.init` frames get "later" for an answer.
+    slots_put_off: Arc<AtomicU32>,
     orders: mpsc::UnboundedSender<Order>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -99,6 +101,8 @@ impl ScriptedRelay {
         let clock_ahead_ms = Arc::new(AtomicU64::new(0));
         let backlog = Arc::new(AtomicU32::new(backlog));
         let (ahead, announced) = (clock_ahead_ms.clone(), backlog.clone());
+        let slots_put_off = Arc::new(AtomicU32::new(0));
+        let no_slot = slots_put_off.clone();
         let (orders, mut ordered) = mpsc::unbounded_channel();
         let task = tokio::spawn(async move {
             let mut messages = messages.into_iter();
@@ -173,6 +177,15 @@ impl ScriptedRelay {
                     };
                     let answer = match &frame {
                         WorkstationFrame::Ping { t } => Some(json!({"type": "pong", "t": t})),
+                        WorkstationFrame::PairInit { request_id }
+                            if no_slot
+                                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                                .is_ok() =>
+                        {
+                            Some(json!({
+                                "type": "error", "code": "rate_limited", "message": "scripted", "reference": request_id,
+                            }))
+                        }
                         WorkstationFrame::PairInit { request_id } => Some(json!({
                             "type": "pair.slot",
                             "request_id": request_id,
@@ -217,7 +230,7 @@ impl ScriptedRelay {
                 }
             }
         });
-        ScriptedRelay { address, received, logins, clock_ahead_ms, backlog, orders, task }
+        ScriptedRelay { address, received, logins, clock_ahead_ms, backlog, slots_put_off, orders, task }
     }
 
     /// The identifier of every `event.send` so far, copies included.
@@ -289,6 +302,22 @@ impl Drop for ScriptedRelay {
     fn drop(&mut self) {
         self.task.abort();
     }
+}
+
+/// A new phone answers the link: what the relay passes on, and what the
+/// phone keeps until it has the value.
+fn answer_link(link: &PairingLink, label: &str) -> (RelayFrame, latch_crypto::pairing::PendingCode) {
+    let decision_key = latch_crypto::decision::SoftwareDecisionKey::generate().public_sec1();
+    let auth_key = latch_crypto::keys::SigningIdentity::generate().public();
+    let device = DeviceDescription::new(label, DevicePlatform::Test, decision_key, &auth_key);
+    let agreement = latch_crypto::keys::AgreementKeypair::generate();
+    let response = latch_crypto::pairing::respond(link, &device, agreement.private()).unwrap();
+    let completed = RelayFrame::PairCompleted {
+        slot_id: SLOT.into(),
+        device: RelayDevice { device_id: device.device_id, auth_key: device.auth_key },
+        handshake: response.handshake,
+    };
+    (completed, response.pending_code)
 }
 
 /// The phone as the relay lists it at a login.
@@ -742,20 +771,7 @@ async fn the_reveal_value_goes_out_again_when_its_frame_may_be_lost() {
         Outcome::PairStarted { slot_id, app_url, .. } if slot_id == SLOT => PairingLink::parse(&app_url).unwrap(),
         other => panic!("{other:?}"),
     };
-    let answer = |label: &str| {
-        let decision_key = latch_crypto::decision::SoftwareDecisionKey::generate().public_sec1();
-        let auth_key = latch_crypto::keys::SigningIdentity::generate().public();
-        let device = DeviceDescription::new(label, DevicePlatform::Test, decision_key, &auth_key);
-        let agreement = latch_crypto::keys::AgreementKeypair::generate();
-        let response = latch_crypto::pairing::respond(&link, &device, agreement.private()).unwrap();
-        let completed = RelayFrame::PairCompleted {
-            slot_id: SLOT.into(),
-            device: RelayDevice { device_id: device.device_id, auth_key: device.auth_key },
-            handshake: response.handshake,
-        };
-        (completed, response.pending_code)
-    };
-    let (completed, pending) = answer("Test phone");
+    let (completed, pending) = answer_link(&link, "Test phone");
     assert!(scripted.reveals().is_empty(), "nothing is revealed before a phone answered");
     scripted.order(Order::Send(completed.clone()));
     scripted.wait_until("the value is sent", |relay| relay.reveals().len() == 1).await;
@@ -767,7 +783,7 @@ async fn the_reveal_value_goes_out_again_when_its_frame_may_be_lost() {
     scripted.order(Order::Send(completed));
     scripted.wait_until("the same answer gets it again", |relay| relay.reveals().len() == 3).await;
     // An answer of another phone gets nothing, and changes nothing.
-    scripted.order(Order::Send(answer("Other phone").0));
+    scripted.order(Order::Send(answer_link(&link, "Other phone").0));
     world.wait_for_log(&["pair.unexpected_answer"]).await;
 
     let reveals = scripted.reveals();
@@ -777,6 +793,41 @@ async fn the_reveal_value_goes_out_again_when_its_frame_may_be_lost() {
     match conn.call(Operation::PairWait { slot_id: SLOT.into() }).await {
         Outcome::PairCode { code, device_label, .. } => assert_eq!((code, device_label), (digits, "Test phone".into())),
         other => panic!("{other:?}"),
+    }
+    world.stop().await;
+}
+
+/// "Later" to a pairing frame is no word against the pairing: the same frame
+/// goes out again, and the user goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_relay_that_puts_off_a_pairing_frame_does_not_end_the_pairing() {
+    let mut world = World::start().await;
+    world.stop_daemon().await;
+    let scripted = ScriptedRelay::start(Vec::new(), Vec::new()).await;
+    scripted.slots_put_off.store(1, Ordering::SeqCst);
+    let settings = common::settings(world.home.path(), Some(&format!("http://{}", scripted.address)));
+    world.daemon = Some(Daemon::start(settings).await.unwrap());
+    world.wait_connected(true).await;
+
+    let conn = Conn::open(&world.socket()).await;
+    let link = match conn.call(Operation::PairStart { referrer: None }).await {
+        Outcome::PairStarted { app_url, .. } => PairingLink::parse(&app_url).unwrap(),
+        other => panic!("the second try got a slot: {other:?}"),
+    };
+    let (completed, pending) = answer_link(&link, "Test phone");
+    scripted.order(Order::Send(completed));
+    scripted.wait_until("the value is sent", |relay| relay.reveals().len() == 1).await;
+    for (code, tries) in [(ErrorCode::RateLimited, 2), (ErrorCode::Internal, 3)] {
+        let reference = Some(SLOT.to_owned());
+        scripted.order(Order::Send(RelayFrame::Error { code, message: "scripted".into(), reference }));
+        scripted.wait_until("the value is sent again", |relay| relay.reveals().len() == tries).await;
+    }
+    let reveals = scripted.reveals();
+    assert!(reveals.iter().all(|value| *value == reveals[0]));
+    let digits = pending.reveal(&reveals[2]).unwrap();
+    match conn.call(Operation::PairWait { slot_id: SLOT.into() }).await {
+        Outcome::PairCode { code, .. } => assert_eq!(code, digits),
+        other => panic!("the pairing goes on: {other:?}"),
     }
     world.stop().await;
 }
