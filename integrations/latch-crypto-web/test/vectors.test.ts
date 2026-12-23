@@ -273,12 +273,12 @@ function envelopePhone(overrides: { workstationId?: string; deviceId?: string; s
 test("envelope.json: the workstation's signed messages open, in order, and only once", () => {
   let state = envelopePhone();
   const messages = envelope.signed_messages.messages;
-  assert.equal(messages.length, 5);
+  assert.equal(messages.length, 7);
   // One of them is sealed with its payload compressed. It is opened by the
   // same call, and what the app gets does not say which form it had.
   assert.deepEqual(
     messages.map((vector: Vectors) => vector.compression),
-    [0, 0, 0, 0, 1],
+    [0, 0, 0, 0, 0, 0, 1],
   );
   for (const [index, vector] of messages.entries()) {
     const sent = JSON.parse(vector.message);

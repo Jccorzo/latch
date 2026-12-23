@@ -496,11 +496,6 @@ pub fn run_complete_event() -> Event {
     }
 }
 
-/// The identifier of the example message that is not an event.
-pub fn message_id() -> String {
-    id(latch_proto::ids::MESSAGE_PREFIX, 13)
-}
-
 /// A decision of the given kind that answers `event`, with no optional
 /// fields set.
 pub fn decision(event: &Event, kind: DecisionKind, presence: UserPresence) -> Decision {

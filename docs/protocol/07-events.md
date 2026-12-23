@@ -76,7 +76,6 @@ Vectors: `vectors/action-digest.json`.
 | `loop_info` | no | Why the loop detector fired |
 | `run_summary` | no | How a run ended |
 | `attention` | no | For `ATTENTION`: what the agent needs from its user |
-| `resolves_event_id` | no | For `EVENT_RESOLVED`: the event that was decided elsewhere |
 | `capabilities` | default: all `false` | What the adapter can carry out |
 | `suggested_grants` | default: empty; left out when empty | For an `APPROVAL_REQUEST`: the pattern grants the workstation is willing to give with `APPROVE_PATTERN`. See [`suggested_grants`](#suggested_grants) |
 | `integrity` | yes | Hashes and times that bind a decision to this event |
@@ -95,7 +94,6 @@ going by the field names and comments; the code does not enforce it.
 | `LOOP_DETECTED` | The loop, hang or burn detector fired | `loop_info` | `PAUSE`, `STEER`, `KILL`, `CONTINUE` |
 | `RUN_COMPLETE` | The agent stopped | `run_summary` | none: informational |
 | `ATTENTION` | The agent needs its user: it waits for an answer, or has something to say | `attention` | none: informational |
-| `EVENT_RESOLVED` | An earlier event was decided elsewhere | `resolves_event_id` | none: clears the earlier event on other devices |
 
 ### Accepted decisions
 
@@ -741,34 +739,6 @@ stopped.
   "attention": {
     "message": "Waiting for your answer: which branch should I rebase onto?"
   },
-  "capabilities": {
-    "can_block": false,
-    "can_steer": false,
-    "can_edit_args": false,
-    "can_cancel": false
-  },
-  "integrity": {
-    "action_sha256": null,
-    "pre_image_tree_sha256": null,
-    "issued_at_unix_ms": 1800000000000,
-    "expires_at_unix_ms": 1800001800000
-  }
-}
-```
-
-### `EVENT_RESOLVED`
-
-<!-- include: examples/events/event-resolved.json -->
-```json
-{
-  "schema_version": "1.0",
-  "event_id": "evt_00000000000000000000000011",
-  "event_type": "EVENT_RESOLVED",
-  "workstation": {
-    "id": "wks_00000000000000000000000001",
-    "label": "Test laptop & café"
-  },
-  "resolves_event_id": "evt_00000000000000000000000004",
   "capabilities": {
     "can_block": false,
     "can_steer": false,

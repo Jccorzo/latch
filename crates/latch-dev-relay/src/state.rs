@@ -28,7 +28,6 @@ use crate::Limits;
 const MAX_HANDSHAKE_BYTES: usize = 4096;
 /// Length of the value a workstation reveals during pairing.
 const PAIRING_REVEAL_BYTES: usize = 32;
-/// Largest identifier of any kind.
 /// Most entries that are not events (messages, and the word that an event
 /// is over) kept for one device. When one more arrives, the oldest is
 /// dropped.
