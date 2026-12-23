@@ -1240,6 +1240,52 @@ say what `t` means, whether the relay echoes it, or how often to ping.
 
 ## Summary of frames
 
+## Limits and times in one place
+
+What a relay has to keep, for whoever writes one. The column "Name" is the
+constant in `latch_proto`; a test compares it with this table. The rule itself
+is in the section that the last column names. Limits of texts and lists inside
+an event or a decision do not concern a relay, which cannot read them.
+
+| What | Value | Name | Where |
+|:--|:--|:--|:--|
+| Most decisions of one device for one event that are not acknowledged | 5 | `MAX_UNACKNOWLEDGED_DECISIONS` | [`decision`](#decision-relay-to-workstation) |
+| Most messages of one device that are not acknowledged | 10 | `MAX_UNACKNOWLEDGED_MESSAGES` | [`message`](#message-relay-to-workstation) |
+| Fewest messages in a day that a relay takes, for one device in one direction | 200 | `MIN_MESSAGES_PER_DAY` | [Messages in a day](#messages-in-a-day) |
+| Longest time a message may be held | 24 hours | `MAX_MESSAGE_LIFETIME_MS` | [`message.send`](#messagesend-workstation-to-relay) |
+| How long the end of an event is kept for a device | 24 hours | `RESULT_LIFETIME_MS` | [`event.resolved`](#eventresolved-workstation-to-relay) |
+| How long after its expiry an event's end is still taken, and the same envelope is answered 204 | 10 minutes | `RESULT_GRACE_MS` | [`event.resolved`](#eventresolved-workstation-to-relay), [05-phone-api.md](05-phone-api.md#post-v1eventsevent_iddecision) |
+| Longest life of a command | 10 minutes | `MAX_COMMAND_LIFETIME_MS` | [04-decisions.md](04-decisions.md#stopping-an-agent-at-any-time) |
+| How far two clocks may differ | 5 minutes | `MAX_CLOCK_SKEW_MS` | [05-phone-api.md](05-phone-api.md#what-the-relay-checks) |
+| Shortest time between two "session broken" notices about a device | 10 minutes | `SESSION_BROKEN_MIN_INTERVAL_MS` | [03-envelope.md](03-envelope.md#when-a-notice-is-sent) |
+| Largest blob a relay has to take | 5,000,000 bytes | `BLOB_MAX_BYTES` | [`blob.request`](#blobrequest-workstation-to-relay) |
+| Longest token of a push registration | 4,096 bytes | `PUSH_TOKEN_MAX_BYTES` | [05-phone-api.md](05-phone-api.md#pushregistration) |
+| Longest `app_id` | 155 bytes | `PUSH_APP_ID_MAX_BYTES` | [05-phone-api.md](05-phone-api.md#pushregistration) |
+| Longest push address of a browser | 2,048 bytes | `PUSH_ENDPOINT_MAX_BYTES` | [05-phone-api.md](05-phone-api.md#pushregistration) |
+| Most Live Activities in a registration | 8 | `LIVE_ACTIVITY_UPDATES_MAX` | [05-phone-api.md](05-phone-api.md#pushregistration) |
+| Largest envelope that travels in its push | 2,631 bytes | `PUSH_ENVELOPE_MAX_BYTES` | [05-phone-api.md](05-phone-api.md#size) |
+| Longest identifier | 64 characters | `MAX_ID_LEN` | [00-conventions.md](00-conventions.md#identifiers) |
+
+These are not fixed by the protocol. They are what the reference programs do,
+and another relay may choose other values:
+
+| What | Value |
+|:--|:--|
+| Reference relay: life of a pairing slot; of an address for a blob | 5 minutes; 1 hour |
+| Reference relay: largest frame; envelope; body of a decision request; body of a registration or pairing request | 1 MiB; 96 KiB; 128 KiB; 64 KiB |
+| Reference relay: devices in one `event.send` | 16 |
+| Reference relay: entries it keeps for one device | 1000 events, 512 others |
+| Reference relay: entries in one answer to the events request | 50 |
+| Reference relay: messages in a day, for one device in one direction | 1000 |
+| Reference relay: taken messages, decisions and ended events it remembers, of each | 8192, for 24 hours |
+| Reference relay: frames or requests on one connection | 200 at once, then 100 a second |
+| Reference workstation: without an answer to a frame it starts a new connection | after 3 seconds, then twice as long each time, up to 5 minutes |
+| Reference workstation: after `rate_limited` or `internal` it sends the frame again | after 2 seconds, then twice as long each time, up to 1 minute for events and 10 minutes for messages |
+| Reference workstation: waits for the next frame of a `backlog` | 30 seconds, and 2 minutes for all of it |
+| Reference workstation: a new request waits for a `backlog` | 2 seconds, at most a tenth of its own time |
+| Reference workstation: keeps a stop for the session's next request | 1 hour |
+| Reference workstation: goes on stopping a session's requests after a stop | 30 seconds |
+
 | `type` | From | Purpose |
 |:--|:--|:--|
 | `challenge` | relay | Opens the login |
