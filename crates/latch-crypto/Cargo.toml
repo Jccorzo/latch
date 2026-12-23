@@ -32,6 +32,11 @@ x25519-dalek.workspace = true
 ed25519-dalek.workspace = true
 p256.workspace = true
 snow.workspace = true
+# Raw DEFLATE for the compressed form of an envelope's payload
+# (`docs/protocol/03-envelope.md`). Pure Rust with no unsafe code, and it
+# builds for `wasm32-unknown-unknown`. Without its default features nothing
+# else comes with it but a checksum crate it does not use here.
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 
 [dev-dependencies]
 # This crate's own tests sign decisions with the software key.

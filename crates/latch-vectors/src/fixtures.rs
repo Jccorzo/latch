@@ -220,6 +220,49 @@ pub fn approval_event(risk_level: RiskLevel) -> Event {
 pub const SAMPLE_DIFF: &str =
     "--- a/src/retry.rs\n+++ b/src/retry.rs\n@@ -1,3 +1,3 @@\n fn retries() -> u32 {\n-    3\n+    5\n }\n";
 
+/// A unified diff of `lines` changed lines, of the kind an agent's edit
+/// makes: several hunks, lines that differ from each other. It is text a
+/// compressor finds as much to do with as with a real diff, not one line
+/// repeated.
+pub fn long_diff(lines: usize) -> String {
+    const NAMES: [&str; 8] = ["retries", "timeout", "backoff", "jitter", "deadline", "attempts", "budget", "window"];
+    const TYPES: [&str; 4] = ["u32", "u64", "Duration", "f64"];
+    let mut diff = String::from("--- a/src/retry.rs\n+++ b/src/retry.rs\n");
+    for line in 0..lines {
+        if line % 9 == 0 {
+            diff.push_str(&format!("@@ -{0},9 +{0},9 @@ impl Policy {{\n", 12 + line * 4));
+        }
+        let name = NAMES[line % NAMES.len()];
+        let kind = TYPES[(line / 3) % TYPES.len()];
+        let number = (line * 37 + 11) % 97;
+        match line % 3 {
+            0 => {
+                diff.push_str(&format!("-    pub fn {name}_{line}(&self) -> {kind} {{ self.{name}.max({number}) }}\n"))
+            }
+            1 => diff.push_str(&format!(
+                "+    pub fn {name}_{line}(&self) -> {kind} {{ self.limit({number}, \"{name}\") }}\n"
+            )),
+            _ => diff.push_str(&format!("     // {name}: at most {number} per {kind}, checked in `validate`\n")),
+        }
+    }
+    diff
+}
+
+/// The example approval request with a diff of 40 changed lines: too long
+/// for a push as it is, and short enough once compressed.
+pub fn approval_event_with_long_inline_diff() -> Event {
+    let mut event = approval_event(RiskLevel::High);
+    event.diff_summary = Some(DiffSummary {
+        files_changed: 1,
+        insertions: 13,
+        deletions: 14,
+        paths: vec!["src/retry.rs".into()],
+        inline_hunks: Some(InlineHunks { encoding: HunkEncoding::Plain, data: long_diff(40).into_bytes() }),
+        ..DiffSummary::default()
+    });
+    event
+}
+
 /// The example approval request with the largest inline diff an event may
 /// carry: [`INLINE_PATCH_MAX_BYTES`] of patch. Used to show that such an
 /// event still fits in a push.

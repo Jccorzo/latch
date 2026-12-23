@@ -545,6 +545,33 @@ fn messages_this_version_cannot_use_still_move_the_session() {
 }
 
 #[test]
+fn a_compressed_envelope_is_opened_by_the_same_call() {
+    let (mut workstation, mut phone) = pair();
+    let mut event = workstation.event(ProtoRiskLevel::Low);
+    event.action.as_mut().unwrap().command = Some("cargo test --workspace ".repeat(200));
+    let message = serde_json::to_vec(&WorkstationMessage::Event { event: Box::new(event.clone()) }).unwrap();
+
+    // The same message twice: once as it is, once compressed. The phone
+    // makes no difference between them.
+    let plain = workstation.seal_text(&message);
+    let compressed = workstation.seal_text_compressed(&message);
+    assert!(compressed.len() < plain.len() / 4, "{} against {}", compressed.len(), plain.len());
+    let (first, first_json) = phone.open_event(&plain);
+    let (second, second_json) = phone.open_event(&compressed);
+    assert_eq!(first, second);
+    assert_eq!(first_json, second_json);
+    assert_eq!(session_info(phone.state.clone()).unwrap().generation, 2);
+    // A compressed envelope is used up like any other.
+    assert_eq!(phone.open(&compressed).err(), Some(LatchError::Replay));
+
+    // A forged message does not become acceptable by being compressed.
+    let mut forger = workstation.session.clone();
+    let forged = forger.seal_signed_deflated(&message, &|_| [0u8; 64]).unwrap();
+    assert_eq!(phone.open(&forged).err(), Some(LatchError::ForgedMessage));
+    assert!(phone.open(&workstation.seal_text_compressed(&message)).is_ok());
+}
+
+#[test]
 fn the_events_response_is_read_and_ordered() {
     let (mut workstation, mut phone) = pair();
     let paired = workstation.seal_paired();
