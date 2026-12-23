@@ -893,6 +893,43 @@ because any of them may have arrived.
 - An answer that the user gives after the stop is not an older one. It is sent
   as usual.
 
+### An answer given without a connection
+
+A user may answer while the phone has no connection, and the system may end
+the app before the connection is back. A phone MAY keep such an answer and
+send it later. An approval that goes out after the user changed their mind
+lets the action run, so four rules hold:
+
+1. **Only a signed answer is kept.** `user_presence` says what the phone
+   checked at the moment the user answered. An answer without its signature
+   stays in memory: after a restart the phone asks the user again.
+2. **An event has one kept answer at the most.** When the user answers the
+   event again, the new answer takes the place of the old one in one write.
+3. **A stop deletes the kept answers of its session**, in the write that
+   stores the stop ([above](#when-the-user-takes-an-answer-back)).
+4. **Sealing moves the answer, in one write.** The phone seals it with the
+   session as it is at that moment, not as it was when the user answered. The
+   sealed envelope and the new session state go in, and the kept answer goes
+   out. When the app ends before that write, nothing was sent, and the answer
+   is sealed again. When it ends after it, the same envelope is sent again. If
+   both were kept, one answer would be sealed twice, and the phone would read
+   `too_late` about an answer that counted.
+
+Besides:
+
+- A kept answer holds what the event says and a signature that counts. The
+  phone keeps it as it keeps its session state: encrypted, on this device
+  only, and not in a backup.
+- Nobody but the phone knows of it. The phone says "not sent yet", never
+  "approved", and the user can take the answer back.
+- With a connection again, the phone asks for the waiting events first: the
+  event may be over.
+- The phone deletes the answer when the event is over or its
+  `expires_at_unix_ms` has passed, and with the pairing. It looks for such
+  answers at every start, and not only when the connection comes back.
+- A signed stop may be kept in the same way, for the ten minutes it counts.
+  Until it is sent, the phone says that the agent was not told to stop.
+
 ### Two checks the caller must make
 
 `check` has no memory and cannot see the disk. The code that calls it MUST

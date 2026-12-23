@@ -776,45 +776,39 @@ event is over and each has its result, or a day after the event's expiry.
 #### An answer given without a connection
 
 A user may answer while the phone has no connection, and the system may end
-the app before it is back. So that the answer is not lost, the app may store
-it: `prepared.prepared`, the signature and its encoding, with the event's
-identifier. **The app stores it as it stores the session state**: encrypted,
-on this device only, excluded from backups and sync, under a key that the
-system's key store holds or that cannot be exported.
+the app before it is back. The app may store such an answer and send it later.
+**The four rules for it, and why they matter, are in
+`docs/protocol/04-decisions.md`, "An answer given without a connection"**:
+only a signed answer is stored, an event has one at the most, a stop deletes
+those of its session, and sealing moves the answer in one write. With this
+library that is:
 
-- **Only a signed answer is stored.** `userPresence` says what the app checked
-  when the user answered. A prepared decision without its signature stays in
-  memory: after a restart the app asks the user again.
-- **It is not sent, and nobody but this phone knows of it.** Say "not sent
-  yet", never "approved", and let the user take it back.
-- **An event has one stored answer at the most.** When the user answers the
-  event again, the new answer takes the place of the old one in one write.
-  **When the user stops the agent, delete the stored answers of that session
-  first**, in the write that stores the stop. An approval sent after the user
-  changed their mind lets the action run.
-- **With a connection again**, ask for the waiting events first
+- **What to store**: `prepared.prepared`, the signature and its encoding, with
+  the event's identifier, its session and its `expiresAtUnixMs`. Store it as
+  the session state is stored: encrypted, on this device only, excluded from
+  backups and sync, under a key that the system's key store holds or that
+  cannot be exported. A prepared decision without its signature stays in
+  memory.
+- **When there is a connection again**, ask for the waiting events first
   (`eventsRequest`): one of them may be over. Then, under the session lock,
   call `finishDecision` with the state **as it is stored now**, not the one
   from when the user answered. A prepared decision does not depend on the
   state: other envelopes may have been opened and sealed in between.
-- **Sealing moves the answer, in one write**: `sealed.newState`,
-  `sealed.request` and the nonce go in, and the stored answer goes out. When the app ends before that write, nothing was sent and the
-  answer is sealed again. When it ends after it, the same request is sent
-  again, by the rules below. If both were kept, one answer would be sealed
-  twice, and the phone would be told `tooLate` about an answer that counted.
+- **The one write** after it: `sealed.newState`, `sealed.request` and
+  `sealed.decisionNonce` go in, and the stored answer goes out. From then on
+  the rules [below](#when-the-relay-does-not-take-a-decision) hold.
 - `finishDecision` checks everything again, by the clock of that moment.
   Whatever it refuses is deleted, and the user is told that the answer was
   not sent: `EventExpired` (too late), `WrongSession` and `InvalidSignature`
   (the phone was paired again), `InvalidArgument` (an update of the app reads
   another form of `prepared`).
-- **Delete it** also when the event is over (a `decisionResult` with
+- **When to delete it**: when the event is over (a `decisionResult` with
   `eventOver`, an entry of type `resolved`, a `clear` push), when its
-  `expiresAtUnixMs` has passed, and with the pairing. Look for such answers
-  at every start of the app, not only when the network comes back.
+  `expiresAtUnixMs` has passed, and with the pairing.
 
-A signed stop may be stored in the same way, for the ten minutes it counts:
-the relay refuses it after that. Until it was sent, say that the agent was not
-stopped.
+A signed stop is stored in the same way, with `finishCommand` in place of
+`finishDecision`, for the ten minutes it counts: the relay refuses it after
+that.
 
 #### When the relay does not take a decision
 
