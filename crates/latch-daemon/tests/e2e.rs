@@ -14,7 +14,7 @@ use common::{blocking, fake_secret, Conn, Gate, Proxy, World, STEP};
 use latch_daemon::config::FixedPresence;
 use latch_daemon::store::StoreError;
 use latch_daemon::{Daemon, StartError};
-use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence};
+use latch_proto::decision::{DecisionKind, DecisionRef, GrantScope, PatternGrant, SignedDecision, UserPresence};
 use latch_proto::event::{AgentInfo, Capabilities, EventType, RiskLevel, RunSummary};
 use latch_proto::local::{
     AwayMode, AwayReason, DecidedBy, GateMode, GateOutcome, LocalErrorCode, Notice, Operation, Outcome,
@@ -728,6 +728,39 @@ async fn every_decision_is_acknowledged_and_a_repeat_is_not_acted_on_twice() {
     assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
     assert_eq!(count_in_log(&world, "session.broken.sent"), 0);
 
+    world.stop().await;
+}
+
+/// The workstation is away. The user approves, thinks again and denies. The
+/// first answer counts, because a decision cannot be taken back, and the
+/// phone reads which one it was: "accepted" must not be shown as "denied".
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_phone_that_answered_twice_reads_which_answer_counted() {
+    let relay = latch_dev_relay::Relay::spawn(latch_dev_relay::Config::default()).await.unwrap();
+    let proxy = Proxy::start(relay.local_addr).await;
+    let home = tempfile::tempdir().unwrap();
+    let daemon = Daemon::start(common::settings(home.path(), Some(&proxy.base_url))).await.unwrap();
+    let world = World { relay, home, daemon: Some(daemon), phones: tempfile::tempdir().unwrap() };
+    world.wait_connected(true).await;
+    let phone = world.pair("Test phone").await;
+    let second = world.pair("Second phone").await;
+    let gate = world.gate(Gate::bash(MEDIUM));
+    let event = phone.next_event().await;
+
+    proxy.cut_and_block();
+    world.wait_connected(false).await;
+    let approval = phone.decide(&event, DecisionKind::Approve, DecideOptions::default()).await.unwrap();
+    let denial = phone.decide(&event, DecisionKind::Deny, DecideOptions::default()).await.unwrap();
+    proxy.unblock();
+
+    assert_eq!(verdict(&answer(gate).await), (Verdict::Allow, DecidedBy::Phone));
+    // In either order: one comes with the end of the event, one as a message.
+    let mut seen = vec![phone.wait_result_about(&event.event_id).await, phone.wait_result_about(&event.event_id).await];
+    seen.sort_by_key(|(outcome, _)| *outcome == DecisionOutcome::TooLate);
+    let about = |signed: &SignedDecision| Some(DecisionRef::from(&signed.decision));
+    assert_eq!(seen, [(DecisionOutcome::Accepted, about(&approval)), (DecisionOutcome::TooLate, about(&denial))]);
+    // The other phone sent nothing, and reads of no decision of its own.
+    assert_eq!(second.wait_result_about(&event.event_id).await, (DecisionOutcome::Resolved, None));
     world.stop().await;
 }
 

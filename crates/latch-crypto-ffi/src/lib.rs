@@ -63,8 +63,8 @@ pub use decision::{finish_decision, prepare_decision};
 pub use error::LatchError;
 pub use keys::{create_device_keys, DeviceKeys};
 pub use message::{
-    event_summary, open_envelope, BlobSummary, DecisionKind, DecisionOutcome, EndedBy, EventSummary, EventType,
-    IncomingMessage, OpenedEnvelope, RefusalReason, RiskLevel,
+    event_summary, open_envelope, BlobSummary, DecisionKind, DecisionOutcome, DecisionRef, EndedBy, EventSummary,
+    EventType, IncomingMessage, OpenedEnvelope, RefusalReason, RiskLevel,
 };
 pub use notice::{
     check_session_broken, finish_session_broken, prepare_session_broken, session_broken_request, SessionBroken,

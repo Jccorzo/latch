@@ -14,7 +14,7 @@
 //! | `event <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request |
 //! | `notice <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request whose agent cannot be held back |
 //! | `decision <request body>` | `accepted <kind> <presence>` or `refused <why>` |
-//! | `refuse` | `envelope <bytes>`: tells the phone that its decision for the last event was refused for lack of a biometric check |
+//! | `refuse` | `envelope <bytes>`: tells the phone that its last decision was refused for lack of a biometric check |
 //! | `stop <request body>` | `envelope <bytes>`: the result of the stop, once its check has passed |
 //!
 //! Anything that goes wrong is answered with `error <why>`.
@@ -24,6 +24,7 @@ use std::io::{BufRead, Write};
 use latch_crypto::keys::SigningIdentity;
 use latch_crypto::pairing::{AcceptedPairing, PairingOffer};
 use latch_proto::command::CommandOutcome;
+use latch_proto::decision::DecisionRef;
 use latch_proto::event::{Action, AgentInfo, Capabilities, Event, EventType, Integrity, RiskLevel, WorkstationRef};
 use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
 use latch_proto::pairing::PairingLink;
@@ -40,6 +41,8 @@ struct Workstation {
     offer: Option<PairingOffer>,
     pairing: Option<AcceptedPairing>,
     event: Option<Event>,
+    /// The last decision that was opened.
+    decision: Option<DecisionRef>,
 }
 
 impl Workstation {
@@ -147,6 +150,7 @@ impl Workstation {
                 else {
                     return Err("the phone sent a message of an unknown type".to_owned());
                 };
+                self.decision = Some(DecisionRef::from(&decision.decision));
                 // The same check the daemon runs before it lets an action go.
                 match latch_crypto::decision::check(
                     event,
@@ -171,6 +175,7 @@ impl Workstation {
                     reason: Some(RefusalReason::PresenceRequired),
                     event_over: false,
                     decided_by: None,
+                    about: self.decision.clone(),
                 })
             }
             "stop" => {
@@ -223,7 +228,8 @@ fn main() {
     let link = offer.link().clone();
     let _ = writeln!(out, "link {}", link.to_app_url());
     let _ = out.flush();
-    let mut workstation = Workstation { identity, link, offer: Some(offer), pairing: None, event: None };
+    let mut workstation =
+        Workstation { identity, link, offer: Some(offer), pairing: None, event: None, decision: None };
     for line in std::io::stdin().lock().lines() {
         let Ok(line) = line else { break };
         let answer = workstation.answer(line.trim()).unwrap_or_else(|why| format!("error {why}"));

@@ -3,5 +3,9 @@
   "event_id": "evt_00000000000000000000000004",
   "outcome": "accepted",
   "event_over": true,
-  "decided_by": "this_device"
+  "decided_by": "this_device",
+  "about": {
+    "decision": "APPROVE",
+    "nonce": "oKGio6SlpqeoqaqrrK2urw"
+  }
 }

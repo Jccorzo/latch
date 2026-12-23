@@ -235,7 +235,9 @@ check(try sessionInfo(state: state).generation == 7)
 // The workstation says it refused a decision.
 let fourth = try openEnvelope(state: state, envelope: unhex(workstation.ask("refuse", "envelope")))
 state = fourth.newState
-guard case let .decisionResult(refusedEventId, refusedOutcome, refusedReason, refusedOver, refusedBy) = fourth.message
+guard
+    case let .decisionResult(refusedEventId, refusedOutcome, refusedReason, refusedOver, refusedBy, refusedAbout) =
+        fourth.message
 else {
     check(false, "expected a refused decision")
     exit(1)
@@ -243,6 +245,7 @@ else {
 check(refusedEventId == noticeSummary.eventId)
 check(refusedOutcome == .refused && !refusedOver)
 check(refusedReason == .presenceRequired && refusedBy == nil)
+check(refusedAbout == DecisionRef(decision: .approve, decisionNonce: sealedSeen.decisionNonce))
 check(try sessionInfo(state: state).generation == 8)
 
 // The user stops the agent, with no event that waits. The keystore signs the

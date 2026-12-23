@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::command::{CommandOutcome, CommandRefusal, SignedCommand};
-use crate::decision::SignedDecision;
+use crate::decision::{DecisionRef, SignedDecision};
 use crate::encoding::put_field;
 use crate::event::Event;
 use crate::ids::is_valid_id;
@@ -1053,6 +1053,12 @@ pub enum WorkstationMessage {
         /// and when the workstation does not know.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decided_by: Option<EndedBy>,
+        /// The decision of this device that `outcome` speaks of. Present
+        /// for `accepted`, `refused` and `too_late`, absent for `resolved`.
+        /// It says what the workstation carried out or refused, whatever
+        /// the user tapped last.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        about: Option<DecisionRef>,
     },
     /// The result of a command, for the device that sent it.
     ///
@@ -1121,6 +1127,8 @@ crate::unknown::unknown_typed!(
 
 #[cfg(test)]
 mod tests {
+    use crate::decision::DecisionKind;
+
     use super::*;
 
     fn web_push_json(change: impl Fn(&mut serde_json::Value)) -> serde_json::Value {
@@ -1475,6 +1483,7 @@ mod tests {
             reason: Some(RefusalReason::PresenceRequired),
             event_over: false,
             decided_by: None,
+            about: Some(DecisionRef { decision: DecisionKind::EditArgs, nonce: vec![0xff; 16] }),
         };
         assert_eq!(
             serde_json::to_value(&message).unwrap(),
@@ -1483,7 +1492,8 @@ mod tests {
                 "event_id": "evt_1",
                 "outcome": "refused",
                 "reason": "presence_required",
-                "event_over": false
+                "event_over": false,
+                "about": {"decision": "EDIT_ARGS", "nonce": "_____________________w"}
             })
         );
     }

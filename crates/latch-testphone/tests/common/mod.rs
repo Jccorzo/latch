@@ -12,7 +12,7 @@ use latch_crypto::decision::DecisionError;
 use latch_crypto::keys::{verify_signature, SigningIdentity};
 use latch_crypto::pairing::{AcceptedPairing, PairingOffer};
 use latch_crypto::session::Session;
-use latch_proto::decision::{GrantScope, PatternGrant, SignedDecision};
+use latch_proto::decision::{Decision, DecisionRef, GrantScope, PatternGrant, SignedDecision};
 use latch_proto::encoding::b64_decode;
 use latch_proto::event::*;
 use latch_proto::ids::{new_id, unix_ms, EVENT_PREFIX};
@@ -354,13 +354,14 @@ impl Workstation {
     /// Tells the phone that its decision for an event was refused, in a
     /// message that is not an event. The event stays open. Returns the
     /// envelope and its place in the relay's counter.
-    pub fn refuse(&mut self, event_id: &str, reason: latch_proto::phone::RefusalReason) -> (u64, Vec<u8>) {
+    pub fn refuse(&mut self, decision: &Decision, reason: latch_proto::phone::RefusalReason) -> (u64, Vec<u8>) {
         let envelope = self.seal(&WorkstationMessage::DecisionResult {
-            event_id: event_id.to_owned(),
+            event_id: decision.event_id.clone(),
             outcome: DecisionOutcome::Refused,
             reason: Some(reason),
             event_over: false,
             decided_by: None,
+            about: Some(DecisionRef::from(decision)),
         });
         let seq = self.relay.enqueue_entry(&self.device_id(), EntryType::Message, "msg_refusal", envelope.clone());
         (seq, envelope)
@@ -374,6 +375,7 @@ impl Workstation {
             reason: None,
             event_over: true,
             decided_by: Some(decided_by),
+            about: None,
         });
         self.relay.enqueue_entry(&self.device_id(), EntryType::Resolved, event_id, envelope);
     }

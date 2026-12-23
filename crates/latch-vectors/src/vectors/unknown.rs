@@ -293,6 +293,7 @@ pub fn generate() -> UnknownFile {
                 reason: Some(RefusalReason::Unknown(UNKNOWN_REASON.into())),
                 event_over: false,
                 decided_by: Some(EndedBy::Unknown("nobody_yet".into())),
+                about: None,
             }),
         ),
         case(

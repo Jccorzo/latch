@@ -13,7 +13,7 @@ use latch_daemon::config::{RelayUrl, Settings};
 use latch_daemon::Daemon;
 use latch_dev_relay::{Relay, RelayHandle};
 use latch_proto::command::{CommandOutcome, CommandRefusal};
-use latch_proto::decision::{DecisionKind, SignedDecision};
+use latch_proto::decision::{DecisionKind, DecisionRef, SignedDecision};
 use latch_proto::event::{AgentInfo, Capabilities, Event};
 use latch_proto::local::{ActionInput, DaemonStatus, GateOutcome, Operation, Outcome};
 use latch_proto::phone::{DecisionOutcome, EndedBy, RefusalReason};
@@ -397,6 +397,17 @@ impl Phone {
             Item::DecisionResult { outcome, reason, event_over, decided_by, .. } => {
                 (outcome, reason, event_over, decided_by)
             }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// As [`Phone::wait_result`], and which decision the result is about.
+    pub async fn wait_result_about(&self, event_id: &str) -> (DecisionOutcome, Option<DecisionRef>) {
+        let event_id = event_id.to_owned();
+        let found =
+            self.wait_for(move |item| matches!(item, Item::DecisionResult { event_id: id, .. } if *id == event_id));
+        match found.await {
+            Item::DecisionResult { outcome, about, .. } => (outcome, about),
             other => panic!("{other:?}"),
         }
     }

@@ -204,6 +204,24 @@ pub struct DecisionSignature {
     pub sig: Vec<u8>,
 }
 
+/// Names one decision to the device that sent it: a device may answer an
+/// event more than once, and has to know which answer a result is about.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DecisionRef {
+    /// What the decision said.
+    pub decision: DecisionKind,
+    /// The decision's `nonce`, base64url.
+    #[serde(with = "crate::encoding::b64")]
+    #[schemars(with = "String")]
+    pub nonce: Vec<u8>,
+}
+
+impl From<&Decision> for DecisionRef {
+    fn from(decision: &Decision) -> DecisionRef {
+        DecisionRef { decision: decision.decision, nonce: decision.nonce.clone() }
+    }
+}
+
 /// Most line comments in one decision.
 pub const MAX_COMMENTS: usize = 32;
 

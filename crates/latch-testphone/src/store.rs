@@ -4,7 +4,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-use latch_proto::decision::DecisionKind;
+use latch_proto::decision::DecisionRef;
 use latch_proto::encoding::b64;
 use latch_proto::event::Event;
 use serde::{Deserialize, Serialize};
@@ -25,7 +25,7 @@ pub struct PendingEvent {
     pub event: Event,
     /// The last decision the relay accepted for this event. The event stays
     /// until it is resolved, because the workstation may refuse the decision.
-    pub answered: Option<DecisionKind>,
+    pub answered: Option<DecisionRef>,
 }
 
 /// Everything the phone remembers. The keys are in clear text: this is a

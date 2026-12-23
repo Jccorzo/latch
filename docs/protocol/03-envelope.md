@@ -581,7 +581,7 @@ by accident.
 | `event`, type `APPROVAL_REQUEST`, `DIFF_REVIEW`, `LOOP_DETECTED` | Yes | Decides. The decision is signed over the event's identifier and hashes, and the user chooses it from what the event shows |
 | `event`, type `RUN_COMPLETE`, `ATTENTION` | Yes | Goes back to the workstation |
 | `event`, a type this version does not know | Yes | Sees that there is an event this version cannot show |
-| `decision_result` | Yes | Learns how an event ended, or that a decision did not count and decides again |
+| `decision_result` | Yes | Learns which of their decisions counted and how an event ended, or that a decision did not count and decides again |
 | `command_result` | Yes | Believes that an agent is stopped, or will be |
 | A message type this version does not know | Yes | Nothing: the phone ignores it after the check. The session moves, as for any message |
 

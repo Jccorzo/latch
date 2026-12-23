@@ -442,8 +442,8 @@ for queued in response.entries {                         // lowest seq first
             switch opened.message {
             case .paired(let workstationId, let label):  markPaired(workstationId, label)
             case .event(let summary, let eventJson):     show(summary, eventJson)
-            case .decisionResult(let id, let outcome, let reason, let over, let by):
-                showResult(id, outcome, reason, over, by)
+            case .decisionResult(let id, let outcome, let reason, let over, let by, let about):
+                showResult(id, outcome, reason, over, by, about)
             case .commandResult(let id, let outcome, let reason, let until):
                 showStop(id, outcome, reason, until)
             case .unsupported(let reason):               log(reason)   // newState is stored; ignore the message
@@ -479,7 +479,7 @@ when (val message = opened.message) {
     is IncomingMessage.Paired -> markPaired(message.workstationId, message.workstationLabel)
     is IncomingMessage.Event -> show(message.summary, message.eventJson)
     is IncomingMessage.DecisionResult ->
-        showResult(message.eventId, message.outcome, message.reason, message.eventOver, message.decidedBy)
+        showResult(message.eventId, message.outcome, message.reason, message.eventOver, message.decidedBy, message.about)
     is IncomingMessage.CommandResult ->
         showStop(message.commandId, message.outcome, message.reason, message.untilUnixMs)
     is IncomingMessage.Unsupported -> log(message.reason)
@@ -573,11 +573,21 @@ when (val message = opened.message) {
 
   | `outcome` | Say |
   |:--|:--|
-  | `accepted` | The decision counted |
+  | `accepted` | The decision that `about` names counted: "approved" when `about.decision` is `approve` |
   | `refused` | It did not count, and why (`reason`). With `eventOver` false the event still waits: show it as unanswered again |
-  | `tooLate` | It came after the event was over, and changed nothing. `decidedBy` says how the event ended |
+  | `tooLate` | It came after the event was over, and changed nothing. How the event ended is in another result, `resolved` or `accepted`, or not known |
   | `resolved` | The event is over, and no decision of this phone ended it |
   | `unknown` | Nothing about the decision |
+
+  **`about` says which answer the result is for**: `about.decisionNonce` is
+  the `decisionNonce` that `finishDecision` returned. Keep that value with
+  every answer you send. A user can answer an event twice before the
+  workstation has read the first answer, for example approve and then deny.
+  Then the approval counts and the action runs. The app gets `accepted` about
+  the approval and `tooLate` about the denial, and must not show "denied". So
+  show what `about.decision` says, not what was tapped last. Before you send a
+  second answer to an event whose first has no result yet, say that the first
+  one may count, and offer to stop the agent.
 
   Go by `eventOver`, never by `outcome`, to decide whether the event is
   finished. A result can come twice, and a refusal can come after the event
@@ -1411,7 +1421,7 @@ for (const queued of answer.entries) {
       return { state: opened.newState, result: opened.message };
     });
     if (message.type === "event") show(message.summary, message.eventJson);
-    if (message.type === "decisionResult") show(message.eventId, message.outcome, message.eventOver);
+    if (message.type === "decisionResult") show(message.eventId, message.outcome, message.about, message.eventOver);
     if (message.type === "commandResult") show(message.commandId, message.outcome, message.reason);
   }
   lastSeq = queued.seq;                                           // and ask again until a page is empty
@@ -1662,7 +1672,7 @@ Names are as Swift, Kotlin and JavaScript spell them.
 | `openEnvelope` | **new state**, and the message: the pairing confirmation, an event, the result of a decision or of a stop, or something this version cannot use | `InvalidState`, `MalformedEnvelope`, `WrongSession`, `UnknownSession`, `AuthenticationFailed`, `ForgedMessage`, `Replay`, `TooOld`, `TooFarAhead`, `TooLarge` |
 | `eventSummary` | the summary of stored event JSON | `InvalidArgument` |
 | `prepareDecision` | the bytes to sign, and the prepared decision | `InvalidState`, `InvalidArgument`, `WrongSession`, `EventExpired`, `ClockBehind`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `InvalidComments` |
-| `finishDecision` | **new state**, the envelope, the decision request | `InvalidState`, `InvalidArgument`, `InvalidSignature`, `WrongSession`, `EventExpired`, `ClockBehind`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `InvalidComments`, `TooLarge` |
+| `finishDecision` | **new state**, `decisionNonce` (names this answer in its result), the envelope, the decision request | `InvalidState`, `InvalidArgument`, `InvalidSignature`, `WrongSession`, `EventExpired`, `ClockBehind`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `InvalidComments`, `TooLarge` |
 | `prepareStop` | the bytes to sign, and the prepared stop of one agent session | `InvalidState`, `InvalidArgument`, `PresenceRequired` |
 | `finishCommand` | **new state**, the command's identifier and end, the envelope, the request | `InvalidState`, `InvalidArgument`, `InvalidSignature`, `WrongSession`, `CommandExpired`, `PresenceRequired`, `TooLarge` |
 | `maxGrantTtlSeconds` | the longest lifetime of a pattern grant, 28800 | none |

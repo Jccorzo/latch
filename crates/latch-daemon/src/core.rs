@@ -31,7 +31,7 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use latch_crypto::decision::DecisionError;
 use latch_policy::{Context, TimeoutAction};
-use latch_proto::decision::{DecisionKind, PatternGrant, SignedDecision};
+use latch_proto::decision::{Decision, DecisionKind, DecisionRef, PatternGrant, SignedDecision};
 use latch_proto::event::{Event, EventType, RiskLevel};
 use latch_proto::local::{ActionInput, DecidedBy, GateOutcome, PendingSummary, Verdict};
 use latch_proto::phone::{DecisionOutcome, EndedBy, RefusalReason, WorkstationMessage};
@@ -194,8 +194,8 @@ pub enum Ending {
     Decision {
         /// The device that decided.
         device_id: String,
-        /// What it decided.
-        kind: DecisionKind,
+        /// Its decision.
+        about: DecisionRef,
     },
     /// A phone stopped the event's session.
     Stopped {
@@ -301,8 +301,9 @@ impl Refusal {
     /// and the event is over for this device; who ended it is not said,
     /// because the workstation does not keep that (the device was told when
     /// the event ended, if it was one of the event's devices).
-    pub fn result(&self, event_id: &str) -> Option<WorkstationMessage> {
-        let event_id = event_id.to_owned();
+    pub fn result(&self, decision: &Decision) -> Option<WorkstationMessage> {
+        let event_id = decision.event_id.clone();
+        let about = Some(DecisionRef::from(decision));
         match self {
             Refusal::Check(_) | Refusal::HeldActionChanged => Some(WorkstationMessage::DecisionResult {
                 event_id,
@@ -310,6 +311,7 @@ impl Refusal {
                 reason: self.reason(),
                 event_over: false,
                 decided_by: None,
+                about,
             }),
             Refusal::UnknownEvent | Refusal::AlreadyDecided => Some(WorkstationMessage::DecisionResult {
                 event_id,
@@ -317,6 +319,7 @@ impl Refusal {
                 reason: None,
                 event_over: true,
                 decided_by: None,
+                about,
             }),
             Refusal::NotAddressed => None,
         }
@@ -352,12 +355,17 @@ impl Resolution {
             Ending::Expired => (DecisionOutcome::Resolved, None, EndedBy::Timeout),
             Ending::Withdrawn => (DecisionOutcome::Resolved, None, EndedBy::Withdrawn),
         };
+        let about = match &self.ending {
+            Ending::Decision { device_id: decider, about } if decider == device_id => Some(about.clone()),
+            _ => None,
+        };
         WorkstationMessage::DecisionResult {
             event_id: self.event_id.clone(),
             outcome,
             reason,
             event_over: true,
             decided_by: Some(decided_by),
+            about,
         }
     }
 }
@@ -575,7 +583,7 @@ impl Core {
             .flatten();
         let stops = (decision.decision == DecisionKind::Kill)
             .then(|| SessionName::of(&pending.context.harness, &pending.context.session_id));
-        let ending = Ending::Decision { device_id: device_id.to_owned(), kind: decision.decision };
+        let ending = Ending::Decision { device_id: device_id.to_owned(), about: DecisionRef::from(decision) };
         let pending = self.finish(event_id).expect("the event was found above");
         Ok(Resolution { grant, directive, stops, ..Self::end(&pending, outcome, ending) })
     }
@@ -776,7 +784,7 @@ impl Core {
 #[cfg(test)]
 mod tests {
     use latch_crypto::decision::SoftwareDecisionKey;
-    use latch_proto::decision::{Decision, GrantScope, UserPresence};
+    use latch_proto::decision::{GrantScope, UserPresence};
     use latch_proto::event::{Action, AgentInfo, Capabilities, EventType, Integrity, WorkstationRef};
     use latch_proto::json_text::JsonText;
     use serde_json::json;
@@ -937,7 +945,10 @@ mod tests {
         assert_eq!(done.outcome.event_id.as_deref(), Some("evt_1"));
         assert!(done.had_waiter);
         assert_eq!(done.grant, None);
-        assert_eq!(done.ending, Ending::Decision { device_id: "dev_a".into(), kind: DecisionKind::Approve });
+        assert_eq!(
+            done.ending,
+            Ending::Decision { device_id: "dev_a".into(), about: DecisionRef::from(&signed.decision) }
+        );
         assert!(core.is_empty());
     }
 

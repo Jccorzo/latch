@@ -546,6 +546,7 @@ fn the_result_of_a_decision_is_surfaced() {
         reason,
         event_over,
         decided_by,
+        about: None,
     };
     // Every outcome, reason and end of the protocol has a case here, with
     // the same name.
@@ -589,6 +590,7 @@ fn the_result_of_a_decision_is_surfaced() {
             reason: Some(RefusalReason::Unknown),
             event_over: true,
             decided_by: Some(EndedBy::Unknown),
+            about: None,
         }
     );
 
@@ -599,8 +601,45 @@ fn the_result_of_a_decision_is_surfaced() {
         reason: Some(ProtoRefusalReason::Expired),
         event_over: false,
         decided_by: None,
+        about: None,
     };
     assert!(matches!(phone.open(&workstation.seal(&odd)).unwrap(), IncomingMessage::Unsupported { .. }));
+}
+
+/// The user answers an event twice before the workstation has read the first
+/// answer. Each result says which answer it is about, so the app shows what
+/// was carried out and not what was tapped last.
+#[test]
+fn a_result_names_the_answer_it_is_about() {
+    use latch_proto::decision::DecisionRef as ProtoDecisionRef;
+    let (mut workstation, mut phone) = pair();
+    let event = workstation.event(ProtoRiskLevel::Low);
+    let (_, json) = phone.open_event(&workstation.seal_event(&event));
+    let mut answer = |kind| {
+        let prepared = phone.prepare(&json, kind, options(UserPresence::DeviceUnlocked)).unwrap();
+        let sealed = phone.sign_and_finish(&prepared).unwrap();
+        (sealed.decision_nonce, workstation.open_decision(&sealed.request.body).decision)
+    };
+    let (approval, approved) = answer(DecisionKind::Approve);
+    let (denial, denied) = answer(DecisionKind::Deny);
+    assert_ne!(approval, denial);
+    for (decision, kind, nonce, outcome) in [
+        (&approved, DecisionKind::Approve, &approval, latch_proto::phone::DecisionOutcome::Accepted),
+        (&denied, DecisionKind::Deny, &denial, latch_proto::phone::DecisionOutcome::TooLate),
+    ] {
+        let result = WorkstationMessage::DecisionResult {
+            event_id: event.event_id.clone(),
+            outcome,
+            reason: None,
+            event_over: true,
+            decided_by: None,
+            about: Some(ProtoDecisionRef::from(decision)),
+        };
+        let IncomingMessage::DecisionResult { about, .. } = phone.open(&workstation.seal(&result)).unwrap() else {
+            panic!("the message is a result")
+        };
+        assert_eq!(about, Some(DecisionRef { decision: kind, decision_nonce: nonce.clone() }));
+    }
 }
 
 /// The stop of the session an event came from.
@@ -899,6 +938,7 @@ fn the_events_response_is_read_and_ordered() {
         reason: None,
         event_over: true,
         decided_by: Some(latch_proto::phone::EndedBy::ThisDevice),
+        about: None,
     });
     let entry = |seq, entry, kind, ciphertext: &[u8]| QueuedEvent {
         seq,

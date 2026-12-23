@@ -11,7 +11,7 @@ use latch_crypto::decision::DecisionError;
 use latch_crypto::keys::SigningIdentity;
 use latch_crypto::session::EnvelopeHeader;
 use latch_crypto::CryptoError;
-use latch_proto::decision::{DecisionKind, UserPresence};
+use latch_proto::decision::{DecisionKind, DecisionRef, UserPresence};
 use latch_proto::encoding::b64_decode;
 use latch_proto::event::{BlobRef, Event, EventType, RiskLevel};
 use latch_proto::ids::unix_ms;
@@ -219,7 +219,8 @@ fn every_decision_kind_passes_the_workstation_check() {
             };
             let received_event = phone.pending_event(&event.event_id).unwrap().event.clone();
             let sent = phone.decide(&received_event, kind, options.clone()).unwrap();
-            assert_eq!(phone.pending_event(&event.event_id).unwrap().answered, Some(kind));
+            let answered = Some(DecisionRef::from(&sent.decision));
+            assert_eq!(phone.pending_event(&event.event_id).unwrap().answered, answered);
 
             let decisions = wks.decisions();
             assert_eq!(decisions, [sent]);
@@ -258,6 +259,31 @@ fn high_risk_approval_needs_biometric_presence() {
     }
 }
 
+/// The user approved, changed their mind and denied, all while the
+/// workstation was away. What it says about the first answer is not about
+/// the second.
+#[test]
+fn a_result_about_an_earlier_answer_leaves_the_later_one_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut wks, mut phone) = paired(dir.path());
+    let event = approval("terraform apply", RiskLevel::High);
+    wks.send(&event);
+    phone.poll().unwrap();
+    let first = phone.decide(&event, DecisionKind::Approve, DecideOptions::default()).unwrap();
+    let second = phone.decide(&event, DecisionKind::Deny, DecideOptions::default()).unwrap();
+
+    wks.refuse(&first.decision, RefusalReason::PresenceRequired);
+    let items = phone.poll().unwrap().items;
+    let [Item::DecisionResult { about: Some(about), event_over: false, .. }] = &items[..] else { panic!("{items:?}") };
+    assert_eq!(about, &DecisionRef::from(&first.decision));
+    let on_its_way = DecisionRef::from(&second.decision);
+    assert_eq!(phone.pending_event(&event.event_id).unwrap().answered, Some(on_its_way));
+
+    wks.refuse(&second.decision, RefusalReason::PresenceRequired);
+    phone.poll().unwrap();
+    assert_eq!(phone.pending_event(&event.event_id).unwrap().answered, None);
+}
+
 #[test]
 fn a_refused_decision_is_reported_and_the_event_waits_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -266,11 +292,11 @@ fn a_refused_decision_is_reported_and_the_event_waits_again() {
     wks.send(&event);
     phone.poll().unwrap();
     phone.decide(&event, DecisionKind::Approve, DecideOptions::default()).unwrap();
-    assert_eq!(phone.pending_event(&event.event_id).unwrap().answered, Some(DecisionKind::Approve));
+    assert_eq!(phone.pending_event(&event.event_id).unwrap().answered.clone().unwrap().decision, DecisionKind::Approve);
 
     let decision = wks_one(&mut wks);
     let reason = wks.check(&event, &decision).unwrap_err().reason();
-    let (seq, envelope) = wks.refuse(&event.event_id, reason);
+    let (seq, envelope) = wks.refuse(&decision.decision, reason);
     let items = phone.poll().unwrap().items;
     assert!(
         matches!(
@@ -281,6 +307,7 @@ fn a_refused_decision_is_reported_and_the_event_waits_again() {
                 reason: Some(RefusalReason::PresenceRequired),
                 event_over: false,
                 decided_by: None,
+                ..
             }] if *event_id == event.event_id
         ),
         "{items:?}"

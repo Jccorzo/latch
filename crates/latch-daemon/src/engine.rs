@@ -1187,7 +1187,7 @@ impl Engine {
             self.log.warn("grant.refused", &[("event_id", json!(event_id)), ("error", json!(e))]);
         }
         let (how, device) = match &ending {
-            Ending::Decision { device_id, kind } => (kind.as_wire(), Some(device_id.as_str())),
+            Ending::Decision { device_id, about } => (about.decision.as_wire(), Some(device_id.as_str())),
             Ending::Stopped { device_id } => ("stopped", Some(device_id.as_str())),
             Ending::Local => ("local", None),
             Ending::Expired => ("expired", None),
@@ -2985,7 +2985,7 @@ impl Engine {
                         ("why", json!(refusal.to_string())),
                     ],
                 );
-                Some(refusal.result(&event_id).map(|result| (device, result)))
+                Some(refusal.result(&signed.decision).map(|result| (device, result)))
             }
         }
     }
@@ -3373,7 +3373,7 @@ fn shown_agent(agent: &AgentInfo) -> AgentInfo {
 
 #[cfg(test)]
 mod tests {
-    use latch_proto::decision::DecisionKind;
+    use latch_proto::decision::{DecisionKind, DecisionRef};
 
     use super::*;
 
@@ -3563,10 +3563,13 @@ mod tests {
             let session = SessionName::of("claude-code", "s1");
             let grant = PatternGrant { pattern: "npm test".into(), ttl_seconds: 600, scope: GrantScope::Session };
             let context = Context { harness: "claude-code".into(), session_id: "s1".into(), ..Context::default() };
-            let decided = |kind| Resolution {
+            let decided = |decision| Resolution {
                 event_id: "evt_1".into(),
                 outcome: GateOutcome::new(Verdict::Allow, DecidedBy::Phone),
-                ending: Ending::Decision { device_id: "dev_gone".into(), kind },
+                ending: Ending::Decision {
+                    device_id: "dev_gone".into(),
+                    about: DecisionRef { decision, nonce: vec![1; 16] },
+                },
                 had_waiter: false,
                 devices: Vec::new(),
                 grant: None,

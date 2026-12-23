@@ -252,6 +252,37 @@
       ],
       "description": "Why a workstation did not carry out a command. An open enumeration."
     },
+    "DecisionKind": {
+      "oneOf": [
+        {
+          "enum": [
+            "APPROVE",
+            "DENY",
+            "REQUEST_CHANGES",
+            "REVERT",
+            "PAUSE",
+            "KILL",
+            "CONTINUE"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "APPROVE_PATTERN",
+          "description": "Approve, and allow matching actions without asking for a limited time.",
+          "type": "string"
+        },
+        {
+          "const": "STEER",
+          "description": "Deny, and return text to the agent as feedback.",
+          "type": "string"
+        },
+        {
+          "const": "EDIT_ARGS",
+          "description": "Approve with changed tool arguments.",
+          "type": "string"
+        }
+      ]
+    },
     "DecisionOutcome": {
       "anyOf": [
         {
@@ -280,6 +311,24 @@
         }
       ],
       "description": "What became of a decision, or of an event, as one device is told it in a\n[`WorkstationMessage::DecisionResult`]. An open enumeration."
+    },
+    "DecisionRef": {
+      "description": "Names one decision to the device that sent it: a device may answer an\nevent more than once, and has to know which answer a result is about.",
+      "properties": {
+        "decision": {
+          "$ref": "#/$defs/DecisionKind",
+          "description": "What the decision said."
+        },
+        "nonce": {
+          "description": "The decision's `nonce`, base64url.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "decision",
+        "nonce"
+      ],
+      "type": "object"
     },
     "DiffSummary": {
       "properties": {
@@ -911,6 +960,17 @@
     {
       "description": "The result of a decision, or the end of an event.\n\nA workstation sends it in two cases. When an event is over, every\ndevice the event was sent to gets one, so that each can clear the\nevent and say how it ended. And when a decision was not carried out,\nthe device that sent it gets one, alone.",
       "properties": {
+        "about": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DecisionRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The decision of this device that `outcome` speaks of. Present\nfor `accepted`, `refused` and `too_late`, absent for `resolved`.\nIt says what the workstation carried out or refused, whatever\nthe user tapped last."
+        },
         "decided_by": {
           "anyOf": [
             {

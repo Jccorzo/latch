@@ -5,7 +5,7 @@
 
 use latch_crypto::decision::SoftwareDecisionKey;
 use latch_crypto::keys::{AgreementKeypair, SigningIdentity};
-use latch_proto::decision::{Decision, DecisionKind, GrantScope, PatternGrant, UserPresence};
+use latch_proto::decision::{Decision, DecisionKind, DecisionRef, GrantScope, PatternGrant, UserPresence};
 use latch_proto::event::{
     Action, AgentInfo, Attention, BlobRef, Capabilities, DiffSummary, Event, EventType, InlineHunks, Integrity,
     LoopInfo, LoopKind, RiskLevel, RunSummary, WorkstationRef, INLINE_PATCH_MAX_BYTES,
@@ -510,6 +510,12 @@ pub fn run_complete_event() -> Event {
         attention: None,
         redacted: false,
     }
+}
+
+/// Names the decision of a result: one of the phone about the approval
+/// request.
+pub fn decision_ref(kind: DecisionKind) -> DecisionRef {
+    DecisionRef::from(&decision(&approval_event(RiskLevel::Medium), kind, UserPresence::DeviceUnlocked))
 }
 
 /// A decision of the given kind that answers `event`, with no optional

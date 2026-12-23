@@ -14,6 +14,7 @@ use latch_proto::decision::{
     UserPresence as ProtoUserPresence, MAX_COMMENTS, MAX_COMMENTS_TEXT_BYTES, MAX_COMMENT_TEXT_BYTES,
     MAX_GRANT_TTL_SECONDS,
 };
+use latch_proto::encoding::b64_encode;
 use latch_proto::event::Event;
 use latch_proto::json_text::JsonText;
 use latch_proto::phone::{DecisionRequest, PhoneMessage};
@@ -236,6 +237,10 @@ pub struct SealedDecision {
     pub new_state: Vec<u8>,
     /// The event this decision answers.
     pub event_id: String,
+    /// Tells this decision from any other of this phone. The workstation's
+    /// result repeats it (`DecisionRef.decision_nonce`): keep it with the
+    /// answer.
+    pub decision_nonce: String,
     /// The envelope on its own. `request` already holds it.
     pub envelope: Vec<u8>,
     /// `POST /v1/events/{event_id}/decision`. Sign it with `sign_request`
@@ -455,6 +460,7 @@ pub fn finish_decision_at(
         };
         check(&event, &signed, state.session.device_id(), &state.decision_public_key, now_unix_ms).map_err(refusal)?;
 
+        let decision_nonce = b64_encode(&signed.decision.nonce);
         let message = PhoneMessage::Decision { decision: Box::new(signed) };
         let plaintext = serde_json::to_vec(&message).map_err(|_| LatchError::Internal)?;
         let envelope = state.session.seal(&plaintext)?;
@@ -465,6 +471,7 @@ pub fn finish_decision_at(
             new_state: state.to_bytes(),
             request: RelayRequest { method: "POST".into(), path: format!("/v1/events/{event_id}/decision"), body },
             event_id,
+            decision_nonce,
             envelope,
         })
     })

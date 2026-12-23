@@ -41,7 +41,8 @@ record!(both PatternGrant { pattern, ttl_seconds, scope });
 record!(in LineComment { path, side, line, text });
 record!(out CommentLimits { max_comments, max_text_bytes, max_total_text_bytes });
 record!(out PreparedDecision { signing_input, prepared });
-record!(out SealedDecision { new_state, event_id, envelope, request });
+record!(out SealedDecision { new_state, event_id, decision_nonce, envelope, request });
+record!(out DecisionRef { decision, decision_nonce });
 record!(both AgentSession { harness, session_id });
 record!(out PreparedCommand { signing_input, prepared });
 record!(out SealedCommand { new_state, command_id, expires_at_unix_ms, envelope, request });
@@ -223,13 +224,14 @@ impl ToJs for IncomingMessage {
                 out.field("event_json", event_json);
                 out.done()
             }
-            IncomingMessage::DecisionResult { event_id, outcome, reason, event_over, decided_by } => {
+            IncomingMessage::DecisionResult { event_id, outcome, reason, event_over, decided_by, about } => {
                 let out = case("DecisionResult");
                 out.field("event_id", event_id);
                 out.field("outcome", outcome);
                 out.field("reason", reason);
                 out.field("event_over", event_over);
                 out.field("decided_by", decided_by);
+                out.field("about", about);
                 out.done()
             }
             IncomingMessage::CommandResult { command_id, outcome, reason, until_unix_ms } => {

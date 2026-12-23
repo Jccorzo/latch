@@ -90,6 +90,25 @@ pub enum DecisionKind {
     Continue,
 }
 
+/// Names one decision of this phone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct DecisionRef {
+    /// What the decision said.
+    pub decision: DecisionKind,
+    /// `SealedDecision.decision_nonce` of it.
+    pub decision_nonce: String,
+}
+
+impl DecisionRef {
+    fn from_proto(about: latch_proto::decision::DecisionRef) -> Self {
+        DecisionRef {
+            decision: DecisionKind::from_proto(about.decision),
+            decision_nonce: latch_proto::encoding::b64_encode(&about.nonce),
+        }
+    }
+}
+
 impl DecisionKind {
     pub(crate) fn from_proto(kind: ProtoDecisionKind) -> Self {
         match kind {
@@ -443,6 +462,9 @@ pub enum IncomingMessage {
     /// the reason, so the user does not believe the decision counted. Until
     /// this message arrives, the phone knows only that the relay stored the
     /// decision: say "sent", not "done".
+    ///
+    /// When the user answered an event twice, `about` says which answer the
+    /// result is for. Show what it names, not what was tapped last.
     DecisionResult {
         /// The event.
         event_id: String,
@@ -456,6 +478,9 @@ pub enum IncomingMessage {
         /// Who or what ended the event, when it is over and the workstation
         /// knows.
         decided_by: Option<EndedBy>,
+        /// The decision of this phone that `outcome` speaks of. `None` for
+        /// `Resolved`, which speaks of none.
+        about: Option<DecisionRef>,
     },
     /// What became of a stop this phone sent.
     ///
@@ -515,7 +540,7 @@ fn read_message(plaintext: &[u8], workstation_id: &str) -> IncomingMessage {
                 (_, Err(_)) => unsupported("the event could not be written as JSON"),
             }
         }
-        Ok(WorkstationMessage::DecisionResult { event_id, outcome, reason, event_over, decided_by }) => {
+        Ok(WorkstationMessage::DecisionResult { event_id, outcome, reason, event_over, decided_by, about }) => {
             if path_segment(&event_id).is_none() {
                 return unsupported("the event identifier is not valid");
             }
@@ -525,6 +550,7 @@ fn read_message(plaintext: &[u8], workstation_id: &str) -> IncomingMessage {
                 reason: reason.map(RefusalReason::from_proto),
                 event_over,
                 decided_by: decided_by.map(EndedBy::from_proto),
+                about: about.map(DecisionRef::from_proto),
             }
         }
         Ok(WorkstationMessage::CommandResult { command_id, outcome, reason, until_unix_ms }) => {

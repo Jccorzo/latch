@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use latch_proto::command::{CommandOutcome, CommandRefusal};
-use latch_proto::decision::{DecisionKind, GrantScope, PatternGrant, UserPresence};
+use latch_proto::decision::{DecisionKind, DecisionRef, GrantScope, PatternGrant, UserPresence};
 use latch_proto::event::{Event, EventType, RiskLevel};
 use latch_proto::phone::{DecisionOutcome, EndedBy, RefusalReason};
 use latch_testphone::auto::{self, AutoOptions, Policy, Report, Verb};
@@ -357,8 +357,8 @@ fn events(state: &StateArg, wait: Option<u64>, json: bool) -> CliResult {
     items.iter().filter(listed).for_each(print_item);
     for pending in phone.pending() {
         print!("{}", describe(&pending.event));
-        if let Some(kind) = pending.answered {
-            println!("  answered: {}, waiting for the workstation", kind.as_wire());
+        if let Some(answer) = &pending.answered {
+            println!("  answered: {}, waiting for the workstation", answer.decision.as_wire());
         }
     }
     if phone.pending().is_empty() {
@@ -391,10 +391,12 @@ fn events_json(phone: &TestPhone, items: &[Item]) -> serde_json::Value {
     let results: Vec<serde_json::Value> = items
         .iter()
         .filter_map(|i| match i {
-            Item::DecisionResult { event_id, outcome, reason, event_over, decided_by } => Some(serde_json::json!({
-                "event_id": event_id, "outcome": outcome, "reason": reason, "event_over": event_over,
-                "decided_by": decided_by
-            })),
+            Item::DecisionResult { event_id, outcome, reason, event_over, decided_by, about } => {
+                Some(serde_json::json!({
+                    "event_id": event_id, "outcome": outcome, "reason": reason, "event_over": event_over,
+                    "decided_by": decided_by, "about": about
+                }))
+            }
             _ => None,
         })
         .collect();
@@ -576,13 +578,16 @@ fn describe_result(
     reason: Option<&RefusalReason>,
     event_over: bool,
     decided_by: Option<&EndedBy>,
+    about: Option<&DecisionRef>,
 ) -> String {
     let id = clean(event_id);
+    // What the workstation says it is about, not what was typed last.
+    let decision = about.map_or("decision", |about| about.decision.as_wire());
     let why = reason.map(|r| format!(": {}", clean(r.as_wire()))).unwrap_or_default();
     let mut line = match outcome {
-        DecisionOutcome::Accepted => format!("the workstation accepted the decision for {id}"),
-        DecisionOutcome::Refused => format!("the workstation refused the decision for {id}{why}"),
-        DecisionOutcome::TooLate => format!("the decision for {id} came too late{why}"),
+        DecisionOutcome::Accepted => format!("the workstation accepted the {decision} for {id}"),
+        DecisionOutcome::Refused => format!("the workstation refused the {decision} for {id}{why}"),
+        DecisionOutcome::TooLate => format!("the {decision} for {id} came too late{why}"),
         DecisionOutcome::Resolved => format!("{id} is over"),
         DecisionOutcome::Unknown(other) => format!("the workstation answered {:?} for {id}{why}", clean(other)),
     };
@@ -639,8 +644,8 @@ fn describe_item(item: &Item) -> String {
         }
         Item::Event(event) => describe(event),
         Item::Resolved(id) => format!("resolved {}\n", clean(id)),
-        Item::DecisionResult { event_id, outcome, reason, event_over, decided_by } => {
-            describe_result(event_id, outcome, reason.as_ref(), *event_over, decided_by.as_ref())
+        Item::DecisionResult { event_id, outcome, reason, event_over, decided_by, about } => {
+            describe_result(event_id, outcome, reason.as_ref(), *event_over, decided_by.as_ref(), about.as_ref())
         }
         Item::CommandResult { command_id, outcome, reason, until_unix_ms } => {
             describe_command(command_id, outcome, reason.as_ref(), *until_unix_ms)

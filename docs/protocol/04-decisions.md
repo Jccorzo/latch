@@ -673,6 +673,7 @@ over and how it ended, and that a decision was not carried out.
 | `reason` | no | For `refused` only: why. One of the twelve error names in the table above, or `denied_by_policy`. There is no free text |
 | `event_over` | yes | Whether the event is over. While it is not, the phone may send another decision |
 | `decided_by` | no | Who or what ended the event. Left out while the event is not over, and when the workstation does not know |
+| `about` | with every `outcome` but `resolved` | The decision of this device that `outcome` speaks of: `decision`, its kind, and `nonce`, its nonce. Left out for `resolved`, which speaks of none |
 
 | `outcome` | Meaning |
 |:--|:--|
@@ -689,6 +690,33 @@ over and how it ended, and that a decision was not carried out.
 | `policy` | A rule on the workstation |
 | `timeout` | Nobody: its time ran out |
 | `withdrawn` | Nobody: the request was taken back or could no longer be answered |
+
+**A phone shows a result only for the answer it names.** The user may answer
+an event twice before the workstation has read the first answer, and each
+answer gets a result of its own. The phone keeps the `nonce` of every decision
+it sends and compares it with `about.nonce`. What it shows as done is
+`about.decision`, whatever was tapped last. The case that matters:
+
+> The workstation is away. The user approves on phone A, thinks again, and
+> denies on phone A. Phone B has the event too.
+>
+> When the workstation is back it reads the decisions in the order in which
+> the relay got them. The approval is the first that passes every check, so
+> **the action runs**. The denial finds the event over.
+>
+> Phone A reads two results, in either order: `accepted` about the approval,
+> with `decided_by` `this_device`, and `too_late` about the denial. It shows
+> "Approved", and that the denial came too late. Phone B reads `resolved`,
+> `other_device`.
+
+**A second decision does not take back the first.** Until the workstation has
+read the first, a **stop** does: a workstation reads everything the relay
+kept for it before it lets an action run
+([Stopping an agent](#stopping-an-agent-at-any-time)). So when the user
+denies an event whose approval was sent and has no result yet, a phone SHOULD
+say that the approval may count, and offer to stop the agent. When the first
+of the two was refused (no biometric check, for example), it changed nothing,
+and the second decides.
 
 `outcome`, `reason` and `decided_by` are open enumerations. A phone that
 meets a value it does not know says that the event is over or that the
@@ -710,7 +738,11 @@ event it is `accepted`:
   "event_id": "evt_00000000000000000000000004",
   "outcome": "accepted",
   "event_over": true,
-  "decided_by": "this_device"
+  "decided_by": "this_device",
+  "about": {
+    "decision": "APPROVE",
+    "nonce": "oKGio6SlpqeoqaqrrK2urw"
+  }
 }
 ```
 
@@ -752,13 +784,19 @@ the relay for an alert push:
   "event_id": "evt_00000000000000000000000004",
   "outcome": "refused",
   "reason": "presence_required",
-  "event_over": false
+  "event_over": false,
+  "about": {
+    "decision": "APPROVE",
+    "nonce": "oKGio6SlpqeoqaqrrK2urw"
+  }
 }
 ```
 
 It travels in `message.send` ([02-relay.md](02-relay.md#messagesend-workstation-to-relay)),
 as does `too_late`, which asks for no alert. The device may get two results
 for one event: `too_late` for its decision, and `resolved` for the event.
+Both can be true of one phone at a time: `too_late` is about a decision,
+`resolved` about the event.
 
 The workstation sends no result when it could not open the envelope or read a
 decision in it (it then does not know what to answer), and none for an event

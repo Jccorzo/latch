@@ -3,5 +3,9 @@
   "event_id": "evt_00000000000000000000000004",
   "outcome": "refused",
   "reason": "presence_required",
-  "event_over": false
+  "event_over": false,
+  "about": {
+    "decision": "APPROVE",
+    "nonce": "oKGio6SlpqeoqaqrrK2urw"
+  }
 }

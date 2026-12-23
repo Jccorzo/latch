@@ -1525,6 +1525,7 @@ fn result_message(event_id: &str) -> WorkstationMessage {
         reason: None,
         event_over: true,
         decided_by: Some(EndedBy::ThisDevice),
+        about: None,
     }
 }
 
@@ -1622,6 +1623,7 @@ async fn results_after_expiry(context: Context) -> CaseResult {
         reason: None,
         event_over: true,
         decided_by: Some(EndedBy::Timeout),
+        about: None,
     };
     let sealed = workstation.seal(&phone.device_id, &message)?;
     workstation
@@ -1677,6 +1679,7 @@ async fn message_round_trip(context: Context) -> CaseResult {
         reason: Some(RefusalReason::PresenceRequired),
         event_over: false,
         decided_by: None,
+        about: None,
     };
     let sealed = workstation.seal(&phone.device_id, &refused)?;
     let id = new_id(MESSAGE_PREFIX);

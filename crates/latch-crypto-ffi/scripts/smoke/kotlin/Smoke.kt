@@ -202,6 +202,7 @@ fun main(args: Array<String>) {
     check(refused.eventId == notice.summary.eventId)
     check(refused.outcome == DecisionOutcome.REFUSED && !refused.eventOver)
     check(refused.reason == RefusalReason.PRESENCE_REQUIRED && refused.decidedBy == null)
+    check(refused.about == DecisionRef(DecisionKind.APPROVE, sealedSeen.decisionNonce))
     check(sessionInfo(state).generation == 8uL) { "generation is ${sessionInfo(state).generation}" }
 
     // The user stops the agent, with no event that waits. The keystore signs

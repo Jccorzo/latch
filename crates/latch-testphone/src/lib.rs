@@ -25,7 +25,9 @@ use latch_crypto::CryptoError;
 use latch_proto::command::{
     Command, CommandKind, CommandOutcome, CommandRefusal, SignedCommand, MAX_COMMAND_LIFETIME_MS,
 };
-use latch_proto::decision::{Decision, DecisionKind, LineComment, PatternGrant, SignedDecision, UserPresence};
+use latch_proto::decision::{
+    Decision, DecisionKind, DecisionRef, LineComment, PatternGrant, SignedDecision, UserPresence,
+};
 use latch_proto::event::{BlobRef, Event};
 use latch_proto::ids::{new_id, unix_ms, COMMAND_PREFIX, MESSAGE_PREFIX};
 use latch_proto::json_text::JsonText;
@@ -70,13 +72,15 @@ pub enum Item {
     Resolved(String),
     /// The workstation says what became of a decision this phone sent, or
     /// how an event ended. `event_over` says whether the event still waits
-    /// for an answer.
+    /// for an answer. `about` names the decision: it may be an earlier one
+    /// than the phone's last.
     DecisionResult {
         event_id: String,
         outcome: DecisionOutcome,
         reason: Option<RefusalReason>,
         event_over: bool,
         decided_by: Option<EndedBy>,
+        about: Option<DecisionRef>,
     },
     /// The workstation says what became of a stop this phone sent.
     CommandResult {
@@ -520,17 +524,20 @@ impl TestPhone {
                 }
                 Item::Event(event)
             }
-            Ok(WorkstationMessage::DecisionResult { event_id, outcome, reason, event_over, decided_by }) => {
+            Ok(WorkstationMessage::DecisionResult { event_id, outcome, reason, event_over, decided_by, about }) => {
                 if event_over {
                     // The workstation's own word, signed: the event is done.
                     state.pending.retain(|p| p.event.event_id != event_id);
                 } else if outcome != DecisionOutcome::Accepted {
-                    // The event waits for another answer.
-                    if let Some(pending) = state.pending.iter_mut().find(|p| p.event.event_id == event_id) {
+                    // The event waits for another answer, unless one is on
+                    // its way already: the result may be about an earlier
+                    // decision than the last.
+                    let pending = state.pending.iter_mut().find(|p| p.event.event_id == event_id);
+                    if let Some(pending) = pending.filter(|p| about.is_none() || p.answered == about) {
                         pending.answered = None;
                     }
                 }
-                Item::DecisionResult { event_id, outcome, reason, event_over, decided_by }
+                Item::DecisionResult { event_id, outcome, reason, event_over, decided_by, about }
             }
             Ok(WorkstationMessage::CommandResult { command_id, outcome, reason, until_unix_ms }) => {
                 Item::CommandResult { command_id, outcome, reason, until_unix_ms }
@@ -648,7 +655,7 @@ impl TestPhone {
 
         let mut state = self.state.clone();
         if let Some(pending) = state.pending.iter_mut().find(|p| p.event.event_id == event.event_id) {
-            pending.answered = Some(kind);
+            pending.answered = Some(DecisionRef::from(&signed.decision));
             self.commit(state, self.session.clone())?;
         }
         Ok(signed)

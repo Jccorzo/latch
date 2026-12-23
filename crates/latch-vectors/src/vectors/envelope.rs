@@ -2,6 +2,7 @@
 
 use latch_crypto::session::{Role, Session};
 use latch_proto::command::{CommandOutcome, CommandRefusal};
+use latch_proto::decision::DecisionKind;
 use latch_proto::phone::{
     workstation_message_signing_input, DecisionOutcome, EndedBy, RefusalReason, WorkstationMessage,
 };
@@ -1160,6 +1161,7 @@ fn signed_messages() -> SignedMessages {
                 reason: Some(RefusalReason::PresenceRequired),
                 event_over: false,
                 decided_by: None,
+                about: Some(fixtures::decision_ref(DecisionKind::Approve)),
             }),
         ),
         (
@@ -1171,6 +1173,7 @@ fn signed_messages() -> SignedMessages {
                 reason: None,
                 event_over: true,
                 decided_by: Some(EndedBy::ThisDevice),
+                about: Some(fixtures::decision_ref(DecisionKind::Approve)),
             }),
         ),
         (
@@ -1182,6 +1185,7 @@ fn signed_messages() -> SignedMessages {
                 reason: None,
                 event_over: true,
                 decided_by: Some(EndedBy::OtherDevice),
+                about: None,
             }),
         ),
         (
