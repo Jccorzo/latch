@@ -57,7 +57,8 @@ your app.
 - **Events cross as JSON text plus a typed summary.** `EventSummary` holds the
   fields the app's logic depends on (identifier, type, risk, the decisions the
   workstation will take, which of them need biometrics, whether the event can
-  only be acknowledged, whether it was scrubbed, expiry, the blob) as real types. Everything else (the command, the agent, the diff) is in the
+  only be acknowledged, whether it was scrubbed, expiry, the blob, the agent's
+  session) as real types. Everything else (the command, the agent, the diff) is in the
   event's JSON, in the schema of `docs/protocol/07-events.md`. The JSON is
   written by the library from the event it checked, so it holds nothing the
   library did not read. This way the apps need no second hand-written model of
@@ -427,15 +428,24 @@ guard answer.status == 200 else {
 }
 let response = try parseEventsResponse(body: answer.body)
 
-for queued in response.envelopes {                       // lowest seq first
+for queued in response.entries {                         // lowest seq first
+    if queued.entryType == .resolved, let id = queued.eventId { clear(id) }  // over, whatever follows
+    guard queued.entryType != .unknown, let envelope = queued.envelope else {
+        storeLastSeq(queued.seq)                          // nothing to open
+        continue
+    }
     try sessionLock.withLock {
         let state = try loadState()
         do {
-            let opened = try openEnvelope(state: state, envelope: queued.envelope)
+            let opened = try openEnvelope(state: state, envelope: envelope)
             try storeState(opened.newState)              // before anything else
             switch opened.message {
             case .paired(let workstationId, let label):  markPaired(workstationId, label)
             case .event(let summary, let eventJson):     show(summary, eventJson)
+            case .decisionResult(let id, let outcome, let reason, let over, let by):
+                showResult(id, outcome, reason, over, by)
+            case .commandResult(let id, let outcome, let reason, let until):
+                showStop(id, outcome, reason, until)
             case .unsupported(let reason):               log(reason)   // newState is stored; ignore the message
             }
         } catch LatchError.Replay {
@@ -444,7 +454,7 @@ for queued in response.envelopes {                       // lowest seq first
             // This phone cannot use the session the envelope names.
             // The library decides whether the workstation is told.
             if let notice = try sessionBrokenRequest(
-                state: state, authKey: authKey, envelope: queued.envelope,
+                state: state, authKey: authKey, envelope: envelope,
                 lastNoticeUnixMs: loadLastNotice(), nowUnixMs: now()) {
                 sendLater(notice, thenStoreLastNotice: now())    // signRequest, then send; store on 204
             }
@@ -453,7 +463,7 @@ for queued in response.envelopes {                       // lowest seq first
         storeLastSeq(queued.seq)
     }
 }
-response.resolved.forEach(clear)
+// An answer is one page. Ask again with the new lastSeq until it is empty.
 if let notice = response.sessionBroken {
     // Counts only if this pairing's workstation signed it for this session.
     if let broken = try? checkSessionBroken(state: try loadState(), notice: notice) {
@@ -463,12 +473,15 @@ if let notice = response.sessionBroken {
 ```
 
 ```kotlin
-val opened = openEnvelope(state, queued.envelope)
+val opened = openEnvelope(state, envelope)
 state = opened.newState                       // store it before the next line
 when (val message = opened.message) {
     is IncomingMessage.Paired -> markPaired(message.workstationId, message.workstationLabel)
     is IncomingMessage.Event -> show(message.summary, message.eventJson)
-    is IncomingMessage.DecisionRefused -> showRefused(message.eventId, message.reason)
+    is IncomingMessage.DecisionResult ->
+        showResult(message.eventId, message.outcome, message.reason, message.eventOver, message.decidedBy)
+    is IncomingMessage.CommandResult ->
+        showStop(message.commandId, message.outcome, message.reason, message.untilUnixMs)
     is IncomingMessage.Unsupported -> log(message.reason)
 }
 ```
@@ -483,6 +496,11 @@ when (val message = opened.message) {
     that lets it run is in `biometricDecisions`.
   - A message of an unknown type arrives as `IncomingMessage.unsupported`.
     Store `newState` and ignore the message.
+  - `QueuedEntry.entryType` can be `unknown`. Skip the entry, without opening
+    what it holds, and move `lastSeq` past it.
+  - `outcome`, `reason` and `decidedBy` of a result can be `unknown`. Say
+    nothing about them: go by `eventOver`, and never say that an agent was
+    stopped because of an outcome that is not `stopped`.
   - An inline patch whose `encoding` in the event JSON is not `plain`
     cannot be shown: show the summary without the patch.
   - A relay error code this version does not know is not passed on:
@@ -490,10 +508,20 @@ when (val message = opened.message) {
     has no body it can read.
 - An envelope in a push payload is base64url text. `decodeBase64url` turns it
   into the bytes `openEnvelope` takes.
-- `QueuedEnvelope.seq` is the relay's counter, for `afterSeq`. It is not
-  secret and not part of the session.
-- `QueuedEnvelope.eventId` and `expiresAtUnixMs` come from the relay and are
-  not authenticated. Trust the values inside the opened event.
+- **One list, one counter.** `entries` holds three things under one `seq`: a
+  waiting event (`event`), a message that is not an event (`message`), and
+  the word that an event is over (`resolved`), with the workstation's result
+  in `envelope` when there is one. `seq` is the relay's counter, for
+  `afterSeq`. It is not secret and not part of the session.
+- **`afterSeq` also deletes.** The relay drops the messages and results up to
+  `afterSeq` when it is asked with it. Store what an entry did first, and
+  `lastSeq` after that. An envelope that came in a push has no `seq`: never
+  move `lastSeq` because of a push. The same envelope comes again in the
+  list and is a `Replay`.
+- `eventId`, `messageId` and `expiresAtUnixMs` of an entry come from the
+  relay and are not authenticated. Trust the values inside the opened
+  message. A relay that lies about an event being over can make the app hide
+  it: the event itself runs out at the workstation, and nothing is approved.
 - An envelope that fails will fail every time. Move `lastSeq` past it.
 - **A session that is broken** (`docs/protocol/03-envelope.md`, "A session
   that is broken"). Either side can find that it cannot use the session the
@@ -537,14 +565,25 @@ when (val message = opened.message) {
   version, an event that names another workstation, or an identifier that
   breaks the protocol's rule for identifiers. The session has moved, so the
   new state must be stored.
-- `decisionRefused` means the workstation refused a decision this phone
-  sent: the event still waits. Show the event as unanswered again and tell
-  the user why (`RefusalReason`; the values are those of
-  `docs/protocol/04-decisions.md`). Without it the user would believe the
-  decision counted. It is sent only to the phone whose decision was refused,
-  and only while the event is still waiting; a decision that came too late
-  for an event another device already answered gets no such message, because
-  the relay's `resolved` list covers that.
+- `decisionResult` says what became of a decision of this phone, or how an
+  event ended (`docs/protocol/04-decisions.md`, "Telling the phone what
+  became of its decision"). Until it arrives the phone knows only that the
+  relay stored the decision: say "sent", not "approved".
+
+  | `outcome` | Say |
+  |:--|:--|
+  | `accepted` | The decision counted |
+  | `refused` | It did not count, and why (`reason`). With `eventOver` false the event still waits: show it as unanswered again |
+  | `tooLate` | It came after the event was over, and changed nothing. `decidedBy` says how the event ended |
+  | `resolved` | The event is over, and no decision of this phone ended it |
+  | `unknown` | Nothing about the decision |
+
+  Go by `eventOver`, never by `outcome`, to decide whether the event is
+  finished. A result can come twice, and a refusal can come after the event
+  was over: once an event is over, nothing opens it again. The values of
+  `reason` are those of `docs/protocol/04-decisions.md`.
+- `commandResult` says what became of a stop: see
+  [Stop an agent](#stop-an-agent).
 - `summary.acknowledgeOnly` is true for an approval request whose agent
   cannot be held back. The action does not wait for an answer, so the event
   is a notice. Show it as something to acknowledge, not as something to
@@ -620,8 +659,12 @@ http.send(signRequest(keys.authKey, deviceId, relayUrl, sealed.request))
   unchanged.
 - Call `finishDecision` when the request is about to be sent, and send
   `sealed.request` right after storing. The relay answers 204 with no body.
-  That means the relay took the decision, not that the workstation accepted
-  it: the phone learns the outcome when the event is resolved.
+  That means the relay stored the decision, not that the workstation accepted
+  it: the phone learns that from `IncomingMessage.decisionResult`.
+- A decision carries the time of this phone's clock. The workstation accepts
+  one that is dated up to five minutes before its event. When the clock is
+  further behind, `prepareDecision` answers `ClockBehind`: ask the user to
+  set it.
 - `expiresAtUnixMs` is judged by the workstation's clock. A decision that
   arrives late is refused there even if the phone's clock allowed it.
 
@@ -773,6 +816,56 @@ To verify: the two Java rows were run on a desktop JVM. The iOS and CryptoKit
 rows are from Apple's documentation and were not run. Whether the Android
 Keystore offers the P1363 form was not checked; use DER there.
 
+#### Stop an agent
+
+A user can stop an agent at any time, also when no event waits
+(`docs/protocol/04-decisions.md`, "Stopping an agent at any time"). The steps
+are those of a decision.
+
+```swift
+// Sketch, not compiled.
+guard let session = summary.agentSession else { return }  // of any event of that agent
+let prepared = try prepareStop(
+    state: try loadState(), session: session, userPresence: .deviceUnlocked)
+let signature = try decisionKey.sign(prepared.signingInput)
+let sealed = try sessionLock.withLock {
+    let sealed = try finishCommand(
+        state: try loadState(), prepared: prepared.prepared, signature: signature, encoding: .der)
+    try storeState(sealed.newState)                       // with sealed.request, before sending
+    return sealed
+}
+showStopSent(sealed.commandId, until: sealed.expiresAtUnixMs)
+send(sealed.request)                                      // signRequest, then send
+```
+
+- `EventSummary.agentSession` names the agent. The app keeps it from any
+  event of that agent, also from one that is over, and passes it unchanged.
+  It is absent for an event that names no session: offer no stop there.
+- An unlocked phone is enough. Do not ask for a fingerprint or a face: a
+  stop lets nothing run, and it is often in a hurry.
+- **204 means that the relay stored the stop, not that the agent stopped.**
+  Say "sent" until `commandResult` arrives with this `commandId`:
+
+  | `outcome` | Say |
+  |:--|:--|
+  | `stopped` | The agent was stopped |
+  | `told` | The agent was told to stop, and refused what it asked for. Its program gives Latch no way to end the run |
+  | `kept` | The agent asks for nothing right now. It is stopped at the next thing it asks for, until `untilUnixMs`. A second result then says so |
+  | `refused` | The stop was not carried out, and why (`reason`). The agent goes on |
+  | `unknown` | Nothing about the agent |
+
+- A stop counts for ten minutes after it was signed. Without a result by
+  `expiresAtUnixMs` plus five minutes, the workstation was not reached: say
+  that the agent was not stopped.
+- Latch stops an agent where it asks Latch for something. What is already
+  running goes on until its next request. The app must not say more than
+  that.
+- When the relay does not take the request, the rule is that of a decision,
+  above, with `finishCommand` in place of `finishDecision`. Never seal the
+  same stop twice; a new stop is a new command and does no harm.
+- A relay that does not know this request answers 404 to it. Say that this
+  relay cannot stop agents, and not that the session is unknown.
+
 ### 4. Open a diff stored on the relay
 
 ```kotlin
@@ -864,6 +957,7 @@ The requests, as `docs/protocol/05-phone-api.md` defines them:
 | `PUT /v1/devices/{device_id}/push-token` | `pushTokenRequest` | yes | 204, no body |
 | `GET /v1/devices/{device_id}/events?after={seq}` | `eventsRequest` | yes | 200, read with `parseEventsResponse` |
 | `POST /v1/events/{event_id}/decision` | `finishDecision` | yes | 204, no body |
+| `POST /v1/devices/{device_id}/messages` | `finishCommand` | yes | 204, no body |
 | `GET /v1/blobs/{blob_id}` | `EventSummary.blob.request` | yes | 200, the bytes for `openBlob` |
 
 ### Answers from the relay
@@ -888,7 +982,7 @@ The requests, as `docs/protocol/05-phone-api.md` defines them:
 | `notFound` | 404 | The slot, event or blob does not exist for this phone: it never did, has expired, was resolved, or belongs to someone else | Drop the event from the screen, or scan a new link |
 | `expired` | 410 | The pairing slot was already answered | If this phone answered it, carry on; otherwise scan a new link |
 | `quotaExceeded` | 429 | The account's quota is used up | Trying again does not help until the period ends |
-| `rateLimited` | 429 | Too many requests | Try again later |
+| `rateLimited` | 429 | Too many requests, or too many decisions or stops that the workstation has not read yet | Try again later |
 | `tooLarge` | 413 | The body is over the relay's limit | Shorten the steer text or the arguments |
 | `internal` | 5xx | The relay failed | Try again later |
 | `unrecognized` | any other | Not an answer of the protocol: a redirect, a success status the request does not expect, a status with no code | Treat it as a failure of the relay |
@@ -1171,13 +1265,19 @@ try {
 
 // 2. Fetch and open. The new state is stored before the message is used.
 const answer = latch.parseEventsResponse(await sendSigned(latch.eventsRequest(deviceId, lastSeq)));
-for (const queued of answer.envelopes) {
-  const message = await store.update(async (state) => {
-    const opened = latch.openEnvelope(state!, queued.envelope);   // throws: see "Fetch and open" above
-    return { state: opened.newState, result: opened.message };
-  });
-  if (message.type === "event") show(message.summary, message.eventJson);
-  lastSeq = queued.seq;
+for (const queued of answer.entries) {
+  const envelope = queued.envelope;
+  if (queued.entryType === "resolved") show("over", queued.eventId);
+  if (queued.entryType !== "unknown" && envelope !== undefined) {
+    const message = await store.update(async (state) => {
+      const opened = latch.openEnvelope(state!, envelope);        // throws: see "Fetch and open" above
+      return { state: opened.newState, result: opened.message };
+    });
+    if (message.type === "event") show(message.summary, message.eventJson);
+    if (message.type === "decisionResult") show(message.eventId, message.outcome, message.eventOver);
+    if (message.type === "commandResult") show(message.commandId, message.outcome, message.reason);
+  }
+  lastSeq = queued.seq;                                           // and ask again until a page is empty
 }
 
 // 3. Decide. The decision key signs in the browser.
@@ -1191,7 +1291,18 @@ const sealed = await store.update(async (state) => {        // the state as stor
 });
 await sendSigned(sealed.request);
 
-// 4. Register the browser's push subscription.
+// 4. Stop the agent of an event. `agentSession` is `message.summary.agentSession`.
+const stop = latch.prepareStop((await store.load())!, agentSession, "deviceUnlocked");
+const stopSignature = new Uint8Array(await crypto.subtle.sign(
+  { name: "ECDSA", hash: "SHA-256" }, decision.privateKey, stop.signingInput));
+const sealedStop = await store.update(async (state) => {
+  const done = latch.finishCommand(state!, stop.prepared, stopSignature, "raw");
+  return { state: done.newState, result: done };
+});
+await sendSigned(sealedStop.request);                       // stored by the relay, not yet stopped
+show("sent", sealedStop.commandId, sealedStop.expiresAtUnixMs);
+
+// 5. Register the browser's push subscription.
 const subscription = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey });
 await sendSigned(latch.pushTokenRequest(deviceId, {
   type: "webPush",
@@ -1380,13 +1491,15 @@ Names are as Swift, Kotlin and JavaScript spell them.
 | `signRequest` | the request with URL and signature headers | `InvalidKey`, `InvalidArgument` |
 | `requestSigningInput` | the bytes the auth key signs for a request at a given time | `InvalidArgument` |
 | `finishRequest` | the request with URL and signature headers, once the signature made outside is verified | `InvalidKey`, `InvalidSignature`, `InvalidArgument` |
-| `parseEventsResponse` | waiting envelopes in order, resolved events, whether paired, the workstation's revealed value during pairing | `InvalidArgument` |
+| `parseEventsResponse` | one page of entries in order (events, messages, events that are over), whether paired, the workstation's revealed value during pairing | `InvalidArgument` |
 | `parseErrorResponse` | the code of a refused request, the relay's log text, and what to do with a sealed envelope | none in normal use |
 | `decodeBase64url` | bytes | `InvalidArgument` |
-| `openEnvelope` | **new state**, and the message: the pairing confirmation, an event, a refused decision, or something this version cannot use | `InvalidState`, `MalformedEnvelope`, `WrongSession`, `UnknownSession`, `AuthenticationFailed`, `ForgedMessage`, `Replay`, `TooOld`, `TooFarAhead`, `TooLarge` |
+| `openEnvelope` | **new state**, and the message: the pairing confirmation, an event, the result of a decision or of a stop, or something this version cannot use | `InvalidState`, `MalformedEnvelope`, `WrongSession`, `UnknownSession`, `AuthenticationFailed`, `ForgedMessage`, `Replay`, `TooOld`, `TooFarAhead`, `TooLarge` |
 | `eventSummary` | the summary of stored event JSON | `InvalidArgument` |
-| `prepareDecision` | the bytes to sign, and the prepared decision | `InvalidState`, `InvalidArgument`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `InvalidComments` |
-| `finishDecision` | **new state**, the envelope, the decision request | `InvalidState`, `InvalidArgument`, `InvalidSignature`, `WrongSession`, `EventExpired`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `InvalidComments`, `TooLarge` |
+| `prepareDecision` | the bytes to sign, and the prepared decision | `InvalidState`, `InvalidArgument`, `WrongSession`, `EventExpired`, `ClockBehind`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `InvalidComments` |
+| `finishDecision` | **new state**, the envelope, the decision request | `InvalidState`, `InvalidArgument`, `InvalidSignature`, `WrongSession`, `EventExpired`, `ClockBehind`, `DecisionNotAccepted`, `PresenceRequired`, `DecisionIncomplete`, `DecisionUnexpectedField`, `InvalidGrant`, `InvalidComments`, `TooLarge` |
+| `prepareStop` | the bytes to sign, and the prepared stop of one agent session | `InvalidState`, `InvalidArgument`, `PresenceRequired` |
+| `finishCommand` | **new state**, the command's identifier and end, the envelope, the request | `InvalidState`, `InvalidArgument`, `InvalidSignature`, `WrongSession`, `CommandExpired`, `PresenceRequired`, `TooLarge` |
 | `maxGrantTtlSeconds` | the longest lifetime of a pattern grant, 28800 | none |
 | `commentLimits` | the limits on line comments: 32 comments, 2048 bytes each, 8192 in all | none |
 | `openBlob` | the decrypted diff | `InvalidArgument`, `BlobMismatch`, `InvalidKey`, `MalformedEnvelope`, `AuthenticationFailed` |
@@ -1424,6 +1537,8 @@ the current one.
 | `NoticeIgnored` | A "session broken" notice is not signed by this pairing's workstation, is about another pairing or another session, or cannot be read | Ignore the notice. Mark nothing and show nothing |
 | `TooLarge` | The message does not fit in one envelope, which holds 64 KB | Shorten the text |
 | `EventExpired` | The event's time to answer is over | Tell the user |
+| `ClockBehind` | This device's clock is more than five minutes behind the workstation's: a decision would be dated before its event | Ask the user to set the clock |
+| `CommandExpired` | The stop was signed more than ten minutes after it was prepared | Prepare it again |
 | `DecisionNotAccepted` | The event does not take this kind of decision | Offer only `acceptedDecisions` |
 | `DecisionIncomplete` | `steer` and `requestChanges` need text that is not blank, `approvePattern` needs a grant, `editArgs` needs arguments | Ask the user for the missing part |
 | `DecisionUnexpectedField` | The decision carries steer text, a grant or edited arguments, and its kind does not take that field. An empty text counts | A bug in the app: leave the field out |
@@ -1601,7 +1716,8 @@ Run on Linux, x86-64:
   exported functions, with a P-256 key that the library never sees as the
   hardware keystore: pairing, the pairing confirmation, an event, a decision
   signed outside and accepted by the workstation's check, wrong signatures
-  refused before sealing, a refused decision read from its message, the
+  refused before sealing, results of decisions and of stops read from their
+  messages, a stop signed outside and accepted by the workstation's check, the
   state stored and reloaded, a seal taken back,
   every error, and a table that compares `prepareDecision` with the
   workstation's check for every kind of decision and every shape of its
@@ -1701,7 +1817,7 @@ headless Chromium 158 that Playwright 1.63 installs
 Not run:
 
 - **The Kotlin smoke test since protocol version 1.** `Smoke.kt` and
-  `main.swift` were changed for the refused-decision message, the
+  `main.swift` were changed for the messages with results, the
   `PresenceRequired` error and the rule that every decision needs an
   unlocked device. No Kotlin or Swift
   compiler was available for that change, so neither file has been compiled

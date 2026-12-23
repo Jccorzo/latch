@@ -505,8 +505,8 @@ pub struct QueuedEvent {
 /// Response of `GET /v1/devices/{device_id}/events?after={seq}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DeviceEventsResponse {
-    /// The entries with a counter above `after`, at most a page of them,
-    /// lowest first is not promised: a phone sorts by `seq`.
+    /// One page: the entries with the lowest counters above `after`. Their
+    /// order inside the page is not promised, so a phone sorts by `seq`.
     pub events: Vec<QueuedEvent>,
     /// False until the workstation accepts the pairing.
     pub paired: bool,
