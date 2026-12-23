@@ -672,7 +672,7 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use latch_crypto::keys::AgreementKeypair;
     use latch_proto::decision::GrantScope;
 
@@ -682,7 +682,7 @@ mod tests {
     /// chosen name. The store keeps what the daemon gives it; that a device
     /// identifier is the one its key gives is checked when the pairing
     /// handshake is opened, before anything reaches the store.
-    fn paired(device_id: &str) -> (DeviceRecord, Session, Session) {
+    pub(crate) fn paired(device_id: &str) -> (DeviceRecord, Session, Session) {
         use latch_crypto::session::Role;
         let chains = (latch_crypto::keys::random_bytes::<32>(), latch_crypto::keys::random_bytes::<32>());
         let workstation = Session::from_chain_keys(Role::Workstation, "wks_1", device_id, [5; 16], chains.0, chains.1);

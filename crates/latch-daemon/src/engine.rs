@@ -3612,7 +3612,9 @@ fn shown_agent(agent: &AgentInfo) -> AgentInfo {
 
 #[cfg(test)]
 mod tests {
-    use latch_proto::decision::{DecisionKind, DecisionRef};
+    use latch_crypto::decision::SoftwareDecisionKey;
+    use latch_proto::command::{Command, CommandKind};
+    use latch_proto::decision::{DecisionKind, DecisionRef, UserPresence};
 
     use super::*;
 
@@ -3716,6 +3718,82 @@ mod tests {
             // The call runs until it waits for its policy check.
             tokio::task::yield_now().await;
             stop(&daemon.engine);
+    /// A paired device, the phone's side of its session, and the key it
+    /// signs with.
+    fn pair(engine: &Engine) -> (Arc<Device>, Session, SoftwareDecisionKey) {
+        let (mut record, session, phone) = crate::store::tests::paired("dev_1");
+        let key = SoftwareDecisionKey::generate();
+        record.decision_key = key.public_sec1();
+        let device = Device::new(record, session);
+        engine.state().devices.insert("dev_1".into(), device.clone());
+        (device, phone, key)
+    }
+
+    /// The user takes a phone's rights away while something it sent waits
+    /// for its session. The session is not used any more, and its file does
+    /// not come back.
+    #[test]
+    fn an_envelope_that_waited_while_its_device_was_revoked_is_not_opened() {
+        with_one_blocking_thread(async {
+            let home = tempfile::tempdir().unwrap();
+            let daemon = daemon(home.path()).await;
+            let (device, mut phone, _) = pair(&daemon.engine);
+            let envelope = phone.seal(b"{}").unwrap();
+
+            let in_use = device.chain.lock().await;
+            let open = tokio::spawn({
+                let (engine, device) = (daemon.engine.clone(), device.clone());
+                async move { engine.open_one(&device, &envelope).await }
+            });
+            tokio::task::yield_now().await;
+            let revoke = tokio::spawn({
+                let engine = daemon.engine.clone();
+                async move { engine.revoke("dev_1").await }
+            });
+            tokio::task::yield_now().await;
+            assert!(device.revoked.load(Ordering::SeqCst), "both wait for the session now");
+            drop(in_use);
+            assert!(matches!(open.await.unwrap(), Err(OpenFailed::ForGood)));
+            assert!(matches!(revoke.await.unwrap(), Outcome::Ok));
+            daemon.shutdown().await;
+        });
+    }
+
+    /// The same between the opening of the envelope and the command in it.
+    #[test]
+    fn a_stop_of_a_device_that_was_just_revoked_is_not_carried_out() {
+        with_one_blocking_thread(async {
+            let home = tempfile::tempdir().unwrap();
+            let daemon = daemon(home.path()).await;
+            let (device, _, key) = pair(&daemon.engine);
+            let now = unix_ms();
+            let signed = key.sign_command(Command {
+                command_id: "cmd_1".into(),
+                workstation_id: daemon.engine.identity.workstation_id.clone(),
+                device_id: "dev_1".into(),
+                command: CommandKind::Stop,
+                harness: "claude-code".into(),
+                session_id: "s1".into(),
+                issued_at_unix_ms: now,
+                expires_at_unix_ms: now + 60_000,
+                nonce: vec![7; 16],
+                user_presence: UserPresence::DeviceUnlocked,
+            });
+            daemon.engine.revoke("dev_1").await;
+            assert_eq!(daemon.engine.take_command(&device, &signed).await, Some(None));
+            assert!(daemon.engine.state().wishes.records().is_empty());
+            let outcome = daemon.engine.gate(harmless_call()).await;
+            assert_eq!((outcome.verdict, outcome.stop_run), (Verdict::Allow, false));
+
+            // Paired, the same command counts.
+            daemon.engine.state().devices.insert("dev_1".into(), device.clone());
+            assert_eq!(daemon.engine.take_command(&device, &signed).await, Some(None));
+            let outcome = daemon.engine.gate(harmless_call()).await;
+            assert_eq!((outcome.verdict, outcome.stop_run), (Verdict::Deny, true));
+            daemon.shutdown().await;
+        });
+    }
+
             drop(judging);
             let outcome = gate.await.unwrap();
             assert_eq!((outcome.verdict, outcome.stop_run), (Verdict::Deny, true));

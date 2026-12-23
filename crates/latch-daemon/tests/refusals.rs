@@ -486,6 +486,35 @@ async fn a_result_the_relay_does_not_answer_goes_out_again_on_a_new_connection()
     let mut world = World::start().await;
     let phone = world.pair("Test phone").await;
     let device = paired_device(&world, &phone);
+/// The relay gave no answer to an event, and refuses the second copy. The
+/// first may have reached the phone, so its number is used for good.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seal_is_kept_when_only_a_later_copy_was_refused() {
+    let mut world = World::start().await;
+    let phone = world.pair("Test phone").await;
+    let device = paired_device(&world, &phone);
+    world.stop_daemon().await;
+    let before = send_seq(&world, &phone.device_id);
+    let script = vec![vec![Reply::Silence, Reply::Refuse("not_found")], vec![Reply::Refuse("not_found")]];
+    let scripted = ScriptedRelay::start(vec![device], script).await;
+    let mut settings = common::settings(world.home.path(), Some(&format!("http://{}", scripted.address)));
+    settings.relay_accept_wait = Duration::from_millis(300);
+    world.daemon = Some(Daemon::start(settings).await.unwrap());
+    world.wait_connected(true).await;
+    answer(&world, Gate::bash("npm install left-pad")).await;
+    scripted.wait_until("the second copy", |relay| relay.sends().len() == 2).await;
+    let event_id = scripted.sends()[0].clone();
+    world.wait_for_log(&["relay.refused_event", &event_id]).await;
+    // One that was refused at the first try gives its number back, and it is
+    // the number after the one that was kept.
+    world.wait_connected(true).await;
+    answer(&world, Gate::bash("git push origin main")).await;
+    world.wait_for_log(&["seal.taken_back", &phone.device_id]).await;
+    assert_eq!(send_seq(&world, &phone.device_id), before + 1);
+    assert_eq!(world.log().matches("seal.taken_back").count(), 1);
+    world.stop().await;
+}
+
     world.stop_daemon().await;
     // A stop whose phone has not been told what became of it.
     let wish = json!({
