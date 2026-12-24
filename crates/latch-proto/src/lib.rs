@@ -5,6 +5,7 @@
 //! specification is in `docs/protocol/` and this crate is its reference
 //! implementation.
 
+pub mod card;
 pub mod command;
 pub mod decision;
 pub mod encoding;
@@ -53,4 +54,6 @@ pub enum ProtoError {
     /// ([`push::PushBody::from_json`]).
     #[error("invalid push body: {0}")]
     PushBody(&'static str),
+    #[error("the states for the card are not valid: {0}")]
+    CardUpdate(&'static str),
 }

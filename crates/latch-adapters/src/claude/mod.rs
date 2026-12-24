@@ -6,7 +6,8 @@
 //!
 //! - [`run_hook`]: the body of `latch hook claude`. It reads the event, asks
 //!   `latchd` for a decision when a tool is about to run, and prints the
-//!   answer in the format Claude Code expects.
+//!   answer in the format Claude Code expects. It also reports what the
+//!   session does, when it hears of all of it ([`following`]).
 //! - [`install`] and [`uninstall`]: add or remove the hook entries in a
 //!   Claude Code `settings.json`.
 //! - [`detect`]: is Claude Code on this machine, and which version.
@@ -15,6 +16,7 @@
 //! an assumption, is written down in `docs/claude-code.md` in this crate.
 
 mod detect;
+mod follow;
 mod hook;
 mod input;
 mod install;
@@ -24,8 +26,9 @@ pub use detect::{
     detect, detect_in, detect_with_version, query_version, version_from_output, DetectEnv, Detection,
     VERSION_QUERY_LIMIT,
 };
+pub use follow::{following, has_all_events, settings_files, Following, FOLLOW_EVENTS, FOLLOW_SINCE};
 pub use hook::{run_hook, GateOn, HookEnv, CLIENT_NAME, EXIT_OK};
-pub use input::{Event, HookInput};
+pub use input::{BackgroundTask, Event, HookInput};
 pub use install::{
     events_for, handler_program, hook_command, install, install_in_form, install_with, installed_events, uninstall,
     Change, ChangeKind, CommandForm, GATE_HOOK_TIMEOUT_SECS, HOOK_EVENTS, NOTIFY_HOOK_TIMEOUT_SECS, PERMISSION_EVENT,

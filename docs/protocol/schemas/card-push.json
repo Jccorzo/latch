@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "a": {
+      "description": "Since when the workstation is away, in decimal.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "d": {
+      "description": "The device the push is for.",
+      "type": "string"
+    },
+    "k": {
+      "description": "`\"card\"`.",
+      "type": "string"
+    },
+    "l": {
+      "description": "The sealed state, base64url.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "v": {
+      "description": "`\"1\"`.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "v",
+    "k",
+    "d"
+  ],
+  "title": "CardPush",
+  "type": "object"
+}

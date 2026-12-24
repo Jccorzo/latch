@@ -909,7 +909,8 @@ fn the_end_of_a_turn_is_reported() {
         assert_eq!(text(&rig.client_hears()), text(&response));
 
         let seen = gates(&daemon, count + 1);
-        let Operation::Notify { agent, notice: Notice::RunComplete { summary }, capabilities } = &seen[count] else {
+        let Operation::Notify { agent, notice: Notice::RunComplete { summary }, capabilities, .. } = &seen[count]
+        else {
             panic!("{seen:?}")
         };
         assert!(capabilities.can_cancel && !capabilities.can_steer, "{capabilities:?}");

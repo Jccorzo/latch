@@ -22,6 +22,7 @@ use latch_crypto::keys::{random_bytes, AgreementKeypair, SigningIdentity};
 use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowed, sign_session_broken};
 use latch_crypto::session::{EnvelopeHeader, Role, Session};
 use latch_crypto::CryptoError;
+use latch_proto::card::{CardRequest, CardState};
 use latch_proto::command::{
     Command, CommandKind, CommandOutcome, CommandRefusal, SignedCommand, MAX_COMMAND_LIFETIME_MS,
 };
@@ -110,6 +111,18 @@ pub enum Item {
     /// The relay handed out a "session broken" notice that does not count.
     /// It is ignored.
     NoticeIgnored { why: CryptoError },
+    /// The relay handed out a state for the card that did not open. The
+    /// card shows nothing of it.
+    CardFailed { why: CryptoError },
+}
+
+/// What this phone's card shows about its workstation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    /// How the agents are, as the workstation said it.
+    pub state: CardState,
+    /// Since when the workstation is away. The relay's word.
+    pub away_since_unix_ms: Option<u64>,
 }
 
 /// Result of [`TestPhone::poll`].
@@ -119,6 +132,9 @@ pub struct Poll {
     /// [`TestPhone::is_paired`] is the workstation's own, encrypted word.
     pub paired: bool,
     pub items: Vec<Item>,
+    /// `None` when there is no card for this workstation: the phone does not
+    /// want one ([`TestPhone::want_card`]), or none is needed.
+    pub card: Option<Card>,
 }
 
 /// The parts of a decision that depend on its kind.
@@ -430,7 +446,28 @@ impl TestPhone {
         if state.pending.len() != self.state.pending.len() {
             self.commit(state, self.session.clone())?;
         }
-        Ok(Poll { paired: response.paired, items })
+        let card = response.live_activity.and_then(|entry| match self.open_card(&entry.state) {
+            Ok(state) => Some(Card { state, away_since_unix_ms: entry.away_since_unix_ms }),
+            Err(why) => {
+                items.push(Item::CardFailed { why });
+                None
+            }
+        });
+        Ok(Poll { paired: response.paired, items, card })
+    }
+
+    /// Opens a sealed state for the card, in either form. The session does
+    /// not move: the card has a key of its own.
+    pub fn open_card(&self, sealed: &[u8]) -> std::result::Result<CardState, CryptoError> {
+        self.session.card_key().ok_or(CryptoError::Authentication)?.open(sealed)
+    }
+
+    /// Tells the relay whether this phone wants the card. It registers for
+    /// no push: the state comes with [`TestPhone::poll`].
+    pub fn want_card(&self, wanted: bool) -> Result<()> {
+        let push = PushRegistration::Fcm { token: None, app_id: None, live_activity: wanted };
+        let path = format!("/v1/devices/{}/push-token", path_segment(&self.state.device_id)?);
+        self.client.put_json(&path, &push, &self.signer())
     }
 
     /// Handles the body of a push, as an app's push handler would, and
@@ -620,17 +657,43 @@ impl TestPhone {
         kind: DecisionKind,
         options: DecideOptions,
     ) -> Result<(SignedDecision, Vec<u8>)> {
+        let integrity = &event.integrity;
+        self.seal_about(&event.event_id, integrity.action_sha256, integrity.pre_image_tree_sha256, kind, options)
+    }
+
+    /// Decides from the card: with what [`CardRequest`] holds and nothing
+    /// else. It makes the decision [`TestPhone::decide`] makes.
+    pub fn decide_on_card(
+        &mut self,
+        asked: &CardRequest,
+        kind: DecisionKind,
+        options: DecideOptions,
+    ) -> Result<SignedDecision> {
+        let (action, pre_image) = (asked.action_sha256, asked.pre_image_tree_sha256);
+        let (signed, envelope) = self.seal_about(&asked.event_id, action, pre_image, kind, options)?;
+        self.send_envelope(&asked.event_id, envelope)?;
+        Ok(signed)
+    }
+
+    fn seal_about(
+        &mut self,
+        event_id: &str,
+        action_sha256: Option<[u8; 32]>,
+        pre_image_tree_sha256: Option<[u8; 32]>,
+        kind: DecisionKind,
+        options: DecideOptions,
+    ) -> Result<(SignedDecision, Vec<u8>)> {
         let decision = Decision {
-            event_id: event.event_id.clone(),
-            workstation_id: event.workstation.id.clone(),
+            event_id: event_id.to_owned(),
+            workstation_id: self.state.workstation_id.clone(),
             device_id: self.state.device_id.clone(),
             decision: kind,
             steer_text: options.steer_text,
             pattern_grant: options.pattern_grant,
             edited_args: options.edited_args,
             comments: options.comments,
-            action_sha256: event.integrity.action_sha256,
-            pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
+            action_sha256,
+            pre_image_tree_sha256,
             decided_at_unix_ms: unix_ms(),
             nonce: random_bytes::<16>().to_vec(),
             user_presence: options.presence,

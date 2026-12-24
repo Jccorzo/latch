@@ -87,8 +87,9 @@ These calls return a new state:
 | `finishDecision` | send the decision request |
 | `finishCommand` | send the stop |
 
-`prepareDecision`, `prepareStop`, `sessionInfo`, `checkSessionBroken` and
-`sessionBrokenRequest` read the state and do not change it.
+`prepareDecision`, `prepareCardDecision`, `prepareStop`, `sessionInfo`,
+`cardKey`, `checkSessionBroken` and `sessionBrokenRequest` read the state and do
+not change it.
 
 What goes wrong otherwise:
 
@@ -214,6 +215,7 @@ that was run.
 | Auth key | yes | iOS: Keychain. Android: a file encrypted with a Keystore key | After first unlock, this device only | **Excluded** |
 | Agreement key | yes | Same as the auth key | Same | **Excluded** |
 | Session state | yes | Same as the auth key. On iOS in a Keychain access group shared with the notification extension | After first unlock, this device only. No biometric gate: the extension must open envelopes while the phone is locked | **Excluded** |
+| Card key (`cardKey`) | yes: it opens the states of [the card](#the-card-on-the-lock-screen), which can hold a command | iOS: a file in the folder shared with the extension that draws the card, which may not read the Keychain. Android: it need not be stored, `cardKey` gives it again from the session state | After first unlock (`completeUntilFirstUserAuthentication`) | **Excluded.** Delete it with the session, and when the user switches the card off |
 | Event JSON | yes: commands, paths, diff text, and the key of the event's blob | Encrypted app storage, or memory only | As the app needs | **Excluded** |
 | Pairing link | yes, until used: it holds the pairing secret | Nowhere. Do not log it | | |
 | An answer that was signed and not sealed (`PreparedDecision.prepared` with its signature, or the same of a stop) | yes: what the event says, and a signature that counts | Same as the session state: [An answer given without a connection](#an-answer-given-without-a-connection). Without its signature, in memory only | Same | **Excluded** |
@@ -999,10 +1001,80 @@ if envelope == nil, push.kind != .clear, let eventId = push.eventId {
 - A body `parsePushBody` refuses (`InvalidArgument`) is not a reason to do
   nothing: ask for the list.
 
+### The card on the lock screen
+
+While agents work, an app can show on the lock screen how they are: in a Live
+Activity on iOS, in a Live Update on Android. What it means, when it gets old and
+what a phone may offer on it is in `docs/protocol/05-phone-api.md`, "The card".
+This library opens the states and makes the decisions. It does not draw, and it
+does not add up what several workstations say.
+
+1. **Ask for it.** `liveActivity` in the registration
+   ([below](#5-register-push-tokens-later)) says that the user wants the card.
+2. **Give the drawing code its key.** `cardKey(state)` returns the bytes of a key
+   that opens the states of this workstation and nothing else. On iOS the
+   extension that draws a Live Activity is refused the keychain, so the app writes
+   these bytes to a file in the folder that both share, with the protection
+   "until first user authentication", and leaves it out of backups. It MUST NOT
+   put the session state there. The key does not change until the phone pairs
+   again. It is absent for a pairing from before there was a card: tell the user
+   that this workstation has to be paired again for it.
+3. **Read a state.** It comes as `CardEntry { state, awaySinceUnixMs }`: in
+   `EventsResponse.card`, or in a push. `openCardState(cardKey, sealed)` opens it, and
+   changes nothing: a state can be opened any number of times.
+4. **Keep the newer one**, by `saidAtUnixMs`. Pushes come out of order.
+
+```swift
+// Sketch, not compiled. In the extension that draws the Live Activity.
+struct Content: Codable, Hashable {                    // the `content-state` of the push, as it comes
+    struct Computer: Codable, Hashable {
+        var device_id: String, state: String, away_since_unix_ms: UInt64?
+    }
+    var computers: [Computer]
+}
+for computer in content.computers {
+    guard let key = readSharedFile(for: computer.device_id),
+          let sealed = try? decodeBase64url(text: computer.state),
+          let card = try? openCardState(cardKey: key, sealed: sealed) else { continue }   // no news from this one
+    switch card.work {
+    case .waitingForYou(let count, let first, _, _, let question): ...
+    case .blocked, .running, .unknown, .done: ...
+    }
+}
+```
+
+The library has no function that reads `content-state`: ActivityKit decodes it into
+a type of the app before any code of the app runs.
+
+On Android the state comes in a data message. `parsePushBody` refuses it, because it
+is no delivery. Look at the member `k`, and give the data to `parseCardPush` when it is
+`card`. A `CardPush` without an `entry` says that the card is not needed any more for
+this workstation.
+
+**Answering from the card.**
+
+```swift
+// Sketch, not compiled. In the app: `sealed` and `eventId` are what the button was drawn from.
+let prepared = try prepareCardDecision(
+    state: try loadState(), sealed: sealed, eventId: eventId,
+    kind: .approve, userPresence: .deviceUnlocked)
+// From here on it is any other decision: sign `prepared.signingInput`, then `finishDecision`.
+```
+
+- Hand over the sealed state that the card on show was drawn from, and the event
+  that the button named. When the two do not belong together the call is refused
+  (`InvalidArgument`), and nothing is signed.
+- It takes `deny`, and `approve` only where `CardText` is `whole`; anything else is
+  `DecisionNotAccepted`. Whether the card *shows* "approve" is up to the app, by the
+  same rule as in its notifications: all of it can be read there, and it is not risky.
+- `PresenceRequired` and `EventExpired` are as for `prepareDecision`. The decision is the
+  same one that `prepareDecision` makes from the event, field for field.
+
 ### 5. Register push tokens later
 
 ```kotlin
-val request = pushTokenRequest(deviceId, PushRegistration.Fcm(token = newToken, appId = context.packageName))
+val request = pushTokenRequest(
+    deviceId, PushRegistration.Fcm(token = newToken, appId = context.packageName, liveActivity = false))
 http.send(signRequest(keys.authKey, deviceId, relayUrl, request))
 ```
 
@@ -1012,14 +1084,19 @@ and no others:
 | Form | Fields |
 |:--|:--|
 | `apns` | `token`, `appId`, `liveActivity`, `environment` (`sandbox` or `production`) |
-| `fcm` | `token`, `appId` |
+| `fcm` | `token`, `appId`, `liveActivity` (true or false) |
 | `webPush` | `endpoint`, `p256dh` (65 bytes), `auth` (16 bytes): the browser's `PushSubscription`; and `keyId`, from `parseWebPushKey` |
 | `noPush` | none. The device polls |
 
 `appId` is the bundle identifier or the package name the token belongs to.
-Left out, the relay uses the app it is configured for. `liveActivity` holds
+Left out, the relay uses the app it is configured for. `liveActivity` says that the
+user wants [the card](#the-card-on-the-lock-screen). For `fcm` that is all. For
+`apns` it holds
 `startToken`, the token that starts a Live Activity, and `updates`, one
-`activityId` and `token` for each Live Activity on show, at most 8. Tokens
+`activityId` and `token` for each Live Activity on show, at most 8. Both may be
+missing: the app wants the card and has no token yet. **A relay from before the card
+refuses an `fcm` registration with `liveActivity` (400, `badRequest`)** and keeps what it
+had. Register again without it then, and show no card. Tokens
 are 1 to 4096 bytes of printable ASCII without a space, and `appId` 1 to 155
 bytes from `A-Z a-z 0-9 . - _`. When a token of a Live Activity changes, or
 one ends, send the whole registration again.
@@ -1680,7 +1757,7 @@ not change that.
 
 ### Size and build settings
 
-The module is 869,972 bytes; 311,847 with `gzip -9`; 248,217 with brotli at
+The module is 930,392 bytes; 331,164 with `gzip -9`; 261,560 with brotli at
 its highest setting. The JavaScript around it is about 29 KB in one bundle,
 before minifying. Serve the module compressed, with the content type
 `application/wasm`.
@@ -1689,8 +1766,8 @@ The build uses the workspace's release profile with two settings changed,
 given on cargo's command line by `scripts/build.mjs`. The profiles in
 `Cargo.toml` are not touched, so no native build changes.
 `node scripts/build.mjs --sizes` prints this table again. It was measured
-before the module could read a compressed envelope, a push and a result, and
-sign a stop:
+before the module could read a compressed envelope, a push, a result and a
+state of the card, and sign a stop:
 
 | Setting | Bytes | gzip -9 | brotli | |
 |:--|--:|--:|--:|:--|
@@ -1752,7 +1829,7 @@ Names are as Swift, Kotlin and JavaScript spell them.
 | `signRequestAt` | the same, signed with a given time instead of the device's clock | `InvalidKey`, `InvalidArgument` |
 | `requestSigningInput` | the bytes the auth key signs for a request at a given time | `InvalidArgument` |
 | `finishRequest` | the request with URL and signature headers, once the signature made outside is verified | `InvalidKey`, `InvalidSignature`, `InvalidArgument` |
-| `parseEventsResponse` | one page of entries in order (events, messages, events that are over), whether there are more, whether paired, the workstation's revealed value during pairing | `InvalidArgument` |
+| `parseEventsResponse` | one page of entries in order (events, messages, events that are over), whether there are more, whether paired, the workstation's revealed value during pairing, the newest state for the card | `InvalidArgument` |
 | `parseEventResponse` | the one entry `eventRequest` asked for | `InvalidArgument` |
 | `parsePushBody` | what a push is for, the device and the event or message it names, and the envelope when it carries one | `InvalidArgument` |
 | `parseErrorResponse` | the code of a refused request, the relay's log text, and what to do with a sealed envelope | none in normal use |
@@ -1766,6 +1843,10 @@ Names are as Swift, Kotlin and JavaScript spell them.
 | `maxGrantTtlSeconds` | the longest lifetime of a pattern grant, 28800 | none |
 | `commentLimits` | the limits on line comments: 32 comments, 2048 bytes each, 8192 in all | none |
 | `openBlob` | the decrypted diff | `InvalidArgument`, `BlobMismatch`, `InvalidKey`, `MalformedEnvelope`, `AuthenticationFailed` |
+| `cardKey` | the key that opens the states of the card, or nothing for a pairing from before there was one | `InvalidState` |
+| `openCardState` | how the agents of one workstation are, and what waits | `InvalidState`, `MalformedEnvelope`, `AuthenticationFailed` |
+| `parseCardPush` | what a push to an Android app says about the card | `InvalidArgument` |
+| `prepareCardDecision` | the bytes to sign, and the prepared decision, for an answer on the card. `finishDecision` goes on from there | `InvalidState`, `InvalidArgument`, `MalformedEnvelope`, `AuthenticationFailed`, `EventExpired`, `ClockBehind`, `DecisionNotAccepted`, `PresenceRequired` |
 | `sessionInfo` | device and workstation identifiers, session identifier, the workstation's identity key, decision public key, generation | `InvalidState` |
 | `checkSessionBroken` | who sent a "session broken" notice and when, once it is verified against the state | `NoticeIgnored`, `InvalidState` |
 | `sessionBrokenRequest` | the request that tells the workstation the phone cannot use an envelope's session, or nothing | `InvalidState`, `InvalidKey`, `InvalidArgument` |
@@ -2031,12 +2112,22 @@ Run on Linux, x86-64:
   P-256 key given as X.509, a DER signature, a raw signature, typed errors,
   a refusal read from an error body, an event that can only be acknowledged,
   a signed request.
+- The card (`tests/card.rs`): the key of a pairing opens the workstation's
+  states and those of no other pairing; a pairing from before there was a card
+  has none; an answer on the card passes the workstation's check over the event
+  it holds, and every answer a card does not take is refused. That it is byte for
+  byte what `prepareDecision` gives for the event is checked in `vectors.test.ts`.
+- On macOS (Apple chip, 2026-12-24), with the functions for the card in them: the
+  Swift source compiled and its smoke test ran, with Xcode 27.3, and the Kotlin
+  source compiled with the compiler 2.2.21 and its smoke test ran on a JVM
+  (JetBrains Runtime 21) with JNA 5.19.1.
 - The static library builds for `aarch64-apple-ios`, `aarch64-apple-ios-sim`
   and `x86_64-apple-ios`; the crate type-checks for the four Android targets.
 
 The JavaScript binding, run on Linux, x86-64, with Node 22.23 and the
-headless Chromium 158 that Playwright 1.63 installs
-(`integrations/latch-crypto-web/test`; 130 tests in Node, 19 in Chromium):
+headless Chromium 158 that Playwright 1.63 installs, and again on macOS (Apple
+chip) with Node 24.22 once the card was in it
+(`integrations/latch-crypto-web/test`; 144 tests in Node, 19 in Chromium):
 
 - **The surface** (`cargo test -p latch-crypto-web`, `surface.test.ts`). Every
   function Swift and Kotlin have is exported with the same arguments; the
@@ -2052,13 +2143,13 @@ headless Chromium 158 that Playwright 1.63 installs
   vector byte for byte with the vector's own signature and with one WebCrypto
   makes, every refused decision, edited arguments as JSON text, notices
   and their rate limit, blobs, push registrations and endpoints, unknown
-  values. The file ends with what is not there and why: the vectors only a
+  values, the sealed states of the card and an answer on it. The file ends with what is not there and why: the vectors only a
   workstation or a relay can check.
 - **The same bytes as the native library** (`parity.test.ts`). Every call the
   vector tests make, a valid call of every function, and each of those with
-  one argument or field changed at a time: more than 13,000 calls go to the
+  one argument or field changed at a time: more than 20,000 calls go to the
   module and to `latch-crypto-ffi` built for this machine, and the results
-  are compared, the bytes or the error and its text. For the four functions
+  are compared, the bytes or the error and its text. For the functions
   that draw random bytes the parts that are not random are compared, and
   each side finishes a decision the other prepared.
 - **Malformed input** (`robustness.test.ts`). Every function, with more than

@@ -187,8 +187,19 @@ pub fn generate() -> PushFile {
             serde_json::json!({"service": "fcm", "token": "example-fcm-registration-token", "endpoint": null}),
         ),
         case(
+            "apns_card_without_tokens",
+            "An app that wants the card and has no token yet: an empty object says so.",
+            serde_json::json!({"service": "apns", "token": "00".repeat(32), "live_activity": {}}),
+        ),
+        case(
+            "fcm_with_card",
+            "An Android app that wants the card. It draws the card itself, so the object is empty.",
+            serde_json::json!({"service": "fcm", "token": "example-fcm-registration-token", "live_activity": {}}),
+        ),
+        case(
             "null_live_activity",
-            "The same inside live_activity: no token that starts one, and no activity on show.",
+            "The same inside live_activity: no token that starts one, and no activity on show. The app wants the \
+             card.",
             serde_json::json!({
                 "service": "apns", "token": "00".repeat(32), "live_activity": {"start_token": null, "updates": null}
             }),
@@ -231,7 +242,7 @@ pub fn generate() -> PushFile {
         ),
         reject(
             "fcm_with_live_activity",
-            "An apns field in an fcm registration.",
+            "A token in the live_activity of an fcm registration, where there is none.",
             serde_json::json!({"service": "fcm", "token": "t", "live_activity": {"start_token": "l"}}),
         ),
         reject(

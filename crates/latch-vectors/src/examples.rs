@@ -4,14 +4,17 @@
 //! type. An example therefore cannot show a field the type does not have.
 
 use latch_crypto::session::{deflate_for_vectors, deflated_envelope_len, Role};
+use latch_proto::card::{
+    CardComputer, CardContent, CardEntry, CardPush, CardQuestion, CardState, CardWork, CARD_SHORT_PLAINTEXT_LEN,
+};
 use latch_proto::decision::{
     DecisionKind, SignedDecision, MAX_COMMENTS, MAX_COMMENTS_TEXT_BYTES, MAX_COMMENT_TEXT_BYTES, MAX_GRANT_TTL_SECONDS,
 };
 use latch_proto::event::{Capabilities, Event, EventType, LoopInfo, LoopKind, RiskLevel, RunSummary};
 use latch_proto::local::{
-    ActionInput, AwayMode, AwayReason, DaemonStatus, DecidedBy, DeviceSummary, GateMode, GateOutcome, LocalErrorCode,
-    Notice, Operation, Outcome, PendingSummary, QuotaStatus, RelayDisconnectReason, RelayProblem, Request, Response,
-    Verdict, LOCAL_PROTOCOL_VERSION,
+    ActionInput, AnswerSign, AwayMode, AwayReason, DaemonStatus, DecidedBy, DeviceSummary, GateMode, GateOutcome,
+    LocalErrorCode, Notice, Operation, Outcome, PendingSummary, QuotaStatus, RelayDisconnectReason, RelayProblem,
+    Request, Response, RunRef, RunReport, TurnEnd, Verdict, LOCAL_PROTOCOL_VERSION,
 };
 use latch_proto::pairing::DevicePlatform;
 use latch_proto::phone::{
@@ -20,8 +23,9 @@ use latch_proto::phone::{
     SessionBrokenRequest, WebPushKey, WorkstationMessage, MESSAGE_SIGNATURE_LEN,
 };
 use latch_proto::relay::{
-    Delivery, DeliveryKind, ErrorCode, LiveActivityState, LiveActivityStatus, Quota, RelayDevice, RelayFrame, Urgency,
-    WorkstationFrame, FEATURE_COMMANDS, FEATURE_DECISION_ACK, FEATURE_MESSAGES, FEATURE_RESULTS, RESULT_LIFETIME_MS,
+    Delivery, DeliveryKind, DeviceCardState, ErrorCode, Quota, RelayDevice, RelayFrame, Urgency, WorkstationFrame,
+    FEATURE_COMMANDS, FEATURE_DECISION_ACK, FEATURE_LIVE_ACTIVITY, FEATURE_MESSAGES, FEATURE_RESULTS,
+    RESULT_LIFETIME_MS,
 };
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -30,6 +34,7 @@ use crate::fixtures;
 use crate::json::{line, pretty, sorted_pretty};
 use crate::parts::{render, unhex, Part, Parts};
 use crate::vectors::blob;
+use crate::vectors::card::{self, CardFile};
 use crate::vectors::command::CommandFile;
 use crate::vectors::decision::DecisionFile;
 use crate::vectors::digest::DigestFile;
@@ -57,6 +62,8 @@ pub struct Sources<'a> {
     pub phone_request: &'a PhoneRequestFile,
     /// `vectors/notice.json`.
     pub notice: &'a NoticeFile,
+    /// `vectors/card.json`.
+    pub card: &'a CardFile,
 }
 
 /// The body of the example `POST /v1/events/{event_id}/decision`: the phone's
@@ -86,10 +93,10 @@ fn apns_registration() -> PushRegistration {
     PushRegistration::Apns {
         token: Some("00".repeat(32)),
         app_id: Some("com.example.latch".into()),
-        live_activity: LiveActivityTokens {
+        live_activity: Some(LiveActivityTokens {
             start_token: Some("11".repeat(32)),
             updates: vec![LiveActivityUpdate { activity_id: "example-activity-1".into(), token: "22".repeat(32) }],
-        },
+        }),
         environment: Some(PushEnvironment::Production),
     }
 }
@@ -486,6 +493,30 @@ impl Out {
     }
 }
 
+/// Every status of a state, one to a line, as compact JSON.
+fn card_states() -> String {
+    let (running_count, work_began_at_unix_ms) = (1, fixtures::ISSUED_AT - 600_000);
+    let since_unix_ms = fixtures::ISSUED_AT;
+    [
+        CardWork::WaitingForYou {
+            pending_count: 1,
+            first_expires_at_unix_ms: fixtures::EXPIRES_AT,
+            running_count,
+            work_began_at_unix_ms,
+            question: CardQuestion::NotHere,
+        },
+        CardWork::Blocked { running_count, work_began_at_unix_ms },
+        CardWork::Running { running_count, work_began_at_unix_ms },
+        CardWork::Unknown { since_unix_ms, work_began_at_unix_ms: Some(work_began_at_unix_ms) },
+        CardWork::Done { since_unix_ms },
+    ]
+    .map(|work| {
+        let state = CardState { said_at_unix_ms: fixtures::ISSUED_AT + 120_000, work };
+        serde_json::to_string(&state).expect("a state serialises") + "\n"
+    })
+    .concat()
+}
+
 fn quota() -> Quota {
     Quota { pushes_used: 41, pushes_limit: Some(200), period_ends_unix_ms: 1_801_440_000_000 }
 }
@@ -501,6 +532,7 @@ fn device_summary() -> DeviceSummary {
         platform: DevicePlatform::Ios,
         paired_at_unix_ms: fixtures::ISSUED_AT - 86_400_000,
         broken_since_unix_ms: None,
+        card_needs_pairing: false,
     }
 }
 
@@ -562,22 +594,69 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             urgency: Urgency::High,
             expires_at_unix_ms: fixtures::EXPIRES_AT,
             deliveries: vec![Delivery { device_id: fixtures::device_id(), ciphertext: envelope_bytes(1) }],
-            live_activity: Some(LiveActivityState {
-                status: LiveActivityStatus::WaitingForYou,
-                pending_count: 1,
-                running_count: 2,
-                oldest_expires_at_unix_ms: Some(fixtures::EXPIRES_AT),
-            }),
         },
     );
+    let [card_full, card_short] = card::example_sealed();
+    let device_card =
+        || DeviceCardState { device_id: fixtures::device_id(), full: card_full.clone(), short: card_short.clone() };
     out.json(
-        "phone/live-activity-state.json",
-        &LiveActivityState {
-            status: LiveActivityStatus::WaitingForYou,
-            pending_count: 1,
-            running_count: 2,
-            oldest_expires_at_unix_ms: Some(fixtures::EXPIRES_AT),
+        "relay/live_activity.update.json",
+        &WorkstationFrame::LiveActivityUpdate { needed: true, states: vec![device_card()] },
+    );
+    // A second example of a frame has another ending: there is one `.json`
+    // for each frame type.
+    out.text(
+        "relay/live_activity.update-not-needed.txt",
+        crate::json::pretty(&WorkstationFrame::LiveActivityUpdate { needed: false, states: Vec::new() }),
+    );
+    out.json(
+        "relay/live_activity.wanted.json",
+        &RelayFrame::LiveActivityWanted { device_ids: vec![fixtures::device_id()] },
+    );
+    let card_state = card::example_state();
+    out.json("phone/card-state.json", &card_state);
+    out.text("phone/card-state-short.json", {
+        let short: CardState = serde_json::from_str(&card_state.short_text()).expect("a state");
+        pretty(&short)
+    });
+    out.text("phone/card-states.txt", card_states());
+    let card_entry = |state: &[u8], away_since_unix_ms| CardEntry { state: state.to_vec(), away_since_unix_ms };
+    out.json(
+        "phone/card-content.json",
+        &CardContent {
+            computers: vec![
+                CardComputer { device_id: fixtures::device_id(), entry: card_entry(&card_full, None) },
+                CardComputer {
+                    device_id: fixtures::other_device_id(),
+                    entry: card_entry(&card_short, Some(fixtures::ISSUED_AT + 90_000)),
+                },
+            ],
         },
+    );
+    let push = CardPush { device_id: fixtures::device_id(), entry: Some(card_entry(&card_full, None)) };
+    out.json(
+        "phone/card-push.json",
+        &serde_json::from_str::<serde_json::Value>(&push.to_json()).expect("a push is JSON"),
+    );
+    out.table("envelope/card-associated-data.txt", &src.card.associated_data_parts);
+    let framed = crate::manual::frame_card(card_state.short_text().as_bytes(), CARD_SHORT_PLAINTEXT_LEN);
+    let text_len = card_state.short_text().len();
+    out.table(
+        "envelope/card-plaintext.txt",
+        &Parts::new()
+            .raw("text length", &framed[..2])
+            .raw("text", &framed[2..2 + text_len])
+            .raw("zeros", &framed[2 + text_len..])
+            .into_vec(),
+    );
+    out.table(
+        "envelope/card-layout.txt",
+        &Parts::new()
+            .raw("version", &card_short[..1])
+            .raw("nonce", &card_short[1..25])
+            .raw("ciphertext", &card_short[25..card_short.len() - 16])
+            .raw("tag", &card_short[card_short.len() - 16..])
+            .into_vec(),
     );
     // The results come from `vectors/envelope.json`: the envelopes that
     // hold an accepted and a refused decision.
@@ -644,6 +723,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 FEATURE_RESULTS.into(),
                 FEATURE_MESSAGES.into(),
                 FEATURE_COMMANDS.into(),
+                FEATURE_LIVE_ACTIVITY.into(),
                 "example_feature".into(),
             ],
             server_time_unix_ms: fixtures::ISSUED_AT,
@@ -807,6 +887,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         &PushRegistration::Fcm {
             token: Some("example-fcm-registration-token".into()),
             app_id: Some("com.example.latch".into()),
+            live_activity: true,
         },
     );
     out.json("phone/push-registration-apns.json", &apns_registration());
@@ -859,6 +940,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             paired: true,
             pairing_reveal: None,
             session_broken: None,
+            live_activity: Some(card_entry(&card_full, None)),
         },
     );
     out.json(
@@ -869,6 +951,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             paired: false,
             pairing_reveal: Some(fixtures::PAIRING_REVEAL.to_vec()),
             session_broken: None,
+            live_activity: None,
         },
     );
     out.json(
@@ -879,6 +962,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
             paired: true,
             pairing_reveal: None,
             session_broken: Some(from_workstation.notice.clone()),
+            live_activity: None,
         },
     );
     out.json("phone/session-broken-request.json", &SessionBrokenRequest { notice: from_phone.notice.clone() });
@@ -974,6 +1058,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 max_wait_ms: None,
                 mode: GateMode::ObserveOnly,
                 withdraw_key: None,
+                run: None,
             },
         ),
     );
@@ -997,6 +1082,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 max_wait_ms: Some(55_000),
                 mode: Default::default(),
                 withdraw_key: Some(withdraw_key.clone()),
+                run: None,
             },
         ),
     );
@@ -1017,6 +1103,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 max_wait_ms: Some(55_000),
                 mode: Default::default(),
                 withdraw_key: None,
+                run: None,
             },
         ),
     );
@@ -1030,6 +1117,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                     summary: RunSummary { outcome: "completed".into(), message: None, duration_ms: Some(184_000) },
                 },
                 capabilities: Default::default(),
+                run: None,
             },
         ),
     );
@@ -1048,6 +1136,7 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                 },
                 // This adapter can stop the run and pass text to the agent.
                 capabilities: Capabilities { can_steer: true, can_cancel: true, ..Capabilities::default() },
+                run: None,
             },
         ),
     );
@@ -1056,12 +1145,26 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         &request(
             "5",
             Operation::Notify {
-                agent,
+                agent: agent.clone(),
                 notice: Notice::Attention { message: "Waiting for input.".into() },
                 capabilities: Default::default(),
+                run: None,
             },
         ),
     );
+    // What a run does. `followed` says that the end of it will be reported
+    // too.
+    let run = RunRef { turn_id: Some("turn_example_1".into()), followed: true };
+    for (name, report) in [
+        ("turn-started", RunReport::TurnStarted),
+        ("question-shown", RunReport::QuestionShown { answered_by: AnswerSign::StepEnd }),
+        ("turn-ended", RunReport::TurnEnded { how: TurnEnd::Interrupted, still_working: Some(Vec::new()) }),
+    ] {
+        out.line(
+            &format!("local/request-run-{name}.json"),
+            &request("16", Operation::Run { agent: agent.clone(), run: run.clone(), report }),
+        );
+    }
     out.line("local/request-status.json", &request("6", Operation::Status));
     out.line("local/request-away.json", &request("7", Operation::Away { mode: AwayMode::Auto, duration_ms: None }));
     out.line(
@@ -1204,6 +1307,17 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                         repository: Some("billing-service".into()),
                         cwd: action.cwd.clone(),
                     }],
+                    agents: Some(CardState {
+                        said_at_unix_ms: fixtures::ISSUED_AT,
+                        work: CardWork::WaitingForYou {
+                            pending_count: 1,
+                            first_expires_at_unix_ms: fixtures::EXPIRES_AT,
+                            running_count: 2,
+                            work_began_at_unix_ms: fixtures::ISSUED_AT - 600_000,
+                            question: CardQuestion::NotHere,
+                        },
+                    }),
+                    not_followed: Vec::new(),
                 }),
             },
         ),
@@ -1236,6 +1350,8 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
                         ..device_summary()
                     }],
                     pending: Vec::new(),
+                    agents: None,
+                    not_followed: vec!["example-harness".into()],
                 }),
             },
         ),

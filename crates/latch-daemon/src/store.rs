@@ -210,6 +210,7 @@ impl DeviceRecord {
             platform: self.platform.clone(),
             paired_at_unix_ms: self.paired_at_unix_ms,
             broken_since_unix_ms: self.broken_since_unix_ms,
+            card_needs_pairing: false,
         }
     }
 }

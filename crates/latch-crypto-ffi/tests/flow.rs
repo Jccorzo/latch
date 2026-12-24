@@ -102,13 +102,13 @@ fn pair_receive_and_approve() {
         Some(ProtoPushRegistration::Apns {
             token: Some("push-token".into()),
             app_id: Some("com.example.app".into()),
-            live_activity: latch_proto::phone::LiveActivityTokens {
+            live_activity: Some(latch_proto::phone::LiveActivityTokens {
                 start_token: Some("start-token".into()),
                 updates: vec![latch_proto::phone::LiveActivityUpdate {
                     activity_id: "act_1".into(),
                     token: "update-token".into(),
                 }],
-            },
+            }),
             environment: Some(latch_proto::phone::PushEnvironment::Sandbox),
         })
     );
@@ -125,6 +125,7 @@ fn pair_receive_and_approve() {
             paired: false,
             pairing_reveal: reveal,
             session_broken: None,
+            live_activity: None,
         })
         .unwrap();
         parse_events_response(body).unwrap().pairing_reveal
@@ -975,10 +976,12 @@ fn the_events_response_is_read_and_ordered() {
         pairing_reveal: None,
         paired: true,
         session_broken: None,
+        live_activity: Some(latch_proto::card::CardEntry { state: vec![9; 1193], away_since_unix_ms: Some(77) }),
     };
     let parsed = parse_events_response(serde_json::to_vec(&response).unwrap()).unwrap();
     assert!(parsed.paired);
     assert!(parsed.more);
+    assert_eq!(parsed.card, Some(CardEntry { state: vec![9; 1193], away_since_unix_ms: Some(77) }));
     let entries = &parsed.entries;
     assert_eq!(entries.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5]);
     assert_eq!(
@@ -1008,13 +1011,23 @@ fn the_events_response_is_read_and_ordered() {
     assert_eq!(decode_base64url(b64_encode(&event_envelope)).unwrap(), event_envelope);
 
     // The push token request carries the registration the protocol defines.
-    let push = PushRegistration::Fcm { token: Some("fcm-token".into()), app_id: None };
-    let request = push_token_request(phone.device_id.clone(), push).unwrap();
+    let fcm = |live_activity| PushRegistration::Fcm { token: Some("fcm-token".into()), app_id: None, live_activity };
+    let request = push_token_request(phone.device_id.clone(), fcm(false)).unwrap();
     assert_eq!(request.method, "PUT");
     assert_eq!(request.path, format!("/v1/devices/{}/push-token", phone.device_id));
     assert_eq!(request.body, br#"{"service":"fcm","token":"fcm-token"}"#);
     let registration: ProtoPushRegistration = serde_json::from_slice(&request.body).unwrap();
-    assert_eq!(registration, ProtoPushRegistration::Fcm { token: Some("fcm-token".into()), app_id: None });
+    let token = Some("fcm-token".to_owned());
+    assert_eq!(registration, ProtoPushRegistration::Fcm { token, app_id: None, live_activity: false });
+    // An app that shows the card says so, with tokens or without.
+    let request = push_token_request(phone.device_id.clone(), fcm(true)).unwrap();
+    assert_eq!(request.body, br#"{"service":"fcm","token":"fcm-token","live_activity":{}}"#);
+    let no_tokens = LiveActivityTokens { start_token: None, updates: Vec::new() };
+    let apns = |live_activity| PushRegistration::Apns { token: None, app_id: None, live_activity, environment: None };
+    let request = push_token_request(phone.device_id.clone(), apns(Some(no_tokens))).unwrap();
+    assert_eq!(request.body, br#"{"service":"apns","live_activity":{}}"#);
+    let request = push_token_request(phone.device_id.clone(), apns(None)).unwrap();
+    assert_eq!(request.body, br#"{"service":"apns"}"#);
     let request = push_token_request(phone.device_id.clone(), PushRegistration::NoPush).unwrap();
     assert_eq!(request.body, br#"{"service":"none"}"#);
 
@@ -1049,8 +1062,8 @@ fn the_events_response_is_read_and_ordered() {
     assert!(push_token_request(phone.device_id.clone(), activities(8)).is_ok());
     let refused = [
         ("nine activities", activities(9)),
-        ("an empty token", PushRegistration::Fcm { token: Some(String::new()), app_id: None }),
-        ("an odd app_id", PushRegistration::Fcm { token: None, app_id: Some("a b".into()) }),
+        ("an empty token", PushRegistration::Fcm { token: Some(String::new()), app_id: None, live_activity: false }),
+        ("an odd app_id", PushRegistration::Fcm { token: None, app_id: Some("a b".into()), live_activity: false }),
         ("http", web("http://push.example.net/x", &p256dh, &auth)),
         ("an address", web("https://10.0.0.1/x", &p256dh, &auth)),
         ("a port", web("https://push.example.net:8443/x", &p256dh, &auth)),
@@ -1563,6 +1576,7 @@ fn a_notice_counts_only_when_this_pairings_workstation_signed_it_for_this_sessio
         paired: true,
         pairing_reveal: None,
         session_broken: Some(good.clone()),
+        live_activity: None,
     };
     let parsed = parse_events_response(serde_json::to_vec(&response).unwrap()).unwrap();
     let carried = parsed.session_broken.expect("the notice is passed on");

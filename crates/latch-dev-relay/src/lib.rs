@@ -159,11 +159,12 @@ pub struct Config {
     /// accepted `event.send` counts as one push. The count never resets.
     pub pushes_limit: Option<u32>,
     /// Entitlement names reported in `hello_ack`, after the names of what
-    /// the relay can do (`decision_ack`, `results`, `messages`, `commands`).
+    /// the relay can do (`decision_ack`, `results`, `messages`, `commands`,
+    /// `live_activity`).
     pub features: Vec<String>,
     /// False to behave like a relay from before `decision.ack`,
-    /// `message.send`, results and messages of phones: it names none of
-    /// these features in `hello_ack`, numbers no decision, answers
+    /// `message.send`, results, messages of phones and the card: it names
+    /// none of these features in `hello_ack`, numbers no decision, answers
     /// `bad_request` to the frames and 404 to a phone's message. For testing
     /// how a workstation and a phone work against such a relay.
     pub new_frames: bool,

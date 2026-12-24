@@ -102,6 +102,8 @@ export interface StateParts {
   /** The chain the phone receives on, 32 bytes. */
   recvKey: Uint8Array;
   recvSeq?: number;
+  /** The key for the states of the card, 32 bytes. A pairing from before there was a card has none. */
+  cardKey?: Uint8Array;
 }
 
 /**
@@ -123,6 +125,7 @@ export function stateFrom(parts: StateParts): Uint8Array<ArrayBuffer> {
     recv: { key: base64url(parts.recvKey), next_seq: parts.recvSeq ?? 0 },
     skipped: {},
     recv_floor: parts.recvSeq ?? 0,
+    ...(parts.cardKey && { card_key: base64url(parts.cardKey) }),
   };
   return concat(utf8("LPS2"), generation, parts.decisionPublicKey, parts.identityKey, utf8(JSON.stringify(session)));
 }

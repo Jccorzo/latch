@@ -85,6 +85,18 @@ enum Command {
         #[command(flatten)]
         state: StateArg,
     },
+    /// Ask for the card, the state of the workstation's agents that a phone
+    /// shows on its lock screen, and print it as one line of JSON.
+    Card {
+        #[command(flatten)]
+        state: StateArg,
+        /// Tell the relay that this phone does not want the card any more.
+        #[arg(long)]
+        off: bool,
+        /// Wait up to this many seconds for a state.
+        #[arg(long, value_name = "SECONDS", default_value_t = 5)]
+        wait: u64,
+    },
     /// Print an event's diff, fetching it from the relay if needed.
     Diff {
         event_id: String,
@@ -219,6 +231,7 @@ fn run(command: Command) -> CliResult {
         }
         Command::Events { state, wait, json } => events(&state, wait, json),
         Command::Push { state } => push(&state),
+        Command::Card { state, off, wait } => card(&state, off, Duration::from_secs(wait)),
         Command::Diff { event_id, state } => diff(&event_id, &state),
         Command::Approve { target, grant, pattern, ttl, scope, args } => {
             if let Some(number) = grant {
@@ -535,6 +548,26 @@ fn push(state: &StateArg) -> CliResult {
     Ok(())
 }
 
+fn card(state: &StateArg, off: bool, wait: Duration) -> CliResult {
+    let mut phone = TestPhone::open(&state.state)?;
+    phone.want_card(!off)?;
+    let give_up = Instant::now() + wait;
+    loop {
+        let poll = phone.poll()?;
+        poll.items.iter().for_each(print_item);
+        if let Some(card) = poll.card {
+            let away_since = card.away_since_unix_ms;
+            println!("{}", serde_json::json!({"state": card.state, "away_since_unix_ms": away_since}));
+            return Ok(());
+        }
+        if off || Instant::now() >= give_up {
+            println!("no card");
+            return Ok(());
+        }
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
 fn diff(event_id: &str, state: &StateArg) -> CliResult {
     let mut phone = TestPhone::open(&state.state)?;
     let event = find_event(&mut phone, event_id)?;
@@ -665,6 +698,7 @@ fn describe_item(item: &Item) -> String {
         Item::SessionBroken { .. } => {
             "the workstation cannot use this pairing any more: pair this phone again\n".to_owned()
         }
+        Item::CardFailed { why } => format!("a state for the card did not open: {}\n", clean(&why.to_string())),
         Item::NoticeIgnored { why } => {
             format!("a notice that this pairing is broken was ignored: {}\n", clean(&why.to_string()))
         }

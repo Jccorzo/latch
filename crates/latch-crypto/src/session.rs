@@ -45,6 +45,7 @@ use zeroize::Zeroize;
 
 use latch_proto::phone::{workstation_message_signing_input, MESSAGE_SIGNATURE_LEN};
 
+use crate::card::CardKey;
 use crate::keys::{random_bytes, verify_signature};
 use crate::CryptoError;
 
@@ -150,7 +151,7 @@ impl EnvelopeHeader {
     }
 }
 
-mod key_b64 {
+pub(crate) mod key_b64 {
     use latch_proto::encoding::{b64_decode, b64_encode};
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -167,7 +168,7 @@ mod key_b64 {
     }
 }
 
-mod id_hex {
+pub(crate) mod id_hex {
     use serde::{Deserialize, Deserializer, Serializer};
 
     use super::SESSION_ID_LEN;
@@ -228,6 +229,10 @@ pub struct Session {
     /// Every skipped sequence number below this one has had its key
     /// discarded unused. 0 while no key was ever discarded.
     recv_floor: u64,
+    /// The key for the states of the card. `None` in a session that was
+    /// paired before there was one: nothing in it can give both sides the
+    /// same key later, so such a phone gets no card until it pairs again.
+    card_key: Option<StoredKey>,
 }
 
 /// The stored form of a [`Session`], field for field. It exists so that the
@@ -247,6 +252,11 @@ struct StoredSession {
     recv: Chain,
     skipped: BTreeMap<u64, StoredKey>,
     recv_floor: u64,
+    // An addition that changes nothing in the rest, so the version of the
+    // stored form stays: a reader that does not know it goes on without a
+    // card, and a state without it is a session without one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    card_key: Option<StoredKey>,
 }
 
 /// An envelope that is sealed and not yet counted as sent.
@@ -465,7 +475,23 @@ impl Session {
             recv: Chain { key: StoredKey(recv), next_seq: 0 },
             skipped: BTreeMap::new(),
             recv_floor: 0,
+            card_key: None,
         }
+    }
+
+    /// Gives a new session the key for the card. A pairing does it; outside
+    /// of one this is for tests.
+    #[doc(hidden)]
+    pub fn with_card_key(mut self, key: [u8; 32]) -> Self {
+        self.card_key = Some(StoredKey(key));
+        self
+    }
+
+    /// The key for the states of the card ([`crate::card`]). `None`: the
+    /// phone was paired before the card had a key, and has to pair again.
+    pub fn card_key(&self) -> Option<CardKey> {
+        let key = self.card_key.as_ref()?;
+        Some(CardKey::from_parts(&self.workstation_id, &self.device_id, self.session_id, key.0))
     }
 
     /// Builds a session from a chosen identifier and chosen chain keys, at
@@ -1258,6 +1284,11 @@ pub(crate) mod tests {
         assert!(Session::from_bytes(&[&stored[..], b"\n"].concat()).is_ok());
         // Another version, written by an older or a later build.
         let text = String::from_utf8(stored).unwrap();
+        // A state from before there was a key for the card, and one with it.
+        assert!(!text.contains("card_key") && phone.card_key().is_none());
+        let with = phone.clone().with_card_key([0x31; 32]);
+        let restored = Session::from_bytes(&with.to_bytes()).unwrap();
+        assert_eq!(restored.card_key().unwrap().to_bytes(), with.card_key().unwrap().to_bytes());
         let version = format!("\"state_version\":{STATE_VERSION}");
         assert!(text.contains(&version));
         for other in [0, STATE_VERSION + 1, 255] {

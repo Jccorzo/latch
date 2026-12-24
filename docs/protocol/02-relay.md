@@ -323,6 +323,7 @@ addresses of [The WebSocket address](#the-websocket-address).
     "results",
     "messages",
     "commands",
+    "live_activity",
     "example_feature"
   ],
   "server_time_unix_ms": 1800000000000,
@@ -359,10 +360,11 @@ that a workstation need not try, `hello_ack` names what the relay can do:
 | `results` | takes `event.resolved` with `deliveries` and hands them to the devices |
 | `messages` | takes `message.send` |
 | `commands` | takes messages of phones ([05-phone-api.md](05-phone-api.md#post-v1devicesdevice_idmessages)), passes them on as `message` frames and takes `message.ack` |
+| `live_activity` | takes `live_activity.update`, says with `live_activity.wanted` which devices want the card, and hands the states out ([below](#the-card-on-a-phones-lock-screen)) |
 
-A workstation MUST NOT send `decision.ack`, `message.send`, `message.ack` or
-an `event.resolved` with `deliveries` to a relay whose last `hello_ack` did
-not name the feature. `quota.update` also carries `features`; the names in
+A workstation MUST NOT send `decision.ack`, `message.send`, `message.ack`,
+`live_activity.update` or an `event.resolved` with `deliveries` to a relay
+whose last `hello_ack` did not name the feature. `quota.update` also carries `features`; the names in
 the table above are read from `hello_ack` only.
 
 The reference workstation behaves like this with a relay that lacks one:
@@ -373,6 +375,8 @@ The reference workstation behaves like this with a relay that lacks one:
 - Without `messages` it sends the result of a refused decision, while the
   event still waits, as an `event.send` of kind `background` with an event
   identifier of its own. A result that says an event is over is not sent.
+- Without `live_activity` it says nothing about its agents, and no phone
+  shows a card for it.
 
 A feature is a promise for as long as the connection lasts. A relay that
 names one implements all of it. A relay that names `commands` MUST name
@@ -605,24 +609,17 @@ The types define no reply to either frame other than `error`.
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
       "ciphertext": "AgEAUVRBm-lsbXKuE9t22an_LwAAAAAAAAAAAAAAAXBxcnN0dXZ3eHl6e3x9fn-AgYKDhIWGh81bfz_VsOHpoAox2J1kqaKlqEm4Q98qDfkJAfHubXXJgU58hFvdsp87_IRloneIgUUVAZ-WuWJGDsCqpUziBvdnKhEJcSNW2LdyrntPtz24JCo-R9ntEwJnzKj9ELJN4mK7qdOkbGJQupGXbjSs0RfFDzMDsSeNmKkZQjsc-dnYSDi88CpM7LuRX_5fNLWUHFud8R9SC9ILscg32Rkk-0xixyeFspEDxwt3Xw3QUm1Kcqq8nCQG30CvMc-BZ4ZN4AU9fNgS8keaPSRr2abOlExyeFMDBsfQLAtpzyZr63zf-0kWgNQ0x6rGE2h3BB5rG68MjgGV1EGlZKHLK2KhMqvoIaZAPC8gOJ5OUGb_c3nQdrtJJPlkOSBe_vZUzqU5JeQ-SGIgKoDqi2UymzgePmwbrriGhY1-8Q3yLA9WxyMJMMP3kNgkFEnDpZdUfKwV229d6EUZO-WYUyITTpXXHEZ9O11JAXvnDzYf5NrFkRJpr7Gy2m4unJ50v2SmT8dKsFLnQ8oU_AKxFCkB2_ypjBVqnV4Wq6-n3Eq__aiAoe-hKZTSc0oGCQbhYEex6bCWO8nyhWXn0xZXD0YO1yiEAOI02YHuJuiJd4tovvALRSKVQ0eSxnNjYGkoQLsa0SCvk7ukcyHKNQyd6GhLAm3zS9W0PakIJszHgeRgg9f5SB2b4hdmb3MLti1NPxaN8zWFy7afX2NTOyoWw4incWnEP_0U8J8GqgItZpXJ_ZwDNbMj8tqI79PF9Td9QVCei4FujFm_IDCJI0QRcfYmbNmm9Qosg0fJqFag791p0C4hA67f7oycU2UPDG_QjGYlRwcARAlrWur6eZqiBlvHRPrdn9oZsrkYWOAytbnmm9WdyUmNvxPVf6lu84dR94zUSub2d0Q0Tpv6LTS4yAG9myLRIeaolNtXr4dP8MZ5NnyQpZlocG71mFGL-bGK73BzwNFSJUNb4BerKoyMj-LiChczExs6z1OBkWcfZ-oryHI83C2wJem7cTWrqDGJhQkJK1oscQvaQM8ETFsLsQrYkcg9dnp-AliRD_CsRwswi2Tn8bYM9WoIje03l59bLN5cAL7Q24T-LL5sj3gXQGTElmun6XBRlSNq6wrZLNl-odU3uN35eHaemkJd_B3tyrtN6_uSXz1b7k6SFrHnyQmzTRJfztO-P35JevCqBPE8uVYVY6BBAeM3ZGGLAoit-tDGzaii1tA2Gv_SzaCIFUY6joYBSv6ZD0wVyMzwDdMDKGMPHuw36LHm6Kecsj0Wn1nBT3uW_G83D6NG55zXcnmfS87owPJENcTT97nuc2Hd7ck4oRZfKjpNigl7_wyEOypa8Fsl_BAyNxp3rDDk_jlpIzkGEo3YtxmYSZCid_jpZDDjJH94w91PtlpdwDdtZ_DQxr5bKqX-zNpLotdQr65GfORhk8U8jSLKfzbtw1GSHht0tOmn6aeKJGBe_lbbMLyJTf5JmYAesy8Eemi7TOBnOcHhutIJeshA7ZYtTRW0Nv6lAMX-kwnTMP93p_CQoPcz_H9Gsl211Z9xfGjtbjmX3tb2BT7keWqic1g5R_u9OdzwiESo0lQA8WPVFAoggam7keIiAef2OYZ8K_c_OVjl9WsPyP_-SkTlGhuQ12BsPdiNp1woJa-jLrwqTJacobHLwu-dduNDccENPW76UMD8HWkSd4BaVaVb9sh3YQZhhdZ9UPTlmGa8twWWNiFKGArZ5FhDUybbxA2Ws004V_9eg4T1ypzZkksSADfTyFYStZo798K5c1QH4-RPx7LqBy2TuGCZ8Cy-L3nbOooRR5I4PXp3td7XPnsi_7Plh9jV9Ud5esY3J1oqxsGVPXll4DBhlEzZ31uHzAVSTmcFTaArNRVd3gGR5if2Nxi_2VCDLmER7ym6l_JP0gNTX8nUrrQsMZBehGc8Oc4zB68Ia78JlzR9Qi2X_yaxGiBR0ystVt7HjYE30_CkFLmXpDlBhivOA-kkgQlp92gT4ZJ1vRDBaiBj-C0pKhJC5aw52plo-fJmVZVZI6J2IBquW0_O_kG-dWn1L2YEi-XRUD63hkyj6hkEM7U"
     }
-  ],
-  "live_activity": {
-    "status": "waiting_for_you",
-    "pending_count": 1,
-    "running_count": 2,
-    "oldest_expires_at_unix_ms": 1800001800000
-  }
+  ]
 }
 ```
 
 | Field | Required | Value |
 |:--|:--|:--|
 | `event_id` | yes | The event's identifier. It is also inside the encrypted event; the relay sees this copy |
-| `kind` | yes | How to deliver: `alert` (a visible notification), `background` (a silent push, for example to clear a resolved event) or `live_activity` (a Live Activity update only) |
+| `kind` | yes | How to deliver: `alert` (a visible notification) or `background` (a silent push, for example to clear a resolved event) |
 | `urgency` | yes | `low`, `normal`, `high` or `critical`. What the relay sets in the push for it is in [05-phone-api.md](05-phone-api.md#kind-and-urgency) |
 | `expires_at_unix_ms` | yes | When the event stops being useful. The relay is expected not to deliver it after this time |
 | `deliveries` | yes | One entry per device: `device_id` and `ciphertext`, an envelope ([03-envelope.md](03-envelope.md)) in base64url. Each device has its own session, so the same event is encrypted once per device. An envelope of at most 2631 bytes travels in its push ([05-phone-api.md](05-phone-api.md#size)) |
-| `live_activity` | no | Cleartext state for a Live Activity. See [05-phone-api.md](05-phone-api.md#live-activity-state-is-cleartext) for the strict limits on what it may hold |
 
 The plaintext of each envelope is a `WorkstationMessage`
 ([05-phone-api.md](05-phone-api.md#messages-inside-envelopes)).
@@ -1158,6 +1155,150 @@ checks everything again** before it believes the notice
 ([03-envelope.md](03-envelope.md#when-a-notice-counts)): a relay can forward
 a notice, and it cannot write one.
 
+## The card on a phone's lock screen
+
+While agents work, a phone can show how they are on its lock screen: in a
+Live Activity on the iPhone and the iPad, in a Live Update on Android. What
+the card says and how a phone reads it is in
+[05-phone-api.md](05-phone-api.md#the-card), and how a state is sealed in
+[03-envelope.md](03-envelope.md#the-sealed-state-of-the-card). Two frames
+carry it, for a relay that names `live_activity` in
+[`features`](#features-of-a-relay).
+
+### `live_activity.wanted` (relay to workstation)
+
+<!-- include: examples/relay/live_activity.wanted.json -->
+```json
+{
+  "type": "live_activity.wanted",
+  "device_ids": [
+    "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8"
+  ]
+}
+```
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `device_ids` | yes | The paired devices of this workstation whose push registration asks for the card ([05-phone-api.md](05-phone-api.md#pushregistration)), each once, 16 at the most (`CARD_DEVICES_MAX`). It is the whole list, and it may be empty |
+
+The relay sends it after every login, behind the frames that `backlog`
+announces, also when the list is empty. After that it sends the list again
+each time it changes: a device registers with the card or without it, is
+paired, or is revoked.
+
+A workstation sends nothing about its agents before the first list of a
+connection, and nothing while the list is empty. So a relay learns when
+agents work only while a phone asks for the card.
+
+### `live_activity.update` (workstation to relay)
+
+<!-- include: examples/relay/live_activity.update.json -->
+```json
+{
+  "type": "live_activity.update",
+  "needed": true,
+  "states": [
+    {
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "full": "AWZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZqwGwYZIaYdwYNpVMXHeapdqdXC59cIJS3Np2u071qkv_nXfltyp89EnFe26qYAXKpiQbKwJYxGUeuy8zXIZ-H_ZMH1MUeTqXkUgSpjLrGzRu5GgPk6BFvctGAWBjjxXBmAJmNSkSEdm205VpKdmDXepZR_g4x0ZLsw1m59NEgYzRrQ7Xg5C-0FeN8omQwzGmvqK1AKA4gE4F1AlvPUxhZfeCUMlnUNR-CusLL_HHvOGEDRUpP327AITrNYYb4bCmZQXjDQJcAvHf9zCguRtjkDDBFLX2nNQNX_ZtPg37MGdKHeYX-YlwQZPP_2B9ksf3FwsbU63oNgUs6GHwhvaY3AMY5CzLJUF5JT7-yDDM-6yLNJ-l_0ClKYzHfWSxzfuaBs45AGCetx31My5Skw4YLzZMiyYQbEJTp-iLlWoTuCJ1sswSUfoHYVcA6rRMLvntzX8E5I5RSBTca4U1WCi1DRYssRIStKx0rdGVwiucyaBqBwBjelft4wYQdvaJI6YbbHKR4HV9vNZDcU9pYDMzGz-gTxR47FB3p2A8dUpeaLfsKF-t9T2bCK9SrI3gSSzFao-Bmj7XeTPBVWHgvrU8TAOKHwyk9FEFTreKwbB7hhPzompwlU27Gpf4BjfwJe864fNS-c40owL4yd_qZtsNunJhGdisX6ftcjRmC-ursC31TAzpVa7HHhdRaUU5uqzPnqLrO66wCY5Mq4KQyew_REc_t6uTA2eFQDsbQDN9e3U-4Q3oP6hy5e_XV_zzZTpdgbBa0n8Xk4nha3WbH8SgyHyI0DcJZK7aYVIgoSP__ftcA4oVcptYODtDlW-QiYSskOeCsFqU0VuNJadaQdEk93dHuJ4nctSjZCEmfnTwHDwIeGDXust39x-5pfE5qIxVnVYR1jx7aGNOf4yHdytSxsscW2HoORXUU--AiUE4TBZn9RA5Zke8McwmN9Ii855_LszSAMdnGWqQ_0nkFd1H4uDFqNupobsCYXgRuSgOBO1uLzeP55Gnswqxa6vrcwSpxPhZIxWxdpsS2mIeyk_AeS165WDh0-XMQNK909Qr6-FdMd_NO3cSMedEVGMSEMCfY3dAUpczrg-KiobexeaqFlMxn0l4ebDxnxa-kH-rqzkARl8sb91w4Ku6yIN70HYtrGVio5D4vaWW-s9kcks5caDSnNG4vTKp-5mnWSV8xV0QB_ap5em9qCsEKHO4Mb_vt49T428HDIQWMKZLSJK7YkmV3efo4UU8BqBIhNpyHbdOQwL91DbTcfi9dhlIvrxRx0kukYHwYNTITl8alSOqPnkxEdTWzEzX13j89bdjiNw2Vog3kk7kNzlCgDVfo-SU2q-KM2LTQy5zc0Cppq87Hn5PdAcRnxyrf33xnveFTnOop7iMrbyz7_QNWqli1zSqSDa5UiU_U2aMO859exMk_6OAX7rktOxDNGwdST54uPG6WP7Xcf0Yd2EnU7GFRTn8Exf7Bsx7neoYkYszeyXo2x0NSRYiAWQHVn9PSqxrSXaCTKYaBuFRtL0axn9xrPg4r8vwIrmXt9sjTnBeqx3e5U",
+      "short": "AWdnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZylxN0HxdIsTEioo28iNAb8_fQGFp4wslluwY9Gy8nj-zSI609ePbAb0u7KrbatfXkwqI82MT-inEL2Py3NbRFys7kuMDBIHFlAh-tvFH0eYsOE3geiQreM5ZzDwB8EnaigfUUcDY0s2LFh3VJ2zyHufTqeMY8ytfHqghrCWO495eNMluc1KjFpo00SoqLsW6y0dez4bZeSB4nj_AMjItNY-qi47dDVHMrFFsUD4OwMo0f5b4DBZAE-hvP0c9UOPSpxxTI_xbN16YM3vZ2Vi_kxC35oaBP6nvrH-_pjCWDynWk9oljcMZw8KlDHeC5p3SB-OIEyWjG9HxSVEFA-YrdCn-W_oilV4x-C9tDHYM9Gq"
+    }
+  ]
+}
+```
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `needed` | yes | Whether a card should be on show. The one thing a relay can read about the agents |
+| `states` | no | The newest state for each device that has one, below. Each device once, 16 at the most. Left out when there is none |
+
+Each entry of `states` is one state twice, sealed for this device:
+
+| Field | Value |
+|:--|:--|
+| `device_id` | The device |
+| `full` | The full form: base64url of exactly 1193 bytes (`SEALED_CARD_FULL_LEN`) |
+| `short` | The short form: base64url of exactly 297 bytes (`SEALED_CARD_SHORT_LEN`) |
+
+When the workstation has nothing to say any more, because the last agent
+stopped long ago or nothing is known for long, no card is needed:
+
+<!-- include: examples/relay/live_activity.update-not-needed.txt -->
+```text
+{
+  "type": "live_activity.update",
+  "needed": false
+}
+```
+
+**The frame is the whole truth.** It replaces everything that the relay holds
+about the agents of this workstation. A device that it does not name has no
+state any more. So there is nothing to number, to acknowledge or to send
+again: an update that is lost is made good by the next one. It is no
+delivery, it waits in no queue and it counts against no quota.
+
+A workstation:
+
+- MUST send both forms for every device it names, each time. If the full form
+  came only with a question, the relay would learn from it that there is one;
+- sends one after every login, as soon as it has the list, one when something
+  changed, and one when nothing did for ten minutes (`CARD_REPEAT_MS`), with
+  the time of that moment in it. So a phone can tell a quiet workstation from
+  a broken one;
+- joins changes that come close together. The reference workstation leaves
+  two seconds between two updates;
+- says `needed: false` once, and then nothing until there is something to
+  say;
+- leaves out a device whose pairing is older than the card's key
+  ([01-pairing.md](01-pairing.md#key-derivation)). There is no key to seal
+  with, and there is no other form to fall back to.
+
+A relay:
+
+- keeps the newest update of each workstation, and nothing older. It gives a
+  device its state in the
+  [events answer](05-phone-api.md#get-v1devicesdevice_ideventsafterseq) and
+  in [pushes of their own](05-phone-api.md#pushes-about-the-card);
+- leaves out, without a word, a state for a device that does not want the
+  card or is not paired with this workstation. The list may have changed while
+  the frame was on its way;
+- refuses with `error`, code `bad_request` and no `reference`, and changes
+  nothing: states beside `needed: false`, more than 16 of them, a device
+  named twice, and a form of another length;
+- has no answer when all is well;
+- takes at least 30 updates in a minute from one workstation
+  (`MIN_CARD_UPDATES_PER_MINUTE`) before it answers `rate_limited`. The
+  workstation then sends what is true when its next one is due;
+- forgets the state of a device that is revoked, or that registers without
+  the card;
+- pushes nothing about this workstation to a device it holds no state for.
+  With `needed: false` it takes the workstation off the cards it is on, and
+  ends a card that no other workstation needs.
+
+Nothing here may hold up an event, a decision or a message: a relay sends an
+alert before it sends a push about the card.
+
+### When a workstation is away
+
+The relay cannot read a state, and a state cannot say that its workstation
+lost its connection. So the relay says that beside it, wherever it hands one
+out: `away_since_unix_ms`.
+
+A workstation is **away** when it has no connection, or when nothing came from
+it for 90 seconds (`AWAY_AFTER_MS`), which is three times the
+[longest time between two pings](#keep-alive). The value is the last moment
+at which the relay heard from it, by the relay's clock. A relay works this
+out each time it answers a phone, and not only when a timer fires.
+
+- The state stays. It is still the newest one the workstation has given.
+- A new login ends "away" at once. The state is the old one until the
+  workstation sends the next update, a moment later.
+- A relay MAY wait a little before it *pushes* that a workstation is away, so
+  that a short break does not go to every phone. In the events answer it does
+  not wait.
+- One hour after it last heard from the workstation (`CARD_KEEP_MS`) the relay
+  forgets the state. By then no phone shows it any more.
+
 ## Quotas
 
 <!-- include: examples/relay/quota.update.json -->
@@ -1303,7 +1444,11 @@ time in which the relay does not answer.
 
 The workstation sends `ping` with a number `t`; the relay answers `pong`. The
 examples use the sender's clock in milliseconds and echo it. The code does not
-say what `t` means, whether the relay echoes it, or how often to ping.
+say what `t` means or whether the relay echoes it.
+
+A workstation sends one at least every 30 seconds (`PING_EVERY_MS`), whatever
+else it sends. A relay that hears nothing for 90 seconds tells the phones that
+the workstation is [away](#when-a-workstation-is-away).
 
 ## Limits and times in one place
 
@@ -1333,6 +1478,15 @@ an event or a decision do not concern a relay, which cannot read them.
 | Longest push address of a browser | 2,048 bytes | `PUSH_ENDPOINT_MAX_BYTES` | [05-phone-api.md](05-phone-api.md#pushregistration) |
 | Most Live Activities in a registration | 8 | `LIVE_ACTIVITY_UPDATES_MAX` | [05-phone-api.md](05-phone-api.md#pushregistration) |
 | Largest envelope that travels in its push | 2,631 bytes | `PUSH_ENVELOPE_MAX_BYTES` | [05-phone-api.md](05-phone-api.md#size) |
+| Most devices in one frame about the card | 16 | `CARD_DEVICES_MAX` | [The card](#the-card-on-a-phones-lock-screen) |
+| Length of a sealed state in its full form, always | 1,193 bytes | `SEALED_CARD_FULL_LEN` | [`live_activity.update`](#live_activityupdate-workstation-to-relay) |
+| Length of a sealed state in its short form, always | 297 bytes | `SEALED_CARD_SHORT_LEN` | [`live_activity.update`](#live_activityupdate-workstation-to-relay) |
+| Fewest updates of the card in a minute that a relay takes from one workstation | 30 | `MIN_CARD_UPDATES_PER_MINUTE` | [`live_activity.update`](#live_activityupdate-workstation-to-relay) |
+| Longest time a workstation goes without saying its state again | 10 minutes | `CARD_REPEAT_MS` | [`live_activity.update`](#live_activityupdate-workstation-to-relay) |
+| Longest time between two `ping` frames | 30 seconds | `PING_EVERY_MS` | [Keep-alive](#keep-alive) |
+| Silence after which a workstation is away | 90 seconds | `AWAY_AFTER_MS` | [When a workstation is away](#when-a-workstation-is-away) |
+| How long the state of a workstation that is away is kept | 1 hour | `CARD_KEEP_MS` | [When a workstation is away](#when-a-workstation-is-away) |
+| Most workstations in one push to a card of the iPhone | 5 | `CARD_COMPUTERS_MAX` | [05-phone-api.md](05-phone-api.md#pushes-about-the-card) |
 | Longest identifier | 64 characters | `MAX_ID_LEN` | [00-conventions.md](00-conventions.md#identifiers) |
 
 These are not fixed by the protocol. They are what the reference programs do,
@@ -1356,6 +1510,7 @@ and another relay may choose other values:
 | Reference workstation: a new request waits for a `backlog` | 2 seconds, at most a tenth of its own time |
 | Reference workstation: keeps a stop for the session's next request | 1 hour |
 | Reference workstation: goes on stopping a session's requests after a stop | 30 seconds |
+| Reference workstation: shortest time between two updates of the card | 2 seconds |
 
 ## Summary of frames
 
@@ -1386,6 +1541,8 @@ and another relay may choose other values:
 | `session.broken.send` | workstation | A signed notice for a device: the workstation cannot use its session |
 | `session.broken` | relay | A device's signed notice: the phone cannot use its session |
 | `quota.update` | relay | New quota or features |
+| `live_activity.update` | workstation | How the agents are, sealed for each device that wants the card |
+| `live_activity.wanted` | relay | Which devices want the card |
 | `error` | relay | A frame was refused |
 | `ping` | workstation | Keep-alive |
 | `pong` | relay | Answer to `ping` |

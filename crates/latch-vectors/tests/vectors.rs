@@ -4,8 +4,9 @@
 
 use latch_crypto::session::Role;
 use latch_crypto::CryptoError;
+use latch_proto::card::{SEALED_CARD_FULL_LEN, SEALED_CARD_SHORT_LEN};
 use latch_vectors::vectors::{
-    blob, command, decision, digest, envelope, identifiers, notice, pairing, signing, unknown,
+    blob, card, command, decision, digest, envelope, identifiers, notice, pairing, signing, unknown,
 };
 use latch_vectors::{docs_dir, fixtures, manual, Vectors};
 
@@ -388,6 +389,34 @@ fn blob_vectors_hold() {
 }
 
 #[test]
+fn card_vectors_hold() {
+    let v = committed();
+    let file = &v.card;
+    card::verify(file).unwrap();
+    // The key is bound to the session of envelope.json.
+    assert_eq!(file.session_id_hex, v.envelope.session_id_hex);
+    // Each status in both forms, and nothing about a state in its length.
+    assert_eq!(file.sealed.len(), 10);
+    for state in &file.sealed {
+        let len = if state.form == "full" { SEALED_CARD_FULL_LEN } else { SEALED_CARD_SHORT_LEN };
+        assert_eq!(state.sealed_hex.len(), 2 * len, "{}", state.name);
+    }
+    // Every way a question can stand in a state is there, and only the one
+    // that says all of it is `whole`.
+    let says = |name: &str| {
+        let case = file.questions.iter().find(|case| case.name == name).expect(name);
+        let state: serde_json::Value = serde_json::from_str(&case.full_text).unwrap();
+        state["question"]["text"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(says("whole"), "whole");
+    assert_eq!(says("with_a_diff"), "path");
+    assert_eq!(says("with_a_secret_hidden"), "command");
+    assert_eq!(says("command_fits_alone"), "command");
+    assert_eq!(says("command_does_not_fit"), "not_here");
+    assert_eq!(says("no_action"), "not_here");
+}
+
+#[test]
 fn verification_notices_a_wrong_vector() {
     // The checks above would be worthless if `verify` accepted anything.
     // Change one value in each file and expect a complaint.
@@ -520,6 +549,29 @@ fn verification_notices_a_wrong_vector() {
     replay.calls_for_notice = true;
     assert!(envelope::verify(&v.envelope).unwrap_err().contains("calls_for_notice"));
 
+    // The card: another key, a "refused" state that opens, a reading and a
+    // question that are something else, and a push that names another device.
+    let mut v = committed();
+    v.card.card_key_hex = "45".repeat(32);
+    assert!(card::verify(&v.card).unwrap_err().contains("the sealed state differs"));
+    let mut v = committed();
+    v.card.rejections[0].sealed_hex = v.card.sealed[0].sealed_hex.clone();
+    assert!(card::verify(&v.card).unwrap_err().contains("opened"));
+    let mut v = committed();
+    v.card.reading[0].reads_as = v.card.reading[0].reads_as.replace("unknown", "done");
+    assert!(card::verify(&v.card).unwrap_err().contains("read as something else"));
+    let mut v = committed();
+    v.card.questions[0].full_text = v.card.questions[1].full_text.clone();
+    assert!(card::verify(&v.card).unwrap_err().contains("another text"));
+    let mut v = committed();
+    v.card.pushes[0].device_id = "dev_other".into();
+    assert!(card::verify(&v.card).unwrap_err().contains("read as something else"));
+
+    // Another card key than the handshake gives.
+    let mut v = committed();
+    v.pairing.vectors[0].expected.card_key_hex = "00".repeat(32);
+    assert!(pairing::verify(&v.pairing).unwrap_err().contains("card key"));
+
     // Another session identifier than the handshake gives.
     let mut v = committed();
     v.pairing.vectors[0].expected.session_id_hex = "00".repeat(16);
@@ -561,6 +613,7 @@ fn committed_vectors_equal_generated_vectors() {
     assert_eq!(committed.notice, generated.notice, "notice.json");
     assert_eq!(committed.push, generated.push, "push-registration.json");
     assert_eq!(committed.push_body, generated.push_body, "push-body.json");
+    assert_eq!(committed.card, generated.card, "card.json");
 }
 
 /// A phone-side session at position 0 with the envelope file's chain keys.

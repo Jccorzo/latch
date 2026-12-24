@@ -3,7 +3,9 @@
 //!
 //! Every adapter asks the same two things. [`ask`] sends a `gate` (may this
 //! action run?) and returns the daemon's decision. [`tell`] sends a `notify`
-//! (something happened) and returns once the daemon has taken it. Both open
+//! (something happened) and returns once the daemon has taken it; for an
+//! adapter that reports what its runs do, [`tell_of_run`] sends a `run` as
+//! well. All open
 //! their own connection through [`latch_client::Client`], greet, make one
 //! call and close. Both are given a [`Deadline`] and never wait past it.
 //!
@@ -18,7 +20,9 @@ use std::time::Duration;
 
 use latch_client::Client;
 use latch_proto::event::{AgentInfo, Capabilities, DiffSummary};
-use latch_proto::local::{ActionInput, DecidedBy, GateMode, GateOutcome, Notice, Operation, Outcome, Verdict};
+use latch_proto::local::{
+    ActionInput, DecidedBy, GateMode, GateOutcome, Notice, Operation, Outcome, RunRef, RunReport, Verdict,
+};
 
 use crate::failopen::Deadline;
 
@@ -43,6 +47,8 @@ pub struct GateRequest {
     pub capabilities: Capabilities,
     /// Size of the change, for file edits, when the adapter can count it.
     pub diff: Option<DiffSummary>,
+    /// The run it belongs to, from an adapter that reports runs.
+    pub run: Option<RunRef>,
 }
 
 /// Connects, greets, and asks the daemon about one action. The daemon is
@@ -99,12 +105,50 @@ pub fn tell(
 ) -> Result<(), String> {
     let mut client = connect(socket, client_name, deadline)?;
     match client
-        .call(Operation::Notify { agent, notice, capabilities }, deadline.remaining())
+        .call(Operation::Notify { agent, notice, capabilities, run: None }, deadline.remaining())
         .map_err(|e| e.to_string())?
     {
         Outcome::Ok => Ok(()),
         other => Err(unexpected(other)),
     }
+}
+
+/// What a hook of a harness that reports its runs has to tell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Telling {
+    pub agent: AgentInfo,
+    pub run: RunRef,
+    /// What happened to the run.
+    pub report: Option<RunReport>,
+    /// What the phones may be told.
+    pub notice: Option<Notice>,
+}
+
+/// Connects, greets, and sends what happened to a run, then the notice.
+///
+/// Nothing hangs on the report: a daemon from before it answers with an
+/// error, and the notice goes out all the same.
+pub fn tell_of_run(
+    socket: &Path,
+    client_name: &str,
+    telling: Telling,
+    capabilities: Capabilities,
+    deadline: Deadline,
+) -> Result<(), String> {
+    let mut client = connect(socket, client_name, deadline)?;
+    let mut send = |operation| match client.call(operation, deadline.remaining()) {
+        Ok(Outcome::Ok) => Ok(()),
+        Ok(other) => Err(unexpected(other)),
+        Err(error) => Err(error.to_string()),
+    };
+    let Telling { agent, run, report, notice } = telling;
+    let reported = report.map_or(Ok(()), |report| {
+        send(Operation::Run { agent: agent.clone(), run: run.clone(), report })
+            .map_err(|problem| format!("the state of the run: {problem}"))
+    });
+    let noticed =
+        notice.map_or(Ok(()), |notice| send(Operation::Notify { agent, notice, capabilities, run: Some(run) }));
+    noticed.and(reported)
 }
 
 fn connect(socket: &Path, client_name: &str, deadline: Deadline) -> Result<Client, String> {
@@ -127,6 +171,7 @@ pub(crate) fn gate_operation(request: GateRequest, deadline: Deadline) -> Result
         max_wait_ms: Some(max_wait.as_millis() as u64),
         mode: GateMode::Decide,
         withdraw_key: None,
+        run: request.run,
     })
 }
 
@@ -217,6 +262,7 @@ mod tests {
             action: ActionInput { tool: "Bash".into(), command: Some("ls".into()), args: None, cwd: None },
             capabilities: Capabilities::default(),
             diff: None,
+            run: None,
         }
     }
 

@@ -69,9 +69,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use latch_crypto::card::CardKey;
 use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowed, sign_session_broken};
 use latch_crypto::session::{EnvelopeHeader, Role, Session};
 use latch_policy::{Config as PolicyConfig, Context, Feature, General, GrantStore, Policy, PolicyDecision};
+use latch_proto::card::{CardState, CardWork};
 use latch_proto::command::{CommandOutcome, CommandRefusal, SignedCommand};
 use latch_proto::decision::{GrantScope, PatternGrant};
 use latch_proto::event::{
@@ -86,14 +88,15 @@ use latch_proto::local::{
 use latch_proto::notice::SessionBrokenNotice;
 use latch_proto::phone::{PhoneMessage, WorkstationMessage, MAX_CLOCK_SKEW_MS};
 use latch_proto::relay::{
-    AfterRefusal, Delivery, DeliveryKind, ErrorCode, Quota, RelayFrame, Urgency, WorkstationFrame, FEATURE_COMMANDS,
-    FEATURE_DECISION_ACK, FEATURE_MESSAGES, FEATURE_RESULTS,
+    AfterRefusal, Delivery, DeliveryKind, DeviceCardState, ErrorCode, Quota, RelayFrame, Urgency, WorkstationFrame,
+    FEATURE_COMMANDS, FEATURE_DECISION_ACK, FEATURE_MESSAGES, FEATURE_RESULTS,
 };
 use latch_scrub::Options as ScrubOptions;
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+use crate::cards::{Cards, Update};
 use crate::config::Settings;
 use crate::core::{
     action_digest, no_decision, timeout_outcome, Core, Directive, Ending, LocalRefusal, OnTimeout, Pending, Raiser,
@@ -106,6 +109,7 @@ use crate::presence::{AwayState, Presence, Whereabouts};
 use crate::push_fit;
 use crate::record::{command_label, Entry, Recorder, RECORD_FAILED};
 use crate::relay::{Link, LinkEvent, SendError, Welcome, MAX_FRAME_BYTES};
+use crate::runs::Runs;
 use crate::stops::{SessionName, Wish, Wishes};
 use crate::store::{DaemonState, DeviceRecord, GrantRecord, Identity, Store, StoreError};
 use crate::suggest::suggest_grants;
@@ -204,6 +208,9 @@ pub(crate) struct Device {
     /// the live one is in `chain`.
     pub(crate) record: DeviceRecord,
     pub(crate) chain: tokio::sync::Mutex<Chain>,
+    /// The key for the card's states. `None` when the device was paired
+    /// before there was one.
+    card_key: Option<CardKey>,
     /// Set when the device is revoked, so that a task that still holds it
     /// does not write its file again.
     pub(crate) revoked: AtomicBool,
@@ -224,6 +231,7 @@ impl Device {
         Arc::new(Device {
             broken_since: AtomicU64::new(record.broken_since_unix_ms.unwrap_or(0)),
             record,
+            card_key: session.card_key(),
             chain: tokio::sync::Mutex::new(Chain { session, version: 0 }),
             revoked: AtomicBool::new(false),
         })
@@ -632,6 +640,10 @@ pub(crate) struct State {
     /// When a "session broken" notice was last sent about a device, by
     /// device identifier. Bounded by [`MAX_NOTICE_TIMES`].
     notice_times: HashMap<String, u64>,
+    /// What the agents on this workstation do, as far as it was reported.
+    runs: Runs,
+    /// What the relay was told about them for the card.
+    cards: Cards,
 }
 
 impl State {
@@ -682,7 +694,29 @@ impl State {
             notes_said: HashSet::new(),
             caller_waits: BTreeMap::new(),
             notice_times: HashMap::new(),
+            runs: Runs::new(now_unix_ms),
+            cards: Cards::default(),
         }
+    }
+
+    /// How the agents are, as `device_id` is told it.
+    fn work_for(&self, device_id: &str, now: u64) -> Option<CardWork> {
+        self.runs.work(self.core.waiting(device_id).as_ref(), now)
+    }
+
+    /// What the card should say on the phones now. Nothing while the user
+    /// has switched the phones off: a state they can't act on is not sent
+    /// either.
+    fn card_update(&self, now: u64) -> Update {
+        if self.away.mode(now) == AwayMode::Off {
+            return Update::default();
+        }
+        let gets_one = |id: &&String| self.devices.get(*id).is_some_and(|device| device.card_key.is_some());
+        let mut ids: Vec<&String> = self.cards.wanted().iter().filter(gets_one).collect();
+        ids.sort();
+        let states: Vec<_> =
+            ids.into_iter().filter_map(|id| self.work_for(id, now).map(|work| (id.clone(), work))).collect();
+        Update { needed: !states.is_empty(), states }
     }
 
     /// Whether the event ended here and its end is not settled yet.
@@ -1306,7 +1340,6 @@ impl Engine {
             urgency,
             expires_at_unix_ms,
             deliveries,
-            live_activity: None,
         };
         if let Some(first) = first {
             if self.link.send(&first).is_err() {
@@ -1834,7 +1867,9 @@ impl Engine {
                     local_protocol_version: LOCAL_PROTOCOL_VERSION,
                 }
             }
-            Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, withdraw_key } => {
+            Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, withdraw_key, run } => {
+                self.state().runs.call(&agent, run.as_ref(), unix_ms());
+                let asker = agent.clone();
                 // The key is checked before anything else, and the answer
                 // does not repeat it.
                 let withdraw_key = match withdraw_key.as_deref().map(WithdrawKey::new) {
@@ -1844,9 +1879,16 @@ impl Engine {
                 };
                 let raiser = Raiser { connection: Some(connection), withdraw_key };
                 let call = GateCall { agent, action, capabilities, diff, max_wait_ms, mode, raiser };
-                Outcome::Gate { outcome: self.gate(call).await }
+                let outcome = self.gate(call).await;
+                self.state().runs.answered(&asker, unix_ms());
+                Outcome::Gate { outcome }
             }
-            Operation::Notify { agent, notice, capabilities } => {
+            Operation::Run { agent, run, report } => {
+                self.state().runs.report(&agent, &run, &report, unix_ms());
+                Outcome::Ok
+            }
+            Operation::Notify { agent, notice, capabilities, run } => {
+                self.state().runs.notice(&agent, run.as_ref(), unix_ms());
                 self.notify(agent, notice, capabilities, connection).await;
                 Outcome::Ok
             }
@@ -1971,7 +2013,13 @@ impl Engine {
     }
 
     fn device_summaries(&self) -> Vec<latch_proto::local::DeviceSummary> {
-        let mut devices: Vec<_> = self.state().devices.values().map(|d| d.summary()).collect();
+        let state = self.state();
+        let wants_the_card = |id: &String| state.cards.wanted().contains(id);
+        let summary = |device: &Arc<Device>| latch_proto::local::DeviceSummary {
+            card_needs_pairing: device.card_key.is_none() && wants_the_card(&device.record.device_id),
+            ..device.summary()
+        };
+        let mut devices: Vec<_> = state.devices.values().map(summary).collect();
         devices.sort_by(|a, b| (a.paired_at_unix_ms, &a.device_id).cmp(&(b.paired_at_unix_ms, &b.device_id)));
         devices
     }
@@ -2048,6 +2096,9 @@ impl Engine {
             config_problem: problem,
             devices,
             pending: state.core.summaries(),
+            // No device has this name, so what a request asks is left out.
+            agents: state.work_for("", now).map(|work| CardState { said_at_unix_ms: now, work }),
+            not_followed: state.runs.not_followed(now),
         }
     }
 
@@ -2972,6 +3023,34 @@ impl Engine {
         if commands_to_tell {
             self.tell_commands().await;
         }
+        self.update_cards(now);
+    }
+
+    /// Tells the relay how the agents are, when it is time to
+    /// ([`crate::cards`]). It never waits, goes past the outbox and the
+    /// quota, and is not sent again: the next one says it all.
+    fn update_cards(&self, now: u64) {
+        let (update, said, keys) = {
+            let mut state = self.state();
+            let update = state.card_update(now);
+            if !state.cards.is_due(&update, now) {
+                return;
+            }
+            let device = |(id, _): &(String, CardWork)| state.devices.get(id).cloned();
+            let keys: Vec<Option<Arc<Device>>> = update.states.iter().map(device).collect();
+            (update, state.cards.next_said(now), keys)
+        };
+        let seal = |(work, device): (&(String, CardWork), &Option<Arc<Device>>)| {
+            let key = device.as_ref()?.card_key.as_ref()?;
+            let sealed = key.seal(&CardState { said_at_unix_ms: said, work: work.1.clone() }).ok()?;
+            Some(DeviceCardState { device_id: work.0.clone(), full: sealed.full, short: sealed.short })
+        };
+        let states = update.states.iter().zip(&keys).filter_map(seal).collect();
+        let frame = WorkstationFrame::LiveActivityUpdate { needed: update.needed, states };
+        match self.link.send(&frame) {
+            Ok(()) => self.state().cards.told(update, now),
+            Err(error) => self.log.debug("card.not_sent", &[("why", json!(error.to_string()))]),
+        }
     }
 
     async fn on_link_event(&self, event: LinkEvent) {
@@ -2982,7 +3061,10 @@ impl Engine {
             }
             LinkEvent::Disconnected => {
                 // Decisions that were not looked at come again.
-                self.state().backlog_lost();
+                let mut state = self.state();
+                state.backlog_lost();
+                state.cards.reset();
+                drop(state);
                 self.log.info("relay.offline", &[]);
             }
             LinkEvent::UnreadableError { reference } => self.on_refusal(reference, None).await,
@@ -3060,6 +3142,12 @@ impl Engine {
                 }
                 RelayFrame::DeviceRevoked { device_id } => self.on_device_revoked(device_id).await,
                 RelayFrame::SessionBroken { device_id, notice } => self.on_session_broken(device_id, notice).await,
+                RelayFrame::LiveActivityWanted { device_ids } => {
+                    let devices = device_ids.len();
+                    self.state().cards.set_wanted(device_ids);
+                    self.log.info("card.wanted", &[("devices", json!(devices))]);
+                    self.update_cards(unix_ms());
+                }
                 // Not asked for by this version, or only part of the login.
                 RelayFrame::BlobTicket { .. }
                 | RelayFrame::Challenge { .. }
@@ -3095,6 +3183,8 @@ impl Engine {
                 messages: names(FEATURE_MESSAGES),
                 commands: names(FEATURE_COMMANDS),
             };
+            // This one has yet to say who wants the card.
+            state.cards.reset();
             state.backlog_begins(welcome.backlog);
             state.refused_results.clear();
             // With two clocks that differ, the relay takes what is still

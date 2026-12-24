@@ -6,7 +6,7 @@
 // same call goes to both, and the results must be equal: the same bytes, or
 // the same error with the same text.
 //
-// Four functions draw random bytes, so two runs of one of them differ.
+// Some functions draw random bytes, so two runs of one of them differ.
 // Those are compared in every part that is not random, and then each side
 // finishes what the other began.
 
@@ -63,11 +63,12 @@ function fixedParts(name: string, value: unknown): unknown {
         pendingCode: answer.pendingCode.subarray(32),
         // The keys in the state come from the handshake. Its fixed parts:
         // everything before the session, and the session's names.
-        state: [answer.state.subarray(0, 4 + 8 + 65 + 32), JSON.parse(text(answer.state.subarray(109)), (key, inner) => (key === "key" || key === "session_id" ? "random" : inner))],
+        state: [answer.state.subarray(0, 4 + 8 + 65 + 32), JSON.parse(text(answer.state.subarray(109)), (key, inner) => (["key", "session_id", "card_key"].includes(key) ? "random" : inner))],
         handshake: answer.handshake.length,
         request: { ...answer.request, body: { ...body, handshake: body.handshake.length } },
       };
     }
+    case "prepareCardDecision":
     case "prepareDecision": {
       const prepared = result as { signingInput: Uint8Array; prepared: Uint8Array };
       const blob = JSON.parse(text(prepared.prepared)) as { decision: { nonce: string } };

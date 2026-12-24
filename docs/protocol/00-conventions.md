@@ -62,6 +62,13 @@ An enumeration is a field whose values are listed in these files, or the
 | Message to a phone | `type` of the plaintext of an envelope | The phone ignores the message. The envelope was opened, so the session has advanced |
 | Message to a workstation | `type` of the plaintext of an envelope | The workstation ignores the message and notes the type in its log. The session has advanced |
 
+The state of the card is read more loosely still, because it is shown and
+never passed on. A `status` that a phone does not know, or whose members are
+not all there, is read as `unknown`; a `question` or a `text` in it that it
+does not know is read as `not_here`
+([05-phone-api.md](05-phone-api.md#what-a-state-says)). The value itself is
+not kept.
+
 These stay **closed**. A value the receiver does not know makes it refuse
 the message:
 
@@ -70,7 +77,7 @@ the message:
 | Decision kind (`decision.decision`) | A workstation MUST NOT act on a decision it does not understand. A `decision` message with an unknown kind is refused as a whole; it is never read as an unknown message and never applied |
 | Command (`command.command`) | The same. A workstation answers such a command with the reason `unsupported` when it can read its `command_id` |
 | `user_presence`, a pattern grant's `scope`, the signature's `alg` | They are signed, or say how a signature is checked |
-| `kind` and `urgency` of a delivery, the Live Activity `status`, the push `service` and `environment` | Not opened in this version |
+| `kind` and `urgency` of a delivery, the push `service` and `environment` | Not opened in this version |
 | `op`, `result`, notice kinds and error codes of the local protocol | The local protocol never leaves one machine, and its parts are updated together |
 
 Nothing that is signed or hashed depends on the unknown case: a risk level
@@ -138,6 +145,8 @@ rule of this document.
 | `latch/v0/session` | no | HKDF info for the two chain keys |
 | `latch/v1/sas` | no | HKDF info for the code key, one of the two inputs of the six-digit code |
 | `latch/v1/session-id` | no | HKDF info for the session identifier ([01-pairing.md](01-pairing.md), [03-envelope.md](03-envelope.md#session-identifier)) |
+| `latch/v1/card-key` | no | HKDF info for the card key ([01-pairing.md](01-pairing.md#key-derivation)) |
+| `latch/v1/card` | yes | Associated data of a sealed state of the card ([03-envelope.md](03-envelope.md#the-sealed-state-of-the-card)) |
 | `latch/v1/session-broken` | yes | Signing input of a "session broken" notice ([03-envelope.md](03-envelope.md#a-session-that-is-broken)) |
 | `latch/v1/workstation-message` | yes | Signing input of every message a workstation sends to a phone ([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)) |
 | `latch/v0/blob` | no | Associated data of a blob ([03-envelope.md](03-envelope.md)) |

@@ -106,6 +106,14 @@ A daemon that does not speak the caller's version answers with the error
 of one does not serve a client of the other. What changed is listed in
 [CHANGELOG.md](CHANGELOG.md#local-protocol-version-1).
 
+**The version stays when something is only added**: an operation, or a field
+that may be left out. A new version would do harm here. A program and a daemon
+from two releases would refuse each other, and a hook that gets no answer lets
+the action run. A daemon answers an operation it does not know with
+`bad_request` and ignores a field it does not know. So an operation can be added
+under the same version only when its sender can do without the answer, as with
+[`run`](#run).
+
 ## `gate`
 
 Asks whether an action may run. This is the request a hook makes before a tool
@@ -128,6 +136,7 @@ call.
 | `max_wait_ms` | no | The longest the caller can wait. The daemon answers `ask` before this passes, so the harness never hangs |
 | `mode` | no | `decide` (the default, and the value when the field is left out) or `observe_only`. See [Observe-only requests](#observe-only-requests) |
 | `withdraw_key` | no | A secret the caller chose for this request, with which it can take the request back ([`withdraw`](#withdraw)). 22 to 128 characters from `A-Z a-z 0-9 - _`; any other value is `bad_request` |
+| `run` | no | Which turn the action belongs to, and whether the adapter hears of every end. See [`run`](#run) |
 
 The caller does not send a risk level. The daemon works it out and adds it to
 the event.
@@ -378,6 +387,7 @@ at once.
 | `agent` | yes | Who reports; as in `gate`. A sub-agent sets `agent_id` and `agent_type` |
 | `notice` | yes | One of the three above |
 | `capabilities` | no; all `false` when left out | What the adapter can do **later** for this session if the phone answers the notice. Only `can_steer` and `can_cancel` are read, and only for `loop_detected` |
+| `run` | no | As in `gate` |
 
 The answer is `ok`.
 
@@ -393,6 +403,74 @@ to the session's next `gate` request ([Stopping a run](#stopping-a-run)).
 An adapter therefore claims a capability here only if it acts on
 `stop_run` and `reason` in `gate` answers.
 
+## `run`
+
+Reports what a session does: a turn begins, the agent asks its user something,
+a turn ends. From these the daemon knows how the agents are, and tells the
+phones that want [the card](05-phone-api.md#the-card) and `latch status`. A
+report asks nothing. It decides nothing, it reaches no phone as an event, and
+**nothing waits for it**: the daemon answers `ok` at once, and an adapter goes
+on whatever the answer is, also when there is none.
+
+<!-- include: examples/local/request-run-turn-started.json -->
+```json
+{"id":"16","op":"run","agent":{"adapter":"A1","harness":"example-harness","version":"1.2.3","session_id":"ses_example","repo_name":"billing-service","worktree":"feat/webhook-retry","bypass_mode":false},"run":{"turn_id":"turn_example_1","followed":true},"report":{"kind":"turn_started"}}
+```
+
+<!-- include: examples/local/request-run-question-shown.json -->
+```json
+{"id":"16","op":"run","agent":{"adapter":"A1","harness":"example-harness","version":"1.2.3","session_id":"ses_example","repo_name":"billing-service","worktree":"feat/webhook-retry","bypass_mode":false},"run":{"turn_id":"turn_example_1","followed":true},"report":{"kind":"question_shown","answered_by":"step_end"}}
+```
+
+<!-- include: examples/local/request-run-turn-ended.json -->
+```json
+{"id":"16","op":"run","agent":{"adapter":"A1","harness":"example-harness","version":"1.2.3","session_id":"ses_example","repo_name":"billing-service","worktree":"feat/webhook-retry","bypass_mode":false},"run":{"turn_id":"turn_example_1","followed":true},"report":{"kind":"turn_ended","how":"interrupted","still_working":[]}}
+```
+
+| Field | Required | Value |
+|:--|:--|:--|
+| `agent` | yes | As in `gate`. With `agent_id` the report is about that sub-agent |
+| `run.turn_id` | no | The harness's own name for the turn. A report about a turn that is over is told by it from one about the next |
+| `run.followed` | default `false`; left out when `false` | Whether the adapter hears of **everything** that can end a turn, in the way the harness is set up here |
+| `report` | yes | One of the reports below |
+
+| `report.kind` | Fields | Meaning |
+|:--|:--|:--|
+| `turn_started` | | The user gave a prompt. When a turn already runs, the prompt waits |
+| `turn_ended` | `how`: `completed`, `interrupted` or `failed`. `still_working`, optional: the sub-agents that go on in the background, by `agent_id` | The main agent's turn is over |
+| `step_ended` | | The calls the agent made in one step are all over |
+| `question_shown` | `answered_by`: `next_call`, `step_end` or `none` | The harness asks its user something, on this computer. `answered_by` is what will show that it was answered: the agent's next call or a `step_ended`; only a `step_ended`; or nothing, until what was asked about has run |
+| `subagent_started`, `subagent_ended` | `still_working` with the second, as above | The sub-agent in `agent` began, or is over |
+| `idle` | | The harness has been waiting for a prompt for a while |
+| `session_ended` | | The session is over |
+
+`gate` and `notify` take `run` as well. A call or a notice of a turn is a sign
+that it goes on.
+
+**`followed` is a promise.** Silence and an end look the same from outside. So a
+daemon says that an agent works, or that it stopped, only for a session whose
+every end it would hear of. An adapter MUST leave `followed` out when a hook that
+it needs is missing, or when the harness is too old to report every end.
+
+How the reference daemon reads the reports. It keeps one row for each session, in
+memory, with what happened and when. What that means is worked out each time
+somebody asks:
+
+| The session | Reads as |
+|:--|:--|
+| Is followed, and a turn or a sub-agent in it works | Works |
+| The same, and the harness asked something whose answer will show | Asks |
+| The harness asked something whose answer will not show | Works, for a minute. Then it is **not known**: the command may run, or the question may still be open. The next sign puts it right |
+| Gave no sign for 15 minutes, or for an hour while it asks | Not known. After 45 minutes more it is left out |
+| Ended its turn less than 5 seconds ago | Works. Another hook may send the agent on |
+| Ended its turn, with no sub-agent left | Stopped |
+| Is not followed, or no prompt of it was seen since the daemon started | Nothing. It keeps the daemon from saying that no agent works, for an hour after its last sign |
+
+The daemon adds up all of them, and the requests that wait, to one
+[state](05-phone-api.md#what-a-state-says). It says `done` for 15 minutes, and
+only when every session was seen to stop. For 15 minutes after its own start, and
+until it has heard of an end, it says that it does not know.
+
 ## `status`
 
 <!-- include: examples/local/request-status.json -->
@@ -402,7 +480,7 @@ An adapter therefore claims a capability here only if it acts on
 
 <!-- include: examples/local/response-status.json -->
 ```json
-{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":true,"away_mode":"on","away":true,"away_reason":"manual_on","away_until_unix_ms":1800007200000,"quota":{"used":42,"limit":1000,"resets_at_unix_ms":1800086400000},"devices":[{"device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}],"pending":[{"event_id":"evt_00000000000000000000000004","harness":"example-harness","tool":"bash","command":"pnpm prisma migrate deploy","risk_level":"HIGH","expires_at_unix_ms":1800001800000,"repository":"billing-service","cwd":"/src/billing-service"}]}}
+{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":true,"away_mode":"on","away":true,"away_reason":"manual_on","away_until_unix_ms":1800007200000,"quota":{"used":42,"limit":1000,"resets_at_unix_ms":1800086400000},"devices":[{"device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000}],"pending":[{"event_id":"evt_00000000000000000000000004","harness":"example-harness","tool":"bash","command":"pnpm prisma migrate deploy","risk_level":"HIGH","expires_at_unix_ms":1800001800000,"repository":"billing-service","cwd":"/src/billing-service"}],"agents":{"said_at_unix_ms":1800000000000,"status":"waiting_for_you","pending_count":1,"first_expires_at_unix_ms":1800001800000,"running_count":2,"work_began_at_unix_ms":1799999400000,"question":"not_here"}}}
 ```
 
 | Field | Value |
@@ -421,6 +499,8 @@ An adapter therefore claims a capability here only if it acts on
 | `quota` | The push quota as the relay last reported it: `used`, `limit` (absent when there is none) and `resets_at_unix_ms`. Absent until the relay has reported one |
 | `config_problem` | What is wrong with the policy configuration, in words for the user: a file that cannot be read or parsed, or a setting that has no effect. While a file is broken the daemon asks about every action that no deny rule of a readable file denies. Absent when there is nothing to report |
 | `devices` | Paired devices: `device_id`, `label`, `platform`, `paired_at_unix_ms`, and `broken_since_unix_ms` for a pairing that is marked as broken (see [Devices](#devices)) |
+| `agents` | How the agents on this workstation are: the [state](05-phone-api.md#what-a-state-says) that phones are told for the card, whether or not one wants it. `question` is always `not_here`: what waits is in `pending`. Absent when there is nothing to say |
+| `not_followed` | The harnesses that had a session in the last hour whose end the daemon would not hear of ([`run`](#run)). What they do is not in `agents`. Absent when there is none |
 | `pending` | Events that a `gate` request is waiting on: `event_id`, `harness`, `tool`, `command` (optional), `risk_level`, `expires_at_unix_ms`, `repository` (optional: the agent's `repo_name`) and `cwd` (optional: the action's working directory). `command` and `cwd` are in the form shown to the phone, with secrets replaced |
 
 | `relay_disconnect_reason` | Meaning |
@@ -448,7 +528,7 @@ A status with trouble in it:
 
 <!-- include: examples/local/response-status-trouble.json -->
 ```json
-{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":false,"relay_disconnect_reason":"unreachable","relay_disconnected_since_unix_ms":1799999940000,"relay_problems":["backlog_unfinished"],"away_mode":"auto","away":false,"away_reason":"active","config_problem":"config.toml, line 3, column 1: unknown key `ask_treshold`. Until this is fixed, every action is asked about","devices":[{"device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000,"broken_since_unix_ms":1799996400000}],"pending":[]}}
+{"id":"6","result":"status","status":{"daemon_version":"0.0.1","workstation_id":"wks_00000000000000000000000001","relay":"https://relay.example","relay_connected":false,"relay_disconnect_reason":"unreachable","relay_disconnected_since_unix_ms":1799999940000,"relay_problems":["backlog_unfinished"],"away_mode":"auto","away":false,"away_reason":"active","config_problem":"config.toml, line 3, column 1: unknown key `ask_treshold`. Until this is fixed, every action is asked about","devices":[{"device_id":"dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8","label":"Test phone","platform":"ios","paired_at_unix_ms":1799913600000,"broken_since_unix_ms":1799996400000}],"pending":[],"not_followed":["example-harness"]}}
 ```
 
 ## `away`
@@ -611,6 +691,7 @@ Each entry of `devices`, here and in `status`:
 | `device_id`, `label`, `platform` | From the device's description at pairing |
 | `paired_at_unix_ms` | When the user confirmed the pairing |
 | `broken_since_unix_ms` | Absent for a pairing that works. Present when the phone said, in a notice the daemon verified, that it cannot use this pairing's session ([03-envelope.md](03-envelope.md#a-session-that-is-broken)): the time the daemon received that notice |
+| `card_needs_pairing` | `true` when the phone wants the card and its pairing is from before there was a key for it ([01-pairing.md](01-pairing.md#key-derivation)). It gets no card until it is paired again. Left out when `false` |
 
 **A pairing that is marked as broken has to be made again.** The mark changes
 nothing else: the daemon keeps the device's keys and session, still sends it
@@ -662,6 +743,7 @@ and otherwise follows the names.
 | `hello` | `hello` |
 | `gate` | `gate` |
 | `notify` | `ok` |
+| `run` | `ok` |
 | `status` | `status` |
 | `away` | `ok` |
 | `withdraw` | `ok` |

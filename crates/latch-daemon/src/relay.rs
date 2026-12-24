@@ -741,9 +741,15 @@ mod tests {
         // The answer to this one comes when all the others were read. None
         // of them has an answer when all is well.
         link.send(&WorkstationFrame::PairInit { request_id: "last".into() }).unwrap();
-        match tokio::time::timeout(Duration::from_secs(20), seen.recv()).await.unwrap() {
-            Some(LinkEvent::Frame(RelayFrame::PairSlot { request_id, .. })) => assert_eq!(request_id, "last"),
-            other => panic!("a frame was refused, or the connection ended: {other:?}"),
+        loop {
+            match tokio::time::timeout(Duration::from_secs(20), seen.recv()).await.unwrap() {
+                Some(LinkEvent::Frame(RelayFrame::PairSlot { request_id, .. })) => {
+                    break assert_eq!(request_id, "last")
+                }
+                // Part of the login.
+                Some(LinkEvent::Frame(RelayFrame::LiveActivityWanted { .. })) => {}
+                other => panic!("a frame was refused, or the connection ended: {other:?}"),
+            }
         }
         // The time in the queue does not count as silence of the relay.
         assert!(link.can_have_since(queued) > queued + Duration::from_secs(1));

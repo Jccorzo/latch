@@ -4,16 +4,17 @@ The phone talks to the relay over HTTPS and receives push notifications. This
 file covers the requests, how they are signed, what travels inside envelopes,
 and what a push carries.
 
-Reference code: `latch_proto::phone`, `latch_proto::push`, `latch_proto::relay`
-(shared types).
+Reference code: `latch_proto::phone`, `latch_proto::push`, `latch_proto::card`,
+`latch_proto::relay` (shared types).
 Schemas: `schemas/pair-complete-request.json`, `schemas/push-registration.json`,
 `schemas/web-push-key.json`, `schemas/push-body.json`,
 `schemas/device-events-response.json`, `schemas/decision-request.json`,
 `schemas/message-request.json`,
 `schemas/workstation-message.json`, `schemas/phone-message.json`,
-`schemas/live-activity-state.json`, `schemas/error-body.json`. Vectors:
+`schemas/card-state.json`, `schemas/card-content.json`, `schemas/card-push.json`,
+`schemas/error-body.json`. Vectors:
 `vectors/phone-request.json`, `vectors/push-registration.json`,
-`vectors/push-body.json`.
+`vectors/push-body.json`, `vectors/card.json`.
 
 ## Endpoints
 
@@ -479,7 +480,7 @@ and each form has its own members:
 | `service` | Members | Meaning |
 |:--|:--|:--|
 | `apns` | `token`, `app_id`, `live_activity`, `environment` | Apple Push Notification service |
-| `fcm` | `token`, `app_id` | Firebase Cloud Messaging. The token is whatever identifier the relay's push gateway addresses the app installation by, for example a Firebase installation ID; the workstation and this specification treat it as opaque text |
+| `fcm` | `token`, `app_id`, `live_activity` | Firebase Cloud Messaging. The token is whatever identifier the relay's push gateway addresses the app installation by, for example a Firebase installation ID; the workstation and this specification treat it as opaque text |
 | `web_push` | `endpoint`, `p256dh`, `auth`, `key_id` | A browser's push subscription (RFC 8030) |
 | `none` | none | No push. The device polls |
 
@@ -522,7 +523,7 @@ refused.
 |:--|:--|:--|
 | `token` | no | The device token for alerts and background pushes |
 | `app_id` | no | Which of the owner's apps the tokens belong to: the app's bundle identifier. A relay that serves several apps (one for testing and one from the store, for example) needs it to address a push. Left out, it is the app the relay is configured for. A relay that does not serve the app named here keeps the registration, and it reaches nothing |
-| `live_activity` | no | The tokens for Live Activities, below. Left out, or an object with neither member: no Live Activity |
+| `live_activity` | no | **There when the user wants [the card](#the-card)**, also as an empty object: the app may be about to start a Live Activity and have no token yet. Its members are the tokens, below. Left out: no card |
 | `environment` | no | `sandbox` or `production`: which of Apple's two services the tokens belong to |
 
 `live_activity`:
@@ -536,6 +537,10 @@ Each Live Activity has an update token of its own, and the system may give it
 a new one while it runs. Because a registration replaces the earlier one as a
 whole, the app sends the full list each time one of them appears, changes or
 ends: an activity that is not in the list is one the relay stops updating.
+A phone shows one card for all its workstations. It names that one activity,
+with the same `activity_id` and the same token, in the registration of each
+pairing that wants the card, and a relay that holds several of them puts their
+states [into one push](#pushes-about-the-card).
 To verify: that the identifiers of ActivityKit are identifiers in the sense of
 this specification, and that a push to start and to update an activity needs
 exactly these two kinds of token, is how the design understands Apple's
@@ -548,7 +553,8 @@ documentation; nothing was tried from this repository.
 {
   "service": "fcm",
   "token": "example-fcm-registration-token",
-  "app_id": "com.example.latch"
+  "app_id": "com.example.latch",
+  "live_activity": {}
 }
 ```
 
@@ -556,6 +562,10 @@ documentation; nothing was tried from this repository.
 |:--|:--|:--|
 | `token` | no | The registration token |
 | `app_id` | no | Which app the token belongs to: its application identifier (package name). As for `apns` |
+| `live_activity` | no | There when the user wants [the card](#the-card): an empty object, `{}`. The app draws the card itself, so there is no token to give. Left out: no card. An object with a `start_token` or `updates` is 400 `bad_request` |
+
+A browser has no card, and neither has a device that polls: `live_activity` is
+refused in the two other forms.
 
 A registration of these two services with no token is valid and reaches
 nothing. What the tokens look like is the service's business. A relay checks
@@ -755,7 +765,10 @@ list, under one counter.
     }
   ],
   "more": true,
-  "paired": true
+  "paired": true,
+  "live_activity": {
+    "state": "AWZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZqwGwYZIaYdwYNpVMXHeapdqdXC59cIJS3Np2u071qkv_nXfltyp89EnFe26qYAXKpiQbKwJYxGUeuy8zXIZ-H_ZMH1MUeTqXkUgSpjLrGzRu5GgPk6BFvctGAWBjjxXBmAJmNSkSEdm205VpKdmDXepZR_g4x0ZLsw1m59NEgYzRrQ7Xg5C-0FeN8omQwzGmvqK1AKA4gE4F1AlvPUxhZfeCUMlnUNR-CusLL_HHvOGEDRUpP327AITrNYYb4bCmZQXjDQJcAvHf9zCguRtjkDDBFLX2nNQNX_ZtPg37MGdKHeYX-YlwQZPP_2B9ksf3FwsbU63oNgUs6GHwhvaY3AMY5CzLJUF5JT7-yDDM-6yLNJ-l_0ClKYzHfWSxzfuaBs45AGCetx31My5Skw4YLzZMiyYQbEJTp-iLlWoTuCJ1sswSUfoHYVcA6rRMLvntzX8E5I5RSBTca4U1WCi1DRYssRIStKx0rdGVwiucyaBqBwBjelft4wYQdvaJI6YbbHKR4HV9vNZDcU9pYDMzGz-gTxR47FB3p2A8dUpeaLfsKF-t9T2bCK9SrI3gSSzFao-Bmj7XeTPBVWHgvrU8TAOKHwyk9FEFTreKwbB7hhPzompwlU27Gpf4BjfwJe864fNS-c40owL4yd_qZtsNunJhGdisX6ftcjRmC-ursC31TAzpVa7HHhdRaUU5uqzPnqLrO66wCY5Mq4KQyew_REc_t6uTA2eFQDsbQDN9e3U-4Q3oP6hy5e_XV_zzZTpdgbBa0n8Xk4nha3WbH8SgyHyI0DcJZK7aYVIgoSP__ftcA4oVcptYODtDlW-QiYSskOeCsFqU0VuNJadaQdEk93dHuJ4nctSjZCEmfnTwHDwIeGDXust39x-5pfE5qIxVnVYR1jx7aGNOf4yHdytSxsscW2HoORXUU--AiUE4TBZn9RA5Zke8McwmN9Ii855_LszSAMdnGWqQ_0nkFd1H4uDFqNupobsCYXgRuSgOBO1uLzeP55Gnswqxa6vrcwSpxPhZIxWxdpsS2mIeyk_AeS165WDh0-XMQNK909Qr6-FdMd_NO3cSMedEVGMSEMCfY3dAUpczrg-KiobexeaqFlMxn0l4ebDxnxa-kH-rqzkARl8sb91w4Ku6yIN70HYtrGVio5D4vaWW-s9kcks5caDSnNG4vTKp-5mnWSV8xV0QB_ap5em9qCsEKHO4Mb_vt49T428HDIQWMKZLSJK7YkmV3efo4UU8BqBIhNpyHbdOQwL91DbTcfi9dhlIvrxRx0kukYHwYNTITl8alSOqPnkxEdTWzEzX13j89bdjiNw2Vog3kk7kNzlCgDVfo-SU2q-KM2LTQy5zc0Cppq87Hn5PdAcRnxyrf33xnveFTnOop7iMrbyz7_QNWqli1zSqSDa5UiU_U2aMO859exMk_6OAX7rktOxDNGwdST54uPG6WP7Xcf0Yd2EnU7GFRTn8Exf7Bsx7neoYkYszeyXo2x0NSRYiAWQHVn9PSqxrSXaCTKYaBuFRtL0axn9xrPg4r8vwIrmXt9sjTnBeqx3e5U"
+  }
 }
 ```
 
@@ -766,6 +779,7 @@ list, under one counter.
 | `paired` | `false` until the workstation accepts the pairing; `true` afterwards |
 | `pairing_reveal` | Absent, or the value the workstation sent in `pair.reveal` for this device's pairing ([02-relay.md](02-relay.md#pairreveal-workstation-to-relay)): 32 bytes, base64url. Present in every answer, whatever `after` is, from the moment the relay has it and at least until the pairing is accepted or rejected. Not authenticated by the relay: the phone checks it against the commitment in its pairing link and stops the pairing if it does not match ([01-pairing.md](01-pairing.md#the-order-of-the-messages)). A phone that is already paired ignores it |
 | `session_broken` | Absent, or the newest "session broken" notice the workstation sent for this device ([below](#session-broken-notices)). The relay repeats it in every answer, whatever `after` is |
+| `live_activity` | Absent, or how the agents of this workstation are, for [the card](#the-card): the newest sealed state in its full form, and whether the workstation is away. In every answer, whatever `after` is, for a device that wants the card and for which the relay holds a state. It is no entry: it has no `seq` |
 
 Each entry of `events`:
 
@@ -775,7 +789,7 @@ Each entry of `events`:
 | `type` | What the entry is. Left out for an event. `message` or `resolved`, below |
 | `event_id` | The event's identifier, as the relay knows it. Left out for a `message` |
 | `message_id` | For a `message` only: the workstation's identifier for it. The workstation uses each one once, also over its devices |
-| `kind` | `alert`, `background` or `live_activity`: how the relay announced the entry. `background` for an entry that caused no alert |
+| `kind` | `alert` or `background`: how the relay announced the entry. `background` for an entry that caused no alert |
 | `expires_at_unix_ms` | When the relay drops the entry |
 | `ciphertext` | The envelope, base64url. Left out for a `resolved` entry when the workstation gave no result |
 
@@ -1720,50 +1734,345 @@ the kind, the times and the length of the envelope, and not what is in it. A
 browser's push service sees the request's headers and the length: the body is
 inside the RFC 8291 encryption. All of them learn when a device is pushed to.
 
-## Live Activity state is cleartext
+## The card
 
-iOS delivers Live Activity updates to the system, which shows them without
-running any app code. Nothing on the phone can decrypt them first. They
-therefore **cannot be end-to-end encrypted**, and the relay and the push
-service can read them. To verify: this is the platform behaviour the design
-assumes; it has not been tested from this repository.
+While agents work, a phone can show on its lock screen how they are. On the
+iPhone and the iPad that is a Live Activity, on Android a Live Update; this
+text calls both **the card**. It answers one question: does an agent need me?
+It is silent. The notification of a request comes as before, with everything
+in it, and the card stands beside it.
 
-For that reason the state is a separate, deliberately small, cleartext object,
-sent next to the envelope in `event.send` as `live_activity`. It does not
-travel in the [body of a push](#the-body): a relay sends it in pushes of
-their own, to the tokens in `live_activity` of the registration
-([above](#pushregistration)). What such a push looks like is Apple's format
-and is not defined here:
+The way of a state:
 
-<!-- include: examples/phone/live-activity-state.json -->
+1. The user wants the card, and the phone says so in its
+   [registration](#pushregistration).
+2. The relay tells the workstation which devices want it
+   ([`live_activity.wanted`](02-relay.md#live_activitywanted-relay-to-workstation)).
+3. The workstation seals how its agents are, for each of them, and hands that
+   to the relay
+   ([`live_activity.update`](02-relay.md#live_activityupdate-workstation-to-relay)).
+4. The relay cannot read it. It hands the newest state out in the
+   [events answer](#get-v1devicesdevice_ideventsafterseq) and in
+   [pushes about the card](#pushes-about-the-card), and says beside it whether
+   the workstation is connected.
+5. The phone opens it with the card key of the pairing
+   ([03-envelope.md](03-envelope.md#the-sealed-state-of-the-card)) and draws
+   it.
+
+A state is no message. It has no number, nobody acknowledges it, and only the
+newest one counts. A phone that was paired before there was a card key gets
+none until it pairs again
+([01-pairing.md](01-pairing.md#key-derivation)).
+
+Reference type: `latch_proto::card::CardState`. Schema:
+`schemas/card-state.json`.
+
+### What a state says
+
+<!-- include: examples/phone/card-state.json -->
 ```json
 {
+  "said_at_unix_ms": 1800000120000,
   "status": "waiting_for_you",
   "pending_count": 1,
+  "first_expires_at_unix_ms": 1800001800000,
   "running_count": 2,
-  "oldest_expires_at_unix_ms": 1800001800000
+  "work_began_at_unix_ms": 1799999400000,
+  "question": {
+    "event_id": "evt_00000000000000000000000004",
+    "event_type": "APPROVAL_REQUEST",
+    "expires_at_unix_ms": 1800001800000,
+    "harness": "example-harness",
+    "tool": "bash",
+    "risk_level": "MEDIUM",
+    "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+    "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+    "text": "whole",
+    "command": "pnpm prisma migrate deploy",
+    "args": "{\"background\":false,\"timeout\":60}",
+    "cwd": "/src/billing-service"
+  }
 }
 ```
 
-| Field | Required | Value |
+`said_at_unix_ms` is in every state: when the workstation said this, by its
+clock. Each state has a later time than the one before it, also when the
+workstation's clock was set back. `status` says how its agents are. The first
+of these that is true counts, in this order:
+
+| `status` | Meaning | Beside it, all required unless it says otherwise |
 |:--|:--|:--|
-| `status` | yes | `running`, `waiting_for_you`, `blocked` or `done` |
-| `pending_count` | yes | How many events wait for the user |
-| `running_count` | yes | How many agents are running |
-| `oldest_expires_at_unix_ms` | no | When the oldest pending event expires |
+| `waiting_for_you` | A request holds an agent, and a phone can answer it | `pending_count`, `first_expires_at_unix_ms`, `running_count`, `work_began_at_unix_ms`, `question` |
+| `blocked` | An agent asked something on the workstation itself, where only the workstation can answer | `running_count`, `work_began_at_unix_ms` |
+| `running` | An agent works | `running_count`, `work_began_at_unix_ms` |
+| `unknown` | The workstation does not know how its agents are | `since_unix_ms`: the last moment at which it did. `work_began_at_unix_ms`, when it knew of any work |
+| `done` | Every agent was **seen** to stop | `since_unix_ms`: when the last one stopped |
 
-The rule:
+| Member | Value |
+|:--|:--|
+| `pending_count` | How many requests wait. Not zero |
+| `first_expires_at_unix_ms` | When the first of them runs out. That need not be the oldest one |
+| `running_count` | How many agents work, those that wait among them. Not zero |
+| `work_began_at_unix_ms` | When the work began that has gone on longest: the prompt of one of the agents that work now |
+| `question` | What the request that waits longest asks, [below](#the-question) |
 
-- Live Activity state holds **one status from a fixed list, counts and one
-  time. Nothing else.**
-- It MUST NOT carry repository names, paths, commands, tool names, branch
-  names, workstation labels, agent names, diff text, or any other text that
-  comes from the workstation or the user.
-- A relay MUST NOT add such data to a Live Activity update from any other
-  source.
-- Any future field added to this object MUST be an enumeration, a count or a
-  time.
+One of each, without a question:
 
-A phone SHOULD treat Live Activity content as a hint that is not
-authenticated: the relay could send a false status. Anything the user acts on
-comes from a decrypted event.
+<!-- include: examples/phone/card-states.txt -->
+```text
+{"said_at_unix_ms":1800000120000,"status":"waiting_for_you","pending_count":1,"first_expires_at_unix_ms":1800001800000,"running_count":1,"work_began_at_unix_ms":1799999400000,"question":"not_here"}
+{"said_at_unix_ms":1800000120000,"status":"blocked","running_count":1,"work_began_at_unix_ms":1799999400000}
+{"said_at_unix_ms":1800000120000,"status":"running","running_count":1,"work_began_at_unix_ms":1799999400000}
+{"said_at_unix_ms":1800000120000,"status":"unknown","since_unix_ms":1800000000000,"work_began_at_unix_ms":1799999400000}
+{"said_at_unix_ms":1800000120000,"status":"done","since_unix_ms":1800000000000}
+```
+
+**Silence is never an end.** A workstation says `done` only when it was told of
+every end. Otherwise it says `unknown`, or nothing: when no card is needed it
+says that openly, in `needed` of the frame. How the reference workstation
+knows is in [06-local.md](06-local.md#run).
+
+**A reader never fails on a state it can open.** A `status` it does not know,
+and a state in which something is missing that its status needs, are read as
+`unknown` since `since_unix_ms`, or else since `said_at_unix_ms`. A question it
+cannot make sense of is read as `not_here`. So a later version can add a
+status, and an older phone says that it has no news instead of guessing. A text
+without `said_at_unix_ms` is no state. `vectors/card.json` (`reading`) has a
+case for each.
+
+### The question
+
+With `waiting_for_you` a state can hold what the request asks, so that a phone
+can offer an answer on the card itself. `question` is an object, or the text
+`not_here`:
+
+| Member | Required | Value |
+|:--|:--|:--|
+| `event_id`, `event_type` | yes | The event ([07-events.md](07-events.md)) |
+| `expires_at_unix_ms` | yes | When this request runs out |
+| `harness` | yes | The program that asks |
+| `tool`, `risk_level` | no | Of the event's action. Left out when it has none, which counts as risk `HIGH` |
+| `action_sha256`, `pre_image_tree_sha256` | no | The two hashes of the event's `integrity`. They go into the decision |
+| `text` | yes | How much of what is asked stands here, below |
+
+| `text` | Beside it | Meaning |
+|:--|:--|:--|
+| `whole` | `command`, `args`, `cwd` and `risk_reasons`, each when the action has it | **All there is to decide by.** The request is an `APPROVAL_REQUEST`, nothing in it was hidden or cut, and the event holds no diff. With `tool` these are the members that `action_sha256` is over |
+| `command` | `command` | The command, whole. The event holds more |
+| `path` | `path` | The file the tool works on, whole. The event holds more |
+| `not_here` | Nothing | It does not fit, or it is neither a command nor a file |
+
+**Nothing is ever cut.** A workstation writes the most that fits in the full
+form, from the top of the table down, and at last `"question":"not_here"`. It
+MUST NOT shorten a text, and MUST NOT leave a member out without choosing the
+value of `text` that says so. The short form always has
+`"question":"not_here"`:
+
+<!-- include: examples/phone/card-state-short.json -->
+```json
+{
+  "said_at_unix_ms": 1800000120000,
+  "status": "waiting_for_you",
+  "pending_count": 1,
+  "first_expires_at_unix_ms": 1800001800000,
+  "running_count": 2,
+  "work_began_at_unix_ms": 1799999400000,
+  "question": "not_here"
+}
+```
+
+A command of 300 characters still fits as `whole`, with its arguments and its
+directory. Of longer ones the command alone fits, up to about twice that
+length. `vectors/card.json` (`questions`) has one of each.
+
+**A reader checks `whole`.** It computes the action's digest
+([04-decisions.md](04-decisions.md)) from `tool`, `command`, `args` and `cwd`.
+When that is not `action_sha256`, the question is read as `not_here`. So a card
+can never show one action and sign a yes to another.
+
+**The question does not change under the thumb.** The workstation names the
+request that waits longest, and goes on naming it until it is answered or
+over, whatever came in between. A phone does the same: it keeps the question
+it shows until that request is answered on this phone or over, and only then
+shows another. It is over when an entry of type `resolved` names it, when its
+time is up, when a newer state of the same workstation names another request,
+and when a newer state has another status. `not_here` says nothing about it:
+the request may still wait, and in a push most states are in the short form.
+
+### Answering from the card
+
+An answer from the card is an ordinary decision
+([04-decisions.md](04-decisions.md)). There is no other kind, no other
+signature and no other key, and the workstation checks it as it checks every
+one. A phone that offers answers on the card:
+
+- MUST make the decision from the state in which the question on show stood,
+  and MUST name the event that the button was drawn for. It never takes "the
+  request that waits now";
+- MUST NOT offer anything but `DENY` and `APPROVE`, and those for an
+  `APPROVAL_REQUEST` only. Every other answer needs the event itself;
+- MUST NOT offer `APPROVE` unless `text` is `whole`, and all of it can be read
+  on the card at that moment. Beyond that it offers one only where it would in
+  a notification: the rule is the phone's own, and there is one of it. A
+  reasonable one leaves out risk `HIGH` and above, text that does not fit, and
+  characters that look like others;
+- MUST apply the presence rule ([04-decisions.md](04-decisions.md#user_presence)):
+  the phone is unlocked for either answer, and `biometric` for `APPROVE` at
+  risk `HIGH` and above. The workstation goes by the risk it gave the action,
+  not by what a card said;
+- copies `event_id` and the two hashes from the question into the decision,
+  seals it with the session and sends it
+  [like any other](#post-v1eventsevent_iddecision). It learns what became of it
+  as always, and the card says it only then.
+
+The program that draws the card need not hold a session or a key that signs.
+On an iPhone it hands the press of a button to the app. (Seen on one iPhone with iOS
+27.2.1: the button of a Live Activity runs in the app's own process, also when the
+app was closed, and signs there with a key of the Secure Enclave.)
+
+Reference: `latch_proto::card::CardRequest::event` gives a phone what its own
+check needs before it signs; the bindings have one function that does all of
+it ([docs/bindings.md](../bindings.md)).
+
+### Connected or away
+
+Wherever a relay hands out a state, it is a `CardEntry`:
+
+| Member | Required | Value |
+|:--|:--|:--|
+| `state` | yes | The sealed state, base64url |
+| `away_since_unix_ms` | no | There while the workstation is [away](02-relay.md#when-a-workstation-is-away): when the relay last heard from it, by the relay's clock |
+
+A workstation that lost its connection cannot say so itself. It is the relay's
+word, and nothing proves it: a phone takes it as a reason to say that there is
+no news, and for nothing else.
+
+### How old a state is
+
+- **The later one counts.** Pushes come out of order, late and twice. A phone
+  keeps, for each workstation, the state with the latest `said_at_unix_ms`. Of
+  two with the same time it takes what the later answer or push said about
+  "away".
+- **An events answer is complete.** One without `live_activity` says that no
+  card is needed for this workstation. It takes the workstation off the card.
+- **A state gets old.** A workstation says it again after ten minutes at the
+  latest (`CARD_REPEAT_MS`). So a phone that heard nothing for 25 minutes
+  missed two in a row, and SHOULD then say since when it has no news instead of
+  what it heard last. The same holds one minute after
+  `first_expires_at_unix_ms`, when somebody should have said what became of
+  the request, and one minute after a workstation went away.
+- **Every sentence on a card SHOULD carry a time**, as "as of 14:32" does. The
+  picture can freeze: a phone without a connection keeps the last one, and the
+  sentence must still be true.
+- **Only work starts a card.** `waiting_for_you`, `blocked` and `running` put
+  one on the lock screen. `unknown` and `done` change one that is there, and
+  start none.
+
+### Pushes about the card
+
+These are pushes of their own, beside the deliveries of
+[Push payloads](#push-payloads). They count against no quota that a workstation
+sees, nothing waits for them, and one that is lost is made good by the next or
+by the events answer. They never ring. A relay sends them after the alerts
+that are due, and joins changes that come close together.
+
+**For an iPhone.** Apple's format for a push of type `liveactivity` is Apple's
+and is not defined here. Its `content-state` is this object
+(`latch_proto::card::CardContent`, `schemas/card-content.json`):
+
+<!-- include: examples/phone/card-content.json -->
+```json
+{
+  "computers": [
+    {
+      "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+      "state": "AWZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZqwGwYZIaYdwYNpVMXHeapdqdXC59cIJS3Np2u071qkv_nXfltyp89EnFe26qYAXKpiQbKwJYxGUeuy8zXIZ-H_ZMH1MUeTqXkUgSpjLrGzRu5GgPk6BFvctGAWBjjxXBmAJmNSkSEdm205VpKdmDXepZR_g4x0ZLsw1m59NEgYzRrQ7Xg5C-0FeN8omQwzGmvqK1AKA4gE4F1AlvPUxhZfeCUMlnUNR-CusLL_HHvOGEDRUpP327AITrNYYb4bCmZQXjDQJcAvHf9zCguRtjkDDBFLX2nNQNX_ZtPg37MGdKHeYX-YlwQZPP_2B9ksf3FwsbU63oNgUs6GHwhvaY3AMY5CzLJUF5JT7-yDDM-6yLNJ-l_0ClKYzHfWSxzfuaBs45AGCetx31My5Skw4YLzZMiyYQbEJTp-iLlWoTuCJ1sswSUfoHYVcA6rRMLvntzX8E5I5RSBTca4U1WCi1DRYssRIStKx0rdGVwiucyaBqBwBjelft4wYQdvaJI6YbbHKR4HV9vNZDcU9pYDMzGz-gTxR47FB3p2A8dUpeaLfsKF-t9T2bCK9SrI3gSSzFao-Bmj7XeTPBVWHgvrU8TAOKHwyk9FEFTreKwbB7hhPzompwlU27Gpf4BjfwJe864fNS-c40owL4yd_qZtsNunJhGdisX6ftcjRmC-ursC31TAzpVa7HHhdRaUU5uqzPnqLrO66wCY5Mq4KQyew_REc_t6uTA2eFQDsbQDN9e3U-4Q3oP6hy5e_XV_zzZTpdgbBa0n8Xk4nha3WbH8SgyHyI0DcJZK7aYVIgoSP__ftcA4oVcptYODtDlW-QiYSskOeCsFqU0VuNJadaQdEk93dHuJ4nctSjZCEmfnTwHDwIeGDXust39x-5pfE5qIxVnVYR1jx7aGNOf4yHdytSxsscW2HoORXUU--AiUE4TBZn9RA5Zke8McwmN9Ii855_LszSAMdnGWqQ_0nkFd1H4uDFqNupobsCYXgRuSgOBO1uLzeP55Gnswqxa6vrcwSpxPhZIxWxdpsS2mIeyk_AeS165WDh0-XMQNK909Qr6-FdMd_NO3cSMedEVGMSEMCfY3dAUpczrg-KiobexeaqFlMxn0l4ebDxnxa-kH-rqzkARl8sb91w4Ku6yIN70HYtrGVio5D4vaWW-s9kcks5caDSnNG4vTKp-5mnWSV8xV0QB_ap5em9qCsEKHO4Mb_vt49T428HDIQWMKZLSJK7YkmV3efo4UU8BqBIhNpyHbdOQwL91DbTcfi9dhlIvrxRx0kukYHwYNTITl8alSOqPnkxEdTWzEzX13j89bdjiNw2Vog3kk7kNzlCgDVfo-SU2q-KM2LTQy5zc0Cppq87Hn5PdAcRnxyrf33xnveFTnOop7iMrbyz7_QNWqli1zSqSDa5UiU_U2aMO859exMk_6OAX7rktOxDNGwdST54uPG6WP7Xcf0Yd2EnU7GFRTn8Exf7Bsx7neoYkYszeyXo2x0NSRYiAWQHVn9PSqxrSXaCTKYaBuFRtL0axn9xrPg4r8vwIrmXt9sjTnBeqx3e5U"
+    },
+    {
+      "device_id": "dev_22f2a1cdaf3ceb36496a0fdba841cbb5b3d58084",
+      "state": "AWdnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZylxN0HxdIsTEioo28iNAb8_fQGFp4wslluwY9Gy8nj-zSI609ePbAb0u7KrbatfXkwqI82MT-inEL2Py3NbRFys7kuMDBIHFlAh-tvFH0eYsOE3geiQreM5ZzDwB8EnaigfUUcDY0s2LFh3VJ2zyHufTqeMY8ytfHqghrCWO495eNMluc1KjFpo00SoqLsW6y0dez4bZeSB4nj_AMjItNY-qi47dDVHMrFFsUD4OwMo0f5b4DBZAE-hvP0c9UOPSpxxTI_xbN16YM3vZ2Vi_kxC35oaBP6nvrH-_pjCWDynWk9oljcMZw8KlDHeC5p3SB-OIEyWjG9HxSVEFA-YrdCn-W_oilV4x-C9tDHYM9Gq",
+      "away_since_unix_ms": 1800000090000
+    }
+  ]
+}
+```
+
+One card stands for every workstation of the phone, so there is one entry for
+each: `device_id`, the phone's identifier in the pairing with that workstation,
+which selects the key, and the members of a `CardEntry`. A relay sends them all
+each time, five at the most (`CARD_COMPUTERS_MAX`); with more it leaves out
+those whose states are oldest.
+
+**One of them is in the full form, and the others are in the short one**,
+because a push has no room for more. The full one is that of the workstation
+whose event has waited longest for this phone. The relay knows that without
+reading anything: it is the oldest event it holds for the phone that is neither
+resolved nor expired. Without any such event it is the workstation with the
+newest state. So the question on the card changes only when it is over, and the
+form says nothing that the relay did not know.
+
+| In bytes | |
+|:--|--:|
+| Apple's limit for the whole payload (the assumed one, as in [Size](#size)) | 4096 |
+| Left for everything that is not in `content-state` | 256 |
+| Room for `content-state` | 3840 |
+| One full form and four short ones, each with `away_since_unix_ms`, as compact JSON | 3725 |
+| Two full forms and three short ones | 4920 |
+
+Three things a relay should know, and has to verify with Apple's service:
+
+- A push SHOULD give the time from which iOS draws the card as old: 25 minutes
+  after the newest state that is in it. The app's own drawing code runs again
+  then, without a push and without the app. (Seen on one iPhone with iOS 27.2.1
+  and in the simulator, with an activity the app had updated itself.)
+- Apple slows down an app that sends many urgent updates. Only the beginning
+  and the end of waiting are urgent.
+- Whether a card that was started by a push has to ring.
+
+**For Android.** A data message, as for deliveries, with other members
+(`latch_proto::card::CardPush`, `schemas/card-push.json`):
+
+<!-- include: examples/phone/card-push.json -->
+```json
+{
+  "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
+  "k": "card",
+  "l": "AWZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZqwGwYZIaYdwYNpVMXHeapdqdXC59cIJS3Np2u071qkv_nXfltyp89EnFe26qYAXKpiQbKwJYxGUeuy8zXIZ-H_ZMH1MUeTqXkUgSpjLrGzRu5GgPk6BFvctGAWBjjxXBmAJmNSkSEdm205VpKdmDXepZR_g4x0ZLsw1m59NEgYzRrQ7Xg5C-0FeN8omQwzGmvqK1AKA4gE4F1AlvPUxhZfeCUMlnUNR-CusLL_HHvOGEDRUpP327AITrNYYb4bCmZQXjDQJcAvHf9zCguRtjkDDBFLX2nNQNX_ZtPg37MGdKHeYX-YlwQZPP_2B9ksf3FwsbU63oNgUs6GHwhvaY3AMY5CzLJUF5JT7-yDDM-6yLNJ-l_0ClKYzHfWSxzfuaBs45AGCetx31My5Skw4YLzZMiyYQbEJTp-iLlWoTuCJ1sswSUfoHYVcA6rRMLvntzX8E5I5RSBTca4U1WCi1DRYssRIStKx0rdGVwiucyaBqBwBjelft4wYQdvaJI6YbbHKR4HV9vNZDcU9pYDMzGz-gTxR47FB3p2A8dUpeaLfsKF-t9T2bCK9SrI3gSSzFao-Bmj7XeTPBVWHgvrU8TAOKHwyk9FEFTreKwbB7hhPzompwlU27Gpf4BjfwJe864fNS-c40owL4yd_qZtsNunJhGdisX6ftcjRmC-ursC31TAzpVa7HHhdRaUU5uqzPnqLrO66wCY5Mq4KQyew_REc_t6uTA2eFQDsbQDN9e3U-4Q3oP6hy5e_XV_zzZTpdgbBa0n8Xk4nha3WbH8SgyHyI0DcJZK7aYVIgoSP__ftcA4oVcptYODtDlW-QiYSskOeCsFqU0VuNJadaQdEk93dHuJ4nctSjZCEmfnTwHDwIeGDXust39x-5pfE5qIxVnVYR1jx7aGNOf4yHdytSxsscW2HoORXUU--AiUE4TBZn9RA5Zke8McwmN9Ii855_LszSAMdnGWqQ_0nkFd1H4uDFqNupobsCYXgRuSgOBO1uLzeP55Gnswqxa6vrcwSpxPhZIxWxdpsS2mIeyk_AeS165WDh0-XMQNK909Qr6-FdMd_NO3cSMedEVGMSEMCfY3dAUpczrg-KiobexeaqFlMxn0l4ebDxnxa-kH-rqzkARl8sb91w4Ku6yIN70HYtrGVio5D4vaWW-s9kcks5caDSnNG4vTKp-5mnWSV8xV0QB_ap5em9qCsEKHO4Mb_vt49T428HDIQWMKZLSJK7YkmV3efo4UU8BqBIhNpyHbdOQwL91DbTcfi9dhlIvrxRx0kukYHwYNTITl8alSOqPnkxEdTWzEzX13j89bdjiNw2Vog3kk7kNzlCgDVfo-SU2q-KM2LTQy5zc0Cppq87Hn5PdAcRnxyrf33xnveFTnOop7iMrbyz7_QNWqli1zSqSDa5UiU_U2aMO859exMk_6OAX7rktOxDNGwdST54uPG6WP7Xcf0Yd2EnU7GFRTn8Exf7Bsx7neoYkYszeyXo2x0NSRYiAWQHVn9PSqxrSXaCTKYaBuFRtL0axn9xrPg4r8vwIrmXt9sjTnBeqx3e5U",
+  "v": "1"
+}
+```
+
+| Member | Required | Value |
+|:--|:--|:--|
+| `v` | yes | `1` |
+| `k` | yes | `card` |
+| `d` | yes | The device the push is for. It selects the pairing and the key |
+| `l` | no | The sealed state in its full form, base64url. Left out: no card is needed for this workstation any more |
+| `a` | no | `away_since_unix_ms`, as plain decimal digits. Only beside `l` |
+
+There is no `e`, `m`, `s` or `x`: it is no delivery. The app draws the card
+itself and adds up what its workstations say. A push that breaks these rules is
+dropped (`vectors/card.json`, `push_rejections`). An app from before there was a
+card finds no body in it that it can read, and
+[asks for the list](#what-a-phone-does-with-a-push); it gets none of them unless
+it asks for the card.
+
+The priority SHOULD be `NORMAL`, because the user is shown nothing new, and the
+collapse key the `device_id`, so that a newer state takes the place of one that
+was not delivered yet. To verify: how long Android holds such a message back.
+
+### What others can learn
+
+The relay, Apple and Google cannot read a state. They see that one passes, when,
+and for which phone; the relay also sees from which workstation, and `needed`.
+Its length is always the same, both forms always go to the relay, and which form
+goes on follows from what the relay knows anyway. But **the times tell something**:
+roughly when agents work, also when they ask nothing. For that reason a
+workstation sends nothing while no phone wants the card, and a user can switch it
+off.
+
+Other people see a lock screen. What a state holds is therefore small: a status,
+counts, times, and the one question. A workstation MUST NOT add a name of a
+repository, a branch or a workstation, a diff, or a text of the agent. What of the
+question a phone shows while it is locked is the phone's choice, by the same
+setting that it has for the text of a notification.

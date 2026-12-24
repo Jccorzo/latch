@@ -63,6 +63,8 @@ pub struct Vectors {
     pub push: vectors::push::PushFile,
     /// `vectors/push-body.json`.
     pub push_body: vectors::push_body::PushBodyFile,
+    /// `vectors/card.json`.
+    pub card: vectors::card::CardFile,
 }
 
 impl Vectors {
@@ -86,6 +88,7 @@ impl Vectors {
             notice: vectors::notice::generate(),
             push: vectors::push::generate(),
             push_body: vectors::push_body::generate(),
+            card: vectors::card::generate(),
             phone_request,
             pairing,
         }
@@ -106,6 +109,7 @@ impl Vectors {
         vectors::notice::verify(&self.notice).map_err(|e| format!("notice.json: {e}"))?;
         vectors::push::verify(&self.push).map_err(|e| format!("push-registration.json: {e}"))?;
         vectors::push_body::verify(&self.push_body).map_err(|e| format!("push-body.json: {e}"))?;
+        vectors::card::verify(&self.card).map_err(|e| format!("card.json: {e}"))?;
         Ok(())
     }
 
@@ -130,6 +134,7 @@ impl Vectors {
             notice: read(dir, "notice.json")?,
             push: read(dir, "push-registration.json")?,
             push_body: read(dir, "push-body.json")?,
+            card: read(dir, "card.json")?,
         })
     }
 
@@ -148,6 +153,7 @@ impl Vectors {
             ("vectors/notice.json".into(), json::pretty(&self.notice)),
             ("vectors/push-registration.json".into(), json::pretty(&self.push)),
             ("vectors/push-body.json".into(), json::pretty(&self.push_body)),
+            ("vectors/card.json".into(), json::pretty(&self.card)),
         ]
     }
 }
@@ -165,6 +171,7 @@ pub fn generate() -> BTreeMap<String, String> {
         relay_hello: &vectors.relay_hello,
         phone_request: &vectors.phone_request,
         notice: &vectors.notice,
+        card: &vectors.card,
     };
     let mut files = BTreeMap::new();
     for (path, content) in schemas::generate().into_iter().chain(vectors.files()).chain(examples::generate(&sources)) {

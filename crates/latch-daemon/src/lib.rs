@@ -48,6 +48,7 @@
 
 #![warn(missing_docs)]
 
+pub mod cards;
 pub mod config;
 pub mod core;
 pub mod display;
@@ -58,6 +59,7 @@ pub mod presence;
 pub mod push_fit;
 pub mod record;
 pub mod relay;
+pub mod runs;
 #[cfg(any(unix, windows))]
 mod server;
 #[cfg(windows)]

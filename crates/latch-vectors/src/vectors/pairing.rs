@@ -2,6 +2,7 @@
 
 use latch_crypto::keys::{AgreementKeypair, SigningIdentity};
 use latch_crypto::pairing::{respond_with_ephemeral, PairingOffer};
+use latch_crypto::session::Session;
 use latch_proto::decision::{DecisionKind, UserPresence};
 use latch_proto::encoding::b64_encode;
 use latch_proto::event::RiskLevel;
@@ -120,6 +121,9 @@ pub struct PairingExpected {
     /// The session identifier both sides derive: 16 bytes, not secret, in
     /// the header of every envelope of the session.
     pub session_id_hex: String,
+    /// The card key both sides derive: 32 bytes that seal and open the
+    /// states for the phone's card, and nothing else.
+    pub card_key_hex: String,
     /// The first envelopes of the new session, in the order they are sealed.
     pub envelopes: Vec<PairingEnvelope>,
 }
@@ -264,6 +268,12 @@ pub fn code_from_parts(parts: &Parts) -> String {
     format!("{:06}", u32::from_be_bytes([hash[0], hash[1], hash[2], hash[3]]) % 1_000_000)
 }
 
+/// The card key of a session, out of its stored form.
+fn card_key_hex(session: &Session) -> Option<String> {
+    let stored: serde_json::Value = serde_json::from_slice(&session.card_key()?.to_bytes()).ok()?;
+    latch_proto::encoding::b64_decode(stored["key"].as_str()?).ok().map(hex::encode)
+}
+
 fn offer(inputs: &PairingInputs) -> Result<PairingOffer, String> {
     let identity = SigningIdentity::from_bytes(&unhex_n(&inputs.workstation_identity_secret_hex)?);
     Ok(PairingOffer::with_secrets(
@@ -371,6 +381,7 @@ fn pairing_vector(name: &str, description: &str, inputs: PairingInputs, with_env
         .raw("payload: the device description, encrypted, with tag", &handshake[80..]);
 
     let session_id_hex = hex::encode(accepted.session.session_id());
+    let card_key_hex = card_key_hex(&accepted.session).expect("a new session has a card key");
     let mut envelopes = Vec::new();
     if with_envelopes {
         let (mut workstation, mut phone) = (accepted.session, response.session);
@@ -436,6 +447,7 @@ fn pairing_vector(name: &str, description: &str, inputs: PairingInputs, with_env
             code_parts: code_parts.into_vec(),
             code,
             session_id_hex,
+            card_key_hex,
             envelopes,
         },
         inputs,
@@ -1061,8 +1073,8 @@ pub fn generate() -> PairingFile {
             "With the inputs given, every output is fixed, because the vector also fixes the phone's ephemeral key. \
              A real phone uses a new random ephemeral key each time."
                 .into(),
-            "The chain keys are not listed. An implementation is correct when it produces the same code and the \
-             same session identifier, and can open and reproduce the envelopes."
+            "The chain keys are not listed. An implementation is correct when it produces the same code, the \
+             same session identifier and the same card key, and can open and reproduce the envelopes."
                 .into(),
             "The handshake rejections are checked by the workstation of the vector named `pairing`.".into(),
             "For a refused link, expected_error names the reason the reference parser gives. Another parser must \
@@ -1163,6 +1175,11 @@ pub fn verify(file: &PairingFile) -> Result<(), String> {
             || hex::encode(response.session.session_id()) != e.session_id_hex
         {
             return Err(format!("{at}: session identifier differs"));
+        }
+        if [&accepted.session, &response.session].map(card_key_hex)
+            != [Some(e.card_key_hex.clone()), Some(e.card_key_hex.clone())]
+        {
+            return Err(format!("{at}: card key differs"));
         }
         if accepted.device != v.inputs.device || accepted.device_agreement_key != agreement.public {
             return Err(format!("{at}: the workstation learned something else about the device"));

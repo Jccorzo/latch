@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use uniffi::{GenerateOptions, TargetLanguage};
 
 /// Every exported function, as Swift and Kotlin spell it.
-const FUNCTIONS: [&str; 34] = [
+const FUNCTIONS: [&str; 38] = [
     "versions",
     "createDeviceKeys",
     "parsePairingLink",
@@ -42,6 +42,10 @@ const FUNCTIONS: [&str; 34] = [
     "finishCommand",
     "openBlob",
     "sessionInfo",
+    "cardKey",
+    "openCardState",
+    "parseCardPush",
+    "prepareCardDecision",
     "checkSessionBroken",
     "sessionBrokenRequest",
     "prepareSessionBroken",

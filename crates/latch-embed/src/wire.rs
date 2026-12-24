@@ -325,7 +325,7 @@ mod tests {
             .directory("/src/orders")
             .diff(Diff { files_changed: 1, insertions: 2, deletions: 3, text: Some("+é\n-b\n".into()) })
             .accept_edited_args();
-        let reference::Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, withdraw_key } =
+        let reference::Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, withdraw_key, run } =
             read(&gate(2, &embedder(), &request, 5000)).operation
         else {
             panic!()
@@ -342,7 +342,7 @@ mod tests {
         assert_eq!(max_wait_ms, Some(5000));
         assert_eq!(mode, reference::GateMode::Decide);
         // This crate withdraws by closing the connection, so it sends no key.
-        assert_eq!(withdraw_key, None);
+        assert_eq!((withdraw_key, run), (None, None));
         let hunks = diff.unwrap().inline_hunks.unwrap();
         assert_eq!(hunks, InlineHunks::Plain("+é\n-b\n".as_bytes().to_vec()));
     }
@@ -450,6 +450,7 @@ mod tests {
                 platform: latch_proto::pairing::DevicePlatform::Ios,
                 paired_at_unix_ms: 1,
                 broken_since_unix_ms: None,
+                card_needs_pairing: false,
             }],
             pending: vec![reference::PendingSummary {
                 event_id: "evt_1".into(),
@@ -461,6 +462,8 @@ mod tests {
                 repository: Some("orders".into()),
                 cwd: Some("/src/orders".into()),
             }],
+            agents: None,
+            not_followed: Vec::new(),
         };
         let read = read_status(&answer(reference::Outcome::Status { status: Box::new(status) })).unwrap();
         assert!(read.asks_phone() && read.is_paired());

@@ -327,7 +327,6 @@ impl Workstation {
             urgency: Urgency::Normal,
             expires_at_unix_ms,
             deliveries,
-            live_activity: None,
         })
         .await?;
         self.wait_for("event.accepted", |frame| match frame {

@@ -31,12 +31,14 @@ use std::collections::{BTreeMap, HashSet, VecDeque};
 
 use latch_crypto::decision::DecisionError;
 use latch_policy::{Context, TimeoutAction};
+use latch_proto::card::{CardQuestion, CardRequest};
 use latch_proto::decision::{Decision, DecisionKind, DecisionRef, PatternGrant, SignedDecision};
 use latch_proto::event::{Event, EventType, RiskLevel};
 use latch_proto::local::{ActionInput, DecidedBy, GateOutcome, PendingSummary, Verdict};
 use latch_proto::phone::{DecisionOutcome, EndedBy, RefusalReason, WorkstationMessage};
 use serde_json::Value;
 
+use crate::runs::Waiting;
 use crate::stops::SessionName;
 
 /// What the agent is told when the user stops its run from the phone.
@@ -785,6 +787,29 @@ impl Core {
     pub fn shutdown(&mut self) -> Vec<Resolution> {
         let ids: Vec<String> = self.pending.keys().cloned().collect();
         ids.iter().filter_map(|id| self.withdraw(id, DecidedBy::Offline, "the Latch daemon is stopping")).collect()
+    }
+
+    /// What waits for a phone's answer, as `device_id` is told it on its
+    /// card. The question is the event that was asked first, so another one
+    /// takes its place only when it is over. A device it was not sent to is
+    /// not told what it asks. `None` when no hook waits.
+    pub fn waiting(&self, device_id: &str) -> Option<Waiting> {
+        let waiting = || self.pending.values().filter(|p| p.has_waiter);
+        let asked = |p: &&Pending| p.event.integrity.issued_at_unix_ms;
+        let first = waiting().min_by_key(asked)?;
+        let sessions: HashSet<_> =
+            waiting().map(|p| p.event.agent.as_ref().map(|agent| (&agent.harness, &agent.session_id))).collect();
+        Some(Waiting {
+            count: u32::try_from(waiting().count()).unwrap_or(u32::MAX),
+            sessions: u32::try_from(sessions.len()).unwrap_or(u32::MAX),
+            first_expires_at_unix_ms: waiting().map(Pending::expires_at).min()?,
+            oldest_issued_at_unix_ms: asked(&first),
+            question: if first.devices.iter().any(|id| id == device_id) {
+                CardQuestion::Asked(Box::new(CardRequest::of(&first.event)))
+            } else {
+                CardQuestion::NotHere
+            },
+        })
     }
 
     /// The waiting events, oldest first, for `status`. Only events a hook is

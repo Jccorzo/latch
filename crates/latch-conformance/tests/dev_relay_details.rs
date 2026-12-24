@@ -26,6 +26,14 @@ async fn start(config: Config) -> (RelayHandle, Net, Url) {
     (relay, net(), url)
 }
 
+/// Reads the last frame of a login: who wants the card. Nobody does yet.
+async fn end_of_login(workstation: &mut Workstation) {
+    match workstation.recv().await {
+        Ok(Received::Frame(RelayFrame::LiveActivityWanted { device_ids })) if device_ids.is_empty() => {}
+        other => panic!("expected live_activity.wanted, got {other:?}"),
+    }
+}
+
 async fn paired(net: &Net, url: &Url) -> (Workstation, Phone) {
     let mut workstation = Workstation::connect(net, url).await.expect("workstation connects");
     let mut phone = Phone::new(net, url);
@@ -43,7 +51,7 @@ async fn pushes_are_logged_and_never_with_secrets() {
     let registration = PushRegistration::Apns {
         token: Some(token.clone()),
         app_id: Some("com.example.app".into()),
-        live_activity: LiveActivityTokens { start_token: Some(format!("{token}0")), updates: Vec::new() },
+        live_activity: Some(LiveActivityTokens { start_token: Some(format!("{token}0")), updates: Vec::new() }),
         environment: Some(PushEnvironment::Sandbox),
     };
     let path = format!("/v1/devices/{}/push-token", phone.device_id);
@@ -155,6 +163,7 @@ async fn frames_on_one_socket_are_rate_limited() {
     let limits = Limits { rate_per_second: 0, rate_burst: 5, ..Limits::default() };
     let (relay, net, url) = start(Config { limits, ..Config::default() }).await;
     let mut workstation = Workstation::connect(&net, &url).await.unwrap();
+    end_of_login(&mut workstation).await;
 
     for t in 0..12 {
         workstation.send(&WorkstationFrame::Ping { t }).await.unwrap();
@@ -233,6 +242,7 @@ async fn a_second_connection_replaces_the_first() {
     let mut first = Workstation::connect_as(&net, &url, id.clone(), identity).await.unwrap();
     let mut second =
         Workstation::connect_as(&net, &url, id, SigningIdentity::from_bytes(&secret)).await.expect("second login");
+    end_of_login(&mut first).await;
     assert!(matches!(first.recv().await, Ok(Received::Closed)), "the first socket was not closed");
     assert!(second.frames_until_pong().await.is_ok());
     relay.shutdown().await;
@@ -315,6 +325,7 @@ async fn public_url_names_the_host_and_the_upload_prefix() {
     let (mut socket, challenge) = open_socket(&net, &url, &id).await.unwrap();
     socket.send(&hello_frame(&challenge.nonce, "relay.test:8443", &id, &identity)).await.unwrap();
     assert!(matches!(socket.recv().await.unwrap(), Received::Frame(RelayFrame::HelloAck { .. })));
+    assert!(matches!(socket.recv().await.unwrap(), Received::Frame(RelayFrame::LiveActivityWanted { .. })));
 
     socket
         .send(&WorkstationFrame::BlobRequest { request_id: "r1".to_owned(), size: 10, ciphertext_sha256: [0; 32] })
@@ -372,6 +383,7 @@ async fn refusals_carry_a_code_in_json() {
 async fn shutdown_closes_sockets_and_the_listener() {
     let (relay, net, url) = start(Config::default()).await;
     let mut workstation = Workstation::connect(&net, &url).await.unwrap();
+    end_of_login(&mut workstation).await;
     tokio::time::timeout(Duration::from_secs(8), relay.shutdown()).await.expect("shutdown finishes");
     assert!(matches!(workstation.recv().await, Ok(Received::Closed)));
     assert!(open_socket(&net, &url, &new_id(WORKSTATION_PREFIX)).await.is_err(), "the relay still accepts connections");

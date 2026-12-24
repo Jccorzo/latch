@@ -134,7 +134,11 @@ async fn the_phones_requests_work_against_the_reference_relay() {
     assert!(phone.poll(&net, 0).await.paired);
 
     // `PUT /v1/devices/{device_id}/push-token`: 204, no body.
-    let push = PushRegistration::Fcm { token: Some("second-token".into()), app_id: Some("com.example.app".into()) };
+    let push = PushRegistration::Fcm {
+        token: Some("second-token".into()),
+        app_id: Some("com.example.app".into()),
+        live_activity: false,
+    };
     let answer = send(&net, &phone.sign(&push_token_request(phone.device_id.clone(), push).unwrap())).await;
     assert_eq!((answer.status, answer.body.len()), (204, 0), "{}", answer.describe());
 

@@ -49,7 +49,7 @@ fn loop_notice() -> Operation {
         detail: "The same command failed five times.".into(),
         repeat_count: Some(5),
     };
-    Operation::Notify { agent, notice: latch_proto::local::Notice::LoopDetected { info }, capabilities }
+    Operation::Notify { agent, notice: latch_proto::local::Notice::LoopDetected { info }, capabilities, run: None }
 }
 
 fn stored_grants(world: &World) -> String {
@@ -94,17 +94,6 @@ async fn sealed_stop(phone: &Phone) -> (String, MessageRequest) {
 
 async fn send(phone: &Phone, request: MessageRequest) {
     phone.with(move |p| p.send_message(&request)).await.expect("the relay takes the message");
-}
-
-/// A daemon that reaches its relay through a forwarder that can be cut.
-async fn world_behind_a_proxy() -> (World, Proxy) {
-    let relay = latch_dev_relay::Relay::spawn(latch_dev_relay::Config::default()).await.unwrap();
-    let proxy = Proxy::start(relay.local_addr).await;
-    let home = tempfile::tempdir().unwrap();
-    let daemon = Daemon::start(settings(home.path(), Some(&proxy.base_url))).await.unwrap();
-    let world = World { relay, home, daemon: Some(daemon), phones: tempfile::tempdir().unwrap() };
-    world.wait_connected(true).await;
-    (world, proxy)
 }
 
 async fn restart(world: &mut World) {
@@ -276,7 +265,7 @@ async fn kill_ends_the_grants_of_its_session() {
 /// the workstation hears both at once, the approval first.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_approval_does_not_overtake_a_later_stop() {
-    let (world, proxy) = world_behind_a_proxy().await;
+    let (world, proxy) = World::start_behind_a_proxy().await;
     let phone = world.pair("Test phone").await;
     let waiting = world.gate(Gate::bash(MEDIUM).can_cancel());
     let event = phone.next_event().await;
@@ -363,7 +352,7 @@ async fn a_stop_that_comes_again_is_carried_out_once() {
 /// nor acknowledges it, so it is not lost, and it counts when it comes again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_approval_that_could_not_be_saved_comes_again_and_counts_once() {
-    let (world, proxy) = world_behind_a_proxy().await;
+    let (world, proxy) = World::start_behind_a_proxy().await;
     let phone = world.pair("Test phone").await;
     let waiting = world.gate(Gate::bash(MEDIUM));
     let event = phone.next_event().await;
@@ -390,7 +379,7 @@ async fn an_approval_that_could_not_be_saved_comes_again_and_counts_once() {
 /// it, and the relay keeps the answer until then.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stop_that_answers_a_notice_is_accepted_when_it_is_saved() {
-    let (mut world, proxy) = world_behind_a_proxy().await;
+    let (mut world, proxy) = World::start_behind_a_proxy().await;
     let phone = world.pair("Test phone").await;
     assert_eq!(world.call(loop_notice()).await, Outcome::Ok);
     let event = phone.next_event().await;
@@ -503,7 +492,7 @@ async fn a_stop_that_is_refused_changes_nothing_and_the_phone_is_alerted() {
 /// bytes of an old one can come from anybody who recorded them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_same_message_sent_again_does_nothing() {
-    let (world, proxy) = world_behind_a_proxy().await;
+    let (world, proxy) = World::start_behind_a_proxy().await;
     let phone = world.pair("Test phone").await;
     let (command, request) = sealed_stop(&phone).await;
     send(&phone, request.clone()).await;

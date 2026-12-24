@@ -317,6 +317,44 @@ pub fn prepare_decision(state: JsValue, event_json: JsValue, kind: JsValue, opti
     ))
 }
 
+#[wasm_bindgen(js_name = cardKey)]
+pub fn card_key(state: JsValue) -> Answer {
+    start_call();
+    answer(ffi::card_key(arg(&state, "state")?))
+}
+
+#[wasm_bindgen(js_name = openCardState)]
+pub fn open_card_state(card_key: JsValue, sealed: JsValue) -> Answer {
+    start_call();
+    answer(ffi::open_card_state(arg(&card_key, "cardKey")?, arg(&sealed, "sealed")?))
+}
+
+#[wasm_bindgen(js_name = parseCardPush)]
+pub fn parse_card_push(body: JsValue) -> Answer {
+    start_call();
+    answer(ffi::parse_card_push(arg(&body, "body")?))
+}
+
+#[wasm_bindgen(js_name = prepareCardDecision)]
+pub fn prepare_card_decision(
+    state: JsValue,
+    sealed: JsValue,
+    event_id: JsValue,
+    kind: JsValue,
+    user_presence: JsValue,
+) -> Answer {
+    start_call();
+    random_source()?;
+    answer(ffi::prepare_card_decision_at(
+        arg(&state, "state")?,
+        arg(&sealed, "sealed")?,
+        arg(&event_id, "eventId")?,
+        arg(&kind, "kind")?,
+        arg(&user_presence, "userPresence")?,
+        now_unix_ms()?,
+    ))
+}
+
 #[wasm_bindgen(js_name = maxGrantTtlSeconds)]
 pub fn max_grant_ttl_seconds() -> Answer {
     Ok(ffi::max_grant_ttl_seconds().to_js())

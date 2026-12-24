@@ -73,8 +73,20 @@
       "service": "fcm"
     },
     {
+      "name": "apns_card_without_tokens",
+      "description": "An app that wants the card and has no token yet: an empty object says so.",
+      "json": "{\"live_activity\":{},\"service\":\"apns\",\"token\":\"0000000000000000000000000000000000000000000000000000000000000000\"}",
+      "service": "apns"
+    },
+    {
+      "name": "fcm_with_card",
+      "description": "An Android app that wants the card. It draws the card itself, so the object is empty.",
+      "json": "{\"live_activity\":{},\"service\":\"fcm\",\"token\":\"example-fcm-registration-token\"}",
+      "service": "fcm"
+    },
+    {
       "name": "null_live_activity",
-      "description": "The same inside live_activity: no token that starts one, and no activity on show.",
+      "description": "The same inside live_activity: no token that starts one, and no activity on show. The app wants the card.",
       "json": "{\"live_activity\":{\"start_token\":null,\"updates\":null},\"service\":\"apns\",\"token\":\"0000000000000000000000000000000000000000000000000000000000000000\"}",
       "service": "apns"
     }
@@ -112,7 +124,7 @@
     },
     {
       "name": "fcm_with_live_activity",
-      "description": "An apns field in an fcm registration.",
+      "description": "A token in the live_activity of an fcm registration, where there is none.",
       "json": "{\"live_activity\":{\"start_token\":\"l\"},\"service\":\"fcm\",\"token\":\"t\"}",
       "expected_error": "push_registration"
     },

@@ -233,6 +233,7 @@ impl Harness for Qwen {
                         action: ActionInput { tool, command, args: input.tool_input, cwd: input.cwd },
                         capabilities: if pre_tool { PRE_TOOL_CAPABILITIES } else { PERMISSION_CAPABILITIES },
                         diff: None,
+                        run: None,
                     },
                 }))
             }

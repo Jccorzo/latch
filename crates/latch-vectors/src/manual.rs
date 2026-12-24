@@ -96,6 +96,28 @@ pub fn seal_framed(message_key: &[u8; 32], header: &[u8; 31], nonce: &[u8; 24], 
     envelope
 }
 
+/// Frames the text of a state for the card: its length in two bytes, the
+/// text, and zeros up to `len` bytes.
+pub fn frame_card(text: &[u8], len: usize) -> Vec<u8> {
+    assert!(text.len() + 2 <= len, "the text fits");
+    let mut out = (text.len() as u16).to_be_bytes().to_vec();
+    out.extend_from_slice(text);
+    out.resize(len, 0);
+    out
+}
+
+/// Seals a framed state: the version byte, the nonce, the ciphertext and
+/// its tag.
+pub fn seal_card(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], framed: &[u8]) -> Vec<u8> {
+    let body = XChaCha20Poly1305::new(key.into())
+        .encrypt(&XNonce::from(*nonce), Payload { msg: framed, aad })
+        .expect("encryption of an in-memory buffer cannot fail");
+    let mut out = vec![1u8];
+    out.extend_from_slice(nonce);
+    out.extend_from_slice(&body);
+    out
+}
+
 /// Associated data of every blob.
 pub const BLOB_AAD: &[u8] = b"latch/v0/blob";
 

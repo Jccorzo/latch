@@ -148,6 +148,7 @@ impl Harness for Goose {
                         action: ActionInput { tool, command, args: input.tool_input, cwd: input.working_dir },
                         capabilities: CAPABILITIES,
                         diff: None,
+                        run: None,
                     },
                 }))
             }

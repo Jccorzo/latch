@@ -15,9 +15,9 @@ use latch_dev_relay::{Relay, RelayHandle};
 use latch_proto::command::{CommandOutcome, CommandRefusal};
 use latch_proto::decision::{DecisionKind, DecisionRef, SignedDecision};
 use latch_proto::event::{AgentInfo, Capabilities, Event};
-use latch_proto::local::{ActionInput, DaemonStatus, GateOutcome, Operation, Outcome};
+use latch_proto::local::{ActionInput, DaemonStatus, GateOutcome, Operation, Outcome, RunRef};
 use latch_proto::phone::{DecisionOutcome, EndedBy, RefusalReason};
-use latch_testphone::{DecideOptions, Item, TestPhone};
+use latch_testphone::{Card, DecideOptions, Item, TestPhone};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
@@ -62,6 +62,18 @@ impl World {
         let world = World { relay, home, daemon: Some(daemon), phones: tempfile::tempdir().unwrap() };
         world.wait_connected(true).await;
         world
+    }
+
+    /// As [`World::start`], with a daemon that reaches its relay through a
+    /// forwarder that can be cut.
+    pub async fn start_behind_a_proxy() -> (World, Proxy) {
+        let relay = Relay::spawn(latch_dev_relay::Config::default()).await.unwrap();
+        let proxy = Proxy::start(relay.local_addr).await;
+        let home = tempfile::tempdir().unwrap();
+        let daemon = Daemon::start(settings(home.path(), Some(&proxy.base_url))).await.unwrap();
+        let world = World { relay, home, daemon: Some(daemon), phones: tempfile::tempdir().unwrap() };
+        world.wait_connected(true).await;
+        (world, proxy)
     }
 
     pub fn socket(&self) -> PathBuf {
@@ -191,6 +203,7 @@ pub struct Gate {
     pub diff: Option<latch_proto::event::DiffSummary>,
     pub withdraw_key: Option<String>,
     pub can_cancel: bool,
+    pub run: Option<RunRef>,
 }
 
 impl Gate {
@@ -205,11 +218,18 @@ impl Gate {
             diff: None,
             withdraw_key: None,
             can_cancel: false,
+            run: None,
         }
     }
 
     pub fn session(mut self, session_id: &str) -> Gate {
         self.session_id = session_id.to_owned();
+        self
+    }
+
+    /// The call belongs to this turn of a session that is followed.
+    pub fn in_turn(mut self, turn_id: &str) -> Gate {
+        self.run = Some(RunRef { turn_id: Some(turn_id.to_owned()), followed: true });
         self
     }
 
@@ -263,6 +283,7 @@ impl Gate {
             max_wait_ms: self.max_wait_ms,
             mode: Default::default(),
             withdraw_key: self.withdraw_key.clone(),
+            run: self.run.clone(),
         }
     }
 }
@@ -367,6 +388,30 @@ impl Phone {
                     return item;
                 }
                 assert!(Instant::now() < give_up, "the phone never saw what the test waits for");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        })
+        .await
+    }
+
+    /// Tells the relay that this phone wants the card, or not.
+    pub async fn want_card(&self, wanted: bool) {
+        self.with(move |phone| phone.want_card(wanted)).await.expect("the relay takes the registration");
+    }
+
+    /// Polls until the card is as `matches` says, and returns it. `None` is
+    /// a phone without a card.
+    pub async fn wait_card(&self, matches: impl Fn(Option<&Card>) -> bool + Send + 'static) -> Option<Card> {
+        let kept = self.kept.clone();
+        self.with(move |phone| {
+            let give_up = Instant::now() + STEP;
+            loop {
+                let poll = phone.poll().expect("the phone can poll");
+                kept.lock().unwrap().extend(poll.items);
+                if matches(poll.card.as_ref()) {
+                    return poll.card;
+                }
+                assert!(Instant::now() < give_up, "the card stayed at {:?}", poll.card);
                 std::thread::sleep(Duration::from_millis(10));
             }
         })

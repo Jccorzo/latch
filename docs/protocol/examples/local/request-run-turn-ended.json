@@ -1,0 +1,1 @@
+{"id":"16","op":"run","agent":{"adapter":"A1","harness":"example-harness","version":"1.2.3","session_id":"ses_example","repo_name":"billing-service","worktree":"feat/webhook-retry","bypass_mode":false},"run":{"turn_id":"turn_example_1","followed":true},"report":{"kind":"turn_ended","how":"interrupted","still_working":[]}}

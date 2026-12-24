@@ -109,7 +109,7 @@ fun main(args: Array<String>) {
             pairing.deviceId, PushRegistration.Apns("74657374", "com.example.latch", activity, PushEnvironment.SANDBOX))
     check(registration.method == "PUT")
     expectError<LatchException.InvalidArgument>("a token with a space") {
-        pushTokenRequest(pairing.deviceId, PushRegistration.Fcm("a token", null))
+        pushTokenRequest(pairing.deviceId, PushRegistration.Fcm("a token", null, false))
     }
 
     // A high-risk event that arrives in a push, approved with a DER signature.
@@ -224,6 +224,31 @@ fun main(args: Array<String>) {
     check(stopped.outcome == CommandOutcome.KEPT && stopped.reason == null)
     check(stopped.untilUnixMs == 1_800_000_000_000uL)
     check(sessionInfo(state).generation == 10uL) { "generation is ${sessionInfo(state).generation}" }
+
+    // The card asks, and is answered. The key alone opens the state; the
+    // answer is made with the session, like every other.
+    val key = checkNotNull(cardKey(state)) { "the pairing gave no card key" }
+    val sealedCard = unhex(workstation.ask("card MEDIUM", "card"))
+    val cardData = Base64.getUrlEncoder().withoutPadding().encodeToString(sealedCard)
+    val cardPush = parseCardPush("""{"v":"1","k":"card","d":"${pairing.deviceId}","l":"$cardData"}""".toByteArray())
+    check(cardPush.deviceId == pairing.deviceId)
+    check(cardPush.entry!!.state.contentEquals(sealedCard) && cardPush.entry!!.awaySinceUnixMs == null)
+    val waiting = openCardState(key, sealedCard).work as CardWork.WaitingForYou
+    check(waiting.pendingCount == 1u && waiting.runningCount == 1u)
+    val asked = (waiting.question as CardQuestion.Asked).request
+    val whole = asked.text as CardText.Whole
+    check(asked.riskLevel == RiskLevel.MEDIUM && asked.eventType == EventType.APPROVAL_REQUEST)
+    check(whole.command == "rm -rf build" && whole.cwd == "/src/app")
+    expectError<LatchException.InvalidArgument>("an answer for another event than the one on the card") {
+        prepareCardDecision(state, sealedCard, "evt_other", DecisionKind.APPROVE, UserPresence.DEVICE_UNLOCKED)
+    }
+    val onCard =
+        prepareCardDecision(state, sealedCard, asked.eventId, DecisionKind.APPROVE, UserPresence.DEVICE_UNLOCKED)
+    val onCardSignature = sign("SHA256withECDSA", decisionKey, onCard.signingInput)
+    val sealedOnCard = finishDecision(state, onCard.prepared, onCardSignature, SignatureEncoding.DER)
+    state = sealedOnCard.newState
+    check(workstation.ask("decision ${hex(sealedOnCard.request.body)}", "accepted") == "APPROVE device_unlocked")
+    check(sessionInfo(state).generation == 11uL) { "generation is ${sessionInfo(state).generation}" }
 
     // A refusal from the relay, read from its body, and from the status alone.
     val body = """{"code":"not_found","message":"no such event"}""".toByteArray()

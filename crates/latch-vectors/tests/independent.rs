@@ -7,7 +7,7 @@
 //! If the written description and the code ever disagree, these tests fail.
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, Nonce};
+use chacha20poly1305::{ChaCha20Poly1305, Nonce, XChaCha20Poly1305};
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use latch_crypto::session::Role;
@@ -108,6 +108,7 @@ struct Keys {
     workstation_to_phone: [u8; 32],
     code_key: [u8; 32],
     session_id: [u8; 16],
+    card_key: [u8; 32],
 }
 
 /// The six-digit code, as section "The six-digit code" states it: a hash of
@@ -141,11 +142,14 @@ fn derive(state: &Symmetric) -> Keys {
     hkdf.expand(b"latch/v1/sas", &mut code_key).unwrap();
     let mut session_id = [0u8; 16];
     hkdf.expand(b"latch/v1/session-id", &mut session_id).unwrap();
+    let mut card_key = [0u8; 32];
+    hkdf.expand(b"latch/v1/card-key", &mut card_key).unwrap();
     Keys {
         session_id,
         phone_to_workstation: chains[..32].try_into().unwrap(),
         workstation_to_phone: chains[32..].try_into().unwrap(),
         code_key,
+        card_key,
     }
 }
 
@@ -205,6 +209,7 @@ fn phone_side_of_the_handshake_matches_the_vector() {
         assert_eq!(refused.expected_error, "reveal_mismatch");
     }
     assert_eq!(hex::encode(keys.session_id), v.expected.session_id_hex, "session identifier");
+    assert_eq!(hex::encode(keys.card_key), v.expected.card_key_hex, "card key");
 
     // The derived chain keys must be the ones the library's sessions use:
     // sessions built from them open and reproduce the vector's envelopes.
@@ -660,7 +665,7 @@ fn registration_is_valid(json: &str) -> bool {
     let text = |name: &str| object.get(name).and_then(|value| value.as_str());
     let allowed: &[&str] = match text("service") {
         Some("apns") => &["token", "app_id", "live_activity", "environment"],
-        Some("fcm") => &["token", "app_id"],
+        Some("fcm") => &["token", "app_id", "live_activity"],
         Some("web_push") => &["endpoint", "p256dh", "auth", "key_id"],
         Some("none") => &[],
         _ => return false,
@@ -683,6 +688,11 @@ fn registration_is_valid(json: &str) -> bool {
         return false;
     }
     if let Some(activities) = given("live_activity") {
+        // An Android app draws the card itself: it has no tokens for it.
+        let listed = activities["updates"].as_array().is_some_and(|updates| !updates.is_empty());
+        if text("service") == Some("fcm") && (listed || !activities["start_token"].is_null()) {
+            return false;
+        }
         let start = activities.get("start_token").filter(|value| !value.is_null());
         let updates = match activities.get("updates") {
             None | Some(serde_json::Value::Null) => Vec::new(),
@@ -909,4 +919,73 @@ fn a_command_is_signed_as_documented() {
             p256::ecdsa::DerSignature::from_bytes(&decode(c["signature"]["sig"].as_str().unwrap())).unwrap();
         p256::ecdsa::signature::Verifier::verify(&key, &input, &signature).unwrap();
     }
+}
+
+/// The sealed states and the questions of `card.json`, read as plain JSON.
+fn card_file() -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(docs_dir().join("vectors/card.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn a_state_of_the_card_opens_as_documented() {
+    // 03-envelope.md, "The sealed state of the card": the associated data, the
+    // two lengths, the cipher and the framing, from the text alone.
+    let file = card_file();
+    let text = |name: &str| file[name].as_str().unwrap();
+    let key: [u8; 32] = unhex_n(text("card_key_hex")).unwrap();
+    let mut aad = b"latch/v1/card\0\x01".to_vec();
+    aad.extend(unhex(text("session_id_hex")).unwrap());
+    opt_field(&mut aad, Some(text("workstation_id").as_bytes()));
+    opt_field(&mut aad, Some(text("device_id").as_bytes()));
+
+    let open = |sealed: &[u8]| -> Option<serde_json::Value> {
+        if ![1193, 297].contains(&sealed.len()) || sealed[0] != 1 {
+            return None;
+        }
+        let nonce: [u8; 24] = sealed[1..25].try_into().unwrap();
+        let payload = Payload { msg: &sealed[25..], aad: &aad };
+        let framed = XChaCha20Poly1305::new(&key.into()).decrypt(&nonce.into(), payload).ok()?;
+        let len = usize::from(u16::from_be_bytes([framed[0], framed[1]]));
+        let (text, zeros) = framed[2..].split_at_checked(len)?;
+        if zeros.iter().any(|byte| *byte != 0) {
+            return None;
+        }
+        let state: serde_json::Value = serde_json::from_slice(text).ok()?;
+        state["said_at_unix_ms"].is_u64().then_some(state)
+    };
+    let sealed_bytes = |case: &serde_json::Value| unhex(case["sealed_hex"].as_str().unwrap()).unwrap();
+    for case in file["sealed"].as_array().unwrap() {
+        let wanted: serde_json::Value = serde_json::from_str(case["text"].as_str().unwrap()).unwrap();
+        assert_eq!(open(&sealed_bytes(case)), Some(wanted), "{}", case["name"]);
+    }
+    for case in file["rejections"].as_array().unwrap() {
+        assert_eq!(open(&sealed_bytes(case)), None, "{}", case["name"]);
+    }
+}
+
+#[test]
+fn a_question_that_is_whole_is_all_the_digest_covers() {
+    // 05-phone-api.md, "The question": `tool`, `command`, `args` and `cwd` of
+    // a `whole` question are what `action_sha256` is over, so whoever reads
+    // them on a card has read all that a yes lets run.
+    let file = card_file();
+    let mut whole = 0;
+    for case in file["questions"].as_array().unwrap() {
+        let state: serde_json::Value = serde_json::from_str(case["full_text"].as_str().unwrap()).unwrap();
+        let question = &state["question"];
+        let event: serde_json::Value = serde_json::from_str(case["event"].as_str().unwrap()).unwrap();
+        // What a decision has to name is always the event's own.
+        assert_eq!(question["event_id"], event["event_id"], "{}", case["name"]);
+        assert_eq!(question["action_sha256"], event["integrity"]["action_sha256"], "{}", case["name"]);
+        let member = |name: &str| question[name].as_str().map(str::as_bytes);
+        let mut input = b"latch/v1/action\0".to_vec();
+        opt_field(&mut input, Some(member("tool").unwrap_or_default()));
+        for name in ["command", "args", "cwd"] {
+            opt_field(&mut input, member(name));
+        }
+        let covers = question["action_sha256"].as_str() == Some(&*hex::encode(Sha256::digest(&input)));
+        assert_eq!(covers, question["text"] == "whole", "{}", case["name"]);
+        whole += usize::from(covers);
+    }
+    assert_eq!(whole, 1);
 }

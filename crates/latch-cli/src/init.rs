@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use latch_adapters::claude::{hook_command, install, ChangeKind, HOOK_EVENTS};
+use latch_adapters::claude::{hook_command, install, ChangeKind};
 use latch_adapters::settings_file::backup_path;
 
 use crate::daemon::Daemon;
@@ -65,7 +65,7 @@ fn install_hooks(ui: &Ui, yes: bool) -> Result<(), Failure> {
             .hint("Fix the settings file, then run `latch init` again.")
     };
     let command = hook_command(&program).map_err(bad_settings)?;
-    let hooks = read_hooks(settings).map_err(bad_settings)?;
+    let hooks = read_hooks(settings, claude.events()).map_err(bad_settings)?;
 
     ui.line(format!("Found {}.", claude.name()));
     if hooks.all_run(&command) {
@@ -78,7 +78,7 @@ fn install_hooks(ui: &Ui, yes: bool) -> Result<(), Failure> {
         Err(_) => (format!("Create {}", shown(settings)), None),
     };
     ui.line(file);
-    ui.line(format!("  {} hooks for {}", if hooks.none() { "add" } else { "update" }, HOOK_EVENTS.join(", ")));
+    ui.line(format!("  {} hooks for {}", if hooks.none() { "add" } else { "update" }, hooks.wanted.join(", ")));
     ui.line(format!("  each runs: {}", safe(&command)));
     ui.line("  nothing else in the file is changed");
     if let Some(backup) = backup {
@@ -99,7 +99,7 @@ fn install_hooks(ui: &Ui, yes: bool) -> Result<(), Failure> {
             }
         }
     }
-    let change = install(settings, &program).map_err(bad_settings)?;
+    let change = install(settings, &program, claude.found.version.as_deref()).map_err(bad_settings)?;
     let done = match change.kind {
         ChangeKind::Created => "Created",
         ChangeKind::Updated => "Changed",

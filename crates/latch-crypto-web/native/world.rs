@@ -187,6 +187,7 @@ impl World {
                     max_wait_ms: request["maxWaitMs"].as_u64(),
                     mode: Default::default(),
                     withdraw_key: None,
+                    run: None,
                 };
                 let socket = self.socket()?;
                 let task = std::thread::spawn(move || {

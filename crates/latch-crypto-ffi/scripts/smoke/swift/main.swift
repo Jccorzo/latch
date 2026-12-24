@@ -122,7 +122,7 @@ let registration = try pushTokenRequest(
         environment: .sandbox))
 check(registration.method == "PUT")
 do {
-    _ = try pushTokenRequest(deviceId: pairing.deviceId, push: .fcm(token: "a token", appId: nil))
+    _ = try pushTokenRequest(deviceId: pairing.deviceId, push: .fcm(token: "a token", appId: nil, liveActivity: false))
     check(false, "a token with a space was taken")
 } catch LatchError.InvalidArgument {}
 
@@ -277,6 +277,43 @@ guard case let .commandResult(commandId, stopOutcome, stopReason, keptUntil) = f
 check(commandId == sealedStop.commandId)
 check(stopOutcome == .kept && stopReason == nil && keptUntil == 1_800_000_000_000)
 check(try sessionInfo(state: state).generation == 10)
+
+// The card asks, and is answered. The key alone opens the state; the answer
+// is made with the session, like every other.
+guard let key = try cardKey(state: state) else {
+    check(false, "the pairing gave no card key")
+    exit(1)
+}
+let sealedCard = unhex(workstation.ask("card MEDIUM", "card"))
+let cardData = sealedCard.base64EncodedString()
+    .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+    .replacingOccurrences(of: "=", with: "")
+let cardPush = try parseCardPush(
+    body: Data("{\"v\":\"1\",\"k\":\"card\",\"d\":\"\(pairing.deviceId)\",\"l\":\"\(cardData)\"}".utf8))
+check(cardPush == CardPush(deviceId: pairing.deviceId, entry: CardEntry(state: sealedCard, awaySinceUnixMs: nil)))
+let card = try openCardState(cardKey: key, sealed: sealedCard)
+guard case let .waitingForYou(pendingCount, _, runningCount, _, question) = card.work,
+    case let .asked(asked) = question,
+    case let .whole(command, _, cwd, _) = asked.text
+else {
+    check(false, "expected a question on the card")
+    exit(1)
+}
+check(pendingCount == 1 && runningCount == 1 && asked.riskLevel == .medium && asked.eventType == .approvalRequest)
+check(command == "rm -rf build" && cwd == "/src/app")
+do {
+    _ = try prepareCardDecision(
+        state: state, sealed: sealedCard, eventId: "evt_other", kind: .approve, userPresence: .deviceUnlocked)
+    check(false, "an answer for another event than the one on the card was prepared")
+} catch LatchError.InvalidArgument {}
+let onCard = try prepareCardDecision(
+    state: state, sealed: sealedCard, eventId: asked.eventId, kind: .approve, userPresence: .deviceUnlocked)
+let onCardSignature = try decisionKey.signature(for: onCard.signingInput).derRepresentation
+let sealedOnCard = try finishDecision(
+    state: state, prepared: onCard.prepared, signature: onCardSignature, encoding: .der)
+state = sealedOnCard.newState
+check(workstation.ask("decision \(hex(sealedOnCard.request.body))", "accepted") == "APPROVE device_unlocked")
+check(try sessionInfo(state: state).generation == 11)
 
 // A refusal from the relay, read from its body, and from the status alone.
 let notFound = Data("{\"code\":\"not_found\",\"message\":\"no such event\"}".utf8)

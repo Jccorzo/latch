@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "How much of a request a card holds. Nothing is ever cut: a text is here\nwhole, or the value says that it is not.",
+  "oneOf": [
+    {
+      "description": "All of it: with `tool` these are the members the action's digest\ncovers, nothing in them was hidden or cut, and the event holds\nnothing else to decide by. **Only here may a phone offer to let the\naction run**, by the rule it has for a notification.",
+      "properties": {
+        "args": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "risk_reasons": {
+          "description": "Why the action has its risk level.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "text": {
+          "const": "whole",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The command, and there is more to read in the event.",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "text": {
+          "const": "command",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "command"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The file, and there is more to read in the event.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "text": {
+          "const": "path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "path"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Neither: it does not fit, or it is no command and no file.",
+      "properties": {
+        "text": {
+          "const": "not_here",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "CardText"
+}

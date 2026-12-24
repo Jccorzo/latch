@@ -42,8 +42,8 @@ use latch_proto::event::{AgentInfo, Capabilities, RunSummary};
 use latch_proto::local::{DecidedBy, GateOutcome, Notice, Verdict};
 use serde_json::Value;
 
-use crate::daemon::{ask, decision_summary, tell};
-pub use crate::daemon::{label, shorten, GateRequest, MAX_NOTICE_CHARS};
+use crate::daemon::{ask, decision_summary, tell, tell_of_run};
+pub use crate::daemon::{label, shorten, GateRequest, Telling, MAX_NOTICE_CHARS};
 use crate::failopen::{panic_message, run_with_deadline, Deadline, Guarded};
 use crate::hooklog::{default_log_path, HookLog};
 use crate::repo::repo_info;
@@ -196,6 +196,14 @@ pub enum Decoded {
         agent: AgentInfo,
         /// What to report.
         notice: Notice,
+    },
+    /// Tell the daemon what happened to a run, and print nothing. For a
+    /// harness that reports its runs.
+    Run {
+        /// The harness's name for the event.
+        event: String,
+        /// What to report.
+        telling: Box<Telling>,
     },
     /// A call that should have been asked about and cannot be: something
     /// the request needs is missing. Nothing is sent and nothing is printed;
@@ -423,7 +431,18 @@ where
         Decoded::Gate(call) => gate(*call, env, harness.as_ref(), log, Deadline::after(started, env.gate_deadline)),
         Decoded::Notify { event, agent, notice } => {
             let deadline = Deadline::after(started, env.notify_deadline);
-            notify(&event, agent, notice, env, harness.as_ref(), log, deadline);
+            let capabilities = harness.capabilities();
+            send(&event, env, harness.as_ref(), log, deadline, move |socket, client_name| {
+                tell(socket, client_name, agent, notice, capabilities, deadline)
+            });
+            None
+        }
+        Decoded::Run { event, telling } => {
+            let deadline = Deadline::after(started, env.notify_deadline);
+            let capabilities = harness.capabilities();
+            send(&event, env, harness.as_ref(), log, deadline, move |socket, client_name| {
+                tell_of_run(socket, client_name, *telling, capabilities, deadline)
+            });
             None
         }
         Decoded::NoDecision { event, why } => {
@@ -540,22 +559,18 @@ fn gate(call: GateCall, env: &HookEnv, harness: &dyn Harness, log: &HookLog, dea
 }
 
 /// Tells the daemon about an event that needs no decision.
-fn notify(
+fn send(
     event: &str,
-    agent: AgentInfo,
-    notice: Notice,
     env: &HookEnv,
     harness: &dyn Harness,
     log: &HookLog,
     deadline: Deadline,
+    tell: impl FnOnce(&Path, &str) -> Result<(), String> + Send + 'static,
 ) {
     let name = label(event);
     let socket = env.socket_path.clone();
     let client_name = harness.client_name();
-    let capabilities = harness.capabilities();
-    let sent = run_with_deadline(deadline.remaining(), move || {
-        tell(&socket, client_name, agent, notice, capabilities, deadline)
-    });
+    let sent = run_with_deadline(deadline.remaining(), move || tell(&socket, client_name));
     match sent {
         Guarded::Done(Ok(())) => log.info(&format!("{name}: sent")),
         Guarded::Done(Err(problem)) => log.warn(&format!("{name}: not sent: {problem}")),

@@ -9,8 +9,9 @@ use std::path::PathBuf;
 
 use common::Scratch;
 use latch_adapters::claude::{
-    detect_in, events_for, install_in_form, installed_events, uninstall, Change, ChangeKind, CommandForm, DetectEnv,
-    Detection, GateOn, GATE_HOOK_TIMEOUT_SECS, HOOK_EVENTS, NOTIFY_HOOK_TIMEOUT_SECS, PERMISSION_EVENT,
+    detect_in, events_for, following, install_in_form, installed_events, settings_files, uninstall, Change, ChangeKind,
+    CommandForm, DetectEnv, Detection, Following, GateOn, FOLLOW_EVENTS, GATE_HOOK_TIMEOUT_SECS, HOOK_EVENTS,
+    NOTIFY_HOOK_TIMEOUT_SECS, PERMISSION_EVENT,
 };
 use latch_adapters::ordered_json::Node;
 use latch_adapters::settings_file::SettingsError;
@@ -25,9 +26,14 @@ fn install(settings_path: &Path, latch_binary: &Path) -> Result<Change, Settings
     install_with(settings_path, latch_binary, GateOn::EveryToolCall)
 }
 
+/// A version of Claude Code from before some of the events, and one that has
+/// them all.
+const OLD: Option<&str> = Some("2.1.334");
+const NEW: Option<&str> = Some("2.1.335");
+
 /// `claude::install_with` in the shell form.
 fn install_with(settings_path: &Path, latch_binary: &Path, gate_on: GateOn) -> Result<Change, SettingsError> {
-    install_in_form(settings_path, latch_binary, gate_on, CommandForm::Shell)
+    install_in_form(settings_path, latch_binary, OLD, gate_on, CommandForm::Shell)
 }
 
 fn read(path: &Path) -> String {
@@ -191,7 +197,7 @@ fn the_permission_request_hook_is_installed_only_when_asked_for() {
     assert_eq!(after["hooks"]["PreToolUse"], json!([latch_entry(GATE_HOOK_TIMEOUT_SECS)]), "kept for bypass mode");
     let mut installed = installed_events(&path).unwrap();
     installed.sort_unstable();
-    let mut expected = events_for(GateOn::PermissionPrompts);
+    let mut expected = events_for(OLD, GateOn::PermissionPrompts);
     expected.sort_unstable();
     assert_eq!(installed, expected);
     let again = install_with(&path, Path::new(LATCH), GateOn::PermissionPrompts).unwrap();
@@ -223,6 +229,79 @@ fn the_permission_request_hook_is_installed_only_when_asked_for() {
         after["hooks"],
         json!({ PERMISSION_EVENT: [{"matcher": "Bash", "hooks": [{"type": "command", "command": "/opt/own/ask.sh"}]}] })
     );
+}
+
+/// A session is followed only with a hook on every event, and a Claude Code
+/// that does not know one of them warns at each start.
+#[test]
+fn the_version_of_claude_code_decides_which_events_get_a_hook() {
+    let scratch = Scratch::new();
+    let path = scratch.write(".claude/settings.json", USER_HOOKS);
+    let install =
+        |version| install_in_form(&path, Path::new(LATCH), version, GateOn::EveryToolCall, CommandForm::Shell).unwrap();
+    let sorted = |mut events: Vec<String>| {
+        events.sort_unstable();
+        events
+    };
+    let has = |events: &[&str]| {
+        let wanted = sorted(events.iter().map(|event| (*event).to_owned()).collect());
+        assert_eq!(sorted(installed_events(&path).unwrap()), wanted);
+    };
+    install(OLD);
+    let old = read(&path);
+    has(HOOK_EVENTS);
+    install(NEW);
+    has(FOLLOW_EVENTS);
+    assert_eq!(following(std::slice::from_ref(&path), NEW), Following::Yes);
+    let hooks = read_json(&path)["hooks"].clone();
+    let last = |event: &str| hooks[event].as_array().unwrap().last().unwrap().clone();
+    for event in FOLLOW_EVENTS {
+        // Only one hook waits for a decision.
+        let timeout = if *event == "PreToolUse" { GATE_HOOK_TIMEOUT_SECS } else { NOTIFY_HOOK_TIMEOUT_SECS };
+        assert_eq!(last(event), latch_entry(timeout), "{event}");
+    }
+    assert_eq!(install(NEW).kind, ChangeKind::Unchanged);
+    // Back to an older Claude Code, or one whose version is not known: the
+    // events it may not know go, and nothing else.
+    for version in [OLD, None] {
+        install(NEW);
+        install(version);
+        assert_eq!(read_json(&path), serde_json::from_str::<Value>(&old).unwrap());
+        assert_ne!(following(std::slice::from_ref(&path), version), Following::Yes);
+    }
+}
+
+#[test]
+fn hooks_of_the_user_and_of_the_project_count_together() {
+    let scratch = Scratch::new();
+    let env = DetectEnv { config_dir: Some(scratch.path.join("user")), ..DetectEnv::default() };
+    let project = scratch.path.join("project");
+    let files = settings_files(&env, Some(&project));
+    let write = |file: &Path, events: &[&str]| {
+        let hook = serde_json::json!([{"hooks": [{"type": "command", "command": "/opt/latch hook claude"}]}]);
+        let hooks: serde_json::Map<_, _> = events.iter().map(|event| ((*event).to_owned(), hook.clone())).collect();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, serde_json::json!({ "hooks": hooks }).to_string()).unwrap();
+    };
+    let version = Some("2.1.358");
+    assert_eq!(following(&files, version), Following::HooksMissing, "no file at all");
+    write(&files[0], &FOLLOW_EVENTS[..4]);
+    assert_eq!(following(&files, version), Following::HooksMissing);
+    write(&files[2], &FOLLOW_EVENTS[4..]);
+    assert_eq!(following(&files, version), Following::Yes);
+    assert_eq!(following(&files, Some("2.1.334")), Following::ClaudeTooOld);
+    assert_eq!(following(&files, None), Following::VersionUnknown);
+    // Without one of them an end can be missed.
+    for missing in FOLLOW_EVENTS {
+        let others: Vec<&str> = FOLLOW_EVENTS.iter().copied().filter(|event| event != missing).collect();
+        write(&files[0], &others);
+        write(&files[2], &[]);
+        assert_eq!(following(&files, version), Following::HooksMissing, "{missing}");
+    }
+    // Somebody else's hook is not Latch's.
+    std::fs::write(&files[2], r#"{"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": "say bye"}]}]}}"#)
+        .unwrap();
+    assert_eq!(following(&files, version), Following::HooksMissing);
 }
 
 #[test]
@@ -411,7 +490,8 @@ fn exec_entry(timeout: u64) -> Value {
 fn the_exec_form_is_written_with_the_bare_path_and_the_arguments_apart() {
     let scratch = Scratch::new();
     let path = scratch.path.join("settings.json");
-    let change = install_in_form(&path, Path::new(WINDOWS_LATCH), GateOn::EveryToolCall, CommandForm::Exec).unwrap();
+    let change =
+        install_in_form(&path, Path::new(WINDOWS_LATCH), OLD, GateOn::EveryToolCall, CommandForm::Exec).unwrap();
     assert_eq!(change.kind, ChangeKind::Created);
     assert_eq!(
         read_json(&path),
@@ -431,13 +511,14 @@ fn the_exec_form_is_written_with_the_bare_path_and_the_arguments_apart() {
     assert_eq!(installed_events(&path).unwrap(), HOOK_EVENTS);
 
     // A second install changes nothing, and `args` is still there.
-    let again = install_in_form(&path, Path::new(WINDOWS_LATCH), GateOn::EveryToolCall, CommandForm::Exec).unwrap();
+    let again =
+        install_in_form(&path, Path::new(WINDOWS_LATCH), OLD, GateOn::EveryToolCall, CommandForm::Exec).unwrap();
     assert_eq!(again.kind, ChangeKind::Unchanged);
     assert_eq!(read_json(&path)["hooks"]["Stop"], json!([exec_entry(10)]));
 
     // From another place: the path changes, the arguments stay.
     let moved = r"D:\Tools\latch.exe";
-    install_in_form(&path, Path::new(moved), GateOn::EveryToolCall, CommandForm::Exec).unwrap();
+    install_in_form(&path, Path::new(moved), OLD, GateOn::EveryToolCall, CommandForm::Exec).unwrap();
     assert_eq!(
         read_json(&path)["hooks"]["PreToolUse"],
         json!([{ "hooks": [{ "type": "command", "command": moved, "args": ["hook", "claude"], "timeout": 600 }] }])
@@ -462,7 +543,7 @@ fn an_entry_in_the_other_form_is_rewritten_whole_and_the_users_hooks_are_kept() 
     let path = scratch.write("settings.json", &original.to_string());
 
     // Shell form to exec form, as on a Windows machine with an old entry.
-    install_in_form(&path, Path::new(WINDOWS_LATCH), GateOn::EveryToolCall, CommandForm::Exec).unwrap();
+    install_in_form(&path, Path::new(WINDOWS_LATCH), OLD, GateOn::EveryToolCall, CommandForm::Exec).unwrap();
     let after = read_json(&path);
     assert_eq!(
         after["hooks"]["PreToolUse"][0], original["hooks"]["PreToolUse"][0],
@@ -476,7 +557,7 @@ fn an_entry_in_the_other_form_is_rewritten_whole_and_the_users_hooks_are_kept() 
     );
 
     // And back: the arguments must not end up in both places.
-    install_in_form(&path, Path::new(LATCH), GateOn::EveryToolCall, CommandForm::Shell).unwrap();
+    install_in_form(&path, Path::new(LATCH), OLD, GateOn::EveryToolCall, CommandForm::Shell).unwrap();
     let after = read_json(&path);
     assert_eq!(
         after["hooks"]["PreToolUse"][1],
@@ -494,7 +575,7 @@ fn an_entry_in_the_other_form_is_rewritten_whole_and_the_users_hooks_are_kept() 
 fn install_writes_the_form_of_the_platform() {
     let scratch = Scratch::new();
     let path = scratch.path.join("settings.json");
-    latch_adapters::claude::install(&path, Path::new(LATCH)).unwrap();
+    latch_adapters::claude::install(&path, Path::new(LATCH), OLD).unwrap();
     let handler = read_json(&path)["hooks"]["PreToolUse"][0]["hooks"][0].clone();
     if cfg!(windows) {
         assert_eq!(CommandForm::for_platform(), CommandForm::Exec);

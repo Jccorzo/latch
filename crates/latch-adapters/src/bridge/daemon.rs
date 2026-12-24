@@ -244,6 +244,7 @@ mod tests {
             action: latch_proto::local::ActionInput { tool: "t".into(), command: None, args: None, cwd: None },
             capabilities: Default::default(),
             diff: None,
+            run: None,
         };
         let deadline = Deadline::after(std::time::Instant::now(), std::time::Duration::from_secs(5));
         let answer = ask(Path::new("/nonexistent/latchd.sock"), "test", request, deadline, &question);

@@ -1256,7 +1256,7 @@ async fn a_user_at_the_keyboard_is_not_sent_a_push_unless_the_harness_cannot_ask
     // A notice is not sent either: the user sees the terminal.
     let notice = Notice::Attention { message: "Waiting for input.".into() };
     assert_eq!(
-        world.call(Operation::Notify { agent: agent(), notice, capabilities: Default::default() }).await,
+        world.call(Operation::Notify { agent: agent(), notice, capabilities: Default::default(), run: None }).await,
         Outcome::Ok
     );
     assert_eq!(pushes(&world), pushes_before);
@@ -1530,7 +1530,7 @@ async fn notices_reach_the_phone_and_accept_no_decision() {
     };
     let notice = Notice::RunComplete { summary };
     assert_eq!(
-        world.call(Operation::Notify { agent: agent(), notice, capabilities: Default::default() }).await,
+        world.call(Operation::Notify { agent: agent(), notice, capabilities: Default::default(), run: None }).await,
         Outcome::Ok
     );
     let event = phone.next_event().await;
@@ -1549,7 +1549,7 @@ async fn notices_reach_the_phone_and_accept_no_decision() {
     let notice = Notice::Attention { message: "Waiting for your input.".into() };
     let sub_agent = AgentInfo { agent_id: Some("agent_7".into()), agent_type: Some("reviewer".into()), ..agent() };
     assert_eq!(
-        world.call(Operation::Notify { agent: sub_agent, notice, capabilities: Default::default() }).await,
+        world.call(Operation::Notify { agent: sub_agent, notice, capabilities: Default::default(), run: None }).await,
         Outcome::Ok
     );
     let event = phone.next_event().await;
@@ -1567,7 +1567,7 @@ async fn notices_reach_the_phone_and_accept_no_decision() {
     };
     let notice = Notice::LoopDetected { info: info.clone() };
     assert_eq!(
-        world.call(Operation::Notify { agent: agent(), notice, capabilities: Default::default() }).await,
+        world.call(Operation::Notify { agent: agent(), notice, capabilities: Default::default(), run: None }).await,
         Outcome::Ok
     );
     let event = phone.next_event().await;
@@ -1981,6 +1981,7 @@ async fn a_loop_notice_can_stop_or_steer_the_run() {
         agent: agent(),
         notice: Notice::LoopDetected { info: info.clone() },
         capabilities,
+        run: None,
     };
     let able = Capabilities { can_steer: true, can_cancel: true, ..Capabilities::default() };
 

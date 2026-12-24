@@ -138,7 +138,7 @@ pub struct Gate {
 pub fn only_gate(operations: Vec<Operation>) -> Gate {
     assert_eq!(operations.len(), 1, "expected one request, got {operations:?}");
     match operations.into_iter().next() {
-        Some(Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, withdraw_key }) => {
+        Some(Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, withdraw_key, .. }) => {
             assert_eq!(diff, None);
             assert_eq!(mode, GateMode::Decide);
             // A hook withdraws by going away, so it sends no key.

@@ -30,6 +30,7 @@ Relay        https://relay.example (connected)
 Away mode    auto (you are taken to be at this computer, so only a session without prompts asks the phone)
 Devices      1 paired
   dev_1  Test phone  ios  paired 2027-01-14
+Agents       none was heard of lately
 Pending      1 waiting for a decision
   evt_1  HIGH  claude-code  Bash: pnpm prisma migrate deploy  (expires in 30m 29s)
 Decide with `latch approve <event>` or `latch deny <event>`.
@@ -89,6 +90,64 @@ fn status_shows_what_the_daemon_reports_about_its_troubles() {
     assert!(!text.contains("idle") && !text.contains("keyboard"), "{text}");
     assert!(text.contains("  claude-code in /src/orders-api  Bash: git push  "), "{text}");
     assert!(text.contains("Quota        7 pushes used, no limit\n"), "{text}");
+}
+
+#[test]
+fn status_says_how_the_agents_are_and_which_are_not_followed() {
+    use latch_proto::card::{CardQuestion, CardState, CardWork};
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let before = now - 3 * 3_600_000 - 5_000;
+    let (running_count, work_began_at_unix_ms) = (2, before);
+    let waiting = CardWork::WaitingForYou {
+        pending_count: 1,
+        first_expires_at_unix_ms: now + 60_000,
+        running_count,
+        work_began_at_unix_ms,
+        question: CardQuestion::NotHere,
+    };
+    for (work, line) in [
+        (waiting, "2 at work, for 3h, and a request waits for a decision"),
+        (
+            CardWork::Blocked { running_count, work_began_at_unix_ms },
+            "2 at work, for 3h, and one asked something on this computer",
+        ),
+        (CardWork::Running { running_count, work_began_at_unix_ms }, "2 at work, for 3h"),
+        (CardWork::Unknown { since_unix_ms: before, work_began_at_unix_ms: None }, "not known since 3h ago"),
+        (CardWork::Done { since_unix_ms: before }, "none at work, the last stopped 3h ago"),
+    ] {
+        let scratch = Scratch::new();
+        let mut told = status(vec![], vec![]);
+        told.agents = Some(CardState { said_at_unix_ms: now, work });
+        let _daemon = with_status(&scratch, told);
+        let text = scratch.run(&["status"]).exits(0).stdout;
+        let line = format!("Agents       {line}");
+        assert!(text.lines().any(|l| l == line), "{line:?} is not in:\n{text}");
+        assert!(!text.contains("Not followed"), "{text}");
+    }
+
+    // Each reason names what to do.
+    let mut told = status(vec![], vec![]);
+    told.not_followed = vec!["claude-code".into(), "codex".into()];
+    told.devices = vec![latch_proto::local::DeviceSummary { card_needs_pairing: true, ..device() }];
+    for (version, words) in [
+        ("2.1.358", "some of Latch's hooks are missing. Run `latch init`, then restart its sessions"),
+        ("2.1.334", "only version 2.1.335 and later report every end. Update it, then run `latch init`"),
+        ("", "its version is not known, because `claude --version` gave no answer"),
+    ] {
+        let scratch = Scratch::new();
+        scratch.write("bin/claude", &format!("#!/bin/sh\necho '{version}'\n"));
+        scratch.chmod("bin/claude", 0o755);
+        let _daemon = with_status(&scratch, told.clone());
+        let text = scratch.run(&["status"]).exits(0).stdout;
+        assert!(text.contains(&format!("Not followed claude-code: {words}\n")), "{text}");
+        assert!(text.contains("Not followed codex: Latch does not hear of every end of its runs"), "{text}");
+        assert!(text.contains("pair it again with `latch pair`"), "{text}");
+        if version == "2.1.358" {
+            scratch.run(&["init", "--yes"]).exits(0);
+            let text = scratch.run(&["status"]).exits(0).stdout;
+            assert!(text.contains("Not followed claude-code: a session is older than the daemon"), "{text}");
+        }
+    }
 }
 
 /// The time left, which depends on how fast the test ran. Checked loosely.

@@ -13,10 +13,17 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::card::CardState;
 use crate::event::{AgentInfo, Capabilities, DiffSummary, LoopInfo, RunSummary};
 use crate::pairing::DevicePlatform;
 
 /// Version of this local protocol, sent in `hello`.
+///
+/// It stays 1 when an operation or an optional field is added. A daemon
+/// refuses the `hello` of another version, and then every hook that is newer
+/// or older than the running daemon would let its calls through unasked. A
+/// daemon that does not know an operation answers `bad_request`, so an
+/// addition must be one whose sender can do without the answer: `run` is.
 pub const LOCAL_PROTOCOL_VERSION: u32 = 1;
 
 fn is_false(value: &bool) -> bool {
@@ -104,6 +111,87 @@ pub enum Notice {
     },
 }
 
+/// What an adapter says about the run a request or a report belongs to.
+///
+/// A run is what one session of a harness does. It has turns: a prompt
+/// starts one, and it ends when the main agent stops, fails or is
+/// interrupted.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RunRef {
+    /// The harness's own name for the turn, when it has one. A report about
+    /// a turn that is over is told by it from one about the next turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    /// Whether the adapter hears of everything that can end a turn of this
+    /// harness as it is set up here. Without that, silence and an end look
+    /// the same, and the daemon does not say that the run works or that it
+    /// stopped.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub followed: bool,
+}
+
+/// How a turn ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TurnEnd {
+    Completed,
+    /// The user stopped it.
+    Interrupted,
+    /// It could not go on: the model could not be reached, for example.
+    Failed,
+}
+
+/// What shows that a question on the workstation was answered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerSign {
+    /// The next call of the same agent, or `step_ended`.
+    NextCall,
+    /// Only `step_ended`: several such questions can be open side by side.
+    StepEnd,
+    /// Nothing, until what was asked about has run. How long that takes
+    /// cannot be told from how long nobody answers.
+    None,
+}
+
+/// What happened to a run. A report asks nothing and holds nothing up: the
+/// daemon answers `ok` at once, and an adapter goes on whatever the answer
+/// is.
+///
+/// With `agent_id` in the `agent` of the request, the report is about that
+/// sub-agent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RunReport {
+    /// The user gave a prompt. When a turn already runs, the prompt waits.
+    TurnStarted,
+    /// The main agent's turn is over.
+    TurnEnded {
+        how: TurnEnd,
+        /// The sub-agents that still work, by `agent_id`. Left out when the
+        /// harness does not say.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        still_working: Option<Vec<String>>,
+    },
+    /// The calls the agent made in one step are all over, and what the user
+    /// typed meanwhile was taken in.
+    StepEnded,
+    /// The harness asks its user something, on the workstation.
+    QuestionShown { answered_by: AnswerSign },
+    /// The sub-agent in `agent` began.
+    SubagentStarted,
+    /// The sub-agent in `agent` is over.
+    SubagentEnded {
+        /// The others that still work in the background, as in `turn_ended`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        still_working: Option<Vec<String>>,
+    },
+    /// The harness has been waiting for a prompt for a while.
+    Idle,
+    /// The session is over.
+    SessionEnded,
+}
+
 // A request is built once and written to the socket. Boxing the large
 // fields would change every place that builds or reads one for no gain.
 #[allow(clippy::large_enum_variant)]
@@ -135,7 +223,16 @@ pub enum Operation {
         /// never shows it: not in `status`, not in an answer, not in a log.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         withdraw_key: Option<String>,
+        /// The run the action belongs to, from an adapter that reports runs
+        /// ([`Operation::Run`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<RunRef>,
     },
+    /// Reports what a run does, so that the phones can be told whether an
+    /// agent works. The daemon answers `ok` at once. It decides nothing and
+    /// goes to no phone as an event.
+    #[serde(rename = "run")]
+    Run { agent: AgentInfo, run: RunRef, report: RunReport },
     /// Reports something that needs no decision from the caller. The daemon
     /// answers at once.
     #[serde(rename = "notify")]
@@ -148,6 +245,10 @@ pub enum Operation {
         /// the session's next `gate`.
         #[serde(default, skip_serializing_if = "is_default")]
         capabilities: Capabilities,
+        /// The run the notice is about, from an adapter that reports runs
+        /// ([`Operation::Run`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run: Option<RunRef>,
     },
     #[serde(rename = "status")]
     Status,
@@ -290,6 +391,11 @@ pub struct DeviceSummary {
     /// user has to pair the device again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broken_since_unix_ms: Option<u64>,
+    /// The device wants to show the state of the agents on its lock screen,
+    /// and this pairing is from before there was a key for that. It gets no
+    /// state until the user pairs it again.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub card_needs_pairing: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -404,6 +510,15 @@ pub struct DaemonStatus {
     pub config_problem: Option<String>,
     pub devices: Vec<DeviceSummary>,
     pub pending: Vec<PendingSummary>,
+    /// How the agents are: what the phones are told for the card, whether or
+    /// not one wants it. What a request asks is in `pending` and not here.
+    /// Absent when there is nothing to say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents: Option<CardState>,
+    /// The harnesses that had a session in the last hour whose end the
+    /// daemon would not hear of. What they do is not in `agents`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_followed: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -540,6 +655,7 @@ mod tests {
             max_wait_ms: None,
             mode,
             withdraw_key: None,
+            run: None,
         };
         assert!(!text(gate(GateMode::Decide)).contains(r#""mode""#));
         // A gate without a key does not write the field.
@@ -550,11 +666,17 @@ mod tests {
 
         // A notice without capabilities reads as one that can do nothing.
         let notice = Notice::Attention { message: "Waiting.".into() };
-        let plain = Operation::Notify { agent: agent(), notice: notice.clone(), capabilities: Capabilities::default() };
+        let plain = Operation::Notify {
+            agent: agent(),
+            notice: notice.clone(),
+            capabilities: Capabilities::default(),
+            run: None,
+        };
         assert!(!text(plain.clone()).contains("capabilities"));
         assert_eq!(serde_json::from_str::<Request>(&text(plain.clone())).unwrap().operation, plain);
         let able = Capabilities { can_cancel: true, ..Capabilities::default() };
-        assert!(text(Operation::Notify { agent: agent(), notice, capabilities: able }).contains(r#""can_cancel":true"#));
+        assert!(text(Operation::Notify { agent: agent(), notice, capabilities: able, run: None })
+            .contains(r#""can_cancel":true"#));
 
         for (cause, name) in [
             (DecidedBy::CannotBlock, "cannot_block"),

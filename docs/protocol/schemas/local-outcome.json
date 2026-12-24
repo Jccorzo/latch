@@ -49,8 +49,260 @@
         }
       ]
     },
+    "CardQuestion": {
+      "anyOf": [
+        {
+          "description": "`not_here`: this state does not say it.",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/CardRequest"
+        }
+      ],
+      "description": "What a waiting request asks, or the word that it is not said here."
+    },
+    "CardRequest": {
+      "description": "A waiting request, as the card can show it.\n\nIt holds what a decision about it is made of: a phone copies `event_id`\nand the two hashes into the decision as it does from the event itself.\nNothing about a decision changes: the workstation checks the one that\ncomes from a card like any other.",
+      "oneOf": [
+        {
+          "description": "All of it: with `tool` these are the members the action's digest\ncovers, nothing in them was hidden or cut, and the event holds\nnothing else to decide by. **Only here may a phone offer to let the\naction run**, by the rule it has for a notification.",
+          "properties": {
+            "args": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "command": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "cwd": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "risk_reasons": {
+              "description": "Why the action has its risk level.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "text": {
+              "const": "whole",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The command, and there is more to read in the event.",
+          "properties": {
+            "command": {
+              "type": "string"
+            },
+            "text": {
+              "const": "command",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text",
+            "command"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The file, and there is more to read in the event.",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "text": {
+              "const": "path",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text",
+            "path"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Neither: it does not fit, or it is no command and no file.",
+          "properties": {
+            "text": {
+              "const": "not_here",
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "action_sha256": {
+          "description": "`integrity.action_sha256` of the event. Absent when it has none.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "event_id": {
+          "type": "string"
+        },
+        "event_type": {
+          "$ref": "#/$defs/EventType"
+        },
+        "expires_at_unix_ms": {
+          "description": "When the request runs out.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "harness": {
+          "description": "The harness that asks.",
+          "type": "string"
+        },
+        "pre_image_tree_sha256": {
+          "description": "`integrity.pre_image_tree_sha256` of the event. Absent when it has\nnone.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "risk_level": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RiskLevel"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent when the event has no action, which counts as `HIGH`."
+        },
+        "tool": {
+          "description": "The tool it wants to use. Absent when the event has no action.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "event_id",
+        "event_type",
+        "expires_at_unix_ms",
+        "harness"
+      ],
+      "type": "object"
+    },
+    "CardState": {
+      "description": "The members of a state on the wire, for reading and for the schema.",
+      "properties": {
+        "first_expires_at_unix_ms": {
+          "default": null,
+          "description": "When the first waiting request runs out. With `waiting_for_you`.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "pending_count": {
+          "default": null,
+          "description": "How many requests wait. With `waiting_for_you`, and not zero.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "question": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardQuestion"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "With `waiting_for_you`: what the request that waits longest asks, or\nthe text `not_here`. Anything else is read as `not_here`."
+        },
+        "running_count": {
+          "default": null,
+          "description": "How many agents work. With `waiting_for_you`, `blocked` and\n`running`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "said_at_unix_ms": {
+          "description": "When the workstation said this, by its clock. Later in every state\nthan in the one before it.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "since_unix_ms": {
+          "default": null,
+          "description": "With `unknown`: the last moment at which the workstation knew. With\n`done`: when the last agent stopped.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "default": "",
+          "description": "`waiting_for_you`, `blocked`, `running`, `unknown` or `done`. Any\nother value is read as `unknown`.",
+          "type": "string"
+        },
+        "work_began_at_unix_ms": {
+          "default": null,
+          "description": "When this stretch of work began. With `waiting_for_you`, `blocked`\nand `running`; with `unknown` when it is known.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "said_at_unix_ms"
+      ],
+      "type": "object"
+    },
     "DaemonStatus": {
       "properties": {
+        "agents": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CardState"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "How the agents are: what the phones are told for the card, whether or\nnot one wants it. What a request asks is in `pending` and not here.\nAbsent when there is nothing to say."
+        },
         "away": {
           "description": "Whether the daemon currently considers the user away.",
           "type": "boolean"
@@ -84,6 +336,13 @@
         "devices": {
           "items": {
             "$ref": "#/$defs/DeviceSummary"
+          },
+          "type": "array"
+        },
+        "not_followed": {
+          "description": "The harnesses that had a session in the last hour whose end the\ndaemon would not hear of. What they do is not in `agents`.",
+          "items": {
+            "type": "string"
           },
           "type": "array"
         },
@@ -243,6 +502,10 @@
             "null"
           ]
         },
+        "card_needs_pairing": {
+          "description": "The device wants to show the state of the agents on its lock screen,\nand this pairing is from before there was a key for that. It gets no\nstate until the user pairs it again.",
+          "type": "boolean"
+        },
         "device_id": {
           "type": "string"
         },
@@ -265,6 +528,40 @@
         "paired_at_unix_ms"
       ],
       "type": "object"
+    },
+    "EventType": {
+      "anyOf": [
+        {
+          "const": "APPROVAL_REQUEST",
+          "description": "A tool call needs a human decision.",
+          "type": "string"
+        },
+        {
+          "const": "DIFF_REVIEW",
+          "description": "A diff is ready for review.",
+          "type": "string"
+        },
+        {
+          "const": "LOOP_DETECTED",
+          "description": "The loop, hang or burn detector fired.",
+          "type": "string"
+        },
+        {
+          "const": "RUN_COMPLETE",
+          "description": "The agent stopped. Informational.",
+          "type": "string"
+        },
+        {
+          "const": "ATTENTION",
+          "description": "The agent needs its user: it waits for input, or has something to\nsay. Informational; the text is in [`Event::attention`].",
+          "type": "string"
+        },
+        {
+          "description": "A value this version does not know, kept as it was read.",
+          "type": "string"
+        }
+      ],
+      "description": "What an event is. An open enumeration: a type this version does not know\nis read as [`EventType::Unknown`]. Such an event accepts no decision, and\na phone shows it as an event its version cannot show."
     },
     "GateOutcome": {
       "properties": {

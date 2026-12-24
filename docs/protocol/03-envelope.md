@@ -6,8 +6,9 @@ sealed and opened with a **session**, which exists between one workstation and
 one phone and is created by pairing ([01-pairing.md](01-pairing.md)).
 
 Reference code: `latch_crypto::session`, `latch_crypto::notice`,
-`latch_crypto::blob`.
-Vectors: `vectors/envelope.json`, `vectors/notice.json`, `vectors/blob.json`.
+`latch_crypto::blob`, `latch_crypto::card`.
+Vectors: `vectors/envelope.json`, `vectors/notice.json`, `vectors/blob.json`,
+`vectors/card.json`.
 
 ## A session
 
@@ -26,6 +27,7 @@ Each end of a session holds:
 | Next expected receiving sequence number | 64-bit unsigned | Starts at 0 |
 | Skipped message keys | up to 256 entries | Sequence number to 32-byte message key, for messages that were jumped over and may still arrive |
 | Receiving floor | 64-bit unsigned | One more than the highest skipped number whose key was discarded unused. Starts at 0 |
+| Card key | 32 bytes, or none | Secret. For [the sealed state of the card](#the-sealed-state-of-the-card), and never used for an envelope. None in a session from before there was one |
 
 There are two independent chains, one per direction. The workstation's sending
 chain is the phone's receiving chain, and the reverse. Each direction has its
@@ -667,7 +669,8 @@ What reaches a phone outside of envelopes is not covered by this signature:
 | `session_broken` in the events answer | It has its own signature by the same key, under its own label ([below](#a-session-that-is-broken)) | |
 | `pairing_reveal` | The phone has no session message before the code is shown | It is compared with the commitment in the link ([01-pairing.md](01-pairing.md#the-commitment)) |
 | A blob | A blob is not a message | The signed event names the blob's key and the SHA-256 of its bytes, and the phone checks both ([Blobs](#blobs)) |
-| The cleartext state of a Live Activity | The relay writes it | A phone treats it as a hint from the relay ([05-phone-api.md](05-phone-api.md#live-activity-state-is-cleartext)) |
+| [The sealed state of the card](#the-sealed-state-of-the-card) | Room: 64 bytes in each state, in a push that is full without them | Only the workstation and the phone hold its key. A false one could show a false count or a false question; no decision comes of a false question that the workstation would carry out ([below](#what-a-fixed-key-means)) |
+| Whether a workstation is away ([05-phone-api.md](05-phone-api.md#connected-or-away)) | It is the relay's statement | A phone shows it as a lack of news, and decides nothing by it |
 
 Nothing changes in the direction phone to workstation. Its two messages, a
 decision and a command, are signed by the device's decision key
@@ -1041,6 +1044,7 @@ stored session, such as an app and its notification extension.
 | `send.next_seq`, `recv.next_seq` | The next sequence numbers |
 | `skipped` | An object. Each name is a sequence number in decimal; each value is that message's key, base64url. At most 256 entries |
 | `recv_floor` | The receiving floor |
+| `card_key` | The card key, 32 bytes, base64url without padding. Left out when the session has none. It came later than the other fields, and `state_version` stayed: a program that does not know the field goes on without a card |
 
 The example is a phone that opened message 2 and then message 0: it expects 3
 next and still holds the key for 1.
@@ -1097,3 +1101,158 @@ event do that. A phone downloads a blob with a signed request
 ([05-phone-api.md](05-phone-api.md#get-v1blobsblob_id)). How a workstation
 uploads one is not defined yet
 ([open-items.md](open-items.md#n-6-blobs-associated-data-upload-and-download)).
+
+## The sealed state of the card
+
+What a phone shows on its lock screen while agents work
+([05-phone-api.md](05-phone-api.md#the-card)) does not travel in envelopes.
+Three things are different from a message:
+
+- **Only the newest one counts.** A state replaces the one before it, and most
+  states are never delivered. In the ratchet every one of them would cost a
+  sequence number and leave a skipped key.
+- **It is opened where the session is out of reach.** iOS draws a Live
+  Activity in an extension of the app that is refused the keychain, where the
+  session lies, and that can write nothing: it could not store a session
+  that moved. This was seen on one iPhone with iOS 27.2.1, where the same
+  extension opened a sealed state with a key from a file.
+- **Whoever draws it may open the same state many times.**
+
+So a state is sealed with a key of its own, which does not move.
+
+- Key: `card_key` from the pairing
+  ([01-pairing.md](01-pairing.md#key-derivation)). One for each pairing, and
+  the same for both forms.
+- Nonce: 24 random bytes, new for each form of each state.
+- Cipher: XChaCha20-Poly1305, as for envelopes.
+
+<!-- include: examples/envelope/card-layout.txt -->
+```text
+offset  length  field       bytes
+     0       1  version     01
+     1      24  nonce       67 67 67 67 67 67 67 67 67 67 67 67 67 67 67 67
+                            67 67 67 67 67 67 67 67
+    25     256  ciphertext  29 71 37 41 f1 74 8b 13 12 2a 28 db c8 8d 01 bf
+                            3f 7d 01 85 a7 8c 2c 96 5b b0 63 d1 b2 f2 78 fe
+                            ... 224 more bytes
+   281      16  tag         a7 f9 6f e8 8a 55 78 c7 e0 bd b4 31 d8 33 d1 aa
+   297          (end)
+```
+
+| Offset | Size | Field | Value |
+|--:|--:|:--|:--|
+| 0 | 1 | Version | `1` |
+| 1 | 24 | Nonce | Random |
+| 25 | 1152 or 256 | Ciphertext | Of the framed state, below |
+| 1177 or 281 | 16 | Tag | |
+
+Associated data:
+
+```text
+"latch/v1/card" || 00 || version || session_id || field(workstation_id) || field(device_id)
+```
+
+<!-- include: examples/envelope/card-associated-data.txt -->
+```text
+offset  length  field                   bytes
+     0      14  label                   6c 61 74 63 68 2f 76 31 2f 63 61 72 64 00
+    14       1  version                 01
+    15      16  session_id              5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e
+    31       4  workstation_id: length  00 00 00 1e
+    35      30  workstation_id          77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                        30 30 30 30 30 30 30 30 30 30 30 30 30 31
+    65       4  device_id: length       00 00 00 2c
+    69      44  device_id               64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
+                                        66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
+                                        33 61 65 30 37 65 30 61 34 34 62 38
+   113          (end)
+```
+
+`field(x)` is defined in [00-conventions.md](00-conventions.md#length-prefixed-fields).
+The label and the key are both used for nothing else, so a state can never be
+taken for an envelope or a blob, nor one of those for a state.
+
+### Framing and constant length
+
+```text
+length of the text, 2 bytes, big-endian  ||  the JSON text of the state  ||  zeros
+```
+
+| Form | Framed (`latch_proto::card`) | Sealed | As base64url |
+|:--|--:|--:|--:|
+| Full | 1152 bytes, `CARD_FULL_PLAINTEXT_LEN` | 1193 bytes, `SEALED_CARD_FULL_LEN` | 1591 characters |
+| Short | 256 bytes, `CARD_SHORT_PLAINTEXT_LEN` | 297 bytes, `SEALED_CARD_SHORT_LEN` | 396 characters |
+
+<!-- include: examples/envelope/card-plaintext.txt -->
+```text
+offset  length  field        bytes
+     0       2  text length  00 c5
+     2     197  text         7b 22 73 61 69 64 5f 61 74 5f 75 6e 69 78 5f 6d
+                             73 22 3a 31 38 30 30 30 30 30 31 32 30 30 30 30
+                             ... 165 more bytes
+   199      57  zeros        00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+                             00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+                             00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+                             00 00 00 00 00 00 00 00 00
+   256          (end)
+```
+
+**A sealed state is one of these two lengths and no other**, whatever it says.
+A text that does not fit in the full form is made to fit by leaving out a part
+as a whole and saying so ([05-phone-api.md](05-phone-api.md#the-question)). A
+writer MUST NOT cut a text, and MUST NOT seal a form of another length. The
+text is not compressed: its length would then depend on what it says, and a
+question that fits today would not fit tomorrow.
+
+### Opening a state
+
+In this order. A state that fails a step is **no news**: the phone goes on
+with the one it has, which gets old, and shows no error.
+
+1. The length is 1193 or 297.
+2. The version is 1.
+3. The state opens with the card key and the associated data.
+4. The two length bytes name a text that lies inside, and every byte after the
+   text is zero.
+5. The text reads as a state. What a reader does with a status or a question
+   it does not understand is in [05-phone-api.md](05-phone-api.md#the-card): it
+   never fails on one.
+
+Opening changes nothing. An old state opens as well as a new one, so a phone
+goes by the time in it: it keeps the one with the later `said_at_unix_ms` and
+drops the other.
+
+`vectors/card.json` holds sealed states in both forms and ones that MUST NOT
+open.
+
+### What a fixed key means
+
+- **No forward secrecy.** Whoever takes the card key can open every state of
+  that pairing that they recorded, and every later one: how many agents
+  worked and when, and the questions that fitted, with their commands. For
+  envelopes that is not so: a key that was used is gone. Pairing again makes
+  a new key.
+- **It opens nothing else.** No envelope, no diff, no blob. No decision can be
+  signed with it, and it says nothing about the chain keys: HKDF output under
+  one `info` tells nothing about the output under another.
+- **It may have to lie where it is less safe.** The extension on an iPhone
+  reads it from a file in the folder it shares with the app, which can be read
+  from the first unlock after a start until the phone is switched off. A
+  phone gives that place the card key, and MUST NOT put a session or a
+  decision key there.
+- **A holder can also write states.** The phone cannot tell who sealed one,
+  because a workstation signs none of them. Such a party also has to get the
+  state to the phone, so it is the relay, or works with it. It could then show
+  a false count, or a false question. It cannot have one action approved in
+  place of another: a phone offers to let an action run only when the whole
+  action stands in the state and gives the digest that the decision is signed
+  over ([05-phone-api.md](05-phone-api.md#answering-from-the-card)), and a
+  workstation carries out a decision only for a request of its own with exactly
+  that digest ([04-decisions.md](04-decisions.md)). It can mislead someone into
+  a "no" or into thinking that nothing waits, and it can show an action with a
+  lower risk than it has or without the reasons for it: the digest does not
+  cover them. The workstation still asks for the presence that its own risk level
+  needs.
+- **The relay can hold a state back or send an old one again.** The key does
+  not help it to do more. The time inside a state shows its age, and a phone
+  shows that time ([05-phone-api.md](05-phone-api.md#how-old-a-state-is)).

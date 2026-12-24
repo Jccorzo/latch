@@ -1,0 +1,4 @@
+{
+  "type": "live_activity.update",
+  "needed": false
+}

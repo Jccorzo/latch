@@ -4,9 +4,10 @@
 //! current time, so the rules can be tested directly. It never looks inside a
 //! ciphertext. To the relay an envelope is bytes with a destination.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
+use latch_proto::card::{CardEntry, AWAY_AFTER_MS, CARD_KEEP_MS};
 use latch_proto::encoding::b64_encode;
 use latch_proto::ids::{device_id_matches_key, is_valid_id, new_id, BLOB_PREFIX, SLOT_PREFIX};
 use latch_proto::notice::{NoticeSender, SessionBrokenNotice};
@@ -15,9 +16,9 @@ use latch_proto::phone::{
     PushRegistrationOrder, QueuedEvent, WebPushKey,
 };
 use latch_proto::relay::{
-    Delivery, DeliveryKind, ErrorCode, Quota, RelayDevice, RelayFrame, WorkstationFrame, FEATURE_COMMANDS,
-    FEATURE_DECISION_ACK, FEATURE_MESSAGES, FEATURE_RESULTS, MAX_MESSAGE_LIFETIME_MS, MAX_UNACKNOWLEDGED_DECISIONS,
-    RESULT_LIFETIME_MS,
+    validate_card_update, Delivery, DeliveryKind, DeviceCardState, ErrorCode, Quota, RelayDevice, RelayFrame,
+    WorkstationFrame, FEATURE_COMMANDS, FEATURE_DECISION_ACK, FEATURE_LIVE_ACTIVITY, FEATURE_MESSAGES, FEATURE_RESULTS,
+    MAX_MESSAGE_LIFETIME_MS, MAX_UNACKNOWLEDGED_DECISIONS, RESULT_LIFETIME_MS,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc;
@@ -64,15 +65,57 @@ pub(crate) struct Settings {
     pub web_push_key: Option<WebPushKey>,
     pub limits: Limits,
     /// False to behave like a relay from before `decision.ack`,
-    /// `message.send`, results and messages of phones: it names none of
-    /// these features in `hello_ack`, numbers no decision and refuses the
-    /// frames and the messages.
+    /// `message.send`, results, messages of phones and the card: it names
+    /// none of these features in `hello_ack`, numbers no decision and
+    /// refuses the frames and the messages.
     pub new_frames: bool,
 }
 
 struct Connection {
     id: u64,
     tx: mpsc::Sender<RelayFrame>,
+    /// When the last frame came on it.
+    heard_at_unix_ms: u64,
+    /// The devices the last `live_activity.wanted` on it named.
+    told_wanted: Vec<String>,
+}
+
+/// Whether a workstation has a connection.
+enum Line {
+    Up(Connection),
+    /// Its last connection ended. `since` is when the last frame came on it.
+    Down {
+        since: u64,
+    },
+}
+
+impl Line {
+    fn connection(&self) -> Option<&Connection> {
+        match self {
+            Line::Up(connection) => Some(connection),
+            Line::Down { .. } => None,
+        }
+    }
+
+    /// Ends the connection, if there is one. Dropping its sender ends its
+    /// task.
+    fn end(&mut self) {
+        if let Line::Up(connection) = self {
+            *self = Line::Down { since: connection.heard_at_unix_ms };
+        }
+    }
+
+    /// Since when the workstation is away, as the phones are told: the last
+    /// moment something came from it. A connection that is silent for
+    /// longer than its pings allow counts as ended.
+    fn away_since(&self, now: u64) -> Option<u64> {
+        match self {
+            Line::Down { since } => Some(*since),
+            Line::Up(connection) => {
+                Some(connection.heard_at_unix_ms).filter(|heard| now >= heard.saturating_add(AWAY_AFTER_MS))
+            }
+        }
+    }
 }
 
 /// A frame waiting for a workstation that is not connected.
@@ -83,9 +126,12 @@ struct Held {
 
 struct Workstation {
     identity_key: Vec<u8>,
-    connection: Option<Connection>,
+    line: Line,
     held: VecDeque<Held>,
     pushes_used: u32,
+    /// The newest state for the card of each device that wants it: what the
+    /// last `live_activity.update` said.
+    cards: BTreeMap<String, DeviceCardState>,
 }
 
 struct Slot {
@@ -239,7 +285,7 @@ impl State {
     /// entitlement names it was started with.
     fn features(&self) -> Vec<String> {
         let own: &[&str] = if self.settings.new_frames {
-            &[FEATURE_DECISION_ACK, FEATURE_RESULTS, FEATURE_MESSAGES, FEATURE_COMMANDS]
+            &[FEATURE_DECISION_ACK, FEATURE_RESULTS, FEATURE_MESSAGES, FEATURE_COMMANDS, FEATURE_LIVE_ACTIVITY]
         } else {
             &[]
         };
@@ -264,6 +310,36 @@ impl State {
             .collect();
         devices.sort_by(|a, b| a.device_id.cmp(&b.device_id));
         devices
+    }
+
+    /// The devices that want the card of a workstation, in identifier order.
+    fn wanted_cards(&self, workstation_id: &str) -> Vec<String> {
+        let wants = |d: &Device| {
+            d.is_paired_with(workstation_id) && d.push.as_ref().is_some_and(PushRegistration::wants_live_activity)
+        };
+        let mut ids: Vec<String> = self.devices.iter().filter(|(_, d)| wants(d)).map(|(id, _)| id.clone()).collect();
+        ids.sort();
+        ids
+    }
+
+    /// Called after everything that can change who wants the card. Drops
+    /// the states of devices that do not, and tells the workstation when it
+    /// was told something else.
+    fn wanted_may_have_changed(&mut self, workstation_id: &str) {
+        let wanted = self.wanted_cards(workstation_id);
+        let tells = self.settings.new_frames;
+        let Some(workstation) = self.workstations.get_mut(workstation_id) else { return };
+        workstation.cards.retain(|device_id, _| wanted.contains(device_id));
+        let Line::Up(connection) = &mut workstation.line else { return };
+        if !tells || connection.told_wanted == wanted {
+            return;
+        }
+        let frame = RelayFrame::LiveActivityWanted { device_ids: wanted.clone() };
+        match connection.tx.try_send(frame) {
+            Ok(()) => connection.told_wanted = wanted,
+            // The socket is gone or not reading. The next login tells it.
+            Err(_) => workstation.line.end(),
+        }
     }
 
     // ----- expiry -----
@@ -291,6 +367,9 @@ impl State {
         self.blobs.retain(|_, b| now <= b.expires_at_unix_ms);
         for workstation in self.workstations.values_mut() {
             workstation.held.retain(|h| now <= h.expires_at_unix_ms);
+            if workstation.line.away_since(now).is_some_and(|since| now >= since.saturating_add(CARD_KEEP_MS)) {
+                workstation.cards.clear();
+            }
         }
     }
 
@@ -321,9 +400,7 @@ impl State {
 
     /// Forgets a device, with its queue and push registration.
     fn forget_device(&mut self, device_id: &str) {
-        if self.devices.remove(device_id).is_none() {
-            return;
-        }
+        let Some(device) = self.devices.remove(device_id) else { return };
         for record in self.events.values_mut() {
             record.device_ids.retain(|id| id != device_id);
             // A decision of a device that is gone is not delivered again.
@@ -331,6 +408,7 @@ impl State {
         }
         self.phone_messages.forget_device(device_id);
         self.messages_today.forget_device(device_id);
+        self.wanted_may_have_changed(&device.workstation_id);
         self.log.line(format!("device {device_id}: forgotten, push registration dropped"));
     }
 
@@ -342,7 +420,7 @@ impl State {
     /// Returns the connection number and the frames to send first:
     /// `hello_ack`, then every decision and every message of a phone that it
     /// has not acknowledged, in the order they arrived, then anything held
-    /// while the workstation was away.
+    /// while the workstation was away, and at last who wants the card.
     pub(crate) fn hello(
         &mut self,
         now: u64,
@@ -370,9 +448,10 @@ impl State {
                     workstation_id.to_owned(),
                     Workstation {
                         identity_key: identity_key.to_vec(),
-                        connection: None,
+                        line: Line::Down { since: now },
                         held: VecDeque::new(),
                         pushes_used: 0,
+                        cards: BTreeMap::new(),
                     },
                 );
                 self.log.line(format!("workstation {workstation_id}: registered on first use"));
@@ -404,12 +483,14 @@ impl State {
             devices: self.paired_devices(workstation_id),
             backlog: if numbered { u32::try_from(backlog).unwrap_or(u32::MAX) } else { 0 },
         };
+        let wanted = self.wanted_cards(workstation_id);
         let workstation = self.workstations.get_mut(workstation_id).expect("inserted above");
-        if workstation.connection.is_some() {
+        if workstation.line.connection().is_some() {
             self.log.line(format!("workstation {workstation_id}: a new connection replaces the old one"));
         }
         // Dropping the old sender ends the old connection's task.
-        workstation.connection = Some(Connection { id: connection_id, tx });
+        workstation.line =
+            Line::Up(Connection { id: connection_id, tx, heard_at_unix_ms: now, told_wanted: wanted.clone() });
         // The stored decisions and messages come right after `hello_ack`, in
         // the order the relay took them: `backlog` counts them.
         let mut frames = vec![ack];
@@ -424,6 +505,9 @@ impl State {
                 frames.push(RelayFrame::SessionBroken { device_id: device_id.clone(), notice });
             }
         }
+        if numbered {
+            frames.push(RelayFrame::LiveActivityWanted { device_ids: wanted });
+        }
         self.log.line(format!(
             "workstation {workstation_id}: connected, {} held frame(s) and {backlog} unacknowledged decision(s) and \
              message(s) delivered",
@@ -435,8 +519,8 @@ impl State {
     /// Forgets a connection, unless a newer one already replaced it.
     pub(crate) fn disconnect(&mut self, workstation_id: &str, connection_id: u64) {
         if let Some(workstation) = self.workstations.get_mut(workstation_id) {
-            if workstation.connection.as_ref().is_some_and(|c| c.id == connection_id) {
-                workstation.connection = None;
+            if workstation.line.connection().is_some_and(|c| c.id == connection_id) {
+                workstation.line.end();
                 self.log.line(format!("workstation {workstation_id}: disconnected"));
             }
         }
@@ -450,12 +534,12 @@ impl State {
             return Err(Refusal::new(ErrorCode::NotFound, "unknown workstation"));
         };
         let mut frame = frame;
-        if let Some(connection) = &workstation.connection {
+        if let Some(connection) = workstation.line.connection() {
             match connection.tx.try_send(frame) {
                 Ok(()) => return Ok(()),
                 // The socket is gone or not reading. Treat it as disconnected.
                 Err(mpsc::error::TrySendError::Full(f)) | Err(mpsc::error::TrySendError::Closed(f)) => {
-                    workstation.connection = None;
+                    workstation.line.end();
                     frame = f;
                 }
             }
@@ -480,6 +564,9 @@ impl State {
         frame: WorkstationFrame,
         upload_base: &str,
     ) -> Vec<RelayFrame> {
+        if let Some(Line::Up(connection)) = self.workstations.get_mut(workstation_id).map(|w| &mut w.line) {
+            connection.heard_at_unix_ms = now;
+        }
         self.prune(now);
         // A relay from before these frames answers `bad_request` to a frame
         // it does not know, and to a member it does not know how to carry.
@@ -487,6 +574,7 @@ impl State {
             WorkstationFrame::DecisionAck { .. } => Some("decision.ack"),
             WorkstationFrame::MessageSend { .. } => Some("message.send"),
             WorkstationFrame::MessageAck { .. } => Some("message.ack"),
+            WorkstationFrame::LiveActivityUpdate { .. } => Some("live_activity.update"),
             WorkstationFrame::EventResolved { deliveries, .. } if !deliveries.is_empty() => {
                 Some("event.resolved with deliveries")
             }
@@ -520,19 +608,13 @@ impl State {
                 }
                 Vec::new()
             }
-            WorkstationFrame::EventSend { event_id, kind, urgency, expires_at_unix_ms, deliveries, live_activity } => {
+            WorkstationFrame::EventSend { event_id, kind, urgency, expires_at_unix_ms, deliveries } => {
                 match self.event_send(now, workstation_id, &event_id, kind, expires_at_unix_ms, deliveries) {
                     Ok(pushed) => {
                         for (device_id, bytes, service) in pushed {
                             self.log.line(format!(
                                 "would push to {device_id} via {service}: event {event_id} kind={kind:?} \
                                  urgency={urgency:?} ciphertext={bytes} bytes"
-                            ));
-                        }
-                        if let Some(state) = live_activity {
-                            self.log.line(format!(
-                                "would update Live Activity: status={:?} pending={} running={}",
-                                state.status, state.pending_count, state.running_count
                             ));
                         }
                         vec![RelayFrame::EventAccepted { event_id, quota: self.quota(workstation_id) }]
@@ -560,6 +642,9 @@ impl State {
                     Ok(()) => vec![RelayFrame::MessageAccepted { message_id }],
                     Err(refusal) => vec![error(refusal.code, &refusal.message, &message_id)],
                 }
+            }
+            WorkstationFrame::LiveActivityUpdate { needed, states } => {
+                self.live_activity_update(workstation_id, needed, states)
             }
             WorkstationFrame::DecisionAck { seq } => {
                 self.decision_ack(workstation_id, seq);
@@ -757,6 +842,48 @@ impl State {
             entry.link = Link::Paired;
         }
         self.log.line(format!("device {}: paired with workstation {workstation_id}", device.device_id));
+        self.wanted_may_have_changed(workstation_id);
+        Vec::new()
+    }
+
+    // ----- the card -----
+
+    /// The newest state of a device's workstation, as the device gets it.
+    fn card_entry(&self, now: u64, device_id: &str) -> Option<CardEntry> {
+        let workstation = self.workstations.get(&self.devices.get(device_id)?.workstation_id)?;
+        let state = workstation.cards.get(device_id)?.full.clone();
+        Some(CardEntry { state, away_since_unix_ms: workstation.line.away_since(now) })
+    }
+
+    /// Takes the newest states for the card. The frame is the whole truth:
+    /// what it does not name is dropped. A state for a device that does not
+    /// want the card, or not any more, is left out without a word: the
+    /// workstation may not have read yet that this changed.
+    fn live_activity_update(
+        &mut self,
+        workstation_id: &str,
+        needed: bool,
+        states: Vec<DeviceCardState>,
+    ) -> Vec<RelayFrame> {
+        if let Err(problem) = validate_card_update(needed, &states) {
+            return vec![RelayFrame::Error {
+                code: ErrorCode::BadRequest,
+                message: problem.to_string(),
+                reference: None,
+            }];
+        }
+        let wanted = self.wanted_cards(workstation_id);
+        let Some(workstation) = self.workstations.get_mut(workstation_id) else { return Vec::new() };
+        workstation.cards = states
+            .into_iter()
+            .filter(|state| wanted.contains(&state.device_id))
+            .map(|state| (state.device_id.clone(), state))
+            .collect();
+        self.log.line(format!(
+            "workstation {workstation_id}: card needed={needed}, would update it on {} of {} device(s) that want it",
+            workstation.cards.len(),
+            wanted.len()
+        ));
         Vec::new()
     }
 
@@ -1072,7 +1199,7 @@ impl State {
         let sent = self
             .workstations
             .get(&workstation_id)
-            .and_then(|w| w.connection.as_ref())
+            .and_then(|w| w.line.connection())
             .is_some_and(|connection| connection.tx.try_send(frame).is_ok());
         if !sent {
             self.device_mut(device_id)?.broken_for_workstation = Some(notice);
@@ -1127,12 +1254,14 @@ impl State {
         if !fits_key {
             return Err(Refusal::new(ErrorCode::NotFound, "the push subscription was made for another key"));
         }
+        let workstation_id = device.workstation_id.clone();
         match push_registration_order(device.push_set_at_unix_ms, device.push.as_ref(), timestamp, &push) {
             PushRegistrationOrder::Newer => {
                 let line = describe_push(device_id, &push);
                 device.push = Some(push);
                 device.push_set_at_unix_ms = timestamp;
                 self.log.line(line);
+                self.wanted_may_have_changed(&workstation_id);
                 Ok(())
             }
             PushRegistrationOrder::Same => Ok(()),
@@ -1150,6 +1279,7 @@ impl State {
         after: u64,
     ) -> Result<DeviceEventsResponse, Refusal> {
         self.prune(now);
+        let live_activity = self.card_entry(now, device_id);
         let device = self.device_mut(device_id)?;
         // `after` is the highest place the phone has handled. An entry that
         // is not an event, at or before it, has been fetched: it is not
@@ -1175,6 +1305,7 @@ impl State {
             paired: device.link == Link::Paired,
             pairing_reveal: device.pairing_reveal.clone(),
             session_broken: device.broken_from_workstation.clone(),
+            live_activity,
         })
     }
 
@@ -1273,10 +1404,10 @@ impl State {
     /// there is one. What is not handed over goes out at the next login.
     fn pass_on(&mut self, workstation_id: &str, frame: RelayFrame) -> bool {
         let Some(workstation) = self.workstations.get_mut(workstation_id) else { return false };
-        let sent = workstation.connection.as_ref().is_some_and(|connection| connection.tx.try_send(frame).is_ok());
+        let sent = workstation.line.connection().is_some_and(|connection| connection.tx.try_send(frame).is_ok());
         if !sent {
             // The socket is gone or not reading. Treat it as disconnected.
-            workstation.connection = None;
+            workstation.line.end();
         }
         sent
     }
@@ -1411,16 +1542,18 @@ impl State {
 fn describe_push(device_id: &str, push: &PushRegistration) -> String {
     let present = |token: &Option<String>| if token.is_some() { "present" } else { "absent" };
     let app = |app_id: &Option<String>| app_id.clone().unwrap_or_else(|| "absent".into());
+    let wanted = |card: bool| if card { "wanted" } else { "no" };
     let fields = match push {
         PushRegistration::Apns { token, app_id, live_activity, environment } => format!(
-            "service=apns token={} app_id={} start_token={} updates={} environment={environment:?}",
+            "service=apns token={} app_id={} card={} start_token={} updates={} environment={environment:?}",
             present(token),
             app(app_id),
-            present(&live_activity.start_token),
-            live_activity.updates.len()
+            wanted(live_activity.is_some()),
+            live_activity.as_ref().map_or("absent", |tokens| present(&tokens.start_token)),
+            live_activity.as_ref().map_or(0, |tokens| tokens.updates.len())
         ),
-        PushRegistration::Fcm { token, app_id } => {
-            format!("service=fcm token={} app_id={}", present(token), app(app_id))
+        PushRegistration::Fcm { token, app_id, live_activity } => {
+            format!("service=fcm token={} app_id={} card={}", present(token), app(app_id), wanted(*live_activity))
         }
         // The endpoint holds the subscription's capability: only its host
         // is written.
@@ -1514,7 +1647,6 @@ mod tests {
                 .iter()
                 .map(|d| Delivery { device_id: (*d).to_owned(), ciphertext: event.as_bytes().to_vec() })
                 .collect(),
-            live_activity: None,
         };
         let mut replies = state.handle_frame(now, workstation, frame, "");
         assert_eq!(replies.len(), 1);
@@ -1543,9 +1675,11 @@ mod tests {
         let mut state = new_state(settings());
         let (tx, _rx) = mpsc::channel(4);
         let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx.clone()).unwrap();
-        assert!(
-            matches!(&frames[..], [RelayFrame::HelloAck { tier, devices, .. }] if tier == "dev" && devices.is_empty())
-        );
+        let [RelayFrame::HelloAck { tier, devices, .. }, RelayFrame::LiveActivityWanted { device_ids }] = &frames[..]
+        else {
+            panic!("{frames:?}")
+        };
+        assert!(tier == "dev" && devices.is_empty() && device_ids.is_empty());
         let refused = state.hello(T0, "wks_1", &[2; 32], tx.clone()).unwrap_err();
         assert_eq!(refused.code, ErrorCode::Unauthorized);
         assert!(state.hello(T0, "wks_1", &[1; 32], tx.clone()).is_ok());
@@ -1564,9 +1698,9 @@ mod tests {
         assert!(matches!(rx1.try_recv(), Err(mpsc::error::TryRecvError::Disconnected)));
         // The old task's late disconnect must not unregister the new one.
         state.disconnect("wks_1", first);
-        assert!(state.workstations["wks_1"].connection.is_some());
+        assert!(state.workstations["wks_1"].line.connection().is_some());
         state.disconnect("wks_1", second);
-        assert!(state.workstations["wks_1"].connection.is_none());
+        assert!(state.workstations["wks_1"].line.connection().is_none());
     }
 
     #[test]
@@ -1737,7 +1871,8 @@ mod tests {
         // With its own key, at the same workstation and at another one: a
         // key is for one pairing.
         let mut with_push = complete(DEV_A.as_str(), 7);
-        with_push.push = Some(PushRegistration::Fcm { token: Some("other".into()), app_id: None });
+        with_push.push =
+            Some(PushRegistration::Fcm { token: Some("other".into()), app_id: None, live_activity: false });
         assert_eq!(state.pair_complete(T0, &slot, with_push.clone()).unwrap_err().code, ErrorCode::BadRequest);
         let other = open_slot(&mut state, T0, "wks_2");
         assert_eq!(state.pair_complete(T0, &other, with_push).unwrap_err().code, ErrorCode::BadRequest);
@@ -2388,7 +2523,7 @@ mod tests {
         state.decision(T0, DEV_A.as_str(), "evt_1", vec![1]).unwrap();
         let (tx, _rx) = mpsc::channel(16);
         let (_, frames) = state.hello(T0 + 2000, "wks_1", &[1; 32], tx).unwrap();
-        assert_eq!(frames.len(), 1, "only hello_ack: {frames:?}");
+        assert_eq!(frames.len(), 2, "only hello_ack and who wants the card: {frames:?}");
     }
 
     #[test]
@@ -2529,11 +2664,11 @@ mod tests {
         let (tx, _rx) = mpsc::channel(16);
         let public = latch_crypto::keys::SigningIdentity::from_bytes(&[1; 32]).public();
         let (_, frames) = state.hello(T0, "wks_1", &public, tx).unwrap();
-        assert_eq!(frames.len(), 2);
+        assert_eq!(frames.len(), 3);
         assert_eq!(frames[1], RelayFrame::SessionBroken { device_id: device.clone(), notice: newer });
         // Delivered once.
         let (tx, _rx2) = mpsc::channel(16);
-        assert_eq!(state.hello(T0, "wks_1", &public, tx).unwrap().1.len(), 1);
+        assert_eq!(state.hello(T0, "wks_1", &public, tx).unwrap().1.len(), 2);
     }
 
     #[test]
@@ -2681,7 +2816,7 @@ mod tests {
 
     #[test]
     fn a_late_request_cannot_put_an_old_push_registration_back() {
-        let fcm = |token: &str| PushRegistration::Fcm { token: Some(token.into()), app_id: None };
+        let fcm = |token: &str| PushRegistration::Fcm { token: Some(token.into()), app_id: None, live_activity: false };
         let mut state = new_state(settings());
         let mut rx = connect(&mut state, "wks_1", 1);
         // The pairing request registers "none". It carries no timestamp.
@@ -2747,16 +2882,176 @@ mod tests {
         let apns = PushRegistration::Apns {
             token: Some("secret-token".into()),
             app_id: Some("com.example.app".into()),
-            live_activity: LiveActivityTokens {
+            live_activity: Some(LiveActivityTokens {
                 start_token: Some("secret-start".into()),
                 updates: vec![LiveActivityUpdate { activity_id: "act_1".into(), token: "secret-update".into() }],
-            },
+            }),
             environment: None,
         };
         let line = describe_push("dev_1", &apns);
         assert!(line.contains("token=present") && line.contains("com.example.app"), "{line}");
         assert!(line.contains("start_token=present") && line.contains("updates=1"), "{line}");
         assert!(!line.contains("secret-"), "{line}");
+    }
+
+    fn card_state(device_id: &str, byte: u8) -> DeviceCardState {
+        DeviceCardState {
+            device_id: device_id.to_owned(),
+            full: vec![byte; latch_proto::card::SEALED_CARD_FULL_LEN],
+            short: vec![byte; latch_proto::card::SEALED_CARD_SHORT_LEN],
+        }
+    }
+
+    fn card_update(states: Vec<DeviceCardState>) -> WorkstationFrame {
+        WorkstationFrame::LiveActivityUpdate { needed: true, states }
+    }
+
+    fn fcm(live_activity: bool) -> PushRegistration {
+        PushRegistration::Fcm { token: None, app_id: None, live_activity }
+    }
+
+    /// The state a device gets: its first byte, and since when the
+    /// workstation is away.
+    fn card_of(state: &mut State, now: u64, device_id: &str) -> Option<(u8, Option<u64>)> {
+        let entry = state.device_events(now, device_id, 0).unwrap().live_activity?;
+        assert_eq!(entry.state.len(), latch_proto::card::SEALED_CARD_FULL_LEN);
+        Some((entry.state[0], entry.away_since_unix_ms))
+    }
+
+    #[test]
+    fn a_workstation_hears_who_wants_the_card_after_a_login_and_at_every_change() {
+        let mut state = new_state(settings());
+        let (a, b) = (DEV_A.as_str(), DEV_B.as_str());
+        let wanted = |ids: &[&str]| RelayFrame::LiveActivityWanted {
+            device_ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+        };
+        let mut rx = connect(&mut state, "wks_1", 1);
+        // A phone that says so while it pairs counts once it is accepted.
+        let slot = open_slot(&mut state, T0, "wks_1");
+        state.pair_complete(T0, &slot, PairCompleteRequest { push: Some(fcm(true)), ..complete(a, 7) }).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(RelayFrame::PairCompleted { .. })));
+        assert!(rx.try_recv().is_err());
+        let accept = WorkstationFrame::PairAccept { slot_id: slot, device: device(a, 7) };
+        assert!(state.handle_frame(T0, "wks_1", accept, "").is_empty());
+        assert_eq!(rx.try_recv(), Ok(wanted(&[a])));
+        // One that does not want it is no change, nor is a new token.
+        pair(&mut state, &mut rx, "wks_1", b, 8);
+        state.set_push(T0, b, T0 + 1, fcm(false)).unwrap();
+        let token = PushRegistration::Fcm { token: Some("t".into()), app_id: None, live_activity: true };
+        state.set_push(T0, a, T0 + 1, token).unwrap();
+        assert!(rx.try_recv().is_err());
+        state.set_push(T0, b, T0 + 2, fcm(true)).unwrap();
+        let mut both = [a, b];
+        both.sort();
+        assert_eq!(rx.try_recv(), Ok(wanted(&both)));
+        // A change while the workstation is away is in the first word of the
+        // next login, which is the last of its frames.
+        drop(rx);
+        state.set_push(T0, a, T0 + 3, PushRegistration::None).unwrap();
+        let (tx, mut rx) = mpsc::channel(16);
+        let (_, frames) = state.hello(T0, "wks_1", &[1; 32], tx).unwrap();
+        assert_eq!(frames.last(), Some(&wanted(&[b])));
+        state.handle_frame(T0, "wks_1", WorkstationFrame::DeviceRevoke { device_id: b.into() }, "");
+        assert_eq!(rx.try_recv(), Ok(wanted(&[])));
+        // An older relay says nothing.
+        let mut old = new_state(Settings { new_frames: false, ..settings() });
+        let (tx, _rx) = mpsc::channel(16);
+        let (_, frames) = old.hello(T0, "wks_1", &[1; 32], tx).unwrap();
+        assert!(matches!(frames.as_slice(), [RelayFrame::HelloAck { features, .. }] if features.is_empty()));
+        let replies = old.handle_frame(T0, "wks_1", card_update(vec![]), "");
+        assert_eq!(error_code(&replies[0]), ErrorCode::BadRequest);
+    }
+
+    #[test]
+    fn the_newest_states_replace_all_that_were_there() {
+        let mut state = new_state(settings());
+        let (a, b, c) = (DEV_A.as_str(), DEV_B.as_str(), DEV_C.as_str());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        let mut other = connect(&mut state, "wks_2", 2);
+        for (id, key) in [(a, 7), (b, 8)] {
+            pair(&mut state, &mut rx, "wks_1", id, key);
+            state.set_push(T0, id, T0 + 1, fcm(true)).unwrap();
+            assert!(matches!(rx.try_recv(), Ok(RelayFrame::LiveActivityWanted { .. })));
+        }
+        pair(&mut state, &mut other, "wks_2", c, 9);
+        state.set_push(T0, c, T0 + 1, fcm(true)).unwrap();
+        assert_eq!(card_of(&mut state, T0, a), None);
+
+        // Another workstation's device gets nothing from this one.
+        let all = vec![card_state(a, 1), card_state(b, 1), card_state(c, 1)];
+        assert!(state.handle_frame(T0, "wks_1", card_update(all), "").is_empty(), "no answer when all is well");
+        assert_eq!([a, b, c].map(|id| card_of(&mut state, T0, id)), [Some((1, None)), Some((1, None)), None]);
+        assert!(state.handle_frame(T0, "wks_1", card_update(vec![card_state(a, 2)]), "").is_empty());
+        assert_eq!([a, b].map(|id| card_of(&mut state, T0, id)), [Some((2, None)), None]);
+
+        // A frame that is refused changes nothing.
+        let twice = card_update(vec![card_state(a, 3), card_state(a, 3)]);
+        let mut cut = card_state(a, 3);
+        cut.short.pop();
+        let not_needed = WorkstationFrame::LiveActivityUpdate { needed: false, states: vec![card_state(a, 3)] };
+        for bad in [twice, card_update(vec![cut]), not_needed] {
+            assert_eq!(error_code(&state.handle_frame(T0, "wks_1", bad, "")[0]), ErrorCode::BadRequest);
+        }
+        assert_eq!(card_of(&mut state, T0, a), Some((2, None)));
+
+        // Not wanted any more, and wanted again: the old state is gone.
+        state.set_push(T0, a, T0 + 2, fcm(false)).unwrap();
+        assert_eq!(card_of(&mut state, T0, a), None);
+        state.handle_frame(T0, "wks_1", card_update(vec![card_state(a, 4)]), "");
+        state.set_push(T0, a, T0 + 3, fcm(true)).unwrap();
+        assert_eq!(card_of(&mut state, T0, a), None);
+        // The workstation says that no card is needed.
+        state.handle_frame(T0, "wks_1", card_update(vec![card_state(a, 5)]), "");
+        let not_needed = WorkstationFrame::LiveActivityUpdate { needed: false, states: Vec::new() };
+        state.handle_frame(T0, "wks_1", not_needed, "");
+        assert_eq!(card_of(&mut state, T0, a), None);
+    }
+
+    #[test]
+    fn the_states_of_a_workstation_that_is_away_say_so_and_last_an_hour() {
+        let (tx, _rx) = mpsc::channel(16);
+        let mut state = new_state(settings());
+        let mut rx = connect(&mut state, "wks_1", 1);
+        let a = DEV_A.as_str();
+        pair(&mut state, &mut rx, "wks_1", a, 7);
+        state.set_push(T0, a, T0 + 1, fcm(true)).unwrap();
+        let said = T0 + 1000;
+        state.handle_frame(said, "wks_1", card_update(vec![card_state(a, 1)]), "");
+        // Silent for longer than its pings allow, on a connection that
+        // nobody closed.
+        assert_eq!(card_of(&mut state, said + AWAY_AFTER_MS - 1, a), Some((1, None)));
+        assert_eq!(card_of(&mut state, said + AWAY_AFTER_MS, a), Some((1, Some(said))));
+        // Any frame shows that it is there.
+        let heard = said + AWAY_AFTER_MS + 1000;
+        state.handle_frame(heard, "wks_1", WorkstationFrame::Ping { t: 1 }, "");
+        assert_eq!(card_of(&mut state, heard, a), Some((1, None)));
+        // Its connection ends.
+        let Some(id) = state.workstations["wks_1"].line.connection().map(|c| c.id) else { panic!("connected") };
+        state.disconnect("wks_1", id);
+        assert_eq!(card_of(&mut state, heard, a), Some((1, Some(heard))));
+        assert_eq!(card_of(&mut state, heard + CARD_KEEP_MS - 1, a), Some((1, Some(heard))));
+        // It is back: the state holds until it says another.
+        let back = heard + CARD_KEEP_MS - 1;
+        let (id, _) = state.hello(back, "wks_1", &[1; 32], tx).unwrap();
+        assert_eq!(card_of(&mut state, back, a), Some((1, None)));
+        state.disconnect("wks_1", id);
+        assert_eq!(card_of(&mut state, back + CARD_KEEP_MS, a), None);
+    }
+
+    #[test]
+    fn the_card_costs_nothing_and_is_no_event() {
+        let mut state = new_state(Settings { pushes_limit: Some(1), ..settings() });
+        let mut rx = connect(&mut state, "wks_1", 1);
+        let a = DEV_A.as_str();
+        pair(&mut state, &mut rx, "wks_1", a, 7);
+        state.set_push(T0, a, T0 + 1, fcm(true)).unwrap();
+        for byte in 1..50 {
+            assert!(state.handle_frame(T0, "wks_1", card_update(vec![card_state(a, byte)]), "").is_empty());
+        }
+        assert!(state.device_events(T0, a, 0).unwrap().events.is_empty());
+        let reply = send(&mut state, T0, "wks_1", "evt_1", &[a], T0 + 60_000);
+        assert!(matches!(reply, RelayFrame::EventAccepted { quota, .. } if quota.pushes_used == 1));
+        assert_eq!(state.device_events(T0, a, 0).unwrap().events[0].seq, 1);
     }
 
     fn web_push(key_id: &str) -> PushRegistration {
@@ -2771,7 +3066,7 @@ mod tests {
     #[test]
     fn a_subscription_for_another_key_is_refused_and_changes_nothing() {
         let current = crate::development_web_push_key().key_id;
-        let fcm = PushRegistration::Fcm { token: Some("t".into()), app_id: None };
+        let fcm = PushRegistration::Fcm { token: Some("t".into()), app_id: None, live_activity: false };
         let mut state = new_state(settings());
         let mut rx = connect(&mut state, "wks_1", 1);
 

@@ -161,6 +161,33 @@ the `Topic` of a Web Push request.
 | A new request, `GET /v1/push/web-key` | — | Not signed. `{"key_id":…,"public_key":…}`: the key a browser subscribes with, or 404 when the relay sends no pushes to browsers ([05-phone-api.md](05-phone-api.md#get-v1pushweb-key)) |
 | A new request, `GET /v1/events/{event_id}` | — | Signed. The one event a push left out, as an entry of the events answer, or 404 ([05-phone-api.md](05-phone-api.md#get-v1eventsevent_id)) |
 
+### Changed after `0.1.0-alpha.2`
+
+These changes were made to version 1 after the tag `v0.1.0-alpha.2`, without a
+new number. They are about one thing, the card that a phone shows on its lock
+screen while agents work. **Everything else works between a program from that tag
+and a newer one**: pairing, requests, decisions, results and stops. A card needs a
+new workstation, a new relay and a new app.
+
+No signing input changed. There are two new labels: `latch/v1/card-key`, the HKDF
+info for the card key, and `latch/v1/card`, for the associated data of a sealed
+state.
+
+| Change | At `0.1.0-alpha.2` | Now |
+|:--|:--|:--|
+| The state of the agents, for a Live Activity | Cleartext, in `event.send`: `live_activity {status, pending_count, running_count, oldest_expires_at_unix_ms?}`. The text gave as the reason that iOS shows an update without running any code of the app. That is not so: the app's own extension draws it | **Encrypted for each device**, in a frame of its own. Nothing about the agents is readable but whether a card is needed ([05-phone-api.md](05-phone-api.md#the-card)) |
+| `event.send` | `live_activity`, and a `kind` `live_activity` | Both are gone. A relay ignores the field, as any it does not know, and refuses the kind. The reference workstation never sent either. The same `kind` is gone from the events answer |
+| A key for the card | — | `card_key`, 32 bytes, derived at pairing next to the session identifier. **A pairing from before has none and cannot get one**: that phone shows no card until it pairs again. Everything else of the pairing goes on ([01-pairing.md](01-pairing.md#key-derivation)). The stored session has a new optional field, `card_key`, under the same `state_version` |
+| The sealed state | — | XChaCha20-Poly1305 under the card key, always 1193 bytes in the full form and 297 in the short one ([03-envelope.md](03-envelope.md#the-sealed-state-of-the-card)) |
+| What a state says | `running`, `waiting_for_you`, `blocked`, `done` | Also `unknown`, with `since_unix_ms`, and every status that a phone does not know is read as it. Every state has its own time, `said_at_unix_ms`. `first_expires_at_unix_ms` takes the place of `oldest_expires_at_unix_ms`: the oldest request need not be the first to run out. `work_began_at_unix_ms` is required while agents work. `done` says since when |
+| The question on the card | Any text of the user was forbidden in the state | With `waiting_for_you` the full form can hold the request that waits longest, whole or with a word that says what is missing. A phone may offer `DENY` for it, and `APPROVE` under the rule of its notifications. **No new kind of decision, and no other check** ([05-phone-api.md](05-phone-api.md#answering-from-the-card)) |
+| New frames: `live_activity.update` and `live_activity.wanted` | — | The workstation says how its agents are, whole each time, and the relay which devices want to know. For a relay that names the new feature `live_activity`. No queue and no quota ([02-relay.md](02-relay.md#the-card-on-a-phones-lock-screen)). A workstation from before ignores `live_activity.wanted` and notes it in its log |
+| The events answer | — | A new optional member, `live_activity {state, away_since_unix_ms?}` ([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq)) |
+| `PushRegistration`, `apns` | `live_activity` without a member was the same as leaving it out | That it is there says that the user wants the card, also when it is empty |
+| `PushRegistration`, `fcm` | `live_activity` was refused | An empty object when the user wants the card. **A relay from before answers it with 400 `bad_request`**, and holds what it held. An app that gets that answer registers again without the member and shows no card |
+| Pushes about the card | "Apple's format, not defined here" | What `content-state` holds, for up to five workstations at once, and a data message with `k` = `card` for Android ([05-phone-api.md](05-phone-api.md#pushes-about-the-card)) |
+| How often a workstation sends `ping` | Not said. The reference workstation: every 30 seconds | At least every 30 seconds. A relay that hears nothing for 90 seconds tells the phones that the workstation is away ([02-relay.md](02-relay.md#when-a-workstation-is-away)) |
+
 ## Local protocol version 1
 
 `LOCAL_PROTOCOL_VERSION` goes from 0 to 1. This is the protocol between
@@ -196,5 +223,16 @@ Compatible (a field that may be left out, with the old behaviour when it is):
 | `gate` answer: `stop_run` | The user asked for the whole run to stop. Left out, `false` |
 | `agent.agent_id`, `agent.agent_type` | Name a sub-agent |
 | `diff` in `gate` | The new optional fields of a diff summary ([07-events.md](07-events.md#diff_summary)). An inline patch over the protocol's limit (`INLINE_PATCH_MAX_BYTES`) is not sent to the phone; the summary then says `patch_omitted` |
+
+Added after `0.1.0-alpha.2`, all compatible, and the version stays 1. Another
+number would make every hook refuse a daemon from the release before or after it,
+and a hook without an answer lets the action run:
+
+| Change | Meaning |
+|:--|:--|
+| A new request, `run` | An adapter reports when a turn begins and ends and when the harness asks its user something. A daemon that does not know it answers `bad_request`, and the adapter goes on ([06-local.md](06-local.md#run)) |
+| `gate.run`, `notify.run` | Which turn the call or the notice belongs to, and whether the adapter hears of every end |
+| `status`: `agents`, `not_followed` | How the agents are, as the phones are told, and the harnesses of which that cannot be said |
+| `card_needs_pairing` in each entry of `devices` | The phone wants the card and has to pair again for it |
 
 Stated, and not changed: `pair.confirm` with `accept: false` answers `ok`.

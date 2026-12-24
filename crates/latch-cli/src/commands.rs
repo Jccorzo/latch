@@ -1,6 +1,8 @@
 //! `latch status`, `latch devices`, `latch approve` and `latch deny`.
 
+use latch_adapters::claude;
 use latch_adapters::hooklog::format_utc;
+use latch_proto::card::{CardState, CardWork};
 use latch_proto::event::RiskLevel;
 use latch_proto::local::{
     AwayReason, DeviceSummary, Operation, Outcome, PendingSummary, RelayDisconnectReason, RelayProblem,
@@ -9,6 +11,7 @@ use serde_json::json;
 
 use crate::daemon::{since_then, unexpected, until, Daemon, LOCAL_WAIT, RELAY_WAIT};
 use crate::duration;
+use crate::harness::find_claude;
 use crate::ui::{safe, safe_short, wire_name, Failure, Tone, Ui};
 
 /// Longest command shown in a list, in characters.
@@ -77,6 +80,10 @@ pub fn status(ui: &Ui, json: bool) -> Result<(), Failure> {
             ui.line(format!("  {}", device_line(device)));
         }
     }
+    row("Agents", agents_line(status.agents.as_ref()));
+    for harness in &status.not_followed {
+        row("Not followed", format!("{}: {}", safe_short(harness, 80), why_not_followed(harness)));
+    }
     if status.pending.is_empty() {
         row("Pending", "nothing".into());
     } else {
@@ -106,6 +113,39 @@ pub fn status(ui: &Ui, json: bool) -> Result<(), Failure> {
     };
     row("Quota", quota);
     Ok(())
+}
+
+/// How the agents on this computer are: what a phone's card says of it.
+fn agents_line(agents: Option<&CardState>) -> String {
+    let ago = |unix_ms: u64| duration::format(since_then(unix_ms));
+    let at_work = |count: u32, began: u64| format!("{count} at work, for {}", ago(began));
+    match agents.map(|agents| &agents.work) {
+        None => "none was heard of lately".into(),
+        Some(CardWork::WaitingForYou { running_count, work_began_at_unix_ms, .. }) => {
+            format!("{}, and a request waits for a decision", at_work(*running_count, *work_began_at_unix_ms))
+        }
+        Some(CardWork::Blocked { running_count, work_began_at_unix_ms }) => {
+            format!("{}, and one asked something on this computer", at_work(*running_count, *work_began_at_unix_ms))
+        }
+        Some(CardWork::Running { running_count, work_began_at_unix_ms }) => {
+            at_work(*running_count, *work_began_at_unix_ms)
+        }
+        Some(CardWork::Unknown { since_unix_ms, .. }) => format!("not known since {} ago", ago(*since_unix_ms)),
+        Some(CardWork::Done { since_unix_ms }) => format!("none at work, the last stopped {} ago", ago(*since_unix_ms)),
+    }
+}
+
+/// Why the daemon can't say whether the agents of a harness work, and what
+/// to do about it.
+fn why_not_followed(harness: &str) -> String {
+    if harness != claude::HARNESS {
+        return "Latch does not hear of every end of its runs, so phones can't show whether they work".into();
+    }
+    find_claude().follow_problem().unwrap_or_else(|| {
+        "a session is older than the daemon or than Latch's hooks. It is followed from its next prompt on; when that \
+         does not help, restart it"
+            .into()
+    })
 }
 
 /// What is wrong with the relay, for `latch status` and `latch doctor`.
@@ -205,6 +245,9 @@ fn device_line(device: &DeviceSummary) -> String {
     // sends. Only a new pairing mends that.
     let broken = match device.broken_since_unix_ms {
         Some(since) => format!("  BROKEN since {}: pair this phone again with `latch pair`", day(since)),
+        None if device.card_needs_pairing => {
+            "  paired before phones could show the agents: pair it again with `latch pair` for that".into()
+        }
         None => String::new(),
     };
     format!(

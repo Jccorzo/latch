@@ -13,6 +13,7 @@ use std::time::Duration;
 use latch_crypto::keys::SigningIdentity;
 use latch_crypto::notice::{check_session_broken, sign_session_broken};
 use latch_crypto::session::Role;
+use latch_proto::card::{CardQuestion, CardRequest, CardState, CardWork, CARD_DEVICES_MAX};
 use latch_proto::decision::{DecisionKind, UserPresence};
 use latch_proto::event::RiskLevel;
 use latch_proto::ids::{new_id, unix_ms, DEVICE_PREFIX, EVENT_PREFIX, MESSAGE_PREFIX, SLOT_PREFIX, WORKSTATION_PREFIX};
@@ -23,9 +24,9 @@ use latch_proto::phone::{
     WorkstationMessage, LIVE_ACTIVITY_UPDATES_MAX, MAX_CLOCK_SKEW_MS, PUSH_APP_ID_MAX_BYTES, PUSH_TOKEN_MAX_BYTES,
 };
 use latch_proto::relay::{
-    Delivery, DeliveryKind, ErrorCode, RelayFrame, WorkstationFrame, FEATURE_COMMANDS, FEATURE_DECISION_ACK,
-    FEATURE_MESSAGES, FEATURE_RESULTS, FRAMES_BEFORE_CLOSE, MAX_MESSAGE_LIFETIME_MS, MAX_UNACKNOWLEDGED_DECISIONS,
-    MIN_FRAMES_AT_ONCE,
+    Delivery, DeliveryKind, DeviceCardState, ErrorCode, RelayFrame, Urgency, WorkstationFrame, FEATURE_COMMANDS,
+    FEATURE_DECISION_ACK, FEATURE_LIVE_ACTIVITY, FEATURE_MESSAGES, FEATURE_RESULTS, FRAMES_BEFORE_CLOSE,
+    MAX_MESSAGE_LIFETIME_MS, MAX_UNACKNOWLEDGED_DECISIONS, MIN_FRAMES_AT_ONCE,
 };
 use latch_proto::PROTOCOL_VERSION;
 use sha2::{Digest, Sha256};
@@ -258,6 +259,26 @@ pub(crate) const CASES: &[Case] = &[
         "A phone's session-broken notice is checked and passed to the workstation, now or at its next login",
         notice_from_phone
     ),
+    case!(
+        "card.wanted",
+        "A workstation hears which devices want the card: as the last frame of a login, and at every change",
+        card_wanted
+    ),
+    case!(
+        "card.states",
+        "A sealed state is in the events answer of its device, unchanged, until the next one or none is needed",
+        card_states
+    ),
+    case!(
+        "card.refusals",
+        "An update of the card that breaks a rule is refused, and the state before it stays",
+        card_refusals
+    ),
+    case!(
+        "card.away",
+        "While a workstation is away, its last state is handed out with the time it was last heard",
+        card_away
+    ),
     case!("quota.limit", "event.send is refused with quota_exceeded at the limit", quota_limit),
     case!(
         "limits.oversize_http_body",
@@ -353,6 +374,294 @@ async fn is_paired(phone: &Phone) -> Result<bool, String> {
     Ok(events.paired)
 }
 
+// ----- the card -----
+
+/// Registers a phone that wants the card, or does not any more.
+async fn want_card(phone: &Phone, wants: bool) -> Result<(), String> {
+    let push = PushRegistration::Fcm { token: None, app_id: None, live_activity: wants };
+    let body = serde_json::to_vec(&push).expect("registrations serialise");
+    let path = format!("/v1/devices/{}/push-token", phone.device_id);
+    let response = phone.signed("PUT", &path, body).await?;
+    if response.ok() {
+        Ok(())
+    } else {
+        Err(format!("a registration with live_activity={wants} was refused: {}", response.describe()))
+    }
+}
+
+/// The lists of the `live_activity.wanted` frames among `frames`.
+fn wanted_lists(frames: &[RelayFrame]) -> Vec<&Vec<String>> {
+    frames
+        .iter()
+        .filter_map(|frame| match frame {
+            RelayFrame::LiveActivityWanted { device_ids } => Some(device_ids),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Waits for the next `live_activity.wanted` and checks whom it names.
+async fn expect_wanted(workstation: &mut Workstation, devices: &[&Phone], when: &str) -> Result<(), String> {
+    let mut named = workstation
+        .wait_for("live_activity.wanted", |frame| match frame {
+            RelayFrame::LiveActivityWanted { device_ids } => Some(device_ids.clone()),
+            _ => None,
+        })
+        .await
+        .map_err(|e| format!("{when}: {e}"))?;
+    let mut expected: Vec<String> = devices.iter().map(|phone| phone.device_id.clone()).collect();
+    named.sort();
+    expected.sort();
+    if named == expected {
+        Ok(())
+    } else {
+        Err(format!("{when}: live_activity.wanted names {named:?}, not {expected:?}"))
+    }
+}
+
+/// A state for one phone, sealed by its workstation.
+fn card_state(workstation: &Workstation, phone: &Phone, pending: bool) -> Result<DeviceCardState, String> {
+    let now = workstation.relay_now();
+    let work = if pending {
+        let event = workstation.approval_event(Duration::from_secs(60), RiskLevel::Low);
+        CardWork::WaitingForYou {
+            pending_count: 1,
+            first_expires_at_unix_ms: event.integrity.expires_at_unix_ms,
+            running_count: 1,
+            work_began_at_unix_ms: now,
+            question: CardQuestion::Asked(Box::new(CardRequest::of(&event))),
+        }
+    } else {
+        CardWork::Running { running_count: 1, work_began_at_unix_ms: now }
+    };
+    let device = workstation.devices.get(&phone.device_id).ok_or("no session with the phone")?;
+    let key = device.session.card_key().ok_or("the pairing gave no card key")?;
+    let sealed = key.seal(&CardState { said_at_unix_ms: now, work }).map_err(|e| e.to_string())?;
+    Ok(DeviceCardState { device_id: phone.device_id.clone(), full: sealed.full, short: sealed.short })
+}
+
+/// Sends an update of the card and returns what the relay sent before it
+/// had handled it.
+async fn update_card(
+    workstation: &mut Workstation,
+    needed: bool,
+    states: Vec<DeviceCardState>,
+) -> Result<Vec<RelayFrame>, String> {
+    workstation.send(&WorkstationFrame::LiveActivityUpdate { needed, states }).await?;
+    workstation.frames_until_pong().await
+}
+
+/// Checks the card in a device's events answer: this sealed state, or none.
+/// Returns since when the workstation is said to be away.
+async fn expect_card(phone: &Phone, expected: Option<&[u8]>, when: &str) -> Result<Option<u64>, String> {
+    let entry = phone.events(0).await?.live_activity;
+    let got = entry.as_ref().map(|entry| entry.state.as_slice());
+    if got != expected {
+        let what = |state: Option<&[u8]>| state.map_or("none".to_owned(), |state| format!("one of {}", state.len()));
+        return Err(format!(
+            "{when}: the events answer has another state for the card: {} bytes, not {}",
+            what(got),
+            what(expected)
+        ));
+    }
+    Ok(entry.and_then(|entry| entry.away_since_unix_ms))
+}
+
+async fn card_wanted(context: Context) -> CaseResult {
+    let (mut workstation, mut phone) = paired(&context).await?;
+    needs(&workstation, FEATURE_LIVE_ACTIVITY)?;
+    let mut second = Phone::new(&context.net, &context.relay);
+    workstation.pair(&mut second).await?;
+    let (_other, stranger) = paired(&context).await?;
+
+    // A device that does not ask for the card is not named, and one of
+    // another workstation never is.
+    want_card(&stranger, true).await?;
+    want_card(&phone, false).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        wanted_lists(&seen).iter().all(|list| list.is_empty()),
+        "a device that does not want the card is named: {seen:?}"
+    );
+    want_card(&phone, true).await?;
+    expect_wanted(&mut workstation, &[&phone], "after one device asked for the card").await?;
+    want_card(&second, true).await?;
+    expect_wanted(&mut workstation, &[&phone, &second], "after a second device asked").await?;
+
+    // Every login ends with the list. A decision that waits makes sure that
+    // something else has to come before it.
+    let event = workstation.approval_event(Duration::from_secs(300), RiskLevel::Low);
+    workstation.deliver(&phone.device_id, &event).await?;
+    workstation.disconnect().await;
+    let (_, envelope) = phone.seal_decision(&event, DecisionKind::Deny, UserPresence::Biometric)?;
+    let response = phone.post_decision(&event.event_id, envelope).await?;
+    ensure!(response.ok(), "a decision was refused: {}", response.describe());
+    want_card(&second, false).await?;
+    workstation.reconnect().await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(
+        wanted_lists(&seen) == [&vec![phone.device_id.clone()]],
+        "the login does not say once that one device wants the card: {seen:?}"
+    );
+    let at = |wanted: fn(&RelayFrame) -> bool| seen.iter().position(wanted);
+    let decision = at(|frame| matches!(frame, RelayFrame::Decision { .. }));
+    ensure!(decision.is_some(), "the decision made while the workstation was away did not arrive: {seen:?}");
+    ensure!(
+        decision < at(|frame| matches!(frame, RelayFrame::LiveActivityWanted { .. })),
+        "live_activity.wanted came before the stored frames: {seen:?}"
+    );
+
+    want_card(&phone, false).await?;
+    expect_wanted(&mut workstation, &[], "after the last device took its wish back").await?;
+    want_card(&phone, true).await?;
+    expect_wanted(&mut workstation, &[&phone], "after it asked again").await?;
+    workstation.send(&WorkstationFrame::DeviceRevoke { device_id: phone.device_id.clone() }).await?;
+    expect_wanted(&mut workstation, &[], "after the device was revoked").await?;
+    Ok("the whole list after every login and at every change".to_owned())
+}
+
+async fn card_states(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    needs(&workstation, FEATURE_LIVE_ACTIVITY)?;
+    let mut second = Phone::new(&context.net, &context.relay);
+    workstation.pair(&mut second).await?;
+    want_card(&phone, true).await?;
+    expect_wanted(&mut workstation, &[&phone], "after one device asked for the card").await?;
+    expect_card(&phone, None, "before the first update").await?;
+
+    let event = workstation.approval_event(Duration::from_secs(300), RiskLevel::Low);
+    let before = workstation.deliver(&phone.device_id, &event).await?;
+    // A state for a device that does not want one is left out: the word that
+    // it does not may be on its way to the workstation.
+    let (first, unasked) = (card_state(&workstation, &phone, true)?, card_state(&workstation, &second, true)?);
+    let seen = update_card(&mut workstation, true, vec![first.clone(), unasked]).await?;
+    ensure!(errors(&seen).is_empty(), "an update of the card was refused: {seen:?}");
+    let away = expect_card(&phone, Some(&first.full), "after an update").await?;
+    ensure!(away.is_none(), "a connected workstation is said to be away since {away:?}");
+    expect_card(&second, None, "for a device that did not ask").await?;
+    let key = phone.session.as_ref().and_then(|session| session.card_key()).ok_or("the phone has no card key")?;
+    let state = phone.events(0).await?.live_activity.map(|entry| entry.state).unwrap_or_default();
+    key.open(&state).map_err(|e| format!("the state in the events answer does not open: {e}"))?;
+
+    // A newer one takes its place. It is no event: nothing is queued, and
+    // nothing is counted.
+    let next = card_state(&workstation, &phone, false)?;
+    update_card(&mut workstation, true, vec![next.clone()]).await?;
+    expect_card(&phone, Some(&next.full), "after a second update").await?;
+    let waiting = phone.events(0).await?.events;
+    ensure!(waiting.len() == 1, "an update of the card is listed among the events: {} entries", waiting.len());
+    let event = workstation.approval_event(Duration::from_secs(300), RiskLevel::Low);
+    let after = workstation.deliver(&phone.device_id, &event).await?;
+    ensure!(
+        after.period_ends_unix_ms != before.period_ends_unix_ms || after.pushes_used <= before.pushes_used + 1,
+        "updates of the card count against the push quota: {} pushes used, then {}",
+        before.pushes_used,
+        after.pushes_used
+    );
+
+    // The frame is the whole truth: a device it does not name has no state.
+    update_card(&mut workstation, true, Vec::new()).await?;
+    expect_card(&phone, None, "after an update that does not name the device").await?;
+    update_card(&mut workstation, true, vec![next.clone()]).await?;
+    let seen = update_card(&mut workstation, false, Vec::new()).await?;
+    ensure!(errors(&seen).is_empty(), "the word that no card is needed was refused: {seen:?}");
+    expect_card(&phone, None, "after the word that no card is needed").await?;
+
+    // Nor has one that took its wish back, also when it asks again.
+    update_card(&mut workstation, true, vec![next.clone()]).await?;
+    want_card(&phone, false).await?;
+    expect_card(&phone, None, "after the device took its wish back").await?;
+    want_card(&phone, true).await?;
+    expect_card(&phone, None, "after it asked again").await?;
+    Ok("handed out unchanged, replaced, taken away; no event and no push of the quota".to_owned())
+}
+
+async fn card_refusals(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    needs(&workstation, FEATURE_LIVE_ACTIVITY)?;
+    want_card(&phone, true).await?;
+    let good = card_state(&workstation, &phone, true)?;
+    update_card(&mut workstation, true, vec![good.clone()]).await?;
+
+    let next = card_state(&workstation, &phone, false)?;
+    let changed = |change: &dyn Fn(&mut DeviceCardState)| {
+        let mut state = next.clone();
+        change(&mut state);
+        vec![state]
+    };
+    let many = (0..=CARD_DEVICES_MAX).map(|_| DeviceCardState { device_id: new_id(DEVICE_PREFIX), ..next.clone() });
+    let bad = [
+        ("a full form that is one byte short", true, changed(&|state| state.full.truncate(state.full.len() - 1))),
+        ("a short form that is one byte long", true, changed(&|state| state.short.push(0))),
+        ("the two forms exchanged", true, changed(&|state| std::mem::swap(&mut state.full, &mut state.short))),
+        ("one device twice", true, vec![next.clone(), next.clone()]),
+        ("17 devices", true, many.collect()),
+        ("a state where no card is needed", false, vec![next.clone()]),
+    ];
+    for (what, needed, states) in bad {
+        let seen = update_card(&mut workstation, needed, states).await?;
+        ensure!(
+            seen.iter().any(|f| matches!(f, RelayFrame::Error { code: ErrorCode::BadRequest, reference: None, .. })),
+            "an update with {what} was not refused with bad_request and no reference: {seen:?}"
+        );
+        expect_card(&phone, Some(&good.full), &format!("after an update with {what}")).await?;
+    }
+    workstation.send_text(r#"{"type":"live_activity.update"}"#.to_owned()).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(!errors(&seen).is_empty(), "an update without `needed` was taken");
+    expect_card(&phone, Some(&good.full), "after an update without `needed`").await?;
+
+    // An event is no way to update the card.
+    let mut frame = serde_json::to_value(WorkstationFrame::EventSend {
+        event_id: new_id(EVENT_PREFIX),
+        kind: DeliveryKind::Background,
+        urgency: Urgency::Normal,
+        expires_at_unix_ms: workstation.relay_now() + 60_000,
+        deliveries: vec![Delivery { device_id: phone.device_id.clone(), ciphertext: opaque(700) }],
+    })
+    .expect("frames serialise");
+    frame["kind"] = "live_activity".into();
+    workstation.send_text(frame.to_string()).await?;
+    let seen = workstation.frames_until_pong().await?;
+    ensure!(!errors(&seen).is_empty(), "an event.send of the kind live_activity was taken: {seen:?}");
+    ensure!(phone.events(0).await?.events.is_empty(), "an event of the kind live_activity was queued");
+    Ok("wrong lengths, repeated and too many devices refused; the state before them stays".to_owned())
+}
+
+async fn card_away(context: Context) -> CaseResult {
+    let (mut workstation, phone) = paired(&context).await?;
+    needs(&workstation, FEATURE_LIVE_ACTIVITY)?;
+    want_card(&phone, true).await?;
+    let state = card_state(&workstation, &phone, true)?;
+    let seen = update_card(&mut workstation, true, vec![state.clone()]).await?;
+    ensure!(errors(&seen).is_empty(), "an update of the card was refused: {seen:?}");
+    let heard = workstation.relay_now();
+    workstation.disconnect().await;
+    // The relay may take a moment to see the end of the connection.
+    let mut away = None;
+    for _ in 0..40 {
+        away = expect_card(&phone, Some(&state.full), "after the connection ended").await?;
+        if away.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    let away = away.ok_or("ten seconds after its connection ended, the workstation is not said to be away")?;
+    ensure!(
+        away.abs_diff(heard) < 15_000,
+        "the workstation is said to be away since {away}, and was last heard at about {heard}"
+    );
+    let again = expect_card(&phone, Some(&state.full), "asked once more").await?;
+    ensure!(again == Some(away), "the time since when the workstation is away moved from {away} to {again:?}");
+
+    // Back again: the same state, and not away any more.
+    workstation.reconnect().await?;
+    workstation.frames_until_pong().await?;
+    let away = expect_card(&phone, Some(&state.full), "after a new login").await?;
+    ensure!(away.is_none(), "a workstation that logged in again is still said to be away");
+    Ok("the last state with the time the workstation was last heard, until it is back".to_owned())
+}
+
 // ----- workstation login -----
 
 async fn challenge_and_hello(context: Context) -> CaseResult {
@@ -393,7 +702,7 @@ async fn challenge_and_hello(context: Context) -> CaseResult {
                 ensure!(t == 4242, "pong echoed {t}, not 4242");
                 break;
             }
-            Received::Frame(RelayFrame::QuotaUpdate { .. }) => {}
+            Received::Frame(RelayFrame::QuotaUpdate { .. } | RelayFrame::LiveActivityWanted { .. }) => {}
             other => return Err(format!("expected pong, got {other:?}").into()),
         }
     }
@@ -425,7 +734,7 @@ async fn unknown_frame_type(context: Context) -> CaseResult {
                 ensure!(reference.is_none(), "the error for an unknown frame type names {reference:?}");
                 break;
             }
-            Received::Frame(RelayFrame::QuotaUpdate { .. }) => {}
+            Received::Frame(RelayFrame::QuotaUpdate { .. } | RelayFrame::LiveActivityWanted { .. }) => {}
             Received::Closed => return Err("the relay closed the connection after a frame of an unknown type".into()),
             other => return Err(format!("expected an error frame, got {other:?}").into()),
         }
@@ -435,7 +744,7 @@ async fn unknown_frame_type(context: Context) -> CaseResult {
     loop {
         match workstation.recv().await? {
             Received::Frame(RelayFrame::Pong { t: 99 }) => break,
-            Received::Frame(RelayFrame::QuotaUpdate { .. }) => {}
+            Received::Frame(RelayFrame::QuotaUpdate { .. } | RelayFrame::LiveActivityWanted { .. }) => {}
             other => return Err(format!("expected pong after an unknown frame type, got {other:?}").into()),
         }
     }
@@ -2181,10 +2490,10 @@ async fn push_token(context: Context) -> CaseResult {
     let registration = PushRegistration::Apns {
         token: Some(token.clone()),
         app_id: Some("com.example.app".to_owned()),
-        live_activity: LiveActivityTokens {
+        live_activity: Some(LiveActivityTokens {
             start_token: Some(token.clone()),
             updates: (0..LIVE_ACTIVITY_UPDATES_MAX).map(update).collect(),
-        },
+        }),
         environment: Some(PushEnvironment::Sandbox),
     };
     let body = serde_json::to_vec(&registration).expect("registrations serialise");
@@ -2206,7 +2515,8 @@ async fn push_token(context: Context) -> CaseResult {
 /// built here so that nothing token-shaped is stored in the repository.
 fn fcm_body(name: &str) -> Vec<u8> {
     let token = format!("{name}-{}", std::iter::repeat_n("c0ffee", 6).collect::<Vec<_>>().concat());
-    let registration = PushRegistration::Fcm { token: Some(token), app_id: Some("com.example.app".to_owned()) };
+    let registration =
+        PushRegistration::Fcm { token: Some(token), app_id: Some("com.example.app".to_owned()), live_activity: false };
     serde_json::to_vec(&registration).expect("registrations serialise")
 }
 
@@ -2391,8 +2701,15 @@ async fn push_registration_forms(context: Context) -> CaseResult {
             ]}}),
         ),
         (
-            "fcm with Live Activities",
+            "fcm with a token for the card",
             serde_json::json!({"service": "fcm", "token": "t", "live_activity": {"start_token": "s"}}),
+        ),
+        ("none with the card", serde_json::json!({"service": "none", "live_activity": {}})),
+        (
+            "web_push with the card",
+            web(&|v| {
+                v.insert("live_activity".into(), serde_json::json!({}));
+            }),
         ),
         ("an unknown service", serde_json::json!({"service": "carrier_pigeon", "token": "t"})),
         (
@@ -2954,7 +3271,7 @@ async fn frames_at_once(context: Context) -> CaseResult {
     while answered < count {
         match workstation.recv().await? {
             Received::Frame(RelayFrame::Pong { .. }) => answered += 1,
-            Received::Frame(RelayFrame::QuotaUpdate { .. }) => {}
+            Received::Frame(RelayFrame::QuotaUpdate { .. } | RelayFrame::LiveActivityWanted { .. }) => {}
             Received::Frame(RelayFrame::Error { code, .. }) => {
                 return Err(format!("frame {} of {count} was refused with {code:?}", answered + 1).into())
             }
@@ -2980,7 +3297,7 @@ async fn frames_over_the_limit(context: Context) -> CaseResult {
         match workstation.recv().await? {
             Received::Frame(RelayFrame::Pong { .. }) => taken += 1,
             Received::Frame(RelayFrame::Error { code: ErrorCode::RateLimited, .. }) => refused += 1,
-            Received::Frame(RelayFrame::QuotaUpdate { .. }) => {}
+            Received::Frame(RelayFrame::QuotaUpdate { .. } | RelayFrame::LiveActivityWanted { .. }) => {}
             Received::Closed => {
                 return Err(
                     format!("the relay closed the connection after {} of {count} frames", taken + refused).into()

@@ -1,5 +1,6 @@
 {
   "service": "fcm",
   "token": "example-fcm-registration-token",
-  "app_id": "com.example.latch"
+  "app_id": "com.example.latch",
+  "live_activity": {}
 }

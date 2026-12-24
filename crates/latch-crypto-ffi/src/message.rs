@@ -43,6 +43,19 @@ pub enum EventType {
     Unknown,
 }
 
+impl EventType {
+    pub(crate) fn from_proto(event_type: &ProtoEventType) -> Self {
+        match event_type {
+            ProtoEventType::ApprovalRequest => EventType::ApprovalRequest,
+            ProtoEventType::DiffReview => EventType::DiffReview,
+            ProtoEventType::LoopDetected => EventType::LoopDetected,
+            ProtoEventType::RunComplete => EventType::RunComplete,
+            ProtoEventType::Attention => EventType::Attention,
+            ProtoEventType::Unknown(_) => EventType::Unknown,
+        }
+    }
+}
+
 /// How risky the pending action is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
@@ -59,6 +72,18 @@ pub enum RiskLevel {
     /// show it as the most dangerous case. The level's text is
     /// `action.risk_level` in the event's JSON.
     Unknown,
+}
+
+impl RiskLevel {
+    pub(crate) fn from_proto(level: &ProtoRiskLevel) -> Self {
+        match level {
+            ProtoRiskLevel::Low => RiskLevel::Low,
+            ProtoRiskLevel::Medium => RiskLevel::Medium,
+            ProtoRiskLevel::High => RiskLevel::High,
+            ProtoRiskLevel::Critical => RiskLevel::Critical,
+            ProtoRiskLevel::Unknown(_) => RiskLevel::Unknown,
+        }
+    }
 }
 
 /// What the user can answer.
@@ -262,23 +287,10 @@ pub(crate) fn summarize(event: &Event) -> Result<EventSummary, &'static str> {
         comment_decisions,
         comment_paths,
         event_id: event.event_id.clone(),
-        event_type: match event.event_type {
-            ProtoEventType::ApprovalRequest => EventType::ApprovalRequest,
-            ProtoEventType::DiffReview => EventType::DiffReview,
-            ProtoEventType::LoopDetected => EventType::LoopDetected,
-            ProtoEventType::RunComplete => EventType::RunComplete,
-            ProtoEventType::Attention => EventType::Attention,
-            ProtoEventType::Unknown(_) => EventType::Unknown,
-        },
+        event_type: EventType::from_proto(&event.event_type),
         workstation_id: event.workstation.id.clone(),
         workstation_label: event.workstation.label.clone(),
-        risk_level: match event.risk_level() {
-            ProtoRiskLevel::Low => RiskLevel::Low,
-            ProtoRiskLevel::Medium => RiskLevel::Medium,
-            ProtoRiskLevel::High => RiskLevel::High,
-            ProtoRiskLevel::Critical => RiskLevel::Critical,
-            ProtoRiskLevel::Unknown(_) => RiskLevel::Unknown,
-        },
+        risk_level: RiskLevel::from_proto(&event.risk_level()),
         accepted_decisions: accepted.into_iter().map(DecisionKind::from_proto).collect(),
         acknowledge_only: event.is_acknowledge_only(),
         biometric_decisions: biometric,

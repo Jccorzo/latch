@@ -12,6 +12,7 @@
     "results",
     "messages",
     "commands",
+    "live_activity",
     "example_feature"
   ],
   "server_time_unix_ms": 1800000000000,

@@ -1,5 +1,6 @@
 //! JSON Schemas for the wire types, generated from `latch-proto`.
 
+use latch_proto::card::{CardContent, CardPush, CardState, CardText};
 use latch_proto::command::{Command, SignedCommand};
 use latch_proto::decision::{Decision, SignedDecision};
 use latch_proto::event::Event;
@@ -11,7 +12,7 @@ use latch_proto::phone::{
     PushRegistration, SessionBrokenRequest, WebPushKey, WorkstationMessage,
 };
 use latch_proto::push::PushBody;
-use latch_proto::relay::{LiveActivityState, RelayFrame, WorkstationFrame};
+use latch_proto::relay::{RelayFrame, WorkstationFrame};
 use schemars::{schema_for, Schema};
 
 use crate::json::sorted_pretty;
@@ -29,7 +30,9 @@ pub fn all() -> Vec<(&'static str, Schema)> {
         ("device-description.json", schema_for!(DeviceDescription)),
         ("workstation-frame.json", schema_for!(WorkstationFrame)),
         ("relay-frame.json", schema_for!(RelayFrame)),
-        ("live-activity-state.json", schema_for!(LiveActivityState)),
+        ("card-state.json", schema_for!(CardState)),
+        ("card-content.json", schema_for!(CardContent)),
+        ("card-push.json", schema_for!(CardPush)),
         ("pair-complete-request.json", schema_for!(PairCompleteRequest)),
         ("push-registration.json", schema_for!(PushRegistration)),
         ("web-push-key.json", schema_for!(WebPushKey)),
@@ -44,8 +47,9 @@ pub fn all() -> Vec<(&'static str, Schema)> {
         ("phone-message.json", schema_for!(PhoneMessage)),
         ("local-request.json", schema_for!(Request)),
         ("local-response.json", schema_for!(Response)),
-        // `Request` and `Response` flatten these two into themselves, so they
-        // would otherwise not appear under their own names.
+        // Flattened into `CardRequest`, `Request` and `Response`: these would
+        // otherwise not appear under their own names.
+        ("card-text.json", schema_for!(CardText)),
         ("local-operation.json", schema_for!(Operation)),
         ("local-outcome.json", schema_for!(Outcome)),
         ("local-action-input.json", schema_for!(ActionInput)),
