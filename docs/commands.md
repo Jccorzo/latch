@@ -126,6 +126,10 @@ can call the real program by its path. Linux and macOS only.
 
 They act only when `LATCH_AGENT_SESSION` is set. `latch-pty-run` sets it.
 
+On macOS, install and uninstall them while no agent works. The stand-ins are
+more names for one file, and now and then the system kills a command (signal 9)
+that starts at the very moment in which such a name is made or removed.
+
 ## latch-testphone
 
 A stand-in for the phone app, for development and tests. It keeps its keys in

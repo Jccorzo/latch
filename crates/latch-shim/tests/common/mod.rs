@@ -26,6 +26,16 @@ pub struct Place {
     pub root: tempfile::TempDir,
 }
 
+/// A copy of the shim binary in `dir`, for one test alone. Shims are more names
+/// for one file, and macOS now and then kills a program that starts while names
+/// of its file come and go (see [`latch_shim::install`]). Tests run side by side
+/// and would do that to each other all the time.
+pub fn own_binary(dir: &Path) -> PathBuf {
+    let own = dir.join("latch-shim");
+    std::fs::copy(BINARY, &own).unwrap();
+    own
+}
+
 impl Place {
     /// Shims for `tool` and `git` with this rule, and a wait of 1.5 seconds.
     pub fn new(rule: CommandRule) -> Place {
@@ -35,12 +45,17 @@ impl Place {
         }
         let mut config = ShimConfig::for_commands(["tool", "git"], rule);
         config.wait_ms = 1500;
-        latch_shim::install(&place.shims(), Path::new(BINARY), &config).unwrap();
+        latch_shim::install(&place.shims(), &own_binary(place.root.path()), &config).unwrap();
         place
     }
 
     pub fn path(&self, name: &str) -> PathBuf {
         self.root.path().join(name)
+    }
+
+    /// What the shims are links to.
+    pub fn binary(&self) -> PathBuf {
+        self.path("latch-shim")
     }
 
     pub fn shims(&self) -> PathBuf {

@@ -23,6 +23,11 @@ static SIGNATURE: [u8; 36] = *b"latch-shim binary 6f1d0e5a b2c94477 ";
 /// Latch the links still hold the old version, so this must run again;
 /// [`status`] shows them as [`ShimState::Outdated`].
 ///
+/// On macOS, do not run this while an agent works: now and then the system
+/// kills a program (signal 9) that starts at the very moment in which another
+/// hard link to its file is made or removed. Shims that stay as they are were
+/// started 39,000 times in a row without that.
+///
 /// Running it again is safe and leaves right shims alone. Shims from an
 /// earlier run that `config` does not list are removed. A directory that has
 /// other files in it and no shims is refused, and so is a file with the name

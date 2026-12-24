@@ -11,7 +11,7 @@ use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{daemon, gates, script, Answer, Place, BINARY, CLOSED, GUARD, OBSERVE};
+use common::{daemon, gates, script, Answer, Place, CLOSED, GUARD, OBSERVE};
 use latch_proto::local::{GateMode, Operation, Verdict};
 
 const PRINT_ARGUMENTS: &str = r#"printf '%s\0' "$@""#;
@@ -93,9 +93,9 @@ fn a_shim_never_starts_a_shim() {
     let link = place.path("link");
     std::os::unix::fs::symlink(place.shims(), &link).unwrap();
     let second = place.path("second");
-    latch_shim::install(&second, BINARY.as_ref(), &latch_shim::ShimConfig::for_commands(["tool"], OBSERVE)).unwrap();
+    latch_shim::install(&second, &place.binary(), &latch_shim::ShimConfig::for_commands(["tool"], OBSERVE)).unwrap();
     std::fs::remove_file(second.join("tool")).unwrap();
-    std::fs::copy(BINARY, second.join("tool")).unwrap();
+    std::fs::copy(place.binary(), second.join("tool")).unwrap();
     let dirs = [place.shims(), place.shims().join("."), link, second, place.shims(), place.path("bin")];
     let path = std::env::join_paths(dirs.iter()).unwrap();
     let out = place.command("tool").env("PATH", &path).output().unwrap();

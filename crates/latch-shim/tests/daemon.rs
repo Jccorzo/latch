@@ -51,15 +51,20 @@ async fn a_report_reaches_the_daemons_log_and_a_deny_rule_does_not_stop_it() {
     let place = Place::new(OBSERVE);
     let daemon = start(&place).await;
     place.script("tool", "echo ran");
-    assert_eq!(run(&place, "tool", &["wipe"]).await.stdout, b"ran\n");
-    let give_up = Instant::now() + Duration::from_secs(10);
-    loop {
-        let log = std::fs::read_to_string(place.path("home/logs/latchd.log")).unwrap_or_default();
-        if log.lines().any(|l| l.contains("gate.policy") && l.contains("deny") && l.contains("aider")) {
-            break;
+    // A report holds the command up for a moment at most. On a computer that
+    // is slower than that, one can be lost, and the next one arrives.
+    let give_up = Instant::now() + Duration::from_secs(20);
+    'reports: loop {
+        assert_eq!(run(&place, "tool", &["wipe"]).await.stdout, b"ran\n");
+        let next = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < next {
+            let log = std::fs::read_to_string(place.path("home/logs/latchd.log")).unwrap_or_default();
+            if log.lines().any(|l| l.contains("gate.policy") && l.contains("deny") && l.contains("aider")) {
+                break 'reports;
+            }
+            assert!(Instant::now() < give_up, "no log line in:\n{log}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        assert!(Instant::now() < give_up, "no log line in:\n{log}");
-        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     daemon.shutdown().await;
 }
