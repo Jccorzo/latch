@@ -21,10 +21,10 @@ serde_json.workspace = true
 rustix = { version = "1.1", features = ["net"] }
 
 [dev-dependencies]
-latch-policy = { path = "../latch-policy", version = "0.1.0-alpha.1" }
+latch-policy = { path = "../latch-policy", version = "0.1.0-alpha.2" }
 tempfile = "3.27"
 
 # The tests against a running daemon. Unix only, like the daemon's socket.
 [target.'cfg(unix)'.dev-dependencies]
-latch-daemon = { path = "../latch-daemon", version = "0.1.0-alpha.1" }
+latch-daemon = { path = "../latch-daemon", version = "0.1.0-alpha.2" }
 tokio = { version = "1.44", features = ["rt-multi-thread", "macros"] }

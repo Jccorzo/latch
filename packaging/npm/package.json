@@ -1,6 +1,6 @@
 {
   "name": "latch-unpublished",
-  "version": "0.1.0-alpha.1",
+  "version": "0.1.0-alpha.2",
   "private": true,
   "description": "Approve, deny or redirect your local coding agents from your phone",
   "license": "Apache-2.0",

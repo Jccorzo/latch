@@ -3,16 +3,16 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0-alpha.1"
+version = "0.1.0-alpha.2"
 edition = "2021"
 rust-version = "1.88"
 license = "Apache-2.0"
 repository = "https://github.com/Jccorzo/latch"
 
 [workspace.dependencies]
-latch-proto = { path = "crates/latch-proto", version = "0.1.0-alpha.1" }
-latch-crypto = { path = "crates/latch-crypto", version = "0.1.0-alpha.1" }
-latch-client = { path = "crates/latch-client", version = "0.1.0-alpha.1" }
+latch-proto = { path = "crates/latch-proto", version = "0.1.0-alpha.2" }
+latch-crypto = { path = "crates/latch-crypto", version = "0.1.0-alpha.2" }
+latch-client = { path = "crates/latch-client", version = "0.1.0-alpha.2" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

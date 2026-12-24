@@ -14,10 +14,10 @@ path = "src/bin/latch-pty-run.rs"
 [dependencies]
 latch-proto.workspace = true
 latch-client.workspace = true
-latch-adapters = { path = "../latch-adapters", version = "0.1.0-alpha.1" }
-latch-policy = { path = "../latch-policy", version = "0.1.0-alpha.1" }
-latch-scrub = { path = "../latch-scrub", version = "0.1.0-alpha.1" }
-latch-shim = { path = "../latch-shim", version = "0.1.0-alpha.1" }
+latch-adapters = { path = "../latch-adapters", version = "0.1.0-alpha.2" }
+latch-policy = { path = "../latch-policy", version = "0.1.0-alpha.2" }
+latch-scrub = { path = "../latch-scrub", version = "0.1.0-alpha.2" }
+latch-shim = { path = "../latch-shim", version = "0.1.0-alpha.2" }
 getrandom.workspace = true
 hex.workspace = true
 regex = "1.13"
@@ -37,7 +37,7 @@ tempfile = "3.27"
 # The test against a running daemon, relay and test phone. Unix only, like
 # the daemon's socket.
 [target.'cfg(unix)'.dev-dependencies]
-latch-daemon = { path = "../latch-daemon", version = "0.1.0-alpha.1" }
+latch-daemon = { path = "../latch-daemon", version = "0.1.0-alpha.2" }
 latch-dev-relay = { path = "../latch-dev-relay" }
 latch-testphone = { path = "../latch-testphone" }
 tokio = { version = "1.44", features = ["rt-multi-thread", "macros"] }

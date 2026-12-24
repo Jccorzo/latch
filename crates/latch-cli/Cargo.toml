@@ -14,8 +14,8 @@ path = "src/main.rs"
 [dependencies]
 latch-proto.workspace = true
 latch-client.workspace = true
-latch-adapters = { path = "../latch-adapters", version = "0.1.0-alpha.1" }
-latch-policy = { path = "../latch-policy", version = "0.1.0-alpha.1" }
+latch-adapters = { path = "../latch-adapters", version = "0.1.0-alpha.2" }
+latch-policy = { path = "../latch-policy", version = "0.1.0-alpha.2" }
 serde.workspace = true
 serde_json.workspace = true
 clap = { version = "4.6", features = ["derive"] }
