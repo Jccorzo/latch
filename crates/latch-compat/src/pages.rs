@@ -177,7 +177,7 @@ fn adapter_sections(text: &mut String, entry: &Entry, results: &[&TestResult], r
     if adapter == Adapter::A8 {
         return;
     }
-    text.push_str("## Setup\n\nLatch is not released. These steps use what is in the repository today.\n\n");
+    text.push_str("## Setup\n\nLatch has only alpha releases. These steps use what is in the repository today.\n\n");
     // A recipe was written for this tool. The template only knows the adapter.
     if let Some(recipe) = recipe.filter(|r| r.adapter == adapter) {
         let mut steps = recipe.integration.steps.clone();

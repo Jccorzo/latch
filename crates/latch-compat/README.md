@@ -27,8 +27,8 @@ planned. `{{name}}` is replaced by the tool's name. A tool with a recipe shows t
 When a command is built, remove it from `NOT_BUILT` or add it to `HOOKS` in `src/recipe.rs`. A test
 compares the first list with `docs/commands.md`.
 
-The text for untested tools says that Latch is not released. Change it in `src/pages.rs` at the
-first release.
+The text for untested tools says that Latch has only alpha releases. Change it in `src/pages.rs` at
+the first full release.
 
 ## Import
 

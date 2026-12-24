@@ -2,10 +2,10 @@
 
 For maintainers. Users read [install.md](install.md).
 
-**What has been exercised.** The workflow `.github/workflows/release.yml` has
-**never run**. [What was checked](#what-was-checked) says what was tested on a
-Linux machine instead. Do a dry run, then a release candidate, before the first
-real release.
+**What has been exercised.** The workflow `.github/workflows/release.yml` made a
+dry run and the draft of `v0.1.0-alpha.1` on 23 December 2026, with every job but
+the two that sign with certificates. That draft was never published: the protocol
+changed after it. [What was checked](#what-was-checked) has the details.
 
 ## Versions
 
@@ -281,8 +281,7 @@ On Linux, x86-64 (Ubuntu 24.04), with the pinned Rust 1.100.1:
   `x86_64-unknown-linux-musl`: every program starts and prints its version, and
   the musl programs need no shared library. The `-gnu` build was refused, as it
   should be, because that machine has glibc 2.39; it was then built with
-  `ALLOW_NEWER_GLIBC=1`. **That a build on Ubuntu 22.04 stays within glibc 2.35
-  has not been seen.**
+  `ALLOW_NEWER_GLIBC=1`.
 - `install.sh` through a local web server: with the real musl and glibc builds,
   and with made-up releases in `dash`, `bash` and BusyBox `sh` for a wrong
   checksum, a missing file, a broken-off download, a program that does not start,
@@ -302,14 +301,13 @@ On Linux, x86-64 (Ubuntu 24.04), with the pinned Rust 1.100.1:
   `docs/install.md`: the settings are again what they were.
 - The workflow file: `actionlint` 1.7.12 with `shellcheck` 0.12.0, no findings.
 
+On GitHub's machines, with the tag `v0.1.0-alpha.1`: all six builds, each started
+there, the `-gnu` builds within glibc 2.35, both halves of
+`packaging/build-bindings.sh`, provenance and the Sigstore signature with their
+checks, and the draft.
+
 Not run:
 
-- The workflow, on any runner, and so every step that needs one: the arm64,
-  macOS and Windows builds, provenance, the Sigstore signature, the draft
-  release.
-- `gh attestation verify` on a real Latch file. There is none yet.
-- The iOS half of `packaging/build-bindings.sh` (`lipo`, `xcodebuild`, the Swift
-  check) and the Android half (`cargo ndk`, the page size check).
 - `packaging/sign-macos.sh` and `packaging/sign-windows.ps1`.
-- `install.ps1` on Windows, and `install.sh` on macOS, arm64 or Alpine.
+- `install.ps1` on Windows, and `install.sh` on arm64 Linux or Alpine.
 - Homebrew, a real npm installation, systemd and launchd.

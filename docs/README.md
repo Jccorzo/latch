@@ -1,7 +1,7 @@
 # Latch documentation
 
-Latch is in early development. Nothing is released, and nobody outside the
-project has reviewed its security. These documents describe the code in this
+Latch is in early development. There are only alpha releases, and nobody outside
+the project has reviewed its security. These documents describe the code in this
 repository as it is. Where something is not built or not verified, they say so.
 
 ## For users

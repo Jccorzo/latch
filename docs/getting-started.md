@@ -2,15 +2,16 @@
 
 This page takes you from nothing to an approved request.
 
-**Read this first.** There is no release to install. There is no phone app and
+**Read this first.** There are only alpha releases ([install.md](install.md));
+this guide builds everything from source. There is no phone app and
 no hosted relay in this repository; those are separate and not open source.
 The other end in this guide is what the repository does contain: a reference
 relay that runs on your own machine, and a command-line program that stands in
 for the phone. This is enough to see how Latch behaves. It is not enough to be
 away from your desk.
 
-Latch works on Linux today. The tests are also set up to run on macOS, but
-nobody has tried it there on real hardware. On Windows the `latch` command
+Latch works on Linux today. On macOS the tests run, and pairing and answering
+requests were tried on one Mac, but not with a real coding agent. On Windows the `latch` command
 refuses to run.
 
 The steps below use only commands that exist. The daemon's own tests

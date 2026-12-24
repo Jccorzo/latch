@@ -427,12 +427,15 @@ commit ([`ci.yml`](../.github/workflows/ci.yml)). TLS and cryptography come from
 established Rust crates. The hooks file is changed only after a yes, or with
 `--yes`, and a backup is kept.
 
-A release workflow that signs build provenance is written
-([releasing.md](releasing.md)); no release has been made with it.
+The release workflow signs build provenance for every file of a release
+([releasing.md](releasing.md)), and the install script checks it when `gh` or
+`cosign` is there.
 
-**What does not exist today:** releases, reproducible builds, and dependency
+**What does not exist today:** releases that are not alpha versions, programs
+signed for macOS or Windows, reproducible builds, and dependency
 auditing in CI. Whoever builds from source
-trusts this repository, its dependencies and the Rust toolchain.
+trusts this repository, its dependencies and the Rust toolchain. Whoever
+installs a release also trusts GitHub, which built it.
 
 **What is left:** a malicious dependency in `latchd` would hold every key and
 see every action. Changing the `latch` binary that the hook names changes the

@@ -1,8 +1,8 @@
 # Questions
 
 **Can I use Latch today?**
-You can build it and try it on Linux, with the relay and the test phone in this
-repository. There is no release. Do not rely on it.
+You can try it on Linux, with the relay and the test phone of this repository:
+build it, or take an [alpha release](install.md). Do not rely on it.
 
 **Does it work with Claude Code?**
 Yes, on Linux, in what was tried: ten checks passed once each with Claude Code

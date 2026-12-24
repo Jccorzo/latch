@@ -1,14 +1,26 @@
 # Install Latch
 
-**Status.** There is no release yet, so nothing on this page that downloads
-works today, except [building from source](#build-from-source). Latch is in
-early development and its cryptography has had no external review.
+**Status.** There are only alpha releases, for trying Latch out. GitHub calls
+none of them "latest", so **the version has to be named**, and the short
+commands under [With the install script](#with-the-install-script) work only
+from the first full release on. Today it is:
+
+```sh
+curl -fsSLO https://github.com/Jccorzo/latch/releases/download/v0.1.0-alpha.2/install.sh
+less install.sh
+sh install.sh --version 0.1.0-alpha.2
+```
+
+The other end is the development relay and the test phone, from the archive
+`latch-dev-tools-...` of the same release; [getting-started.md](getting-started.md)
+says how they work together. Latch is in early development and its cryptography
+has had no external review.
 
 | System | State |
 |:--|:--|
 | Linux, x86-64 | Developed and tested here |
 | Linux, arm64 | Built by the release workflow; not tried by a person |
-| macOS 11 or newer, Apple silicon and Intel | Built by the release workflow; not tried on a real Mac |
+| macOS 11 or newer, Apple silicon and Intel | Built by the release workflow. Pairing and answering requests were tried on one Mac with Apple silicon, without a real coding agent |
 | Windows | Not supported: `latch` refuses to run, and the daemon's code for Windows has not been tried by a person. Use WSL, which counts as Linux |
 
 There are two programs. `latch` is the command you use, and the one your coding

@@ -7,8 +7,8 @@ agent asks to run a command or change files and you are away from the keyboard,
 Latch sends the request to your phone, end-to-end encrypted. You approve, deny,
 or reply with instructions, and the agent carries on.
 
-**Status: early development. Nothing here is released, and the cryptography has
-not had an external review. Do not rely on it yet.**
+**Status: early development. There are only alpha releases, for trying it out, and
+the cryptography has not had an external review. Do not rely on it yet.**
 
 ## What is in this repository
 
@@ -51,8 +51,8 @@ phone from this repository.
 | Works end to end | Pair a phone. Hold a Claude Code tool call, and approve, deny, change or redirect it from the phone. Rules in a policy file. A record of every decision (`latch log`). The Claude Code part was run with version 2.1.355 and a real model, each check once |
 | Works with a scripted stand-in for the model | Codex hooks (added by hand), the plugins for OpenCode, Pi and omp, and aider in the terminal wrapper. Stopping an agent from the phone at any time |
 | Built, no command starts it | Hooks for Gemini CLI, Qwen Code, Copilot CLI, Crush, Goose, Factory Droid and Cursor; the Codex app-server proxy; the ACP and MCP proxies |
-| Built, not verified | macOS on real hardware. Most of the code for Windows; the `latch` command refuses to run there |
-| Not built | Review of diffs before they apply, a release |
+| Built, not verified | macOS with a real coding agent. Most of the code for Windows; the `latch` command refuses to run there |
+| Not built | Review of diffs before they apply |
 
 No entry of the [compatibility lab](compat/README.md) is tested: 0 of 620. What was
 run for each tool is in [docs/adapters.md](docs/adapters.md).

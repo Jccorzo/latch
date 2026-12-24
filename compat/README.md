@@ -4,7 +4,7 @@ Latch aims to connect to 620 agentic development environments (ADEs): terminal a
 apps that run several agents, editors, multiplexers and hosted tools. This directory records which
 of them have been tried, and what happened.
 
-**Today: 0 of 620 tested.** Latch is not released, and every entry is `not_tested`. The adapters
+**Today: 0 of 620 tested.** Latch has only alpha releases, and every entry is `not_tested`. The adapters
 and notes in the matrix are expectations. Most come from the tools' descriptions. Where a note names
 a document of this repository, that document has the evidence.
 
