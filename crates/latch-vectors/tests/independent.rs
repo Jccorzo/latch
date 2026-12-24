@@ -932,18 +932,36 @@ fn a_state_of_the_card_opens_as_documented() {
     // two lengths, the cipher and the framing, from the text alone.
     let file = card_file();
     let text = |name: &str| file[name].as_str().unwrap();
-    let key: [u8; 32] = unhex_n(text("card_key_hex")).unwrap();
-    let mut aad = b"latch/v1/card\0\x01".to_vec();
-    aad.extend(unhex(text("session_id_hex")).unwrap());
-    opt_field(&mut aad, Some(text("workstation_id").as_bytes()));
-    opt_field(&mut aad, Some(text("device_id").as_bytes()));
+    let expand = |chain: &[u8; 32], label: &[u8]| -> [u8; 32] {
+        let mut out = [0u8; 32];
+        Hkdf::<Sha256>::from_prk(chain).unwrap().expand(label, &mut out).unwrap();
+        out
+    };
+    let after = |chain: [u8; 32], steps: u32| (0..steps).fold(chain, |key, _| expand(&key, b"latch/v1/card-next"));
+    // The chain, from its first key alone.
+    let first: [u8; 32] = unhex_n(file["steps"][0]["chain_key_hex"].as_str().unwrap()).unwrap();
+    for keys in file["steps"].as_array().unwrap() {
+        let chain = after(first, keys["step"].as_u64().unwrap() as u32);
+        assert_eq!(keys["chain_key_hex"].as_str().unwrap(), hex::encode(chain));
+        assert_eq!(keys["seal_key_hex"].as_str().unwrap(), hex::encode(expand(&chain, b"latch/v1/card-seal")));
+    }
+    let held_step = file["held_step"].as_u64().unwrap() as u32;
+    let held = after(first, held_step);
 
-    let open = |sealed: &[u8]| -> Option<serde_json::Value> {
-        if ![1193, 297].contains(&sealed.len()) || sealed[0] != 1 {
+    let open = |sealed: &[u8]| -> Option<(u32, serde_json::Value)> {
+        if ![1197, 301].contains(&sealed.len()) || sealed[0] != 1 {
             return None;
         }
-        let nonce: [u8; 24] = sealed[1..25].try_into().unwrap();
-        let payload = Payload { msg: &sealed[25..], aad: &aad };
+        let step = u32::from_be_bytes(sealed[1..5].try_into().unwrap());
+        let ahead = step.checked_sub(held_step).filter(|ahead| *ahead <= 4096)?;
+        let key = expand(&after(held, ahead), b"latch/v1/card-seal");
+        let mut aad = b"latch/v1/card\0\x01".to_vec();
+        aad.extend(&sealed[1..5]);
+        aad.extend(unhex(text("session_id_hex")).unwrap());
+        opt_field(&mut aad, Some(text("workstation_id").as_bytes()));
+        opt_field(&mut aad, Some(text("device_id").as_bytes()));
+        let nonce: [u8; 24] = sealed[5..29].try_into().unwrap();
+        let payload = Payload { msg: &sealed[29..], aad: &aad };
         let framed = XChaCha20Poly1305::new(&key.into()).decrypt(&nonce.into(), payload).ok()?;
         let len = usize::from(u16::from_be_bytes([framed[0], framed[1]]));
         let (text, zeros) = framed[2..].split_at_checked(len)?;
@@ -951,12 +969,13 @@ fn a_state_of_the_card_opens_as_documented() {
             return None;
         }
         let state: serde_json::Value = serde_json::from_slice(text).ok()?;
-        state["said_at_unix_ms"].is_u64().then_some(state)
+        state["said_at_unix_ms"].is_u64().then_some((step, state))
     };
     let sealed_bytes = |case: &serde_json::Value| unhex(case["sealed_hex"].as_str().unwrap()).unwrap();
     for case in file["sealed"].as_array().unwrap() {
         let wanted: serde_json::Value = serde_json::from_str(case["text"].as_str().unwrap()).unwrap();
-        assert_eq!(open(&sealed_bytes(case)), Some(wanted), "{}", case["name"]);
+        let step = case["step"].as_u64().unwrap() as u32;
+        assert_eq!(open(&sealed_bytes(case)), Some((step, wanted)), "{}", case["name"]);
     }
     for case in file["rejections"].as_array().unwrap() {
         assert_eq!(open(&sealed_bytes(case)), None, "{}", case["name"]);
@@ -969,6 +988,15 @@ fn a_question_that_is_whole_is_all_the_digest_covers() {
     // a `whole` question are what `action_sha256` is over, so whoever reads
     // them on a card has read all that a yes lets run.
     let file = card_file();
+    let digest = |question: &serde_json::Value| {
+        let member = |name: &str| question[name].as_str().map(str::as_bytes);
+        let mut input = b"latch/v1/action\0".to_vec();
+        opt_field(&mut input, Some(member("tool").unwrap_or_default()));
+        for name in ["command", "args", "cwd"] {
+            opt_field(&mut input, member(name));
+        }
+        hex::encode(Sha256::digest(&input))
+    };
     let mut whole = 0;
     for case in file["questions"].as_array().unwrap() {
         let state: serde_json::Value = serde_json::from_str(case["full_text"].as_str().unwrap()).unwrap();
@@ -977,15 +1005,24 @@ fn a_question_that_is_whole_is_all_the_digest_covers() {
         // What a decision has to name is always the event's own.
         assert_eq!(question["event_id"], event["event_id"], "{}", case["name"]);
         assert_eq!(question["action_sha256"], event["integrity"]["action_sha256"], "{}", case["name"]);
-        let member = |name: &str| question[name].as_str().map(str::as_bytes);
-        let mut input = b"latch/v1/action\0".to_vec();
-        opt_field(&mut input, Some(member("tool").unwrap_or_default()));
-        for name in ["command", "args", "cwd"] {
-            opt_field(&mut input, member(name));
-        }
-        let covers = question["action_sha256"].as_str() == Some(&*hex::encode(Sha256::digest(&input)));
+        let covers = question["action_sha256"].as_str() == Some(&*digest(question));
         assert_eq!(covers, question["text"] == "whole", "{}", case["name"]);
         whole += usize::from(covers);
     }
     assert_eq!(whole, 1);
+
+    // "Answering from the card": a phone computes the digest from what it
+    // shows. In a false question that is not the digest beside it, and the
+    // question is not there for an answer.
+    let false_questions = file["false_questions"].as_array().unwrap();
+    assert_eq!(false_questions.len(), 7);
+    for case in false_questions {
+        let [text, reads_as] = ["text", "reads_as"]
+            .map(|name| serde_json::from_str::<serde_json::Value>(case[name].as_str().unwrap()).unwrap());
+        let question = &text["question"];
+        assert_eq!(question["text"], "whole", "{}", case["name"]);
+        let is_an_action = question["tool"].is_string();
+        assert!(!is_an_action || question["action_sha256"].as_str() != Some(&*digest(question)), "{}", case["name"]);
+        assert_eq!(reads_as["question"], "not_here", "{}", case["name"]);
+    }
 }

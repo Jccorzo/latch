@@ -37,7 +37,8 @@ record!(out PushBody { kind, event_id, message_id, device_id, seq, expires_at_un
 record!(out CardEntry { state, away_since_unix_ms });
 record!(out CardPush { device_id, entry });
 record!(out CardState { said_at_unix_ms, work });
-record!(out CardRequest { event_id, event_type, expires_at_unix_ms, harness, tool, risk_level, text });
+record!(out OpenedCard { card, new_state });
+record!(out CardRequest { event_id, event_type, expires_at_unix_ms, harness, tool, risk_level, action_sha256, text });
 record!(in LiveActivityTokens { start_token, updates });
 record!(in LiveActivityUpdate { activity_id, token });
 record!(out RelayRefusal { code, message, sealed_envelope });

@@ -63,7 +63,7 @@ function fixedParts(name: string, value: unknown): unknown {
         pendingCode: answer.pendingCode.subarray(32),
         // The keys in the state come from the handshake. Its fixed parts:
         // everything before the session, and the session's names.
-        state: [answer.state.subarray(0, 4 + 8 + 65 + 32), JSON.parse(text(answer.state.subarray(109)), (key, inner) => (["key", "session_id", "card_key"].includes(key) ? "random" : inner))],
+        state: [answer.state.subarray(0, 4 + 8 + 65 + 32), JSON.parse(text(answer.state.subarray(109)), (key, inner) => (["key", "session_id"].includes(key) ? "random" : inner))],
         handshake: answer.handshake.length,
         request: { ...answer.request, body: { ...body, handshake: body.handshake.length } },
       };

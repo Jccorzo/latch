@@ -106,13 +106,30 @@ pub fn frame_card(text: &[u8], len: usize) -> Vec<u8> {
     out
 }
 
-/// Seals a framed state: the version byte, the nonce, the ciphertext and
-/// its tag.
-pub fn seal_card(key: &[u8; 32], nonce: &[u8; 24], aad: &[u8], framed: &[u8]) -> Vec<u8> {
+/// HKDF-Expand for 32 bytes of output (RFC 5869): one block, so one HMAC
+/// over the label and the byte 1.
+fn expand(prk: &[u8; 32], info: &[u8]) -> [u8; 32] {
+    hmac_sha256(prk, &[info, &[1]].concat())
+}
+
+/// The chain key of the card's next step.
+pub fn next_card_key(chain_key: &[u8; 32]) -> [u8; 32] {
+    expand(chain_key, b"latch/v1/card-next")
+}
+
+/// The key that seals the states of a step.
+pub fn card_seal_key(chain_key: &[u8; 32]) -> [u8; 32] {
+    expand(chain_key, b"latch/v1/card-seal")
+}
+
+/// Seals a framed state: the version byte, the step, the nonce, the
+/// ciphertext and its tag.
+pub fn seal_card(key: &[u8; 32], step: u32, nonce: &[u8; 24], aad: &[u8], framed: &[u8]) -> Vec<u8> {
     let body = XChaCha20Poly1305::new(key.into())
         .encrypt(&XNonce::from(*nonce), Payload { msg: framed, aad })
         .expect("encryption of an in-memory buffer cannot fail");
     let mut out = vec![1u8];
+    out.extend_from_slice(&step.to_be_bytes());
     out.extend_from_slice(nonce);
     out.extend_from_slice(&body);
     out

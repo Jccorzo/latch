@@ -455,24 +455,27 @@ None of this is content. It is a fairly detailed activity record. Whether the
 sequence number and epoch need to be in clear at all (they could be encrypted
 under a header key, as in other ratchets) is worth asking.
 
-### R-12. The state of the card has a fixed key
+### R-12. What a stolen card key opens
 
-The state that a phone shows on its lock screen is encrypted and authenticated,
-with a key that both sides hold and that never changes
-([03-envelope.md](03-envelope.md#what-a-fixed-key-means)). Three things follow:
+The state that a phone shows on its lock screen is encrypted and authenticated
+with a key that both sides hold, and that moves on once a day by a one-way step
+([03-envelope.md](03-envelope.md#the-key-moves-on)). A stolen key opens nothing
+from before its step. Four things are left:
 
-- **No forward secrecy.** Whoever takes the key opens every state they recorded,
-  and those can hold commands. Deriving a new key each day from the one before it,
-  and forgetting the old one, would bound that. Both sides would then have to
-  agree on the day, and the key on the phone would have to be moved by a program
-  that can write.
+- **A day, and not a message.** The states of the present step can be read by
+  whoever recorded them and takes the key, and those can hold commands. On the
+  phone the step lasts until the app has opened a state of the next one, so
+  longer than a day when the app does not run.
+- **What comes after can be read too.** A chain in one direction does not lock a
+  thief out again. New random bytes in each step would, and would need a message
+  from the phone that both sides count alike. Pairing again does it today.
 - **The key lies in a file on an iPhone**, not in the keychain, because the
   extension that draws a Live Activity is refused the keychain.
 - **No signature by the workstation.** A thief of the key who also controls the
   relay can write states. They cannot get another action approved, and they can
   show a lower risk than an action has. A signature costs 64 bytes in each form.
-  The room for them is there: 115 bytes of the push are unused, and five need
-  430 characters. So it would mean a full form about 240 bytes shorter, or one
+  The room for them is not there: 86 bytes of the push are unused, and five need
+  430 characters. So it would mean a full form about 260 bytes shorter, or one
   workstation less.
 
 ### R-13. What pairing binds, and what it does not
@@ -1027,12 +1030,12 @@ Decided: a phone can show how the agents are on its lock screen, encrypted on
 both systems, and can answer the first question there. Chosen here
 ([05-phone-api.md](05-phone-api.md#the-card)):
 
-- **Two forms of each state**, 1193 and 297 bytes. One form of one length would
+- **Two forms of each state**, 1197 and 301 bytes. One form of one length would
   have to be the short one, because a push to an iPhone has room for five
   workstations: then no question fits, and no answer from the card. Or it would
   have to be the full one, and then the card stands for two workstations. The
   price is that every update carries both.
-- **1152 bytes for the full form.** With four short ones, 3725 of the 3840 bytes
+- **1152 bytes for the full form.** With four short ones, 3754 of the 3840 bytes
   are used that a push leaves. Apple's limit of 4096 and the 256 bytes for the
   rest are assumed, as in C-12.
 - **The full form goes to the workstation whose event waits longest.** The relay
@@ -1041,6 +1044,13 @@ both systems, and can answer the first question there. Chosen here
 - **The numbers**: 10 minutes between two states at the most, a `ping` every 30
   seconds, away after 90, a state kept for an hour, 30 updates in a minute. None
   was measured with a real push service.
+- **The key moves on once a day, and a phone follows 4096 steps at once.** More
+  often would close recordings sooner and cost a write of the device's file each
+  time. The limit is far above what a phone can be behind in practice, and the
+  work for it is a few milliseconds. A phone that is further behind, after eleven
+  years, pairs again for its card.
+- **The step is in clear**, so that no clock of the two has to be right. It tells
+  a relay how long a pairing has been in use, which it knows.
 - **A pairing from before has no card.** Another way would be to send a new key in
   an envelope, signed like every message. It would spare the user a new pairing.
   It would also need a second way to get a key, for a case that ends with the
@@ -1107,7 +1117,7 @@ it is written.
 | N-7. The push payload | One body for APNs, FCM and Web Push, where it sits in each, what a relay sets for each kind and urgency, and the one length that decides whether an envelope travels inside. A browser learns the relay's key with `GET /v1/push/web-key` and is sent alerts only. What the services accept is assumed and marked "To verify". The choices are C-11, C-12, C-15 and C-16 | [05-phone-api.md](05-phone-api.md#push-payloads), `vectors/push-body.json` |
 | N-8 (part). How a phone learns that it was removed | From a second 401. Every answer of a relay carries `Date`, readable for a page of another origin. After a 401 the phone signs once more with that time; a second 401 means that this relay does not know the device any more. There is no error of its own for it, and a relay keeps no memory of removed phones | [05-phone-api.md](05-phone-api.md#after-a-401) |
 | N-8 (part). One event, and long lists | `GET /v1/events/{event_id}` returns one event the relay holds for the device. The events answer has rising `seq` and says `more` when there is more. `after` moves only with that answer, never with a push. The choices are C-18 | [05-phone-api.md](05-phone-api.md#get-v1eventsevent_id) |
-| R-12 (part). The state of the card is encrypted | It was cleartext and not authenticated, because the design took it that iOS runs no code of the app for a Live Activity. It does, so the state is sealed for each device. What is left is the new R-12 above, and what was chosen is C-26 | [05-phone-api.md](05-phone-api.md#the-card), `vectors/card.json` |
+| R-12 (part). The state of the card is encrypted, with a key that moves on | It was cleartext and not authenticated, because the design took it that iOS runs no code of the app for a Live Activity. It does, so the state is sealed for each device. What is left is the new R-12 above, and what was chosen is C-26 | [05-phone-api.md](05-phone-api.md#the-card), `vectors/card.json` |
 | Push registration: the app, the Live Activities, the relay's key | `apns` and `fcm` carry `app_id`; `apns` carries `live_activity`, with the token that starts one and at most 8 that update one; `web_push` carries `key_id`. Tokens are printable ASCII without a space, at most 4,096 bytes. The choices are C-16 and C-17 | [05-phone-api.md](05-phone-api.md#pushregistration), `vectors/push-registration.json` |
 | N-6 (part). Blob size | `BLOB_MAX_BYTES` = 5,000,000, and `BlobRef.size` is the stored size (nonce, ciphertext, tag). Upload, lifetime and associated data are still open in N-6 | [07-events.md](07-events.md#diff_summary) |
 | What the phone is shown | `Event.redacted` and `Action.redacted` say that the phone sees a scrubbed form. `integrity.action_sha256` covers the real action, and a phone never compares it with what it displays | [07-events.md](07-events.md#what-the-phone-is-shown) |

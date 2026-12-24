@@ -4,7 +4,7 @@
 
 use latch_crypto::session::Role;
 use latch_crypto::CryptoError;
-use latch_proto::card::{SEALED_CARD_FULL_LEN, SEALED_CARD_SHORT_LEN};
+use latch_proto::card::{CARD_STEPS_AHEAD_MAX, SEALED_CARD_FULL_LEN, SEALED_CARD_SHORT_LEN};
 use latch_vectors::vectors::{
     blob, card, command, decision, digest, envelope, identifiers, notice, pairing, signing, unknown,
 };
@@ -396,11 +396,18 @@ fn card_vectors_hold() {
     // The key is bound to the session of envelope.json.
     assert_eq!(file.session_id_hex, v.envelope.session_id_hex);
     // Each status in both forms, and nothing about a state in its length.
-    assert_eq!(file.sealed.len(), 10);
+    assert_eq!(file.sealed.len(), 12);
     for state in &file.sealed {
         let len = if state.form == "full" { SEALED_CARD_FULL_LEN } else { SEALED_CARD_SHORT_LEN };
         assert_eq!(state.sealed_hex.len(), 2 * len, "{}", state.name);
     }
+    // Both sides of the limit, and of the step the phone holds.
+    let (held, reach) = (file.held_step, file.held_step + CARD_STEPS_AHEAD_MAX);
+    assert_eq!(file.sealed.iter().map(|state| state.step).max(), Some(reach));
+    assert_eq!(file.steps.iter().map(|keys| keys.step).max(), Some(reach + 1));
+    let refused = |name: &str| file.rejections.iter().find(|r| r.name == name).unwrap().expected_error.as_str();
+    assert_eq!(refused("past_the_limit"), "too_far_ahead");
+    assert_eq!(refused("an_earlier_step"), format!("too_old: {}", held - 1));
     // Every way a question can stand in a state is there, and only the one
     // that says all of it is `whole`.
     let says = |name: &str| {
@@ -552,8 +559,17 @@ fn verification_notices_a_wrong_vector() {
     // The card: another key, a "refused" state that opens, a reading and a
     // question that are something else, and a push that names another device.
     let mut v = committed();
-    v.card.card_key_hex = "45".repeat(32);
+    v.card.steps[1].chain_key_hex = "45".repeat(32);
+    assert!(card::verify(&v.card).unwrap_err().contains("the chain key differs"));
+    let mut v = committed();
+    v.card.steps[1].seal_key_hex = v.card.steps[1].chain_key_hex.clone();
+    assert!(card::verify(&v.card).unwrap_err().contains("the key that seals differs"));
+    let mut v = committed();
+    v.card.sealed[0].sealed_hex = v.card.sealed[2].sealed_hex.clone();
     assert!(card::verify(&v.card).unwrap_err().contains("the sealed state differs"));
+    let mut v = committed();
+    v.card.false_questions[0].reads_as = v.card.false_questions[0].text.clone();
+    assert!(card::verify(&v.card).unwrap_err().contains("the question is offered"));
     let mut v = committed();
     v.card.rejections[0].sealed_hex = v.card.sealed[0].sealed_hex.clone();
     assert!(card::verify(&v.card).unwrap_err().contains("opened"));

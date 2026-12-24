@@ -141,7 +141,7 @@ with no pattern or length, and no schema forbids extra properties.
 | `vectors/push-registration.json` | Push registrations of each service, and ones that must be refused; accepted and refused push endpoints of a browser; the rule that orders registrations, case by case |
 | `vectors/push-body.json` | The body of a push, and texts that are not one; which envelopes travel in a push; what a relay sets for each service; the topic of a Web Push request |
 | `vectors/blob.json` | Blob encryption |
-| `vectors/card.json` | Sealed states of the card in both forms, and ones that must not open; how a phone reads a state it does not fully understand; what a question says when it fits and when it does not; pushes about the card to an Android app |
+| `vectors/card.json` | The keys of the card for some steps; sealed states in both forms, ones of a later step, and ones that must not open; questions that are not what their digest covers, which take no answer; how a phone reads a state it does not fully understand; what a question says when it fits and when it does not; pushes about the card to an Android app |
 | `vectors/identifiers.json` | Identifiers built from stated inputs; texts that are and are not identifiers; device identifiers with the key each comes from, and pairs of identifier and key that must be refused |
 | `vectors/unknown-values.json` | One text for each open enumeration with a value this version does not know, which a receiver must read and write back unchanged; a decision of an unknown kind, which must be refused |
 
@@ -165,8 +165,8 @@ vector must fail, using the names in the table below.
 | `message_signature` | The envelope opened, and its payload is not a message signed by the workstation's identity key for that sequence number of that session. The phone shows nothing, keeps its session as it was, and reports a possible attack ([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)) |
 | `signature_required` | Not a wire error: the reference crate refuses to seal a workstation's message without a signature, and to open one on a phone without verifying it |
 | `replay: <n>` | Sequence number `n` was opened before |
-| `too_far_ahead` | The sequence number is more than 65536 past the next expected one |
-| `too_old: <n>` | Sequence number `n` is below the receiver's floor: its key was discarded, or it was opened long ago |
+| `too_far_ahead` | The sequence number is more than 65536 past the next expected one. For a state of the card: its step is more than 4096 past the receiver's |
+| `too_old: <n>` | Sequence number `n` is below the receiver's floor: its key was discarded, or it was opened long ago. For a state of the card: `n` is a step before the receiver's |
 | `not_next` | `commit_seal` was given a prepared envelope that is not the next one the session sends |
 | `too_large` | The envelope body is over the size limit |
 | `key` | A key has the wrong length or is not a valid key |

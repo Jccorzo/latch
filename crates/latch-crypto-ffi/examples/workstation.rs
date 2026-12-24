@@ -15,7 +15,7 @@
 //! | `notice <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request whose agent cannot be held back |
 //! | `decision <request body>` | `accepted <kind> <presence>` or `refused <why>` |
 //! | `refuse` | `envelope <bytes>`: tells the phone that its last decision was refused for lack of a biometric check |
-//! | `card <LOW, MEDIUM, HIGH or CRITICAL>` | `card <bytes>`: a sealed state of the card while a new approval request waits |
+//! | `card <LOW, MEDIUM, HIGH or CRITICAL>` | `card <bytes>`: a sealed state of the card while a new approval request waits, a day after the last one: the key moves on first |
 //! | `stop <request body>` | `envelope <bytes>`: the result of the stop, once its check has passed |
 //!
 //! Anything that goes wrong is answered with `error <why>`.
@@ -153,7 +153,8 @@ impl Workstation {
                     question: CardQuestion::Asked(Box::new(CardRequest::of(&event))),
                 };
                 self.event = Some(event);
-                let pairing = self.pairing.as_ref().ok_or("not paired yet")?;
+                let pairing = self.pairing.as_mut().ok_or("not paired yet")?;
+                pairing.session.step_card_key();
                 let key = pairing.session.card_key().ok_or("the pairing gave no card key")?;
                 let sealed = key.seal(&CardState { said_at_unix_ms: unix_ms(), work }).map_err(|e| e.to_string())?;
                 Ok(format!("card {}", hex::encode(sealed.full)))

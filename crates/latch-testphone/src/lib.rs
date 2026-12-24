@@ -123,6 +123,8 @@ pub struct Card {
     pub state: CardState,
     /// Since when the workstation is away. The relay's word.
     pub away_since_unix_ms: Option<u64>,
+    /// The state as the relay handed it out, still sealed.
+    pub sealed: Vec<u8>,
 }
 
 /// Result of [`TestPhone::poll`].
@@ -446,20 +448,37 @@ impl TestPhone {
         if state.pending.len() != self.state.pending.len() {
             self.commit(state, self.session.clone())?;
         }
-        let card = response.live_activity.and_then(|entry| match self.open_card(&entry.state) {
-            Ok(state) => Some(Card { state, away_since_unix_ms: entry.away_since_unix_ms }),
-            Err(why) => {
+        let card = match response.live_activity.map(|entry| (self.open_card(&entry.state), entry)) {
+            Some((Ok(state), entry)) => {
+                Some(Card { state, away_since_unix_ms: entry.away_since_unix_ms, sealed: entry.state })
+            }
+            Some((Err(Error::Crypto(why)), _)) => {
                 items.push(Item::CardFailed { why });
                 None
             }
-        });
+            Some((Err(error), _)) => return Err(error),
+            None => None,
+        };
         Ok(Poll { paired: response.paired, items, card })
     }
 
-    /// Opens a sealed state for the card, in either form. The session does
-    /// not move: the card has a key of its own.
-    pub fn open_card(&self, sealed: &[u8]) -> std::result::Result<CardState, CryptoError> {
-        self.session.card_key().ok_or(CryptoError::Authentication)?.open(sealed)
+    /// Opens a sealed state for the card, in either form. When it was sealed
+    /// with a later key than this phone holds, the phone takes that one and
+    /// forgets its own, on disk too, before the state is shown: states from
+    /// before do not open any more.
+    pub fn open_card(&mut self, sealed: &[u8]) -> Result<CardState> {
+        let opened = self.session.card_key().ok_or(CryptoError::Authentication)?.open(sealed)?;
+        let mut session = self.session.clone();
+        if session.follow_card_key(&opened)? {
+            self.commit(self.state.clone(), session)?;
+        }
+        Ok(opened.state)
+    }
+
+    /// The step of the key for the card that this phone holds. `None`: it was
+    /// paired before there was one.
+    pub fn card_step(&self) -> Option<u32> {
+        self.session.card_key().map(|key| key.step())
     }
 
     /// Tells the relay whether this phone wants the card. It registers for
@@ -662,14 +681,15 @@ impl TestPhone {
     }
 
     /// Decides from the card: with what [`CardRequest`] holds and nothing
-    /// else. It makes the decision [`TestPhone::decide`] makes.
+    /// else. It makes the decision [`TestPhone::decide`] makes. The digest is
+    /// computed from the action as it stands on the card.
     pub fn decide_on_card(
         &mut self,
         asked: &CardRequest,
         kind: DecisionKind,
         options: DecideOptions,
     ) -> Result<SignedDecision> {
-        let (action, pre_image) = (asked.action_sha256, asked.pre_image_tree_sha256);
+        let (action, pre_image) = (asked.digest_to_sign(), asked.pre_image_tree_sha256);
         let (signed, envelope) = self.seal_about(&asked.event_id, action, pre_image, kind, options)?;
         self.send_envelope(&asked.event_id, envelope)?;
         Ok(signed)

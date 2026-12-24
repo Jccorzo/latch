@@ -117,6 +117,8 @@ mod native {
                 answer(ffi::prepare_decision_at(arg(a, 0)?, arg(a, 1)?, arg(a, 2)?, arg(a, 3)?, now()?))
             }
             "cardKey" => answer(ffi::card_key(arg(a, 0)?)),
+            "cardKeyToStore" => answer(ffi::card_key_to_store(arg(a, 0)?, arg(a, 1)?)),
+            "openCard" => answer(ffi::open_card(arg(a, 0)?, arg(a, 1)?)),
             "openCardState" => answer(ffi::open_card_state(arg(a, 0)?, arg(a, 1)?)),
             "parseCardPush" => answer(ffi::parse_card_push(arg(a, 0)?)),
             "prepareCardDecision" => answer(ffi::prepare_card_decision_at(
@@ -125,6 +127,7 @@ mod native {
                 arg(a, 2)?,
                 arg(a, 3)?,
                 arg(a, 4)?,
+                arg(a, 5)?,
                 now()?,
             )),
             "maxGrantTtlSeconds" => Ok(ffi::max_grant_ttl_seconds().to_js()),

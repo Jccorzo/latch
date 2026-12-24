@@ -9,8 +9,9 @@ mod common;
 use std::time::Duration;
 
 use common::{settings, Gate, World, STEP};
+use latch_crypto::CryptoError;
 use latch_daemon::Daemon;
-use latch_proto::card::{CardQuestion, CardText, CardWork};
+use latch_proto::card::{CardQuestion, CardText, CardWork, CARD_STEP_MS};
 use latch_proto::decision::DecisionKind;
 use latch_proto::event::{AgentInfo, EventType};
 use latch_proto::ids::unix_ms;
@@ -174,6 +175,37 @@ async fn a_session_without_all_hooks_is_named_and_not_guessed_about() {
     world.stop().await;
 }
 
+/// The workstation's key moves on after a day, and the phone follows with the
+/// first state it opens. What was recorded before is closed on both sides.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_key_moves_on_after_a_day_and_the_phone_follows() {
+    let mut world = World::start().await;
+    let phone = world.pair("phone").await;
+    let relay = world.relay.base_url.clone();
+    phone.want_card(true).await;
+    report(&world, "a", "t1", RunReport::TurnStarted).await;
+    let recorded = phone.wait_card(is_running).await.unwrap().sealed;
+    assert_eq!(recorded[1..5], [0; 4], "the step of the key stands in clear");
+    let again = recorded.clone();
+    assert!(phone.with(move |p| p.open_card(&again)).await.is_ok(), "it opens any number of times");
+
+    // The key has been in use for a day when the daemon starts again.
+    world.stop_daemon().await;
+    let file = world.home.path().join("devices").join(format!("{}.json", phone.device_id));
+    let mut stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(stored["session"]["card_chain"]["step"], 0);
+    stored["card_key_since_unix_ms"] = (unix_ms() - CARD_STEP_MS).into();
+    std::fs::write(&file, stored.to_string()).unwrap();
+    world.daemon = Some(Daemon::start(settings(world.home.path(), Some(&relay))).await.unwrap());
+    world.wait_for_log(&["card.key_moved", "\"step\":1"]).await;
+    report(&world, "a", "t2", RunReport::TurnStarted).await;
+    phone.wait_card(|card| card.is_some_and(|card| card.sealed[1..5] == [0, 0, 0, 1])).await;
+    assert_eq!(phone.with(|p| p.card_step()).await, Some(1));
+    let refused = phone.with(move |p| p.open_card(&recorded)).await.unwrap_err();
+    assert_eq!(refused.to_string(), CryptoError::TooOld(0).to_string());
+    world.stop().await;
+}
+
 /// A phone that was paired before there was a card has no key for it, on
 /// either side.
 #[tokio::test(flavor = "multi_thread")]
@@ -184,7 +216,7 @@ async fn an_old_pairing_gets_no_card_until_it_is_paired_again() {
     world.stop_daemon().await;
     let file = world.home.path().join("devices").join(format!("{}.json", phone.device_id));
     let mut stored: serde_json::Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-    assert!(stored["session"].as_object_mut().unwrap().remove("card_key").is_some());
+    assert!(stored["session"].as_object_mut().unwrap().remove("card_chain").is_some());
     std::fs::write(&file, stored.to_string()).unwrap();
     world.daemon = Some(Daemon::start(settings(world.home.path(), Some(&relay))).await.unwrap());
     world.wait_connected(true).await;

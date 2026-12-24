@@ -914,6 +914,7 @@ function stateOf(wire: string): unknown {
         harness: asked.harness,
         tool: asked.tool,
         riskLevel: camel(asked.risk_level!),
+        actionSha256: hex(asked.action_sha256!),
         text: { type: "whole", command: asked.command, argsJson: asked.args, cwd: asked.cwd, riskReasons: asked.risk_reasons ?? [] },
       },
     };
@@ -924,12 +925,12 @@ function stateOf(wire: string): unknown {
 /** `value` without the members that are `undefined`, as the module leaves them out. */
 function present<T>(value: T): T {
   if (Array.isArray(value)) return value.map(present) as T;
-  if (typeof value !== "object" || value === null) return value;
+  if (typeof value !== "object" || value === null || value instanceof Uint8Array) return value;
   return Object.fromEntries(Object.entries(value).filter(([, inner]) => inner !== undefined).map(([name, inner]) => [name, present(inner)])) as T;
 }
 
-/** The phone of card.json. */
-const cardPhone = (cardKey?: Uint8Array) =>
+/** The phone of card.json, at one of its steps, or without a card key. */
+const cardPhone = (step?: number) =>
   stateFrom({
     decisionPublicKey,
     identityKey: new Uint8Array(32).fill(9),
@@ -938,45 +939,86 @@ const cardPhone = (cardKey?: Uint8Array) =>
     sessionId: hex(card.session_id_hex),
     sendKey: new Uint8Array(32).fill(1),
     recvKey: new Uint8Array(32).fill(2),
-    cardKey,
+    ...(step !== undefined && {
+      cardChain: { step, key: hex(card.steps.find((keys: Vectors) => keys.step === step).chain_key_hex) },
+    }),
   });
 
 test("card.json: every state opens with the pairing's card key, and nothing else does", () => {
-  const key = latch.cardKey(cardPhone(hex(card.card_key_hex)))!;
-  assert.equal(card.sealed.length, 10);
+  const phone = cardPhone(card.held_step);
+  const key = latch.cardKey(phone)!;
+  assert.equal(card.sealed.length, 12);
   for (const state of card.sealed) {
     const sealed = hex(state.sealed_hex);
     const opened = latch.openCardState(key, sealed);
     assert.deepEqual(opened, present(stateOf(state.text)), state.name);
-    // Any number of times: there is no state that moves.
+    // Any number of times: who draws the card only reads.
     assert.deepEqual(latch.openCardState(key, sealed), opened);
+    // The app gets a new state to store when the key moved on, with the key
+    // of that very step in it.
+    const { card: read, newState } = latch.openCard(phone, sealed);
+    assert.deepEqual(read, opened, state.name);
+    assert.equal(newState !== undefined, state.step > card.held_step, state.name);
+    if (newState !== undefined) assert.deepEqual(latch.cardKey(newState), latch.cardKey(cardPhone(state.step)), state.name);
   }
-  assert.equal(card.rejections.length, 12);
+  assert.equal(card.rejections.length, 16);
   for (const refused of card.rejections) {
-    const code = refused.expected_error === "authentication" ? "AuthenticationFailed" : "MalformedEnvelope";
+    const codes: Record<string, LatchErrorCode> = { authentication: "AuthenticationFailed", too_old: "TooOld", too_far_ahead: "TooFarAhead" };
+    const code = codes[refused.expected_error.split(":")[0]] ?? "MalformedEnvelope";
     throwsCode(() => latch.openCardState(key, hex(refused.sealed_hex)), code, refused.name);
+    throwsCode(() => latch.openCard(phone, hex(refused.sealed_hex)), code, refused.name);
   }
   // A pairing from before there was a card has no key, and that is no error.
   assert.equal(latch.cardKey(cardPhone()), undefined);
   // The session state is no card key.
-  throwsCode(() => latch.openCardState(cardPhone(hex(card.card_key_hex)), hex(card.sealed[0].sealed_hex)), "InvalidState");
+  throwsCode(() => latch.openCardState(phone, hex(card.sealed[0].sealed_hex)), "InvalidState");
+});
+
+test("card.json: a phone that followed opens nothing of an earlier step, and its copy of the key never goes back", () => {
+  const [held, later] = [cardPhone(card.held_step), cardPhone(card.held_step + 1)];
+  const [copy, newer] = [latch.cardKey(held)!, latch.cardKey(later)!];
+  const recorded = hex(card.sealed[0].sealed_hex);
+  throwsCode(() => latch.openCard(later, recorded), "TooOld");
+  throwsCode(() => latch.openCardState(newer, recorded), "TooOld");
+  assert.deepEqual(latch.cardKeyToStore(held, undefined), copy);
+  assert.equal(latch.cardKeyToStore(held, copy), undefined);
+  assert.deepEqual(latch.cardKeyToStore(later, copy), newer);
+  assert.equal(latch.cardKeyToStore(held, newer), undefined);
+  assert.equal(latch.cardKeyToStore(cardPhone(), undefined), undefined);
+});
+
+test("card.json: a question that is not what its digest covers takes no answer", () => {
+  const phone = cardPhone(card.held_step);
+  assert.equal(card.false_questions.length, 7);
+  for (const lie of card.false_questions) {
+    const sealed = hex(lie.sealed_hex);
+    assert.deepEqual(latch.openCard(phone, sealed).card, present(stateOf(lie.reads_as)), lie.name);
+    const { question, said_at_unix_ms: now } = JSON.parse(lie.text);
+    const digest = question.action_sha256 === undefined ? undefined : hex(question.action_sha256);
+    for (const kind of ["approve", "deny"] as const) {
+      const answer = () => atTime(now, () => latch.prepareCardDecision(phone, sealed, question.event_id, digest, kind, "biometric"));
+      throwsCode(answer, "InvalidArgument", lie.name);
+    }
+  }
 });
 
 test("card.json: an answer on the card is the decision the event itself gives", () => {
-  const state = cardPhone(hex(card.card_key_hex));
+  const state = cardPhone(card.held_step);
   const sealed = hex(card.sealed.find((one: Vectors) => one.name === "waiting_for_you_full").sealed_hex);
   const { event, full_text } = card.questions.find((question: Vectors) => question.name === "whole");
-  const eventId: string = JSON.parse(event).event_id;
+  const { event_id: eventId, integrity } = JSON.parse(event) as { event_id: string; integrity: { action_sha256: string } };
+  const digest = hex(integrity.action_sha256);
   const now: number = JSON.parse(full_text).said_at_unix_ms;
   const same = <T>(work: () => T): T => withRandom((bytes) => bytes.fill(0x0d), () => atTime(now, work));
   for (const kind of ["approve", "deny"] as const) {
-    const fromCard = same(() => latch.prepareCardDecision(state, sealed, eventId, kind, "deviceUnlocked"));
+    const fromCard = same(() => latch.prepareCardDecision(state, sealed, eventId, digest, kind, "deviceUnlocked"));
     const fromEvent = same(() => latch.prepareDecision(state, event, kind, { userPresence: "deviceUnlocked" }));
     assert.equal(toHex(fromCard.signingInput), toHex(fromEvent.signingInput), kind);
   }
-  const answer = (from: Uint8Array, id: string, kind: DecisionKind, at = now) => () =>
-    atTime(at, () => latch.prepareCardDecision(state, from, id, kind, "deviceUnlocked"));
+  const answer = (from: Uint8Array, id: string, kind: DecisionKind, at = now, shown: Uint8Array | undefined = digest) => () =>
+    atTime(at, () => latch.prepareCardDecision(state, from, id, shown, kind, "deviceUnlocked"));
   throwsCode(answer(sealed, "evt_other", "approve"), "InvalidArgument", "another event than the card asks about");
+  throwsCode(answer(sealed, eventId, "approve", now, new Uint8Array(32)), "InvalidArgument", "another action than the button was drawn for");
   throwsCode(answer(sealed, eventId, "steer"), "DecisionNotAccepted", "an answer a card does not take");
   throwsCode(answer(sealed, eventId, "deny", JSON.parse(full_text).first_expires_at_unix_ms + 1), "EventExpired");
   for (const name of ["waiting_for_you_short", "running_full"]) {

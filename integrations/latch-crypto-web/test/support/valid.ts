@@ -50,7 +50,7 @@ export const noticeState = stateFrom({
   sendKey: new Uint8Array(32).fill(1),
   recvKey: new Uint8Array(32).fill(2),
 });
-/** A phone whose pairing has a card key: the one of the vectors. */
+/** A phone whose pairing has a card key: the one of the vectors, at the step they give the phone. */
 export const cardState = stateFrom({
   decisionPublicKey,
   identityKey: new Uint8Array(32).fill(9),
@@ -59,10 +59,14 @@ export const cardState = stateFrom({
   sessionId: hex(card.session_id_hex),
   sendKey: new Uint8Array(32).fill(1),
   recvKey: new Uint8Array(32).fill(2),
-  cardKey: hex(card.card_key_hex),
+  cardChain: {
+    step: card.held_step,
+    key: hex(card.steps.find((keys: { step: number }) => keys.step === card.held_step).chain_key_hex),
+  },
 });
-const sealedCard = hex(card.sealed.find((sealed: { name: string }) => sealed.name === "waiting_for_you_full").sealed_hex);
-const cardEvent: string = JSON.parse(card.questions[0].event).event_id;
+const sealedCardOf = (name: string) => hex(card.sealed.find((sealed: { name: string }) => sealed.name === name).sealed_hex);
+const sealedCard = sealedCardOf("waiting_for_you_full");
+const cardEvent = JSON.parse(card.questions[0].event) as { event_id: string; integrity: { action_sha256: string } };
 const genuineNotice = notice.vectors.find((vector: { receiver: string }) => vector.receiver === "phone");
 const ownNotice = notice.vectors.find((vector: { receiver: string }) => vector.receiver === "workstation");
 /** An envelope of the session the phone's own notice is about. */
@@ -171,6 +175,7 @@ const blobEvent = (() => {
 /** Valid arguments for every function, by its name. */
 export const VALID: Record<string, unknown[]> = {
   cardKey: [cardState],
+  cardKeyToStore: [cardState, utf8("half a fi")],
   checkSessionBroken: [
     stateFrom({
       decisionPublicKey,
@@ -207,6 +212,7 @@ export const VALID: Record<string, unknown[]> = {
   ],
   maxGrantTtlSeconds: [],
   openBlob: [blobEvent, hex(blobVector.ciphertext_hex)],
+  openCard: [cardState, sealedCardOf("the_next_step_short")],
   openCardState: [latch.cardKey(cardState), sealedCard],
   openEnvelope: [envelopeState, hex(envelope.signed_messages.messages[0].envelope_hex)],
   pairingCode: [
@@ -220,7 +226,7 @@ export const VALID: Record<string, unknown[]> = {
   parsePairingLink: [link],
   parsePushBody: [utf8(JSON.stringify(pushBody))],
   parseWebPushKey: [utf8(JSON.stringify(webPushKey))],
-  prepareCardDecision: [cardState, sealedCard, cardEvent, "approve", "deviceUnlocked"],
+  prepareCardDecision: [cardState, sealedCard, cardEvent.event_id, hex(cardEvent.integrity.action_sha256), "approve", "deviceUnlocked"],
   prepareDecision: [decisionState, eventJson, "approve", { userPresence: "deviceUnlocked" }],
   prepareStop: [decisionState, agentSession, "deviceUnlocked"],
   prepareSessionBroken: [noticeState, stray, 5n, 1_800_000_000_000n],

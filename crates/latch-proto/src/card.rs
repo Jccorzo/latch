@@ -38,9 +38,10 @@ pub const CARD_COMPUTERS_MAX: usize = 5;
 /// name. A workstation pairs with at most 16.
 pub const CARD_DEVICES_MAX: usize = 16;
 
-/// What sealing adds to a state: one byte for the version of the form, a
-/// nonce of 24 bytes and an authentication tag of 16.
-const SEALING_LEN: usize = 1 + 24 + 16;
+/// What sealing adds to a state: one byte for the version of the form, four
+/// for the step of the key, a nonce of 24 bytes and an authentication tag of
+/// 16.
+const SEALING_LEN: usize = 1 + 4 + 24 + 16;
 
 /// Length of what is sealed in the full form: two bytes for the length of
 /// the JSON text of a [`CardState`], the text, and zeros.
@@ -49,11 +50,21 @@ pub const CARD_FULL_PLAINTEXT_LEN: usize = 1152;
 /// Length of what is sealed in the short form.
 pub const CARD_SHORT_PLAINTEXT_LEN: usize = 256;
 
-/// Length of a sealed state in its full form, in bytes: 1193, always.
+/// Length of a sealed state in its full form, in bytes: 1197, always.
 pub const SEALED_CARD_FULL_LEN: usize = CARD_FULL_PLAINTEXT_LEN + SEALING_LEN;
 
-/// Length of a sealed state in its short form, in bytes: 297, always.
+/// Length of a sealed state in its short form, in bytes: 301, always.
 pub const SEALED_CARD_SHORT_LEN: usize = CARD_SHORT_PLAINTEXT_LEN + SEALING_LEN;
+
+/// The least time a workstation uses one key for the card, by its own clock,
+/// before it steps to the next one: a day.
+pub const CARD_STEP_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// How many steps past its own a phone follows the key for the card: 4096,
+/// which is eleven years of a step each day. The step of a sealed state is
+/// not proven until the state opens, so this bounds the work that a false
+/// one can cause.
+pub const CARD_STEPS_AHEAD_MAX: u32 = 4096;
 
 /// How long a workstation goes without saying its state again, at the most:
 /// ten minutes. A phone that heard nothing for much longer knows that
@@ -294,7 +305,7 @@ impl CardRequest {
             capabilities: Capabilities { can_block: true, ..Capabilities::default() },
             suggested_grants: Vec::new(),
             integrity: Integrity {
-                action_sha256: self.action_sha256,
+                action_sha256: self.digest_to_sign(),
                 pre_image_tree_sha256: self.pre_image_tree_sha256,
                 issued_at_unix_ms: said_at_unix_ms.min(self.expires_at_unix_ms),
                 expires_at_unix_ms: self.expires_at_unix_ms,
@@ -303,19 +314,29 @@ impl CardRequest {
         }
     }
 
-    /// Whether the text that claims to be whole is the one the digest is
-    /// over. So a card can never show one action beside the digest of
-    /// another and offer a yes to it.
-    fn is_sound(&self) -> bool {
-        is_valid_id(&self.event_id)
-            && match (&self.text, &self.tool) {
-                (CardText::Whole { command, args, cwd, .. }, Some(tool)) => {
-                    let args = args.as_ref().map(JsonText::as_bytes);
-                    self.action_sha256 == Some(action_digest(tool, command.as_deref(), args, cwd.as_deref()))
-                }
-                (CardText::Whole { .. }, None) => false,
-                _ => true,
+    /// The digest that a decision about this request names. Where the text is
+    /// whole it is computed here, from the very members that a card shows, and
+    /// not taken from the state: so nobody can show one action and have a yes
+    /// to another signed. Any other text takes no yes, and the digest is what
+    /// the workstation said.
+    pub fn digest_to_sign(&self) -> Option<[u8; 32]> {
+        match (&self.text, &self.tool) {
+            (CardText::Whole { command, args, cwd, .. }, Some(tool)) => {
+                let args = args.as_ref().map(JsonText::as_bytes);
+                Some(action_digest(tool, command.as_deref(), args, cwd.as_deref()))
             }
+            (CardText::Whole { .. }, None) => None,
+            _ => self.action_sha256,
+        }
+    }
+
+    /// Whether the text that claims to be whole is the one the digest is
+    /// over. A question that is not sound is read as `not_here`, so nothing
+    /// is offered for it.
+    fn is_sound(&self) -> bool {
+        let is_whole = matches!(self.text, CardText::Whole { .. });
+        let digest = self.digest_to_sign();
+        is_valid_id(&self.event_id) && digest == self.action_sha256 && (digest.is_some() || !is_whole)
     }
 }
 
@@ -892,8 +913,9 @@ mod tests {
             serde_json::to_string(&CardContent { computers }).unwrap().len()
         };
         let room = crate::push::APNS_PAYLOAD_MAX_BYTES - crate::push::PUSH_APS_MAX_BYTES;
-        assert_eq!(content(1, CARD_COMPUTERS_MAX - 1), 3725);
+        assert_eq!(content(1, CARD_COMPUTERS_MAX - 1), 3754);
         assert!(content(1, CARD_COMPUTERS_MAX - 1) <= room);
+        assert_eq!(content(2, CARD_COMPUTERS_MAX - 2), 4948);
         assert!(content(2, CARD_COMPUTERS_MAX - 2) > room);
         let push = CardPush { device_id: device_id.clone(), entry: Some(computer(SEALED_CARD_FULL_LEN).entry) };
         assert!(push.to_json().len() <= crate::push::FCM_DATA_MAX_BYTES);

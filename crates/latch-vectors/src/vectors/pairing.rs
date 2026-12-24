@@ -121,8 +121,9 @@ pub struct PairingExpected {
     /// The session identifier both sides derive: 16 bytes, not secret, in
     /// the header of every envelope of the session.
     pub session_id_hex: String,
-    /// The card key both sides derive: 32 bytes that seal and open the
-    /// states for the phone's card, and nothing else.
+    /// The card key both sides derive, 32 bytes: the chain key of step 0,
+    /// from which the keys for the states of the phone's card come, and
+    /// nothing else.
     pub card_key_hex: String,
     /// The first envelopes of the new session, in the order they are sealed.
     pub envelopes: Vec<PairingEnvelope>,
@@ -271,7 +272,7 @@ pub fn code_from_parts(parts: &Parts) -> String {
 /// The card key of a session, out of its stored form.
 fn card_key_hex(session: &Session) -> Option<String> {
     let stored: serde_json::Value = serde_json::from_slice(&session.card_key()?.to_bytes()).ok()?;
-    latch_proto::encoding::b64_decode(stored["key"].as_str()?).ok().map(hex::encode)
+    latch_proto::encoding::b64_decode(stored["chain"]["key"].as_str()?).ok().map(hex::encode)
 }
 
 fn offer(inputs: &PairingInputs) -> Result<PairingOffer, String> {

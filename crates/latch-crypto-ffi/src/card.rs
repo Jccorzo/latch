@@ -3,9 +3,14 @@
 //!
 //! The code that draws the card may run where the session is out of reach.
 //! It gets [`card_key`], which opens the states of one pairing and is good
-//! for nothing else, and calls [`open_card_state`]. An answer is made by the
-//! app itself, with the session and the decision key, as every other
-//! decision: [`prepare_card_decision`], then `finish_decision`.
+//! for nothing else, and calls [`open_card_state`]. It only reads.
+//!
+//! The workstation's key moves on once a day. The app follows, because only
+//! it holds the session: it opens each state it gets with [`open_card`], which
+//! says when the key moved, stores the new session state, and gives the
+//! drawing code its copy with [`card_key_to_store`]. An answer is made by the
+//! app too, with the session and the decision key, as every other decision:
+//! [`prepare_card_decision`], then `finish_decision`.
 
 use latch_crypto::card::CardKey;
 use latch_proto::card::{
@@ -19,12 +24,14 @@ use crate::error::{guard, LatchError};
 use crate::message::{DecisionKind, EventType, RiskLevel};
 use crate::state::PhoneState;
 
+const NO_CARD: LatchError = LatchError::InvalidArgument("this pairing has no card");
+
 /// The newest state of one workstation for the card, as the relay hands it
 /// out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CardEntry {
-    /// The sealed state: pass it to [`open_card_state`].
+    /// The sealed state: pass it to [`open_card`].
     pub state: Vec<u8>,
     /// Present while the workstation is away: when the relay last heard from
     /// it, by the relay's clock. The relay's word, which nothing proves. The
@@ -57,6 +64,8 @@ pub struct CardState {
 }
 
 /// How the agents of one workstation are.
+// An app gets one at a time, and a box would change nothing for it.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CardWork {
@@ -105,6 +114,7 @@ pub enum CardWork {
 
 /// What a waiting request asks, or the word that this state does not say
 /// it.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CardQuestion {
@@ -135,6 +145,12 @@ pub struct CardRequest {
     pub tool: Option<String>,
     /// How risky the action is. `High` when the event has no action.
     pub risk_level: RiskLevel,
+    /// The digest a decision about this request names, 32 bytes. Where `text`
+    /// is [`CardText::Whole`] this library computed it from `tool`, `command`,
+    /// `args_json` and `cwd` as they stand here. The button for an answer
+    /// keeps it, with `event_id`: see [`prepare_card_decision`]. Absent when
+    /// the event has no action.
+    pub action_sha256: Option<Vec<u8>>,
     /// How much of what is asked stands here.
     pub text: CardText,
 }
@@ -210,6 +226,7 @@ impl CardState {
 impl CardRequest {
     fn from_proto(request: ProtoCardRequest) -> Self {
         CardRequest {
+            action_sha256: request.digest_to_sign().map(Vec::from),
             event_id: request.event_id,
             event_type: EventType::from_proto(&request.event_type),
             expires_at_unix_ms: request.expires_at_unix_ms,
@@ -235,13 +252,39 @@ impl CardEntry {
     }
 }
 
-/// The key that opens the card's states of this pairing.
+/// A state of the card that the app opened.
+#[derive(Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
+pub struct OpenedCard {
+    /// What it says.
+    pub card: CardState,
+    /// There when the workstation's key moved on: the session state with the
+    /// new key in it. **Store it in place of the old one**, by the same rule
+    /// as every other new state, and then see [`card_key_to_store`]. States
+    /// sealed with an earlier key do not open any more after that.
+    pub new_state: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for OpenedCard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The state holds keys.
+        let new_state = self.new_state.as_ref().map(|_| "..");
+        f.debug_struct("OpenedCard").field("card", &self.card).field("new_state", &new_state).finish()
+    }
+}
+
+/// The key that opens the card's states of this pairing, as the session state
+/// has it.
 ///
-/// Store it where the code that draws the card can read it, and nothing else
-/// there: not the session state, not the authentication key. It opens the
-/// states of one workstation for this phone. It opens no envelope, and
-/// nothing can be sent or signed with it. It stays the same while the
-/// pairing lasts; delete it with the pairing.
+/// For the code that draws the card, where that can't have the session: what
+/// it reads is a copy of these bytes, and nothing else lies there, not the
+/// session state and not the authentication key. The key opens the states of
+/// one workstation for this phone, from the step it is at and later ones. It
+/// opens no envelope, and nothing can be sent or signed with it. Delete the
+/// copy with the pairing.
+///
+/// Write the copy with [`card_key_to_store`], which knows whether it has to
+/// be written.
 ///
 /// `None` for a pairing made before phones could show the card: it shows
 /// none until the phone is paired again.
@@ -252,22 +295,81 @@ pub fn card_key(state: Vec<u8>) -> Result<Option<Vec<u8>>, LatchError> {
     guard(|| Ok(PhoneState::from_bytes(state)?.session.card_key().map(|key| key.to_bytes())))
 }
 
-/// Opens a state of the card.
+/// What the app has to write now where the code that draws the card reads its
+/// key. `None`: nothing, what lies there is right, or the pairing has no card.
 ///
-/// - `card_key`: what [`card_key`] returned for the pairing.
+/// - `state`: the session state **as it is stored**, not one that still has to
+///   be.
+/// - `stored`: the bytes that lie there now. `None` when there are none.
+///
+/// Call it when the app starts, after a pairing, and each time a state from
+/// [`open_card`] was stored. Whatever a crash left there, the next call puts
+/// it right: a missing copy, an older one, half a file, one of an earlier
+/// pairing. A copy never goes back: one that is as far as the session or
+/// further stays.
+///
+/// Only the app writes the copy, while it holds the lock of the session
+/// state, and writes it whole: a new file, then a rename over the old one.
+///
+/// Errors: `InvalidState` (`state` is not one).
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn card_key_to_store(state: Vec<u8>, stored: Option<Vec<u8>>) -> Result<Option<Vec<u8>>, LatchError> {
+    guard(|| {
+        let stored = stored.map(zeroize::Zeroizing::new);
+        let key = PhoneState::from_bytes(state)?.session.card_key();
+        let there = stored.as_ref().map(|bytes| bytes.as_slice());
+        Ok(key.filter(|key| key.replaces(there)).map(|key| key.to_bytes()))
+    })
+}
+
+/// Opens a state of the card, for the app itself.
+///
+/// - `state`: the session state.
 /// - `sealed`: the sealed state, in either of its two lengths.
 ///
-/// A state that does not open is no news: go on with the one there is. An
-/// old state opens as well as a new one: compare `said_at_unix_ms`.
+/// Give it every state the app gets, from the relay's answer and from pushes.
+/// When the workstation's key has moved on, [`OpenedCard::new_state`] is there
+/// and has to be stored, or states that somebody recorded stay open to
+/// whoever takes the phone's key.
+///
+/// A state that does not open is no news: go on with the one there is.
+///
+/// Errors: `InvalidState`, `InvalidArgument` (the pairing has no card),
+/// `MalformedEnvelope`, `AuthenticationFailed` (another pairing's state, or a
+/// changed one), `TooOld` (sealed before the key moved on), `TooFarAhead`.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn open_card(state: Vec<u8>, sealed: Vec<u8>) -> Result<OpenedCard, LatchError> {
+    guard(|| {
+        let mut state = PhoneState::from_bytes(state)?;
+        let opened = state.session.card_key().ok_or(NO_CARD)?.open(&sealed)?;
+        let new_state = state.session.follow_card_key(&opened)?.then(|| {
+            state.advance();
+            state.to_bytes()
+        });
+        Ok(OpenedCard { card: CardState::from_proto(opened.state), new_state })
+    })
+}
+
+/// Opens a state of the card, for the code that draws it.
+///
+/// - `card_key`: the copy of the pairing's card key.
+/// - `sealed`: the sealed state, in either of its two lengths.
+///
+/// It writes nothing and asks for nothing to be written: when the key has
+/// moved on, it finds the later one each time, until the app has stored it.
+///
+/// A state that does not open is no news: go on with the one there is. Of two
+/// that open, the one with the later `said_at_unix_ms` counts.
 ///
 /// Errors: `InvalidState` (`card_key` is not one), `MalformedEnvelope`,
-/// `AuthenticationFailed` (another pairing's state, or a changed one).
+/// `AuthenticationFailed` (another pairing's state, or a changed one),
+/// `TooOld` (sealed before the key moved on), `TooFarAhead`.
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn open_card_state(card_key: Vec<u8>, sealed: Vec<u8>) -> Result<CardState, LatchError> {
     guard(|| {
         let card_key = zeroize::Zeroizing::new(card_key);
         let key = CardKey::from_bytes(&card_key).map_err(|_| LatchError::InvalidState)?;
-        Ok(CardState::from_proto(key.open(&sealed)?))
+        Ok(CardState::from_proto(key.open(&sealed)?.state))
     })
 }
 
@@ -295,27 +397,30 @@ pub fn parse_card_push(body: Vec<u8>) -> Result<CardPush, LatchError> {
 /// event, so it takes two answers only: `Deny`, and `Approve` where the text
 /// is [`CardText::Whole`]. For every other answer the user opens the app.
 ///
-/// - `sealed`: the sealed state the card was drawn from when the user
-///   touched it, not the newest one.
-/// - `event_id`: the event the button was drawn for. It must be the one
-///   `sealed` asks about.
+/// - `event_id` and `action_sha256`: of the [`CardRequest`] that the button
+///   was drawn for. They stand for what the user has read.
+/// - `sealed`: a state that asks this, the one the card was drawn from or the
+///   newest one. When it asks about another event, or about the same event
+///   with another action, nothing is signed: draw the card again.
 ///
 /// The session state is read, not changed.
 ///
-/// Errors: `InvalidState`, `MalformedEnvelope` and `AuthenticationFailed`
-/// (`sealed` does not open with this pairing), `InvalidArgument` (`sealed`
-/// does not ask about `event_id`, or the pairing has no card),
-/// `EventExpired`, `ClockBehind`, `DecisionNotAccepted`, `PresenceRequired`.
+/// Errors: `InvalidState`, `MalformedEnvelope`, `AuthenticationFailed`,
+/// `TooOld` and `TooFarAhead` (`sealed` does not open with this pairing),
+/// `InvalidArgument` (`sealed` asks something else than the button, or the
+/// pairing has no card), `EventExpired`, `ClockBehind`,
+/// `DecisionNotAccepted`, `PresenceRequired`.
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 #[cfg_attr(feature = "uniffi", uniffi::export)]
 pub fn prepare_card_decision(
     state: Vec<u8>,
     sealed: Vec<u8>,
     event_id: String,
+    action_sha256: Option<Vec<u8>>,
     kind: DecisionKind,
     user_presence: UserPresence,
 ) -> Result<PreparedDecision, LatchError> {
-    prepare_card_decision_at(state, sealed, event_id, kind, user_presence, crate::clock::now_unix_ms())
+    prepare_card_decision_at(state, sealed, event_id, action_sha256, kind, user_presence, crate::clock::now_unix_ms())
 }
 
 /// As [`prepare_card_decision`], with the time given by the caller instead
@@ -327,20 +432,25 @@ pub fn prepare_card_decision_at(
     state: Vec<u8>,
     sealed: Vec<u8>,
     event_id: String,
+    action_sha256: Option<Vec<u8>>,
     kind: DecisionKind,
     user_presence: UserPresence,
     now_unix_ms: u64,
 ) -> Result<PreparedDecision, LatchError> {
     guard(|| {
         let state = PhoneState::from_bytes(state)?;
-        let key = state.session.card_key().ok_or(LatchError::InvalidArgument("this pairing has no card"))?;
-        let card = key.open(&sealed)?;
+        let card = state.session.card_key().ok_or(NO_CARD)?.open(&sealed)?.state;
         let asked = match &card.work {
             ProtoCardWork::WaitingForYou { question: ProtoCardQuestion::Asked(asked), .. } => asked,
             _ => return Err(LatchError::InvalidArgument("the card asks nothing")),
         };
         if asked.event_id != event_id {
             return Err(LatchError::InvalidArgument("the card asks about another event"));
+        }
+        // The user said yes or no to what they read, not to what a state
+        // says of the same event now.
+        if asked.digest_to_sign().as_ref().map(<[u8; 32]>::as_slice) != action_sha256.as_deref() {
+            return Err(LatchError::InvalidArgument("the card asks about another action"));
         }
         let is_whole = matches!(asked.text, ProtoCardText::Whole { .. });
         let is_offered = asked.event_type == ProtoEventType::ApprovalRequest

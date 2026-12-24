@@ -1,9 +1,10 @@
 offset  length  field       bytes
      0       1  version     01
-     1      24  nonce       67 67 67 67 67 67 67 67 67 67 67 67 67 67 67 67
+     1       4  step        00 00 00 03
+     5      24  nonce       67 67 67 67 67 67 67 67 67 67 67 67 67 67 67 67
                             67 67 67 67 67 67 67 67
-    25     256  ciphertext  29 71 37 41 f1 74 8b 13 12 2a 28 db c8 8d 01 bf
-                            3f 7d 01 85 a7 8c 2c 96 5b b0 63 d1 b2 f2 78 fe
+    29     256  ciphertext  0e b2 72 7a 3d 81 be 02 b9 4d cb 6e 54 04 f2 42
+                            86 75 82 fb 85 22 fd c7 ca 49 76 75 db 5b 49 66
                             ... 224 more bytes
-   281      16  tag         a7 f9 6f e8 8a 55 78 c7 e0 bd b4 31 d8 33 d1 aa
-   297          (end)
+   285      16  tag         32 3a 79 b4 ad 10 a4 84 51 f7 6f eb 6e 9d 33 e6
+   301          (end)

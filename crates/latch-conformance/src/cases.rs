@@ -543,6 +543,11 @@ async fn card_states(context: Context) -> CaseResult {
     let state = phone.events(0).await?.live_activity.map(|entry| entry.state).unwrap_or_default();
     key.open(&state).map_err(|e| format!("the state in the events answer does not open: {e}"))?;
 
+    // The key moves on once a day. The step stands in clear, and it is
+    // nothing to a relay.
+    let ours = workstation.devices.get_mut(&phone.device_id).ok_or("no session with the phone")?;
+    ensure!(ours.session.step_card_key(), "the card key of a new pairing did not move");
+
     // A newer one takes its place. It is no event: nothing is queued, and
     // nothing is counted.
     let next = card_state(&workstation, &phone, false)?;

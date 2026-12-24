@@ -495,15 +495,15 @@ the same `h` and `ck`.
 5. `session_id = HKDF-Expand(PRK, info = "latch/v1/session-id", 16 bytes)`.
    The session identifier is not secret
    ([03-envelope.md](03-envelope.md#session-identifier)).
-6. `card_key = HKDF-Expand(PRK, info = "latch/v1/card-key", 32 bytes)`. It
-   seals how the agents are, for the card on the phone's lock screen, and
-   nothing else
+6. `card_key = HKDF-Expand(PRK, info = "latch/v1/card-key", 32 bytes)`. It is
+   the first key of a chain, step 0, from which come the keys that seal how the
+   agents are, for the card on the phone's lock screen, and nothing else
    ([03-envelope.md](03-envelope.md#the-sealed-state-of-the-card)).
 
 The info strings are the ASCII bytes shown, with no terminator.
 
 Each side then starts a session ([03-envelope.md](03-envelope.md)) with the
-two chain keys, the session identifier, the card key, both sequence counters
+two chain keys, the session identifier, the card key at step 0, both sequence counters
 at 0, epoch 0, the workstation identifier from the link, and the device
 identifier from the device description. The workstation sends with the workstation-to-phone chain and
 receives with the other; the phone does the opposite.

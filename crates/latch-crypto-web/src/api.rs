@@ -323,6 +323,18 @@ pub fn card_key(state: JsValue) -> Answer {
     answer(ffi::card_key(arg(&state, "state")?))
 }
 
+#[wasm_bindgen(js_name = cardKeyToStore)]
+pub fn card_key_to_store(state: JsValue, stored: JsValue) -> Answer {
+    start_call();
+    answer(ffi::card_key_to_store(arg(&state, "state")?, arg(&stored, "stored")?))
+}
+
+#[wasm_bindgen(js_name = openCard)]
+pub fn open_card(state: JsValue, sealed: JsValue) -> Answer {
+    start_call();
+    answer(ffi::open_card(arg(&state, "state")?, arg(&sealed, "sealed")?))
+}
+
 #[wasm_bindgen(js_name = openCardState)]
 pub fn open_card_state(card_key: JsValue, sealed: JsValue) -> Answer {
     start_call();
@@ -340,6 +352,7 @@ pub fn prepare_card_decision(
     state: JsValue,
     sealed: JsValue,
     event_id: JsValue,
+    action_sha256: JsValue,
     kind: JsValue,
     user_presence: JsValue,
 ) -> Answer {
@@ -349,6 +362,7 @@ pub fn prepare_card_decision(
         arg(&state, "state")?,
         arg(&sealed, "sealed")?,
         arg(&event_id, "eventId")?,
+        arg(&action_sha256, "actionSha256")?,
         arg(&kind, "kind")?,
         arg(&user_presence, "userPresence")?,
         now_unix_ms()?,

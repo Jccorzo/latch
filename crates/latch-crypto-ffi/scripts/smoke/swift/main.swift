@@ -279,8 +279,9 @@ check(stopOutcome == .kept && stopReason == nil && keptUntil == 1_800_000_000_00
 check(try sessionInfo(state: state).generation == 10)
 
 // The card asks, and is answered. The key alone opens the state; the answer
-// is made with the session, like every other.
-guard let key = try cardKey(state: state) else {
+// is made with the session, like every other. The workstation's key has moved
+// on, and the app follows it: the session state first, then the copy.
+guard let key = try cardKeyToStore(state: state, stored: nil) else {
     check(false, "the pairing gave no card key")
     exit(1)
 }
@@ -291,7 +292,18 @@ let cardData = sealedCard.base64EncodedString()
 let cardPush = try parseCardPush(
     body: Data("{\"v\":\"1\",\"k\":\"card\",\"d\":\"\(pairing.deviceId)\",\"l\":\"\(cardData)\"}".utf8))
 check(cardPush == CardPush(deviceId: pairing.deviceId, entry: CardEntry(state: sealedCard, awaySinceUnixMs: nil)))
-let card = try openCardState(cardKey: key, sealed: sealedCard)
+let openedCard = try openCard(state: state, sealed: sealedCard)
+let card = openedCard.card
+check(try openCardState(cardKey: key, sealed: sealedCard) == card)
+guard let stateWithNextKey = openedCard.newState else {
+    check(false, "the key did not move on")
+    exit(1)
+}
+state = stateWithNextKey
+let nextKey = try cardKeyToStore(state: state, stored: key)
+check(try nextKey != nil && nextKey == cardKey(state: state))
+check(try cardKeyToStore(state: state, stored: nextKey) == nil)
+check(try openCard(state: state, sealed: sealedCard).newState == nil)
 guard case let .waitingForYou(pendingCount, _, runningCount, _, question) = card.work,
     case let .asked(asked) = question,
     case let .whole(command, _, cwd, _) = asked.text
@@ -303,17 +315,25 @@ check(pendingCount == 1 && runningCount == 1 && asked.riskLevel == .medium && as
 check(command == "rm -rf build" && cwd == "/src/app")
 do {
     _ = try prepareCardDecision(
-        state: state, sealed: sealedCard, eventId: "evt_other", kind: .approve, userPresence: .deviceUnlocked)
+        state: state, sealed: sealedCard, eventId: "evt_other", actionSha256: asked.actionSha256,
+        kind: .approve, userPresence: .deviceUnlocked)
     check(false, "an answer for another event than the one on the card was prepared")
 } catch LatchError.InvalidArgument {}
+do {
+    _ = try prepareCardDecision(
+        state: state, sealed: sealedCard, eventId: asked.eventId, actionSha256: Data(count: 32),
+        kind: .approve, userPresence: .deviceUnlocked)
+    check(false, "an answer for another action than the one on the card was prepared")
+} catch LatchError.InvalidArgument {}
 let onCard = try prepareCardDecision(
-    state: state, sealed: sealedCard, eventId: asked.eventId, kind: .approve, userPresence: .deviceUnlocked)
+    state: state, sealed: sealedCard, eventId: asked.eventId, actionSha256: asked.actionSha256,
+    kind: .approve, userPresence: .deviceUnlocked)
 let onCardSignature = try decisionKey.signature(for: onCard.signingInput).derRepresentation
 let sealedOnCard = try finishDecision(
     state: state, prepared: onCard.prepared, signature: onCardSignature, encoding: .der)
 state = sealedOnCard.newState
 check(workstation.ask("decision \(hex(sealedOnCard.request.body))", "accepted") == "APPROVE device_unlocked")
-check(try sessionInfo(state: state).generation == 11)
+check(try sessionInfo(state: state).generation == 12)
 
 // A refusal from the relay, read from its body, and from the status alone.
 let notFound = Data("{\"code\":\"not_found\",\"message\":\"no such event\"}".utf8)

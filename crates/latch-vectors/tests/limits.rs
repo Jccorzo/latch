@@ -56,6 +56,8 @@ fn the_table_of_limits_says_what_the_code_does() {
         ("SEALED_CARD_SHORT_LEN", bytes(card::SEALED_CARD_SHORT_LEN)),
         ("MIN_CARD_UPDATES_PER_MINUTE", card::MIN_CARD_UPDATES_PER_MINUTE.to_string()),
         ("CARD_REPEAT_MS", time(card::CARD_REPEAT_MS)),
+        ("CARD_STEP_MS", time(card::CARD_STEP_MS)),
+        ("CARD_STEPS_AHEAD_MAX", grouped(card::CARD_STEPS_AHEAD_MAX as usize)),
         ("PING_EVERY_MS", time(card::PING_EVERY_MS)),
         ("AWAY_AFTER_MS", time(card::AWAY_AFTER_MS)),
         ("CARD_KEEP_MS", time(card::CARD_KEEP_MS)),

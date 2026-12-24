@@ -145,6 +145,11 @@ pub struct DeviceRecord {
     /// pairing's session any more. The user has to pair it again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub broken_since_unix_ms: Option<u64>,
+    /// When the key for the card last moved on, or its day began again.
+    /// Left out: not since the pairing. The key itself, with its step, is in
+    /// the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_key_since_unix_ms: Option<u64>,
     /// The session, as `Session::to_bytes` writes it.
     session: serde_json::Value,
 }
@@ -174,6 +179,7 @@ impl DeviceRecord {
             app_version,
             paired_at_unix_ms,
             broken_since_unix_ms: None,
+            card_key_since_unix_ms: None,
             session: serde_json::Value::Null,
         };
         record.set_session(session);

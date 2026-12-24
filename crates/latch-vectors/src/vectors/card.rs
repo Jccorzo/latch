@@ -5,7 +5,7 @@
 use latch_crypto::card::CardKey;
 use latch_proto::card::{
     CardEntry, CardPush, CardQuestion, CardRequest, CardState, CardWork, CARD_FULL_PLAINTEXT_LEN,
-    CARD_SHORT_PLAINTEXT_LEN,
+    CARD_SHORT_PLAINTEXT_LEN, CARD_STEPS_AHEAD_MAX,
 };
 use latch_proto::event::{Event, EventType, RiskLevel};
 use latch_proto::json_text::JsonText;
@@ -14,8 +14,12 @@ use serde::{Deserialize, Serialize};
 use crate::parts::{crypto_error_name, join, proto_error_name, unhex, unhex_n, Part, Parts};
 use crate::{fixtures, manual};
 
-/// The key of the vectors (fake).
-pub const CARD_KEY: [u8; 32] = [0x44; 32];
+/// The chain key of step 0 (fake).
+const FIRST_KEY: [u8; 32] = [0x44; 32];
+/// The step the phone of the vectors is at.
+const HELD: u32 = 3;
+/// The last step it follows to.
+const REACH: u32 = HELD + CARD_STEPS_AHEAD_MAX;
 /// Two minutes after the example request was made.
 const SAID_AT: u64 = fixtures::ISSUED_AT + 120_000;
 /// Ten minutes before it.
@@ -34,14 +38,20 @@ pub struct CardFile {
     pub device_id: String,
     /// Identifier of the session the key came with.
     pub session_id_hex: String,
-    /// The card key (fake). `pairing.json` has the one its handshake gives.
-    pub card_key_hex: String,
-    /// The associated data of every sealed state, split into fields.
+    /// The keys of some steps, each derived from the one before it. The first
+    /// chain key is fake; `pairing.json` has the one its handshake gives.
+    pub steps: Vec<StepKeys>,
+    /// The step whose chain key the phone holds.
+    pub held_step: u32,
+    /// The associated data of a state of `held_step`, split into fields.
     pub associated_data_parts: Vec<Part>,
-    /// States that MUST open.
+    /// States that MUST open with the chain key of `held_step`.
     pub sealed: Vec<SealedVector>,
-    /// Sealed states that MUST NOT open.
+    /// Sealed states that MUST NOT open with it.
     pub rejections: Vec<SealedRejection>,
+    /// States that open with it and hold a question that is not what it says
+    /// it is. A phone MUST NOT offer or sign an answer to one.
+    pub false_questions: Vec<FalseQuestion>,
     /// Texts of a state, and what a phone reads.
     pub reading: Vec<ReadingCase>,
     /// Waiting requests, and what the two forms of a state say of them.
@@ -52,11 +62,40 @@ pub struct CardFile {
     pub push_rejections: Vec<PushRejection>,
 }
 
+/// The keys of one step.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepKeys {
+    /// The step.
+    pub step: u32,
+    /// Its chain key, 32 bytes.
+    pub chain_key_hex: String,
+    /// The key that seals its states, 32 bytes.
+    pub seal_key_hex: String,
+}
+
+/// One state with a question that must not be answered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FalseQuestion {
+    /// Short name.
+    pub name: String,
+    /// What is wrong.
+    pub description: String,
+    /// The JSON text of the state.
+    pub text: String,
+    /// The sealed state, in the full form.
+    pub sealed_hex: String,
+    /// The same state as this version writes what it read.
+    pub reads_as: String,
+}
+
 /// One sealed state.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SealedVector {
     /// Short name.
     pub name: String,
+    /// The step of its key. After a state of a later step than `held_step`
+    /// the phone holds the chain key of that one.
+    pub step: u32,
     /// `full` or `short`.
     pub form: String,
     /// The 24-byte nonce.
@@ -139,10 +178,16 @@ pub struct PushRejection {
     pub expected_error: String,
 }
 
-fn associated_data(workstation_id: &str, device_id: &str, session_id: &[u8; 16]) -> Parts {
+/// The chain key of `step`, by hand from the first one.
+fn chain_key(step: u32) -> [u8; 32] {
+    (0..step).fold(FIRST_KEY, |key, _| manual::next_card_key(&key))
+}
+
+fn associated_data(workstation_id: &str, device_id: &str, session_id: &[u8; 16], step: u32) -> Parts {
     Parts::new()
         .raw("label", b"latch/v1/card\0")
         .raw("version", &[1])
+        .raw("step", &step.to_be_bytes())
         .raw("session_id", session_id)
         .field("workstation_id", workstation_id.as_bytes())
         .field("device_id", device_id.as_bytes())
@@ -169,6 +214,11 @@ pub fn example_state() -> CardState {
     asks(&fixtures::approval_event(RiskLevel::Medium))
 }
 
+/// The digest of the action in the example, as the state has it.
+fn example_digest() -> String {
+    hex::encode(fixtures::approval_event(RiskLevel::Medium).integrity.action_sha256.expect("it has an action"))
+}
+
 /// The example state, sealed in its full form and in its short one.
 pub fn example_sealed() -> [Vec<u8>; 2] {
     let state = example_state();
@@ -177,7 +227,8 @@ pub fn example_sealed() -> [Vec<u8>; 2] {
 }
 
 fn key() -> CardKey {
-    CardKey::from_parts(&fixtures::workstation_id(), &fixtures::device_id(), fixtures::SESSION_ID, CARD_KEY)
+    let (workstation_id, device_id) = (fixtures::workstation_id(), fixtures::device_id());
+    CardKey::from_parts(&workstation_id, &device_id, fixtures::SESSION_ID, HELD, chain_key(HELD))
 }
 
 fn events() -> Vec<(&'static str, &'static str, Event)> {
@@ -241,10 +292,17 @@ fn write(state: &CardState) -> String {
 /// Builds the file.
 pub fn generate() -> CardFile {
     let (workstation_id, device_id) = (fixtures::workstation_id(), fixtures::device_id());
-    let parts = associated_data(&workstation_id, &device_id, &fixtures::SESSION_ID);
+    let steps = [0, 1, 2, HELD, HELD + 1, REACH, REACH + 1].map(|step| {
+        let chain = chain_key(step);
+        let seal = manual::card_seal_key(&chain);
+        StepKeys { step, chain_key_hex: hex::encode(chain), seal_key_hex: hex::encode(seal) }
+    });
+    let data = |step| associated_data(&workstation_id, &device_id, &fixtures::SESSION_ID, step);
+    let parts = data(HELD);
     let aad = parts.bytes();
+    let seal_key = manual::card_seal_key(&chain_key(HELD));
     let seal = |key: &[u8; 32], aad: &[u8], text: &[u8], len: usize| {
-        manual::seal_card(key, &[0x66; 24], aad, &manual::frame_card(text, len))
+        manual::seal_card(key, HELD, &[0x66; 24], aad, &manual::frame_card(text, len))
     };
 
     let state = |work: CardWork| CardState { said_at_unix_ms: SAID_AT, work };
@@ -262,40 +320,48 @@ pub fn generate() -> CardFile {
         ),
         ("done", state(CardWork::Done { since_unix_ms: SAID_AT - 5_000 })),
     ];
-    let mut sealed = Vec::new();
-    for (index, (name, state)) in states.iter().enumerate() {
-        for (form, text, plaintext_len) in [
-            ("full", state.full_text(), CARD_FULL_PLAINTEXT_LEN),
-            ("short", state.short_text(), CARD_SHORT_PLAINTEXT_LEN),
-        ] {
-            let nonce = [0x70 + sealed.len() as u8; 24];
-            let framed = manual::frame_card(text.as_bytes(), plaintext_len);
-            sealed.push(SealedVector {
-                name: format!("{name}_{form}"),
-                form: form.into(),
-                nonce_hex: hex::encode(nonce),
-                sealed_hex: hex::encode(manual::seal_card(&CARD_KEY, &nonce, &aad, &framed)),
-                text,
-                plaintext_len,
-            });
-        }
-        assert!(index < 5);
+    let mut sealed: Vec<SealedVector> = Vec::new();
+    let mut add = |name: &str, step: u32, form: &str, text: String, plaintext_len: usize| {
+        let nonce = [0x70 + sealed.len() as u8; 24];
+        let framed = manual::frame_card(text.as_bytes(), plaintext_len);
+        let key = manual::card_seal_key(&chain_key(step));
+        sealed.push(SealedVector {
+            name: format!("{name}_{form}"),
+            step,
+            form: form.into(),
+            nonce_hex: hex::encode(nonce),
+            sealed_hex: hex::encode(manual::seal_card(&key, step, &nonce, &data(step).bytes(), &framed)),
+            text,
+            plaintext_len,
+        });
+    };
+    for (name, state) in &states {
+        add(name, HELD, "full", state.full_text(), CARD_FULL_PLAINTEXT_LEN);
+        add(name, HELD, "short", state.short_text(), CARD_SHORT_PLAINTEXT_LEN);
     }
-
     let text = states[2].1.short_text();
-    let good = seal(&CARD_KEY, &aad, text.as_bytes(), CARD_SHORT_PLAINTEXT_LEN);
+    add("the_next_step", HELD + 1, "short", text.clone(), CARD_SHORT_PLAINTEXT_LEN);
+    add("the_last_step_in_reach", REACH, "short", text.clone(), CARD_SHORT_PLAINTEXT_LEN);
+
+    let good = seal(&seal_key, &aad, text.as_bytes(), CARD_SHORT_PLAINTEXT_LEN);
+    let of_step = |step: u32| {
+        let framed = manual::frame_card(text.as_bytes(), CARD_SHORT_PLAINTEXT_LEN);
+        manual::seal_card(&manual::card_seal_key(&chain_key(step)), step, &[0x66; 24], &data(step).bytes(), &framed)
+    };
     let mut version = good.clone();
     version[0] = 2;
     let mut changed = good.clone();
     changed[40] ^= 1;
+    let mut renamed = good.clone();
+    renamed[1..5].copy_from_slice(&(HELD + 1).to_be_bytes());
     let foreign = |workstation: &str, device: &str, session: [u8; 16]| {
-        let aad = associated_data(workstation, device, &session).bytes();
-        seal(&CARD_KEY, &aad, text.as_bytes(), CARD_SHORT_PLAINTEXT_LEN)
+        let aad = associated_data(workstation, device, &session, HELD).bytes();
+        seal(&seal_key, &aad, text.as_bytes(), CARD_SHORT_PLAINTEXT_LEN)
     };
     let framed = |change: &dyn Fn(&mut Vec<u8>)| {
         let mut framed = manual::frame_card(text.as_bytes(), CARD_SHORT_PLAINTEXT_LEN);
         change(&mut framed);
-        manual::seal_card(&CARD_KEY, &[0x66; 24], &aad, &framed)
+        manual::seal_card(&seal_key, HELD, &[0x66; 24], &aad, &framed)
     };
     let reject = |name: &str, description: &str, sealed: &[u8], error: &str| SealedRejection {
         name: name.into(),
@@ -315,6 +381,30 @@ pub fn generate() -> CardFile {
             "another_key",
             "Sealed with another key.",
             &seal(&[0x45; 32], &aad, text.as_bytes(), CARD_SHORT_PLAINTEXT_LEN),
+            "authentication",
+        ),
+        reject(
+            "sealed_with_the_chain_key",
+            "Sealed with the chain key of the step, and not with the key that is derived from it for this.",
+            &seal(&chain_key(HELD), &aad, text.as_bytes(), CARD_SHORT_PLAINTEXT_LEN),
+            "authentication",
+        ),
+        reject(
+            "an_earlier_step",
+            "Sealed for this phone before the key moved on: a recording. The key that opened it is gone.",
+            &of_step(HELD - 1),
+            &format!("too_old: {}", HELD - 1),
+        ),
+        reject(
+            "past_the_limit",
+            "Sealed for this phone, one step further ahead than a phone follows.",
+            &of_step(REACH + 1),
+            "too_far_ahead",
+        ),
+        reject(
+            "another_step_beside_it",
+            "The step in clear says one more than the state was sealed with.",
+            &renamed,
             "authentication",
         ),
         reject(
@@ -345,7 +435,7 @@ pub fn generate() -> CardFile {
         reject(
             "not_a_state",
             "The text is JSON and has no time.",
-            &seal(&CARD_KEY, &aad, br#"{"status":"done"}"#, CARD_SHORT_PLAINTEXT_LEN),
+            &seal(&seal_key, &aad, br#"{"status":"done"}"#, CARD_SHORT_PLAINTEXT_LEN),
             "envelope: not a state of the card",
         ),
     ];
@@ -401,6 +491,34 @@ pub fn generate() -> CardFile {
     })
     .collect();
 
+    let asks_of = |from: &str, to: &str| {
+        let text = write(&example_state()).replacen(from, to, 1);
+        assert_ne!(text, write(&example_state()), "{from} is in the example");
+        text
+    };
+    let digest = example_digest();
+    let false_questions = [
+        ("another_command", "The digest is that of another command.", asks_of("migrate deploy", "migrate status")),
+        (
+            "other_arguments",
+            "The digest is that of other arguments.",
+            asks_of(r#"\"timeout\":60"#, r#"\"timeout\":61"#),
+        ),
+        ("another_directory", "The digest is that of another directory.", asks_of("/src/billing", "/src/shipping")),
+        ("another_tool", "The digest is that of another tool.", asks_of(r#""tool":"bash""#, r#""tool":"sh""#)),
+        ("another_digest", "The digest is that of no action here.", asks_of(&digest, &"5a".repeat(32))),
+        ("no_digest", "There is no digest.", asks_of(&format!(r#""action_sha256":"{digest}","#), "")),
+        ("no_tool", "There is no tool, so there is no action.", asks_of(r#""tool":"bash","#, "")),
+    ]
+    .map(|(name, description, text)| FalseQuestion {
+        name: name.into(),
+        description: description.into(),
+        sealed_hex: hex::encode(seal(&seal_key, &aad, text.as_bytes(), CARD_FULL_PLAINTEXT_LEN)),
+        reads_as: write(&read(&text).expect("the example is a state")),
+        text,
+    })
+    .to_vec();
+
     let questions = events()
         .into_iter()
         .map(|(name, description, event)| QuestionCase {
@@ -445,23 +563,32 @@ pub fn generate() -> CardFile {
                       phone's lock screen."
             .into(),
         notes: vec![
-            "All keys are fake: one byte repeated.".into(),
-            "A sealed state is the version byte 1, the 24-byte nonce, and the XChaCha20-Poly1305 ciphertext with its \
-             16-byte tag. The plaintext is the length of the text in two bytes, big-endian, the text, and zeros up to \
-             plaintext_len."
+            "All keys are fake: the first chain key is one byte repeated.".into(),
+            "The next chain key is HKDF-Expand(chain key, \"latch/v1/card-next\", 32 bytes), and the key that seals is \
+             HKDF-Expand(chain key, \"latch/v1/card-seal\", 32 bytes)."
+                .into(),
+            "A sealed state is the version byte 1, the step in four bytes, big-endian, the 24-byte nonce, and the \
+             XChaCha20-Poly1305 ciphertext with its 16-byte tag. The plaintext is the length of the text in two bytes, \
+             big-endian, the text, and zeros up to plaintext_len."
+                .into(),
+            "The phone here holds the chain key of held_step. After it opened a state of a later step it holds the key \
+             of that one, and none of an earlier step opens any more. A state that did not open changes nothing."
                 .into(),
             "A phone compares what it read, not the text: the order of members in a JSON object means nothing.".into(),
             "Only a question whose text is `whole` may be answered with a yes from the card, and only where the \
-             phone's rule for a notification allows it."
+             phone's rule for a notification allows it. A phone computes the digest from the very `tool`, `command`, \
+             `args` and `cwd` that it shows, and signs that one."
                 .into(),
         ],
         workstation_id,
         device_id,
         session_id_hex: hex::encode(fixtures::SESSION_ID),
-        card_key_hex: hex::encode(CARD_KEY),
+        steps: steps.to_vec(),
+        held_step: HELD,
         associated_data_parts: parts.into_vec(),
         sealed,
         rejections,
+        false_questions,
         reading,
         questions,
         pushes,
@@ -472,22 +599,44 @@ pub fn generate() -> CardFile {
 /// Checks a loaded file.
 pub fn verify(file: &CardFile) -> Result<(), String> {
     let session_id = unhex_n(&file.session_id_hex)?;
-    let raw_key: [u8; 32] = unhex_n(&file.card_key_hex)?;
-    let key = CardKey::from_parts(&file.workstation_id, &file.device_id, session_id, raw_key);
-    let aad = join(&file.associated_data_parts)?;
+    let data = |step| associated_data(&file.workstation_id, &file.device_id, &session_id, step).bytes();
+    if join(&file.associated_data_parts)? != data(file.held_step) {
+        return Err("the associated data differs".into());
+    }
+    let mut chain: Option<(u32, [u8; 32])> = None;
+    for keys in &file.steps {
+        let given: [u8; 32] = unhex_n(&keys.chain_key_hex)?;
+        if let Some((step, key)) = chain {
+            if (step..keys.step).fold(key, |key, _| manual::next_card_key(&key)) != given {
+                return Err(format!("step {}: the chain key differs", keys.step));
+            }
+        }
+        if hex::encode(manual::card_seal_key(&given)) != keys.seal_key_hex {
+            return Err(format!("step {}: the key that seals differs", keys.step));
+        }
+        chain = Some((keys.step, given));
+    }
+    // A key from the file, and one the library derives from the phone's own.
+    let at = |step: u32| {
+        let keys = file.steps.iter().find(|keys| keys.step == step).ok_or(format!("step {step} has no keys"))?;
+        let key = unhex_n(&keys.chain_key_hex)?;
+        Ok::<_, String>((CardKey::from_parts(&file.workstation_id, &file.device_id, session_id, step, key), keys))
+    };
+    let (key, held) = at(file.held_step)?;
     for v in &file.sealed {
         let nonce: [u8; 24] = unhex_n(&v.nonce_hex)?;
         let sealed = unhex(&v.sealed_hex)?;
         let framed = manual::frame_card(v.text.as_bytes(), v.plaintext_len);
-        if manual::seal_card(&raw_key, &nonce, &aad, &framed) != sealed {
+        let (own, keys) = at(v.step)?;
+        if manual::seal_card(&unhex_n(&keys.seal_key_hex)?, v.step, &nonce, &data(v.step), &framed) != sealed {
             return Err(format!("{}: the sealed state differs", v.name));
         }
-        let state = key.open(&sealed).map_err(|e| format!("{}: does not open: {e}", v.name))?;
-        if state != read(&v.text)? {
+        let opened = key.open(&sealed).map_err(|e| format!("{}: does not open: {e}", v.name))?;
+        if (opened.step(), &opened.state) != (v.step, &read(&v.text)?) {
             return Err(format!("{}: another state", v.name));
         }
         // The library seals the same bytes.
-        let both = key.seal_with_nonces(&state, [nonce, nonce]).map_err(|e| format!("{}: {e}", v.name))?;
+        let both = own.seal_with_nonces(&opened.state, [nonce, nonce]).map_err(|e| format!("{}: {e}", v.name))?;
         let library = match v.form.as_str() {
             "full" => both.full,
             "short" => both.short,
@@ -504,6 +653,18 @@ pub fn verify(file: &CardFile) -> Result<(), String> {
         };
         if error != r.expected_error {
             return Err(format!("{}: refused with {error}", r.name));
+        }
+    }
+    for case in &file.false_questions {
+        let sealed = unhex(&case.sealed_hex)?;
+        let framed = manual::frame_card(case.text.as_bytes(), CARD_FULL_PLAINTEXT_LEN);
+        if manual::seal_card(&unhex_n(&held.seal_key_hex)?, held.step, &[0x66; 24], &data(held.step), &framed) != sealed
+        {
+            return Err(format!("{}: the sealed state differs", case.name));
+        }
+        let state = key.open(&sealed).map_err(|e| format!("{}: does not open: {e}", case.name))?.state;
+        if state != waiting(CardQuestion::NotHere) || write(&state) != case.reads_as {
+            return Err(format!("{}: the question is offered", case.name));
         }
     }
     for case in &file.reading {

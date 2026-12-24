@@ -145,7 +145,9 @@ rule of this document.
 | `latch/v0/session` | no | HKDF info for the two chain keys |
 | `latch/v1/sas` | no | HKDF info for the code key, one of the two inputs of the six-digit code |
 | `latch/v1/session-id` | no | HKDF info for the session identifier ([01-pairing.md](01-pairing.md), [03-envelope.md](03-envelope.md#session-identifier)) |
-| `latch/v1/card-key` | no | HKDF info for the card key ([01-pairing.md](01-pairing.md#key-derivation)) |
+| `latch/v1/card-key` | no | HKDF info for the card key of step 0 ([01-pairing.md](01-pairing.md#key-derivation)) |
+| `latch/v1/card-next` | no | HKDF info for the card key of the next step ([03-envelope.md](03-envelope.md#the-key-moves-on)) |
+| `latch/v1/card-seal` | no | HKDF info for the key that seals the states of a step ([03-envelope.md](03-envelope.md#the-key-moves-on)) |
 | `latch/v1/card` | yes | Associated data of a sealed state of the card ([03-envelope.md](03-envelope.md#the-sealed-state-of-the-card)) |
 | `latch/v1/session-broken` | yes | Signing input of a "session broken" notice ([03-envelope.md](03-envelope.md#a-session-that-is-broken)) |
 | `latch/v1/workstation-message` | yes | Signing input of every message a workstation sends to a phone ([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)) |

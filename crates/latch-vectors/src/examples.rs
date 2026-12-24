@@ -653,8 +653,9 @@ pub fn generate(src: &Sources<'_>) -> Vec<(String, String)> {
         "envelope/card-layout.txt",
         &Parts::new()
             .raw("version", &card_short[..1])
-            .raw("nonce", &card_short[1..25])
-            .raw("ciphertext", &card_short[25..card_short.len() - 16])
+            .raw("step", &card_short[1..5])
+            .raw("nonce", &card_short[5..29])
+            .raw("ciphertext", &card_short[29..card_short.len() - 16])
             .raw("tag", &card_short[card_short.len() - 16..])
             .into_vec(),
     );

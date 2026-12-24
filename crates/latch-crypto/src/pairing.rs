@@ -596,9 +596,10 @@ pub(crate) mod tests {
         let key = |session: &Session| session.card_key().unwrap().to_bytes();
         assert_eq!(key(&accepted.session), key(&response.session));
         let again = respond(&link, &device(), AgreementKeypair::generate().private()).unwrap();
-        let bytes =
-            |session: &Session| serde_json::from_slice::<serde_json::Value>(&key(session)).unwrap()["key"].clone();
-        assert_ne!(bytes(&again.session), bytes(&response.session));
+        let chain =
+            |session: &Session| serde_json::from_slice::<serde_json::Value>(&key(session)).unwrap()["chain"].clone();
+        assert!(chain(&again.session)["key"].is_string() && chain(&again.session)["step"] == 0);
+        assert_ne!(chain(&again.session)["key"], chain(&response.session)["key"]);
         assert!(accepted.code.bytes().all(|b| b.is_ascii_digit()));
 
         let (mut wks, mut phone) = (accepted.session, response.session);

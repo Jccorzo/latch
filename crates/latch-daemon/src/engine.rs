@@ -69,7 +69,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use latch_crypto::card::CardKey;
 use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowed, sign_session_broken};
 use latch_crypto::session::{EnvelopeHeader, Role, Session};
 use latch_policy::{Config as PolicyConfig, Context, Feature, General, GrantStore, Policy, PolicyDecision};
@@ -96,7 +95,7 @@ use serde_json::json;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
-use crate::cards::{Cards, Update};
+use crate::cards::{Cards, KeyInUse, KeyMove, Update};
 use crate::config::Settings;
 use crate::core::{
     action_digest, no_decision, timeout_outcome, Core, Directive, Ending, LocalRefusal, OnTimeout, Pending, Raiser,
@@ -208,9 +207,10 @@ pub(crate) struct Device {
     /// the live one is in `chain`.
     pub(crate) record: DeviceRecord,
     pub(crate) chain: tokio::sync::Mutex<Chain>,
-    /// The key for the card's states. `None` when the device was paired
-    /// before there was one.
-    card_key: Option<CardKey>,
+    /// The key that seals the card's states. `None` when the device was
+    /// paired before there was one. It changes only while `chain` is held,
+    /// and after the file has the new one: see [`Engine::move_card_key`].
+    card_key: Option<Mutex<KeyInUse>>,
     /// Set when the device is revoked, so that a task that still holds it
     /// does not write its file again.
     pub(crate) revoked: AtomicBool,
@@ -228,10 +228,12 @@ pub(crate) struct Chain {
 
 impl Device {
     pub(crate) fn new(record: DeviceRecord, session: Session) -> Arc<Device> {
+        let since_unix_ms = record.card_key_since_unix_ms.unwrap_or(record.paired_at_unix_ms);
+        let in_use = |key| Mutex::new(KeyInUse { key, since_unix_ms, again_at: None });
         Arc::new(Device {
             broken_since: AtomicU64::new(record.broken_since_unix_ms.unwrap_or(0)),
             record,
-            card_key: session.card_key(),
+            card_key: session.card_key().map(in_use),
             chain: tokio::sync::Mutex::new(Chain { session, version: 0 }),
             revoked: AtomicBool::new(false),
         })
@@ -242,11 +244,18 @@ impl Device {
         Some(self.broken_since.load(Ordering::SeqCst)).filter(|at| *at != 0)
     }
 
-    /// The record to store: the description, the broken mark as it is now,
-    /// and `session`.
+    /// The key that seals the card's states now.
+    fn card_key(&self) -> Option<MutexGuard<'_, KeyInUse>> {
+        Some(self.card_key.as_ref()?.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// The record to store: the description, the broken mark and the day of
+    /// the card's key as they are now, and `session`. For a caller that holds
+    /// `chain`.
     fn record_with(&self, session: &Session) -> DeviceRecord {
         let mut record = self.record.with_session(session);
         record.broken_since_unix_ms = self.broken_since();
+        record.card_key_since_unix_ms = self.card_key().map(|in_use| in_use.since_unix_ms);
         record
     }
 
@@ -3023,7 +3032,55 @@ impl Engine {
         if commands_to_tell {
             self.tell_commands().await;
         }
+        self.move_card_keys(now).await;
         self.update_cards(now);
+    }
+
+    /// Moves the keys for the card on, each when its day is over. It does so
+    /// for every phone that has one, also when none wants the card now: what
+    /// was recorded before is closed by it.
+    async fn move_card_keys(&self, now: u64) {
+        let is_due = |device: &&Arc<Device>| device.card_key().is_some_and(|key| key.due(now) != KeyMove::Stay);
+        let due: Vec<Arc<Device>> = self.state().devices.values().filter(is_due).cloned().collect();
+        for device in due {
+            self.move_card_key(&device, now).await;
+        }
+    }
+
+    /// The one place that changes the key for a phone's card: the file gets
+    /// the new key first, and only then is anything sealed with it. If the
+    /// file cannot be written, the old key goes on, and it is tried again. A
+    /// crash in between leaves a file that is a step ahead of what was
+    /// sealed, and the phone follows that.
+    async fn move_card_key(&self, device: &Arc<Device>, now: u64) {
+        // The session is in use: the next look is a second away.
+        let Ok(mut chain) = device.chain.try_lock() else { return };
+        if device.revoked.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(due) = device.card_key().map(|key| key.due(now)) else { return };
+        let mut next = chain.session.clone();
+        match due {
+            KeyMove::Stay => return,
+            KeyMove::Step => _ = next.step_card_key(),
+            KeyMove::CountAgain => {}
+        }
+        let mut record = device.record_with(&next);
+        record.card_key_since_unix_ms = Some(now);
+        let saved = self.save("device", move |store| store.save_device(&record)).await.is_some();
+        let (Some(mut in_use), Some(key)) = (device.card_key(), next.card_key()) else { return };
+        if !saved {
+            in_use.again_at = Some(Instant::now() + SAVE_AGAIN);
+            return;
+        }
+        let ids = [("device_id", json!(device.record.device_id)), ("step", json!(key.step()))];
+        *in_use = KeyInUse { key, since_unix_ms: now, again_at: None };
+        drop(in_use);
+        // A seal from before this is not taken back any more
+        // ([`Engine::roll_back_locked`]): that would bring the old key back.
+        chain.session = next;
+        chain.version += 1;
+        self.log.info("card.key_moved", &ids);
     }
 
     /// Tells the relay how the agents are, when it is time to
@@ -3041,8 +3098,8 @@ impl Engine {
             (update, state.cards.next_said(now), keys)
         };
         let seal = |(work, device): (&(String, CardWork), &Option<Arc<Device>>)| {
-            let key = device.as_ref()?.card_key.as_ref()?;
-            let sealed = key.seal(&CardState { said_at_unix_ms: said, work: work.1.clone() }).ok()?;
+            let state = CardState { said_at_unix_ms: said, work: work.1.clone() };
+            let sealed = device.as_ref()?.card_key()?.key.seal(&state).ok()?;
             Some(DeviceCardState { device_id: work.0.clone(), full: sealed.full, short: sealed.short })
         };
         let states = update.states.iter().zip(&keys).filter_map(seal).collect();
@@ -3975,6 +4032,118 @@ mod tests {
             assert_eq!((outcome.verdict, outcome.stop_run), (Verdict::Deny, true));
             daemon.shutdown().await;
         });
+    }
+
+    const DAY: u64 = latch_proto::card::CARD_STEP_MS;
+
+    /// A device with a key for the card, paired at `T0`.
+    fn pair_with_card(engine: &Engine) -> Arc<Device> {
+        let (mut record, session, _) = crate::store::tests::paired("dev_1");
+        let session = session.with_card_key([0x31; 32]);
+        record.paired_at_unix_ms = T0;
+        let device = Device::new(record, session);
+        engine.state().devices.insert("dev_1".into(), device.clone());
+        device
+    }
+
+    const T0: u64 = 1_000 * DAY;
+
+    /// The step in use, the step in the file, and since when by the file.
+    fn steps(engine: &Engine, device: &Device) -> (u32, u32, Option<u64>) {
+        let (record, session) = engine.store.load_devices().unwrap().0.pop().expect("the file is there");
+        let in_use = device.card_key().unwrap().key.step();
+        (in_use, session.card_key().unwrap().step(), record.card_key_since_unix_ms)
+    }
+
+    #[tokio::test]
+    async fn the_key_for_the_card_moves_once_a_day_and_never_back() {
+        let home = tempfile::tempdir().unwrap();
+        let daemon = daemon(home.path()).await;
+        let engine = &daemon.engine;
+        let device = pair_with_card(engine);
+        engine.move_card_keys(T0 + DAY - 1).await;
+        assert!(engine.store.load_devices().unwrap().0.is_empty(), "nothing was due, so nothing was written");
+        engine.move_card_keys(T0 + DAY).await;
+        assert_eq!(steps(engine, &device), (1, 1, Some(T0 + DAY)));
+        engine.move_card_keys(T0 + 2 * DAY - 1).await;
+        assert_eq!(steps(engine, &device), (1, 1, Some(T0 + DAY)));
+        // A year ahead: one step. Then the clock is right again: no step, and
+        // the day begins anew, or the key would stay for a year.
+        let ahead = T0 + 365 * DAY;
+        engine.move_card_keys(ahead).await;
+        engine.move_card_keys(ahead + 1).await;
+        assert_eq!(steps(engine, &device), (2, 2, Some(ahead)));
+        let right = T0 + 3 * DAY;
+        engine.move_card_keys(right).await;
+        assert_eq!(steps(engine, &device), (2, 2, Some(right)));
+        engine.move_card_keys(right + DAY - 1).await;
+        assert_eq!(steps(engine, &device), (2, 2, Some(right)));
+        engine.move_card_keys(right + DAY).await;
+        assert_eq!(steps(engine, &device), (3, 3, Some(right + DAY)));
+
+        // The next start goes on from the file.
+        let (record, session) = engine.store.load_devices().unwrap().0.pop().unwrap();
+        let again = Device::new(record, session);
+        assert_eq!(again.card_key().unwrap().key.to_bytes(), device.card_key().unwrap().key.to_bytes());
+        assert_eq!(again.card_key().unwrap().due(right + 2 * DAY - 1), KeyMove::Stay);
+        // So does whatever else writes the file.
+        assert!(engine.seal_one(&device, b"{}").await.is_some());
+        assert_eq!(steps(engine, &device), (3, 3, Some(right + DAY)));
+        daemon.shutdown().await;
+    }
+
+    /// What is sealed with a key that is not on disk could not be sealed
+    /// again after a crash, and the phone would have moved on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_key_for_the_card_that_is_not_on_disk_seals_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let daemon = daemon(home.path()).await;
+        let engine = &daemon.engine;
+        let device = pair_with_card(engine);
+        assert!(engine.seal_one(&device, b"{}").await.is_some());
+        let allow = |mode| std::fs::set_permissions(home.path().join("devices"), PermissionsExt::from_mode(mode));
+        allow(0o500).unwrap();
+        engine.move_card_keys(T0 + DAY).await;
+        assert!(device.card_key().unwrap().again_at.is_some(), "it is tried again, and not every second");
+        allow(0o700).unwrap();
+        assert_eq!(steps(engine, &device), (0, 0, Some(T0)));
+        engine.move_card_keys(T0 + DAY).await;
+        assert_eq!(steps(engine, &device), (0, 0, Some(T0)));
+        device.card_key().unwrap().again_at = None;
+        engine.move_card_keys(T0 + DAY + 1).await;
+        assert_eq!(steps(engine, &device), (1, 1, Some(T0 + DAY + 1)));
+        daemon.shutdown().await;
+    }
+
+    /// A seal that the relay refused is taken back with the session as it was
+    /// before it. The key for the card must not come back with it.
+    #[tokio::test]
+    async fn a_seal_that_is_taken_back_does_not_bring_back_the_card_key_of_yesterday() {
+        let home = tempfile::tempdir().unwrap();
+        let daemon = daemon(home.path()).await;
+        let engine = &daemon.engine;
+        let device = pair_with_card(engine);
+        let (_, rollback) = engine.seal_one(&device, b"{}").await.unwrap();
+        engine.move_card_keys(T0 + DAY).await;
+        engine.roll_back(vec![rollback]).await;
+        assert_eq!(steps(engine, &device), (1, 1, Some(T0 + DAY)));
+        // The other way round the seal is taken back, and the key stays.
+        let (_, rollback) = engine.seal_one(&device, b"{}").await.unwrap();
+        engine.roll_back(vec![rollback]).await;
+        assert_eq!(steps(engine, &device), (1, 1, Some(T0 + DAY)));
+
+        // A revoked device's file does not come back, and a session in use is
+        // left alone.
+        let in_use = device.chain.lock().await;
+        engine.move_card_keys(T0 + 2 * DAY).await;
+        drop(in_use);
+        assert_eq!(steps(engine, &device), (1, 1, Some(T0 + DAY)));
+        engine.revoke("dev_1").await;
+        engine.move_card_key(&device, T0 + 2 * DAY).await;
+        assert!(engine.store.load_devices().unwrap().0.is_empty());
+        daemon.shutdown().await;
     }
 
     #[test]

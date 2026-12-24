@@ -767,7 +767,7 @@ list, under one counter.
   "more": true,
   "paired": true,
   "live_activity": {
-    "state": "AWZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZqwGwYZIaYdwYNpVMXHeapdqdXC59cIJS3Np2u071qkv_nXfltyp89EnFe26qYAXKpiQbKwJYxGUeuy8zXIZ-H_ZMH1MUeTqXkUgSpjLrGzRu5GgPk6BFvctGAWBjjxXBmAJmNSkSEdm205VpKdmDXepZR_g4x0ZLsw1m59NEgYzRrQ7Xg5C-0FeN8omQwzGmvqK1AKA4gE4F1AlvPUxhZfeCUMlnUNR-CusLL_HHvOGEDRUpP327AITrNYYb4bCmZQXjDQJcAvHf9zCguRtjkDDBFLX2nNQNX_ZtPg37MGdKHeYX-YlwQZPP_2B9ksf3FwsbU63oNgUs6GHwhvaY3AMY5CzLJUF5JT7-yDDM-6yLNJ-l_0ClKYzHfWSxzfuaBs45AGCetx31My5Skw4YLzZMiyYQbEJTp-iLlWoTuCJ1sswSUfoHYVcA6rRMLvntzX8E5I5RSBTca4U1WCi1DRYssRIStKx0rdGVwiucyaBqBwBjelft4wYQdvaJI6YbbHKR4HV9vNZDcU9pYDMzGz-gTxR47FB3p2A8dUpeaLfsKF-t9T2bCK9SrI3gSSzFao-Bmj7XeTPBVWHgvrU8TAOKHwyk9FEFTreKwbB7hhPzompwlU27Gpf4BjfwJe864fNS-c40owL4yd_qZtsNunJhGdisX6ftcjRmC-ursC31TAzpVa7HHhdRaUU5uqzPnqLrO66wCY5Mq4KQyew_REc_t6uTA2eFQDsbQDN9e3U-4Q3oP6hy5e_XV_zzZTpdgbBa0n8Xk4nha3WbH8SgyHyI0DcJZK7aYVIgoSP__ftcA4oVcptYODtDlW-QiYSskOeCsFqU0VuNJadaQdEk93dHuJ4nctSjZCEmfnTwHDwIeGDXust39x-5pfE5qIxVnVYR1jx7aGNOf4yHdytSxsscW2HoORXUU--AiUE4TBZn9RA5Zke8McwmN9Ii855_LszSAMdnGWqQ_0nkFd1H4uDFqNupobsCYXgRuSgOBO1uLzeP55Gnswqxa6vrcwSpxPhZIxWxdpsS2mIeyk_AeS165WDh0-XMQNK909Qr6-FdMd_NO3cSMedEVGMSEMCfY3dAUpczrg-KiobexeaqFlMxn0l4ebDxnxa-kH-rqzkARl8sb91w4Ku6yIN70HYtrGVio5D4vaWW-s9kcks5caDSnNG4vTKp-5mnWSV8xV0QB_ap5em9qCsEKHO4Mb_vt49T428HDIQWMKZLSJK7YkmV3efo4UU8BqBIhNpyHbdOQwL91DbTcfi9dhlIvrxRx0kukYHwYNTITl8alSOqPnkxEdTWzEzX13j89bdjiNw2Vog3kk7kNzlCgDVfo-SU2q-KM2LTQy5zc0Cppq87Hn5PdAcRnxyrf33xnveFTnOop7iMrbyz7_QNWqli1zSqSDa5UiU_U2aMO859exMk_6OAX7rktOxDNGwdST54uPG6WP7Xcf0Yd2EnU7GFRTn8Exf7Bsx7neoYkYszeyXo2x0NSRYiAWQHVn9PSqxrSXaCTKYaBuFRtL0axn9xrPg4r8vwIrmXt9sjTnBeqx3e5U"
+    "state": "AQAAAANmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmbdifOAJtledZ_4U6toHjsEZFS3_8jjEJeQT6XMGooQ1RxInFjqY6OEUhXPeYHFhsPNtpP1P3lV_g5YgtzWmvAwiGXK9M8EOfLfJgWSQQDoP-kxQmgwLhFn8eMyK8dPscu2tVwg6gCqrpiCl6A626QnxJUSsA4lbbs2uyeMLth4lVmDQrCNjPVfSym5gdqHojMoeDniCKlUt22TejU-Emhr3Lu4OZ680L3gARtOZUspRfDb20cUYVrOKh1YVGvKjQoq8V78QyJ7H1fj00mUnlwD6ilox91g_I20qHlxUsQsH0X9fG0bM8-x5uGrrfKhbwxKWi4zMQ9eXV_Y31D95GF6CFAxxLjHxF2CDm2uqlKe5Vy4VKbbdT0cXUh29sGc3gnzikOGKQZreW0eP9fOquSWHE6hR3Rrd104ORCoCNdDPdJhNUYQb2tUi7_k3ULXwVLV8zlH38RIPK2rMqvcNJ9XGeKFtPjtOjWp0vf6KKc9yCtWEhi0StJno-6ldAJ_m7Oi-gRezNfm5eOHihVrYuDxmEqBckL-Ox7x3BvpyoRp8efbxIyjCgYhLkcHdRGZe_iGG9bwnm3i2vKCnGDrERbbny7yLW1YOUX5pFfLdny5KBSVSwnpo1UclgP2ORXTmiYZ_P-lJGKfe-moA0Oi5PoWTwzqm5BCeg2h6M5dtphqv-VeJVqbKMrjkfkwgZQlqJv5JzzmTisxO8mWmY2zAVQgvabe_nEYXS8T-9hpA_TSWNwu1pnTU85B035cKzZ0Diz8QwYtNuwThukRjesQPrd7crhpZ4NJaXc5aaPlZ_5WkbQ51gSBawbxHr3NFhMo5YX8GD8bvb-MLN8AF5M7Vo0AVHccNJOF3UqwkKTxt8gjLULm4gB9yK9dKF3JPxuecAkGVUP1Y4jAzGc4ZJFI_NTfw-WUUtLtKztUm33Llin5xEwLJSTg-kHJ2p4c2JjKgaaGIbmstsneMtT5Wy5l-gP8--26ykvxrTZWoIjR15PJk-v03ROK0GYmO_GiiBI00Rth_e4VGnz21fl1Mx5CjgrlTYbEtT1PeoSg90y3DW5XtLpEgRrtdixEQaRBxOktvSJDG8OPGlTEKJnBE8oKRMKUxjzmqmuM1Hrn6fHYFfAx3Ne7_7wz8NmeApnKYdTUYEo76wnvizeuE026K04V4J5w_swUm0IMb0COq5-5UAzqLawoq_90prSM0MUENgwPyPvCI35LZXEkzclhaeCr221PUywXrU8ol5VqBktmyPM6SVlZAJcDOixGDVD6g86m9rriDqSVkxtzsCiBndlpknSQhjLk1uLvwPemIodpF-at4Q-dOb66BL2v-3ZKkR4zoAwupeIb3j-2cQYHp2HCgNIEKzctHdVPuzE1gHTJ6NiTSalQzDNTk0DxjlJqyDfYy6HWFNbN_m8DvGHz6MtmkSnzr4pIRAnUJFFsHlCW4WultUWz5gGtJe1eMd8GGwkKvVpowMr9mK18XJZ1ddzS620fYpY2-N7eh6HqUpfcL347A-agr5UkWjbSOqNyTs_WgHD_vHnk8skdo5X_54oONIkC"
   }
 }
 ```
@@ -1755,7 +1755,7 @@ The way of a state:
    [events answer](#get-v1devicesdevice_ideventsafterseq) and in
    [pushes about the card](#pushes-about-the-card), and says beside it whether
    the workstation is connected.
-5. The phone opens it with the card key of the pairing
+5. The phone opens it with the card key of the pairing, which moves on once a day
    ([03-envelope.md](03-envelope.md#the-sealed-state-of-the-card)) and draws
    it.
 
@@ -1885,10 +1885,12 @@ A command of 300 characters still fits as `whole`, with its arguments and its
 directory. Of longer ones the command alone fits, up to about twice that
 length. `vectors/card.json` (`questions`) has one of each.
 
-**A reader checks `whole`.** It computes the action's digest
-([04-decisions.md](04-decisions.md)) from `tool`, `command`, `args` and `cwd`.
-When that is not `action_sha256`, the question is read as `not_here`. So a card
-can never show one action and sign a yes to another.
+**A reader MUST check `whole`.** It computes the action's digest
+([04-decisions.md](04-decisions.md)) from `tool`, `command`, `args` and `cwd` as
+they stand in the state. When that is not `action_sha256`, or one of the two is
+missing, the question MUST be read as `not_here`, and there is nothing to answer.
+`vectors/card.json` (`false_questions`) has sealed states that open and hold such a
+question.
 
 **The question does not change under the thumb.** The workstation names the
 request that waits longest, and goes on naming it until it is answered or
@@ -1906,9 +1908,17 @@ An answer from the card is an ordinary decision
 signature and no other key, and the workstation checks it as it checks every
 one. A phone that offers answers on the card:
 
-- MUST make the decision from the state in which the question on show stood,
-  and MUST name the event that the button was drawn for. It never takes "the
-  request that waits now";
+- MUST sign what the user read. The decision names the event that the button was
+  drawn for, and as `action_sha256` the digest that the phone **computed from the
+  very `tool`, `command`, `args` and `cwd` that it showed**. Only for a `DENY` to a
+  question that is not `whole`, where there is nothing to compute it from, it copies
+  the one in the question. It never takes "the request that waits now";
+- MUST NOT sign from another state than the one it drew, unless that one asks the
+  same: the same `event_id` and the same `action_sha256`. A state that names the
+  same event with another action is another question. The phone draws it, and the
+  press that came before counts for nothing. Without this rule, someone who can
+  write states could show a harmless command, wait for the press, and have the
+  command of the next state signed;
 - MUST NOT offer anything but `DENY` and `APPROVE`, and those for an
   `APPROVAL_REQUEST` only. Every other answer needs the event itself;
 - MUST NOT offer `APPROVE` unless `text` is `whole`, and all of it can be read
@@ -1920,10 +1930,15 @@ one. A phone that offers answers on the card:
   the phone is unlocked for either answer, and `biometric` for `APPROVE` at
   risk `HIGH` and above. The workstation goes by the risk it gave the action,
   not by what a card said;
-- copies `event_id` and the two hashes from the question into the decision,
-  seals it with the session and sends it
+- copies `pre_image_tree_sha256` from the question into the decision, seals it
+  with the session and sends it
   [like any other](#post-v1eventsevent_iddecision). It learns what became of it
   as always, and the card says it only then.
+
+The state on show can be one that the phone no longer opens, because the card key
+[moved on](03-envelope.md#the-key-moves-on) and the card was not drawn again yet.
+The phone then uses the newest state it has, if that asks the same, and otherwise
+opens the app with the request.
 
 The program that draws the card need not hold a session or a key that signs.
 On an iPhone it hands the press of a button to the app. (Seen on one iPhone with iOS
@@ -1986,11 +2001,11 @@ and is not defined here. Its `content-state` is this object
   "computers": [
     {
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
-      "state": "AWZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZqwGwYZIaYdwYNpVMXHeapdqdXC59cIJS3Np2u071qkv_nXfltyp89EnFe26qYAXKpiQbKwJYxGUeuy8zXIZ-H_ZMH1MUeTqXkUgSpjLrGzRu5GgPk6BFvctGAWBjjxXBmAJmNSkSEdm205VpKdmDXepZR_g4x0ZLsw1m59NEgYzRrQ7Xg5C-0FeN8omQwzGmvqK1AKA4gE4F1AlvPUxhZfeCUMlnUNR-CusLL_HHvOGEDRUpP327AITrNYYb4bCmZQXjDQJcAvHf9zCguRtjkDDBFLX2nNQNX_ZtPg37MGdKHeYX-YlwQZPP_2B9ksf3FwsbU63oNgUs6GHwhvaY3AMY5CzLJUF5JT7-yDDM-6yLNJ-l_0ClKYzHfWSxzfuaBs45AGCetx31My5Skw4YLzZMiyYQbEJTp-iLlWoTuCJ1sswSUfoHYVcA6rRMLvntzX8E5I5RSBTca4U1WCi1DRYssRIStKx0rdGVwiucyaBqBwBjelft4wYQdvaJI6YbbHKR4HV9vNZDcU9pYDMzGz-gTxR47FB3p2A8dUpeaLfsKF-t9T2bCK9SrI3gSSzFao-Bmj7XeTPBVWHgvrU8TAOKHwyk9FEFTreKwbB7hhPzompwlU27Gpf4BjfwJe864fNS-c40owL4yd_qZtsNunJhGdisX6ftcjRmC-ursC31TAzpVa7HHhdRaUU5uqzPnqLrO66wCY5Mq4KQyew_REc_t6uTA2eFQDsbQDN9e3U-4Q3oP6hy5e_XV_zzZTpdgbBa0n8Xk4nha3WbH8SgyHyI0DcJZK7aYVIgoSP__ftcA4oVcptYODtDlW-QiYSskOeCsFqU0VuNJadaQdEk93dHuJ4nctSjZCEmfnTwHDwIeGDXust39x-5pfE5qIxVnVYR1jx7aGNOf4yHdytSxsscW2HoORXUU--AiUE4TBZn9RA5Zke8McwmN9Ii855_LszSAMdnGWqQ_0nkFd1H4uDFqNupobsCYXgRuSgOBO1uLzeP55Gnswqxa6vrcwSpxPhZIxWxdpsS2mIeyk_AeS165WDh0-XMQNK909Qr6-FdMd_NO3cSMedEVGMSEMCfY3dAUpczrg-KiobexeaqFlMxn0l4ebDxnxa-kH-rqzkARl8sb91w4Ku6yIN70HYtrGVio5D4vaWW-s9kcks5caDSnNG4vTKp-5mnWSV8xV0QB_ap5em9qCsEKHO4Mb_vt49T428HDIQWMKZLSJK7YkmV3efo4UU8BqBIhNpyHbdOQwL91DbTcfi9dhlIvrxRx0kukYHwYNTITl8alSOqPnkxEdTWzEzX13j89bdjiNw2Vog3kk7kNzlCgDVfo-SU2q-KM2LTQy5zc0Cppq87Hn5PdAcRnxyrf33xnveFTnOop7iMrbyz7_QNWqli1zSqSDa5UiU_U2aMO859exMk_6OAX7rktOxDNGwdST54uPG6WP7Xcf0Yd2EnU7GFRTn8Exf7Bsx7neoYkYszeyXo2x0NSRYiAWQHVn9PSqxrSXaCTKYaBuFRtL0axn9xrPg4r8vwIrmXt9sjTnBeqx3e5U"
+      "state": "AQAAAANmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmbdifOAJtledZ_4U6toHjsEZFS3_8jjEJeQT6XMGooQ1RxInFjqY6OEUhXPeYHFhsPNtpP1P3lV_g5YgtzWmvAwiGXK9M8EOfLfJgWSQQDoP-kxQmgwLhFn8eMyK8dPscu2tVwg6gCqrpiCl6A626QnxJUSsA4lbbs2uyeMLth4lVmDQrCNjPVfSym5gdqHojMoeDniCKlUt22TejU-Emhr3Lu4OZ680L3gARtOZUspRfDb20cUYVrOKh1YVGvKjQoq8V78QyJ7H1fj00mUnlwD6ilox91g_I20qHlxUsQsH0X9fG0bM8-x5uGrrfKhbwxKWi4zMQ9eXV_Y31D95GF6CFAxxLjHxF2CDm2uqlKe5Vy4VKbbdT0cXUh29sGc3gnzikOGKQZreW0eP9fOquSWHE6hR3Rrd104ORCoCNdDPdJhNUYQb2tUi7_k3ULXwVLV8zlH38RIPK2rMqvcNJ9XGeKFtPjtOjWp0vf6KKc9yCtWEhi0StJno-6ldAJ_m7Oi-gRezNfm5eOHihVrYuDxmEqBckL-Ox7x3BvpyoRp8efbxIyjCgYhLkcHdRGZe_iGG9bwnm3i2vKCnGDrERbbny7yLW1YOUX5pFfLdny5KBSVSwnpo1UclgP2ORXTmiYZ_P-lJGKfe-moA0Oi5PoWTwzqm5BCeg2h6M5dtphqv-VeJVqbKMrjkfkwgZQlqJv5JzzmTisxO8mWmY2zAVQgvabe_nEYXS8T-9hpA_TSWNwu1pnTU85B035cKzZ0Diz8QwYtNuwThukRjesQPrd7crhpZ4NJaXc5aaPlZ_5WkbQ51gSBawbxHr3NFhMo5YX8GD8bvb-MLN8AF5M7Vo0AVHccNJOF3UqwkKTxt8gjLULm4gB9yK9dKF3JPxuecAkGVUP1Y4jAzGc4ZJFI_NTfw-WUUtLtKztUm33Llin5xEwLJSTg-kHJ2p4c2JjKgaaGIbmstsneMtT5Wy5l-gP8--26ykvxrTZWoIjR15PJk-v03ROK0GYmO_GiiBI00Rth_e4VGnz21fl1Mx5CjgrlTYbEtT1PeoSg90y3DW5XtLpEgRrtdixEQaRBxOktvSJDG8OPGlTEKJnBE8oKRMKUxjzmqmuM1Hrn6fHYFfAx3Ne7_7wz8NmeApnKYdTUYEo76wnvizeuE026K04V4J5w_swUm0IMb0COq5-5UAzqLawoq_90prSM0MUENgwPyPvCI35LZXEkzclhaeCr221PUywXrU8ol5VqBktmyPM6SVlZAJcDOixGDVD6g86m9rriDqSVkxtzsCiBndlpknSQhjLk1uLvwPemIodpF-at4Q-dOb66BL2v-3ZKkR4zoAwupeIb3j-2cQYHp2HCgNIEKzctHdVPuzE1gHTJ6NiTSalQzDNTk0DxjlJqyDfYy6HWFNbN_m8DvGHz6MtmkSnzr4pIRAnUJFFsHlCW4WultUWz5gGtJe1eMd8GGwkKvVpowMr9mK18XJZ1ddzS620fYpY2-N7eh6HqUpfcL347A-agr5UkWjbSOqNyTs_WgHD_vHnk8skdo5X_54oONIkC"
     },
     {
       "device_id": "dev_22f2a1cdaf3ceb36496a0fdba841cbb5b3d58084",
-      "state": "AWdnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZylxN0HxdIsTEioo28iNAb8_fQGFp4wslluwY9Gy8nj-zSI609ePbAb0u7KrbatfXkwqI82MT-inEL2Py3NbRFys7kuMDBIHFlAh-tvFH0eYsOE3geiQreM5ZzDwB8EnaigfUUcDY0s2LFh3VJ2zyHufTqeMY8ytfHqghrCWO495eNMluc1KjFpo00SoqLsW6y0dez4bZeSB4nj_AMjItNY-qi47dDVHMrFFsUD4OwMo0f5b4DBZAE-hvP0c9UOPSpxxTI_xbN16YM3vZ2Vi_kxC35oaBP6nvrH-_pjCWDynWk9oljcMZw8KlDHeC5p3SB-OIEyWjG9HxSVEFA-YrdCn-W_oilV4x-C9tDHYM9Gq",
+      "state": "AQAAAANnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2dnZ2cOsnJ6PYG-ArlNy25UBPJChnWC-4Ui_cfKSXZ121tJZoy8drBUbXHtpbJWDg8PJB0goUuNavqakIsYmXrUjOwAd7TaGhyxmJhk5kEFEYhQKybBEnsoX5wfOrO6iMuPK_5bW3btoH4bdVGHHMw42Y9FJxYKiFXmEMW2zUpbtHiUFYDMPmWsFTyiDfMvq2neQFdNOWt5ESh-MUVBQo-kMaVsBUmLUJHYi7gLYt590c0yoRScEam9qvar1B_DuL3cpxJM_jxObBB1-LU6wg6fvtQT3t5XOfubX2pVR5kriiub-QOd1vxVa3B199VxeEFZpcCEIeIYv4gYMVqsziKIL_hJMjp5tK0QpIRR92_rbp0z5g",
       "away_since_unix_ms": 1800000090000
     }
   ]
@@ -2016,8 +2031,8 @@ form says nothing that the relay did not know.
 | Apple's limit for the whole payload (the assumed one, as in [Size](#size)) | 4096 |
 | Left for everything that is not in `content-state` | 256 |
 | Room for `content-state` | 3840 |
-| One full form and four short ones, each with `away_since_unix_ms`, as compact JSON | 3725 |
-| Two full forms and three short ones | 4920 |
+| One full form and four short ones, each with `away_since_unix_ms`, as compact JSON | 3754 |
+| Two full forms and three short ones | 4948 |
 
 Three things a relay should know, and has to verify with Apple's service:
 
@@ -2037,7 +2052,7 @@ Three things a relay should know, and has to verify with Apple's service:
 {
   "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
   "k": "card",
-  "l": "AWZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZqwGwYZIaYdwYNpVMXHeapdqdXC59cIJS3Np2u071qkv_nXfltyp89EnFe26qYAXKpiQbKwJYxGUeuy8zXIZ-H_ZMH1MUeTqXkUgSpjLrGzRu5GgPk6BFvctGAWBjjxXBmAJmNSkSEdm205VpKdmDXepZR_g4x0ZLsw1m59NEgYzRrQ7Xg5C-0FeN8omQwzGmvqK1AKA4gE4F1AlvPUxhZfeCUMlnUNR-CusLL_HHvOGEDRUpP327AITrNYYb4bCmZQXjDQJcAvHf9zCguRtjkDDBFLX2nNQNX_ZtPg37MGdKHeYX-YlwQZPP_2B9ksf3FwsbU63oNgUs6GHwhvaY3AMY5CzLJUF5JT7-yDDM-6yLNJ-l_0ClKYzHfWSxzfuaBs45AGCetx31My5Skw4YLzZMiyYQbEJTp-iLlWoTuCJ1sswSUfoHYVcA6rRMLvntzX8E5I5RSBTca4U1WCi1DRYssRIStKx0rdGVwiucyaBqBwBjelft4wYQdvaJI6YbbHKR4HV9vNZDcU9pYDMzGz-gTxR47FB3p2A8dUpeaLfsKF-t9T2bCK9SrI3gSSzFao-Bmj7XeTPBVWHgvrU8TAOKHwyk9FEFTreKwbB7hhPzompwlU27Gpf4BjfwJe864fNS-c40owL4yd_qZtsNunJhGdisX6ftcjRmC-ursC31TAzpVa7HHhdRaUU5uqzPnqLrO66wCY5Mq4KQyew_REc_t6uTA2eFQDsbQDN9e3U-4Q3oP6hy5e_XV_zzZTpdgbBa0n8Xk4nha3WbH8SgyHyI0DcJZK7aYVIgoSP__ftcA4oVcptYODtDlW-QiYSskOeCsFqU0VuNJadaQdEk93dHuJ4nctSjZCEmfnTwHDwIeGDXust39x-5pfE5qIxVnVYR1jx7aGNOf4yHdytSxsscW2HoORXUU--AiUE4TBZn9RA5Zke8McwmN9Ii855_LszSAMdnGWqQ_0nkFd1H4uDFqNupobsCYXgRuSgOBO1uLzeP55Gnswqxa6vrcwSpxPhZIxWxdpsS2mIeyk_AeS165WDh0-XMQNK909Qr6-FdMd_NO3cSMedEVGMSEMCfY3dAUpczrg-KiobexeaqFlMxn0l4ebDxnxa-kH-rqzkARl8sb91w4Ku6yIN70HYtrGVio5D4vaWW-s9kcks5caDSnNG4vTKp-5mnWSV8xV0QB_ap5em9qCsEKHO4Mb_vt49T428HDIQWMKZLSJK7YkmV3efo4UU8BqBIhNpyHbdOQwL91DbTcfi9dhlIvrxRx0kukYHwYNTITl8alSOqPnkxEdTWzEzX13j89bdjiNw2Vog3kk7kNzlCgDVfo-SU2q-KM2LTQy5zc0Cppq87Hn5PdAcRnxyrf33xnveFTnOop7iMrbyz7_QNWqli1zSqSDa5UiU_U2aMO859exMk_6OAX7rktOxDNGwdST54uPG6WP7Xcf0Yd2EnU7GFRTn8Exf7Bsx7neoYkYszeyXo2x0NSRYiAWQHVn9PSqxrSXaCTKYaBuFRtL0axn9xrPg4r8vwIrmXt9sjTnBeqx3e5U",
+  "l": "AQAAAANmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmbdifOAJtledZ_4U6toHjsEZFS3_8jjEJeQT6XMGooQ1RxInFjqY6OEUhXPeYHFhsPNtpP1P3lV_g5YgtzWmvAwiGXK9M8EOfLfJgWSQQDoP-kxQmgwLhFn8eMyK8dPscu2tVwg6gCqrpiCl6A626QnxJUSsA4lbbs2uyeMLth4lVmDQrCNjPVfSym5gdqHojMoeDniCKlUt22TejU-Emhr3Lu4OZ680L3gARtOZUspRfDb20cUYVrOKh1YVGvKjQoq8V78QyJ7H1fj00mUnlwD6ilox91g_I20qHlxUsQsH0X9fG0bM8-x5uGrrfKhbwxKWi4zMQ9eXV_Y31D95GF6CFAxxLjHxF2CDm2uqlKe5Vy4VKbbdT0cXUh29sGc3gnzikOGKQZreW0eP9fOquSWHE6hR3Rrd104ORCoCNdDPdJhNUYQb2tUi7_k3ULXwVLV8zlH38RIPK2rMqvcNJ9XGeKFtPjtOjWp0vf6KKc9yCtWEhi0StJno-6ldAJ_m7Oi-gRezNfm5eOHihVrYuDxmEqBckL-Ox7x3BvpyoRp8efbxIyjCgYhLkcHdRGZe_iGG9bwnm3i2vKCnGDrERbbny7yLW1YOUX5pFfLdny5KBSVSwnpo1UclgP2ORXTmiYZ_P-lJGKfe-moA0Oi5PoWTwzqm5BCeg2h6M5dtphqv-VeJVqbKMrjkfkwgZQlqJv5JzzmTisxO8mWmY2zAVQgvabe_nEYXS8T-9hpA_TSWNwu1pnTU85B035cKzZ0Diz8QwYtNuwThukRjesQPrd7crhpZ4NJaXc5aaPlZ_5WkbQ51gSBawbxHr3NFhMo5YX8GD8bvb-MLN8AF5M7Vo0AVHccNJOF3UqwkKTxt8gjLULm4gB9yK9dKF3JPxuecAkGVUP1Y4jAzGc4ZJFI_NTfw-WUUtLtKztUm33Llin5xEwLJSTg-kHJ2p4c2JjKgaaGIbmstsneMtT5Wy5l-gP8--26ykvxrTZWoIjR15PJk-v03ROK0GYmO_GiiBI00Rth_e4VGnz21fl1Mx5CjgrlTYbEtT1PeoSg90y3DW5XtLpEgRrtdixEQaRBxOktvSJDG8OPGlTEKJnBE8oKRMKUxjzmqmuM1Hrn6fHYFfAx3Ne7_7wz8NmeApnKYdTUYEo76wnvizeuE026K04V4J5w_swUm0IMb0COq5-5UAzqLawoq_90prSM0MUENgwPyPvCI35LZXEkzclhaeCr221PUywXrU8ol5VqBktmyPM6SVlZAJcDOixGDVD6g86m9rriDqSVkxtzsCiBndlpknSQhjLk1uLvwPemIodpF-at4Q-dOb66BL2v-3ZKkR4zoAwupeIb3j-2cQYHp2HCgNIEKzctHdVPuzE1gHTJ6NiTSalQzDNTk0DxjlJqyDfYy6HWFNbN_m8DvGHz6MtmkSnzr4pIRAnUJFFsHlCW4WultUWz5gGtJe1eMd8GGwkKvVpowMr9mK18XJZ1ddzS620fYpY2-N7eh6HqUpfcL347A-agr5UkWjbSOqNyTs_WgHD_vHnk8skdo5X_54oONIkC",
   "v": "1"
 }
 ```
@@ -2064,7 +2079,9 @@ was not delivered yet. To verify: how long Android holds such a message back.
 ### What others can learn
 
 The relay, Apple and Google cannot read a state. They see that one passes, when,
-and for which phone; the relay also sees from which workstation, and `needed`.
+and for which phone; the relay also sees from which workstation, and `needed`. All
+three can read the step of the key, which says about how many days the
+workstation has used this pairing.
 Its length is always the same, both forms always go to the relay, and which form
 goes on follows from what the relay knows anyway. But **the times tell something**:
 roughly when agents work, also when they ask nothing. For that reason a

@@ -976,12 +976,12 @@ fn the_events_response_is_read_and_ordered() {
         pairing_reveal: None,
         paired: true,
         session_broken: None,
-        live_activity: Some(latch_proto::card::CardEntry { state: vec![9; 1193], away_since_unix_ms: Some(77) }),
+        live_activity: Some(latch_proto::card::CardEntry { state: vec![9; 1197], away_since_unix_ms: Some(77) }),
     };
     let parsed = parse_events_response(serde_json::to_vec(&response).unwrap()).unwrap();
     assert!(parsed.paired);
     assert!(parsed.more);
-    assert_eq!(parsed.card, Some(CardEntry { state: vec![9; 1193], away_since_unix_ms: Some(77) }));
+    assert_eq!(parsed.card, Some(CardEntry { state: vec![9; 1197], away_since_unix_ms: Some(77) }));
     let entries = &parsed.entries;
     assert_eq!(entries.iter().map(|e| e.seq).collect::<Vec<_>>(), vec![1, 2, 3, 4, 5]);
     assert_eq!(

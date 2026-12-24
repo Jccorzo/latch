@@ -45,7 +45,7 @@ use zeroize::Zeroize;
 
 use latch_proto::phone::{workstation_message_signing_input, MESSAGE_SIGNATURE_LEN};
 
-use crate::card::CardKey;
+use crate::card::{CardChain, CardKey, OpenedCard};
 use crate::keys::{random_bytes, verify_signature};
 use crate::CryptoError;
 
@@ -229,10 +229,11 @@ pub struct Session {
     /// Every skipped sequence number below this one has had its key
     /// discarded unused. 0 while no key was ever discarded.
     recv_floor: u64,
-    /// The key for the states of the card. `None` in a session that was
-    /// paired before there was one: nothing in it can give both sides the
-    /// same key later, so such a phone gets no card until it pairs again.
-    card_key: Option<StoredKey>,
+    /// The key for the states of the card, and its step. `None` in a session
+    /// that was paired before there was one: nothing in it can give both
+    /// sides the same key later, so such a phone gets no card until it pairs
+    /// again. It only ever moves forward.
+    card_chain: Option<CardChain>,
 }
 
 /// The stored form of a [`Session`], field for field. It exists so that the
@@ -256,7 +257,7 @@ struct StoredSession {
     // stored form stays: a reader that does not know it goes on without a
     // card, and a state without it is a session without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    card_key: Option<StoredKey>,
+    card_chain: Option<CardChain>,
 }
 
 /// An envelope that is sealed and not yet counted as sent.
@@ -475,23 +476,57 @@ impl Session {
             recv: Chain { key: StoredKey(recv), next_seq: 0 },
             skipped: BTreeMap::new(),
             recv_floor: 0,
-            card_key: None,
+            card_chain: None,
         }
     }
 
-    /// Gives a new session the key for the card. A pairing does it; outside
-    /// of one this is for tests.
+    /// Gives a new session the key for the card, at step 0. A pairing does
+    /// it; outside of one this is for tests.
     #[doc(hidden)]
     pub fn with_card_key(mut self, key: [u8; 32]) -> Self {
-        self.card_key = Some(StoredKey(key));
+        self.card_chain = Some(CardChain::new(0, key));
         self
     }
 
-    /// The key for the states of the card ([`crate::card`]). `None`: the
-    /// phone was paired before the card had a key, and has to pair again.
+    /// The key for the states of the card ([`crate::card`]), at the step this
+    /// side is at. `None`: the phone was paired before the card had a key, and
+    /// has to pair again.
     pub fn card_key(&self) -> Option<CardKey> {
-        let key = self.card_key.as_ref()?;
-        Some(CardKey::from_parts(&self.workstation_id, &self.device_id, self.session_id, key.0))
+        let chain = self.card_chain.as_ref()?;
+        Some(CardKey::new(&self.workstation_id, &self.device_id, self.session_id, chain.clone()))
+    }
+
+    /// Moves the key for the card on to the next step and wipes the one it
+    /// had. Only a workstation does this: a phone follows it. Store the
+    /// session before anything is sealed with the new key.
+    ///
+    /// Returns whether it moved. It does not without a key, and not past the
+    /// last step.
+    pub fn step_card_key(&mut self) -> bool {
+        let next = self.card_chain.as_ref().and_then(CardChain::next);
+        let moved = next.is_some();
+        // The old one is wiped when it is dropped here.
+        self.card_chain = next.or(self.card_chain.take());
+        moved
+    }
+
+    /// Moves the key for the card on to the step of a state that opened, and
+    /// wipes the one it had: states of the steps before it do not open any
+    /// more. Store the session then.
+    ///
+    /// Returns whether it moved. It never goes back: with a state of the step
+    /// it is at, or of an earlier one, nothing changes.
+    pub fn follow_card_key(&mut self, opened: &OpenedCard) -> Result<bool, CryptoError> {
+        if opened.session_id() != self.session_id {
+            return Err(CryptoError::WrongSession);
+        }
+        match &self.card_chain {
+            Some(chain) if opened.step() > chain.step() => {
+                self.card_chain = Some(chain.at(opened.step())?);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// Builds a session from a chosen identifier and chosen chain keys, at
@@ -1285,7 +1320,7 @@ pub(crate) mod tests {
         // Another version, written by an older or a later build.
         let text = String::from_utf8(stored).unwrap();
         // A state from before there was a key for the card, and one with it.
-        assert!(!text.contains("card_key") && phone.card_key().is_none());
+        assert!(!text.contains("card_chain") && phone.card_key().is_none());
         let with = phone.clone().with_card_key([0x31; 32]);
         let restored = Session::from_bytes(&with.to_bytes()).unwrap();
         assert_eq!(restored.card_key().unwrap().to_bytes(), with.card_key().unwrap().to_bytes());

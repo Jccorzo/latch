@@ -8,8 +8,13 @@
 //!
 //! Every update is the whole truth, so nothing is kept to be sent again: an
 //! update that is lost is made good by the next one.
+//!
+//! It also says when the key that seals a phone's states moves on
+//! ([`KeyInUse`]).
 
-use latch_proto::card::{CardWork, CARD_REPEAT_MS, MIN_CARD_UPDATES_PER_MINUTE};
+use latch_crypto::card::CardKey;
+use latch_proto::card::{CardWork, CARD_REPEAT_MS, CARD_STEP_MS, MIN_CARD_UPDATES_PER_MINUTE};
+use tokio::time::Instant;
 
 /// The least time between two updates. Every relay takes this many.
 const SPACING_MS: u64 = 60_000 / MIN_CARD_UPDATES_PER_MINUTE as u64;
@@ -21,6 +26,47 @@ pub struct Update {
     pub needed: bool,
     /// The state of each device that gets one, in identifier order.
     pub states: Vec<(String, CardWork)>,
+}
+
+/// The key that seals the states for one phone. It is always the one that
+/// the device's file has: the engine writes the file first and changes this
+/// after it ([`crate::engine`]).
+#[derive(Debug)]
+pub struct KeyInUse {
+    /// The key.
+    pub key: CardKey,
+    /// Since when it is in use, by this computer's clock.
+    pub since_unix_ms: u64,
+    /// The last try to move it could not be written: not again before this.
+    pub again_at: Option<Instant>,
+}
+
+/// What to do with a key that is in use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyMove {
+    /// Go on with it.
+    Stay,
+    /// Its day is over: take the next one.
+    Step,
+    /// The clock was set back behind the time the key came into use. Its day
+    /// begins again now, or it could be in use for as long as the clock was
+    /// wrong.
+    CountAgain,
+}
+
+impl KeyInUse {
+    /// What is due at `now`. A clock that jumped a year ahead makes one step
+    /// due and not 365: a step is a counter, not a date.
+    pub fn due(&self, now: u64) -> KeyMove {
+        if self.again_at.is_some_and(|at| Instant::now() < at) {
+            return KeyMove::Stay;
+        }
+        match now.checked_sub(self.since_unix_ms) {
+            None => KeyMove::CountAgain,
+            Some(in_use) if in_use >= CARD_STEP_MS => KeyMove::Step,
+            Some(_) => KeyMove::Stay,
+        }
+    }
 }
 
 /// What the relay of the current connection said, and what it was told.
@@ -107,6 +153,20 @@ mod tests {
 
     fn update(since_unix_ms: u64) -> Update {
         Update { needed: true, states: vec![("dev_1".into(), CardWork::Done { since_unix_ms })] }
+    }
+
+    #[test]
+    fn a_key_stays_a_day_by_the_clock_there_is() {
+        let key = CardKey::from_parts("wks_1", "dev_1", [5; 16], 0, [6; 32]);
+        let mut in_use = KeyInUse { key, since_unix_ms: T0, again_at: None };
+        assert_eq!(in_use.due(T0), KeyMove::Stay);
+        assert_eq!(in_use.due(T0 + CARD_STEP_MS - 1), KeyMove::Stay);
+        assert_eq!(in_use.due(T0 + CARD_STEP_MS), KeyMove::Step);
+        assert_eq!(in_use.due(u64::MAX), KeyMove::Step);
+        assert_eq!(in_use.due(T0 - 1), KeyMove::CountAgain);
+        // It could not be written a moment ago.
+        in_use.again_at = Some(Instant::now() + std::time::Duration::from_secs(60));
+        assert_eq!((in_use.due(T0 - 1), in_use.due(u64::MAX)), (KeyMove::Stay, KeyMove::Stay));
     }
 
     #[test]

@@ -169,18 +169,20 @@ screen while agents work. **Everything else works between a program from that ta
 and a newer one**: pairing, requests, decisions, results and stops. A card needs a
 new workstation, a new relay and a new app.
 
-No signing input changed. There are two new labels: `latch/v1/card-key`, the HKDF
-info for the card key, and `latch/v1/card`, for the associated data of a sealed
-state.
+No signing input changed. There are four new labels: `latch/v1/card-key`,
+`latch/v1/card-next` and `latch/v1/card-seal`, HKDF infos for the card key, the one
+after it and the key that seals, and `latch/v1/card`, for the associated data of a
+sealed state.
 
 | Change | At `0.1.0-alpha.2` | Now |
 |:--|:--|:--|
 | The state of the agents, for a Live Activity | Cleartext, in `event.send`: `live_activity {status, pending_count, running_count, oldest_expires_at_unix_ms?}`. The text gave as the reason that iOS shows an update without running any code of the app. That is not so: the app's own extension draws it | **Encrypted for each device**, in a frame of its own. Nothing about the agents is readable but whether a card is needed ([05-phone-api.md](05-phone-api.md#the-card)) |
 | `event.send` | `live_activity`, and a `kind` `live_activity` | Both are gone. A relay ignores the field, as any it does not know, and refuses the kind. The reference workstation never sent either. The same `kind` is gone from the events answer |
-| A key for the card | — | `card_key`, 32 bytes, derived at pairing next to the session identifier. **A pairing from before has none and cannot get one**: that phone shows no card until it pairs again. Everything else of the pairing goes on ([01-pairing.md](01-pairing.md#key-derivation)). The stored session has a new optional field, `card_key`, under the same `state_version` |
-| The sealed state | — | XChaCha20-Poly1305 under the card key, always 1193 bytes in the full form and 297 in the short one ([03-envelope.md](03-envelope.md#the-sealed-state-of-the-card)) |
+| A key for the card | — | `card_key`, 32 bytes, derived at pairing next to the session identifier. **A pairing from before has none and cannot get one**: that phone shows no card until it pairs again. Everything else of the pairing goes on ([01-pairing.md](01-pairing.md#key-derivation)). The stored session has a new optional field, `card_chain`, under the same `state_version` |
+| How long that key lasts | — | **A one-way chain.** The workstation moves on once a day and forgets the key before; the step stands in clear in each state, and the phone follows, up to 4096 steps at once. A stolen key opens nothing of an earlier step ([03-envelope.md](03-envelope.md#the-key-moves-on)) |
+| The sealed state | — | XChaCha20-Poly1305 under a key derived from the card key, always 1197 bytes in the full form and 301 in the short one ([03-envelope.md](03-envelope.md#the-sealed-state-of-the-card)) |
 | What a state says | `running`, `waiting_for_you`, `blocked`, `done` | Also `unknown`, with `since_unix_ms`, and every status that a phone does not know is read as it. Every state has its own time, `said_at_unix_ms`. `first_expires_at_unix_ms` takes the place of `oldest_expires_at_unix_ms`: the oldest request need not be the first to run out. `work_began_at_unix_ms` is required while agents work. `done` says since when |
-| The question on the card | Any text of the user was forbidden in the state | With `waiting_for_you` the full form can hold the request that waits longest, whole or with a word that says what is missing. A phone may offer `DENY` for it, and `APPROVE` under the rule of its notifications. **No new kind of decision, and no other check** ([05-phone-api.md](05-phone-api.md#answering-from-the-card)) |
+| The question on the card | Any text of the user was forbidden in the state | With `waiting_for_you` the full form can hold the request that waits longest, whole or with a word that says what is missing. A phone may offer `DENY` for it, and `APPROVE` under the rule of its notifications. **No new kind of decision, and no other check.** The phone computes the digest from the action it shows and signs that one ([05-phone-api.md](05-phone-api.md#answering-from-the-card)) |
 | New frames: `live_activity.update` and `live_activity.wanted` | — | The workstation says how its agents are, whole each time, and the relay which devices want to know. For a relay that names the new feature `live_activity`. No queue and no quota ([02-relay.md](02-relay.md#the-card-on-a-phones-lock-screen)). A workstation from before ignores `live_activity.wanted` and notes it in its log |
 | The events answer | — | A new optional member, `live_activity {state, away_since_unix_ms?}` ([05-phone-api.md](05-phone-api.md#get-v1devicesdevice_ideventsafterseq)) |
 | `PushRegistration`, `apns` | `live_activity` without a member was the same as leaving it out | That it is there says that the user wants the card, also when it is empty |
