@@ -86,10 +86,11 @@ These calls return a new state:
 | `openEnvelope` | show or act on the message |
 | `finishDecision` | send the decision request |
 | `finishCommand` | send the stop |
+| `openCard`, when the key of [the card](#the-card-on-the-lock-screen) moved on; otherwise `newState` is absent | write the copy of the card key. Show the state either way |
 
 `prepareDecision`, `prepareCardDecision`, `prepareStop`, `sessionInfo`,
-`cardKey`, `checkSessionBroken` and `sessionBrokenRequest` read the state and do
-not change it.
+`cardKey`, `cardKeyToStore`, `checkSessionBroken` and `sessionBrokenRequest` read the
+state and do not change it.
 
 What goes wrong otherwise:
 
@@ -215,7 +216,7 @@ that was run.
 | Auth key | yes | iOS: Keychain. Android: a file encrypted with a Keystore key | After first unlock, this device only | **Excluded** |
 | Agreement key | yes | Same as the auth key | Same | **Excluded** |
 | Session state | yes | Same as the auth key. On iOS in a Keychain access group shared with the notification extension | After first unlock, this device only. No biometric gate: the extension must open envelopes while the phone is locked | **Excluded** |
-| Card key (`cardKey`) | yes: it opens the states of [the card](#the-card-on-the-lock-screen), which can hold a command | iOS: a file in the folder shared with the extension that draws the card, which may not read the Keychain. Android: it need not be stored, `cardKey` gives it again from the session state | After first unlock (`completeUntilFirstUserAuthentication`) | **Excluded.** Delete it with the session, and when the user switches the card off |
+| Card key (`cardKeyToStore`) | yes: it opens the states of [the card](#the-card-on-the-lock-screen), which can hold a command | iOS: a file in the folder shared with the extension that draws the card, which may not read the Keychain. Only the app writes it. Android: it need not be stored, the app opens states with the session state | After first unlock (`completeUntilFirstUserAuthentication`) | **Excluded.** Delete it with the session, and when the user switches the card off |
 | Event JSON | yes: commands, paths, diff text, and the key of the event's blob | Encrypted app storage, or memory only | As the app needs | **Excluded** |
 | Pairing link | yes, until used: it holds the pairing secret | Nowhere. Do not log it | | |
 | An answer that was signed and not sealed (`PreparedDecision.prepared` with its signature, or the same of a stop) | yes: what the event says, and a signature that counts | Same as the session state: [An answer given without a connection](#an-answer-given-without-a-connection). Without its signature, in memory only | Same | **Excluded** |
@@ -1011,18 +1012,46 @@ does not add up what several workstations say.
 
 1. **Ask for it.** `liveActivity` in the registration
    ([below](#5-register-push-tokens-later)) says that the user wants the card.
-2. **Give the drawing code its key.** `cardKey(state)` returns the bytes of a key
-   that opens the states of this workstation and nothing else. On iOS the
-   extension that draws a Live Activity is refused the keychain, so the app writes
-   these bytes to a file in the folder that both share, with the protection
-   "until first user authentication", and leaves it out of backups. It MUST NOT
-   put the session state there. The key does not change until the phone pairs
-   again. It is absent for a pairing from before there was a card: tell the user
-   that this workstation has to be paired again for it.
-3. **Read a state.** It comes as `CardEntry { state, awaySinceUnixMs }`: in
-   `EventsResponse.card`, or in a push. `openCardState(cardKey, sealed)` opens it, and
-   changes nothing: a state can be opened any number of times.
-4. **Keep the newer one**, by `saidAtUnixMs`. Pushes come out of order.
+2. **Give the drawing code its key.** On iOS the extension that draws a Live
+   Activity is refused the keychain, so the app gives it a copy of a key that opens
+   the states of this workstation and nothing else: a file in the folder that both
+   share, with the protection "until first user authentication", left out of
+   backups. It MUST NOT put the session state there. `cardKeyToStore(state, stored)`
+   says what to write: it gets the stored session state and the bytes that lie in
+   the file now, and returns the new ones, or nothing when the file is right.
+   `cardKey(state)` is absent for a pairing from before there was a card: tell the
+   user that this workstation has to be paired again for it.
+3. **Open each state in the app, and follow the key.** A state comes as
+   `CardEntry { state, awaySinceUnixMs }`: in `EventsResponse.card`, or in a push.
+   `openCard(state, sealed)` returns what it says. Once a day the workstation's key
+   moves on, and then the result has a `newState`: **store it**, like every new
+   state, and then write the copy. What was recorded before is closed on this phone
+   from then on.
+4. **Draw.** `openCardState(cardKey, sealed)` opens a state with the copy, any number
+   of times, and writes nothing. When the key has moved on and the app has not run
+   yet, it finds the later key each time by itself.
+5. **Keep the newer one**, by `saidAtUnixMs`. Pushes come out of order. A state that
+   does not open (`TooOld` when it is from before the key moved on) is no news.
+
+```swift
+// Sketch, not compiled. In the app, for each state it gets, and once at each start with
+// `sealed == nil`. `withSessionLock` is the lock under which the session state is written.
+try withSessionLock {
+    var state = try loadState()
+    if let sealed, let opened = try? openCard(state: state, sealed: sealed) {
+        keep(opened.card)                                      // if it is the newer one
+        if let next = opened.newState { try storeState(next); state = next }
+    }
+    if let copy = try cardKeyToStore(state: state, stored: try? Data(contentsOf: sharedFile)) {
+        try copy.write(to: sharedFile, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
+```
+
+**Only the app writes the copy, and only in this order**, so a crash between the two
+leaves a key that works: a copy that is behind still opens what is newer, and the
+next start writes it. A copy never goes back: `cardKeyToStore` returns nothing when
+the file is as far as the session or further.
 
 ```swift
 // Sketch, not compiled. In the extension that draws the Live Activity.
@@ -1054,16 +1083,23 @@ this workstation.
 **Answering from the card.**
 
 ```swift
-// Sketch, not compiled. In the app: `sealed` and `eventId` are what the button was drawn from.
+// Sketch, not compiled. In the app: `eventId` and `actionSha256` are those of the `CardRequest`
+// that the button was drawn from, and the button carries them.
 let prepared = try prepareCardDecision(
-    state: try loadState(), sealed: sealed, eventId: eventId,
+    state: try loadState(), sealed: sealed, eventId: eventId, actionSha256: actionSha256,
     kind: .approve, userPresence: .deviceUnlocked)
 // From here on it is any other decision: sign `prepared.signingInput`, then `finishDecision`.
 ```
 
-- Hand over the sealed state that the card on show was drawn from, and the event
-  that the button named. When the two do not belong together the call is refused
-  (`InvalidArgument`), and nothing is signed.
+- **The button stands for what the user read.** Give it `eventId` and `actionSha256` of
+  the `CardRequest` it is drawn from. Where the text is `whole`, the library computed
+  that digest from the command, the arguments and the directory in the same
+  `CardRequest`, and it signs no other.
+- `sealed` is the state that the card on show was drawn from, or the newest one. When
+  it asks about another event, or about the same event with another action, the call
+  is refused (`InvalidArgument`) and nothing is signed: draw the card again.
+- `TooOld` says that the key moved on since the card was drawn. Use the newest state.
+  When there is none that asks the same, open the app with the request.
 - It takes `deny`, and `approve` only where `CardText` is `whole`; anything else is
   `DecisionNotAccepted`. Whether the card *shows* "approve" is up to the app, by the
   same rule as in its notifications: all of it can be read there, and it is not risky.
@@ -1757,7 +1793,7 @@ not change that.
 
 ### Size and build settings
 
-The module is 930,392 bytes; 331,164 with `gzip -9`; 261,560 with brotli at
+The module is 937,732 bytes; 330,778 with `gzip -9`; 263,285 with brotli at
 its highest setting. The JavaScript around it is about 29 KB in one bundle,
 before minifying. Serve the module compressed, with the content type
 `application/wasm`.
@@ -1844,9 +1880,11 @@ Names are as Swift, Kotlin and JavaScript spell them.
 | `commentLimits` | the limits on line comments: 32 comments, 2048 bytes each, 8192 in all | none |
 | `openBlob` | the decrypted diff | `InvalidArgument`, `BlobMismatch`, `InvalidKey`, `MalformedEnvelope`, `AuthenticationFailed` |
 | `cardKey` | the key that opens the states of the card, or nothing for a pairing from before there was one | `InvalidState` |
-| `openCardState` | how the agents of one workstation are, and what waits | `InvalidState`, `MalformedEnvelope`, `AuthenticationFailed` |
+| `cardKeyToStore` | what to write where the drawing code reads its key, or nothing when that is right | `InvalidState` |
+| `openCard` | how the agents of one workstation are, and what waits; **new state** when the key moved on | `InvalidState`, `InvalidArgument`, `MalformedEnvelope`, `AuthenticationFailed`, `TooOld`, `TooFarAhead` |
+| `openCardState` | the same for the drawing code, with the key alone | `InvalidState`, `MalformedEnvelope`, `AuthenticationFailed`, `TooOld`, `TooFarAhead` |
 | `parseCardPush` | what a push to an Android app says about the card | `InvalidArgument` |
-| `prepareCardDecision` | the bytes to sign, and the prepared decision, for an answer on the card. `finishDecision` goes on from there | `InvalidState`, `InvalidArgument`, `MalformedEnvelope`, `AuthenticationFailed`, `EventExpired`, `ClockBehind`, `DecisionNotAccepted`, `PresenceRequired` |
+| `prepareCardDecision` | the bytes to sign, and the prepared decision, for an answer on the card. `finishDecision` goes on from there | `InvalidState`, `InvalidArgument`, `MalformedEnvelope`, `AuthenticationFailed`, `TooOld`, `TooFarAhead`, `EventExpired`, `ClockBehind`, `DecisionNotAccepted`, `PresenceRequired` |
 | `sessionInfo` | device and workstation identifiers, session identifier, the workstation's identity key, decision public key, generation | `InvalidState` |
 | `checkSessionBroken` | who sent a "session broken" notice and when, once it is verified against the state | `NoticeIgnored`, `InvalidState` |
 | `sessionBrokenRequest` | the request that tells the workstation the phone cannot use an envelope's session, or nothing | `InvalidState`, `InvalidKey`, `InvalidArgument` |
@@ -1875,8 +1913,8 @@ the current one.
 | `AuthenticationFailed` | The envelope or blob was changed, or was made with another key | Drop it |
 | `ForgedMessage` | The envelope decrypted with this pairing's keys, and the message inside is not signed by the workstation's identity key for this place in the session. The workstation did not send it | Show nothing from it and drop it. The state is unchanged. Tell the user that this pairing's keys may have been copied and that pairing again gives new ones |
 | `Replay` | The envelope was opened before | Drop it. Normal when the app and its extension both fetch |
-| `TooOld` | The envelope is older than the keys the session keeps: more than 256 later envelopes were skipped after it, or it was opened long ago | Drop it. Its content is lost; the session works as before |
-| `TooFarAhead` | More than 65536 envelopes before this one never arrived | Drop it, and pass it to `sessionBrokenRequest`. If every new envelope fails this way, the session cannot catch up: pair again |
+| `TooOld` | The envelope is older than the keys the session keeps: more than 256 later envelopes were skipped after it, or it was opened long ago. For a state of the card: it was sealed before the key moved on | Drop it. Its content is lost; the session works as before |
+| `TooFarAhead` | More than 65536 envelopes before this one never arrived. For a state of the card: its key is more than 4096 steps ahead | Drop it, and pass an envelope to `sessionBrokenRequest`. If every new one fails this way, the session or the card cannot catch up: pair again |
 | `UnknownSession` | The envelope names a session this phone does not hold for this pairing: the workstation writes to a session the phone lost or never had | Drop it, and pass it to `sessionBrokenRequest`. If it keeps happening, pair again |
 | `NoticeIgnored` | A "session broken" notice is not signed by this pairing's workstation, is about another pairing or another session, or cannot be read | Ignore the notice. Mark nothing and show nothing |
 | `TooLarge` | The message does not fit in one envelope, which holds 64 KB | Shorten the text |
@@ -2114,8 +2152,11 @@ Run on Linux, x86-64:
   a signed request.
 - The card (`tests/card.rs`): the key of a pairing opens the workstation's
   states and those of no other pairing; a pairing from before there was a card
-  has none; an answer on the card passes the workstation's check over the event
-  it holds, and every answer a card does not take is refused. That it is byte for
+  has none; the app follows the key when it moves on, a recording from before does
+  not open then, and a crash between the two writes leaves keys that work; an answer
+  on the card passes the workstation's check over the event it holds, and every
+  answer a card does not take is refused, one for another action than the one on show
+  among them. That it is byte for
   byte what `prepareDecision` gives for the event is checked in `vectors.test.ts`.
 - On macOS (Apple chip, 2026-12-24), with the functions for the card in them: the
   Swift source compiled and its smoke test ran, with Xcode 27.3, and the Kotlin

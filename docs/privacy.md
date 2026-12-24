@@ -96,9 +96,12 @@ phone's app.
 
 On an iPhone the key for the card lies in a file that the app shares with the
 part of it that draws on the lock screen, because that part may not read the
-keychain. The key does not change until you pair again. Whoever takes it can read
-the states they have recorded, and those can hold the command of a request that
-waited. It opens no request and signs no answer.
+keychain. The key changes once a day, on the computer and then on the phone as soon
+as the app has read a new state, and the old one is forgotten. Whoever takes the
+key can read the states of that day and the ones that follow, if they get hold of
+them, and those can hold the command of a request that waited. They cannot read
+what they recorded before. Pairing again ends it. The key opens no request and
+signs no answer.
 
 The protocol also has uploads for large diffs. The daemon does not use them
 today. The protocol's own list is in
@@ -114,7 +117,7 @@ mode 0600.
 | Path | Content |
 |:--|:--|
 | `identity.json` | The workstation's private identity key and label |
-| `devices/<id>.json` | Each phone's public keys and the current session keys |
+| `devices/<id>.json` | Each phone's public keys and the current session keys, among them the one for the card and since when it is in use |
 | `grants.json` | Temporary grants, with their command patterns |
 | `state.json` | Away mode, and revocations the relay has not confirmed |
 | `daemon.toml`, `config.toml` | Your settings |
