@@ -286,7 +286,7 @@ fn unknown_top_level_key(root: &Node) -> Option<&str> {
 fn written_by_mistake(before: &Node, after: &Node) -> Option<String> {
     let keys =
         |node: &Node| -> Vec<String> { node.as_object().into_iter().flatten().map(|(key, _)| key.clone()).collect() };
-    let events = |node: &Node| node.get("hooks").map(&keys).unwrap_or_default();
+    let events = |node: &Node| node.get("hooks").map(keys).unwrap_or_default();
     let (old_keys, old_events) = (keys(before), events(before));
     if let Some(key) =
         keys(after).into_iter().find(|key| !TOP_LEVEL_KEYS.contains(&key.as_str()) && !old_keys.contains(key))
