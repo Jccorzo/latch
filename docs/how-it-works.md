@@ -103,6 +103,26 @@ When one side can no longer use the keys of a pairing, it tells the other in a
 signed notice. `latch status` and `latch devices` then show the phone as
 `BROKEN` with the date. Pair it again.
 
+## The card on the lock screen
+
+A phone can show on its lock screen how your agents are: that they work, that a
+request waits, that all have stopped, or that nobody knows. It is a Live Activity on
+an iPhone and a Live Update on Android, and it is silent.
+
+The hooks report to the daemon when a turn begins and ends and when the agent asks
+something on the computer. The daemon adds that up, encrypts it for each phone that
+wants it, and hands it to the relay, which passes on only the newest one. The relay
+cannot read it. It says beside it whether your computer is connected.
+
+Two rules keep it honest. Silence never counts as an end: what the daemon was not
+told, it says it does not know. And every state has its time, so that an old one
+can be seen to be old.
+
+A request can stand on the card with "deny", and with "approve" where all of it
+can be read there. That answer is made, signed and checked like every other one.
+[protocol/05-phone-api.md](protocol/05-phone-api.md#the-card) has the details. A phone
+that was paired before this existed has to pair again to get a card.
+
 ## Stopping a run
 
 **A phone can stop an agent at any time**, whether or not a request waits.

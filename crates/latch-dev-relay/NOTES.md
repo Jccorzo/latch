@@ -18,11 +18,11 @@ must pass it.
 - A connection that sends no hello within ten seconds gets `error` with `unauthorized` and is closed.
 - A second `hello` on an authenticated connection gets `error` with `bad_request`; the connection stays open. **[suite]** checks only that it is not accepted again.
 - A second connection for the same workstation replaces the first, which is closed without a frame.
-- `hello_ack`: `account_id` is `dev_<workstation_id>` (every workstation is its own account), `tier` is `dev`, `features` is `decision_ack`, `results`, `messages` and `commands` **[suite]**, then whatever `--feature` listed, `devices` lists paired devices only, not pending ones. **[suite]** checks `devices`.
+- `hello_ack`: `account_id` is `dev_<workstation_id>` (every workstation is its own account), `tier` is `dev`, `features` is `decision_ack`, `results`, `messages`, `commands` and `live_activity` **[suite]**, then whatever `--feature` listed, `devices` lists paired devices only, not pending ones. **[suite]** checks `devices`.
 - `quota.update` is never sent.
 - An authenticated connection has no idle timeout. The relay does not send pings of its own.
 - Text that is not a known frame, and any binary message, gets `error` with `bad_request`; the connection stays open.
-- `Config::new_frames: false` gives a relay as it was before those four features: it names none, answers their frames with `bad_request`, takes no message of a phone (404) and sends no `seq` and no `backlog`. For tests of a workstation.
+- `Config::new_frames: false` gives a relay as it was before those five features: it names none, answers their frames with `bad_request`, takes no message of a phone (404) and sends no `seq` and no `backlog`. For tests of a workstation.
 - `error.reference` is the `request_id`, `event_id`, `slot_id`, `message_id` or `device_id` of the frame that was refused, and absent for errors about the connection itself.
 - Identifiers (`workstation_id`, `device_id`, `event_id`, `blob_id`) must pass the shared rule `latch_proto::ids::is_valid_id`: 1 to 64 characters from `A-Z a-z 0-9 _ - .`, and not `.` or `..`.
 
@@ -57,7 +57,7 @@ must pass it.
 - An event is expired when the relay's clock is past `expires_at_unix_ms`. Expired events are dropped from queues, and decisions for them are refused. **[suite]**
 - `event.resolved` removes the event from every device's queue and leaves each of these devices, and each device named in `deliveries`, an entry of type `resolved` with its result, for 24 hours. **[suite]** It has no answer frame when it was taken. An unknown or expired event is taken all the same, however old; a foreign event is ignored. The same frame again stores nothing a second time.
 - At most a fixed number of entries that are not events is kept per device (`MAX_OTHER_ENTRIES_PER_DEVICE`); the oldest goes first. The frames already taken are remembered up to a fixed number too (`MAX_TAKEN_REMEMBERED`).
-- `urgency` and `live_activity` are only logged. Every `kind` is queued the same way.
+- `urgency` is only logged. Every `kind` is queued the same way.
 - A device's queue holds at most 1000 events; `event.send` is refused with `rate_limited` beyond that.
 
 ## Decisions
@@ -77,6 +77,16 @@ must pass it.
 - A message of a phone (`POST /v1/devices/{device_id}/messages`) is stored before the phone is answered. After `message.ack` only its identifier and the SHA-256 of its bytes are kept, until its time is over, so that the same request again is 204 and is not delivered again. **[suite]**
 - At most 10 unacknowledged messages per device, and 1000 messages for each device and direction in a day of UTC (`Limits::max_messages_per_day`); beyond that `rate_limited`.
 - Neither direction counts against the push quota. **[suite]**
+
+## The card
+
+- `live_activity.wanted` is sent after every login, also when the list is empty, as the last frame: after `hello_ack`, the announced frames, the held frames and the notices. After that it is sent when the list differs from the last one on this connection. **[suite]** checks the login and the change by a registration.
+- A `live_activity.update` replaces all states of the workstation. A state for a device that does not want the card, or is not paired with this workstation, is left out without a word. **[suite]**
+- States beside `needed: false`, more than 16 of them, a device named twice and a form of another length are `bad_request` without a `reference`, and change nothing. **[suite]**
+- Only the general limit of frames applies to updates. That is above the 30 in a minute that every relay takes.
+- The events answer gives the full form, for a device that wants the card and has a state. `away_since_unix_ms` is worked out at each request, from the last moment at which any frame came from the workstation: beside a connection that was silent for 90 seconds, and at once when there is none. **[suite]** checks the second.
+- The states of a workstation that was away for an hour are forgotten.
+- The relay sends no push, so the short form is stored and used nowhere. It logs on how many devices it would update a card, never a state.
 
 ## Session broken notices
 

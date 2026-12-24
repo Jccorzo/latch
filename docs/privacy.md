@@ -57,7 +57,8 @@ The connection itself uses TLS, except to a relay on your own machine.
 |:--|:--|
 | Workstation identifier, public identity key, `latchd` version | at login. The identifier is also in the address of the connection |
 | Device identifier and public request key | at pairing |
-| Where a phone takes push messages: push tokens, which app they belong to and a name for each Live Activity on show, or a browser's push address and keys | when a phone registers |
+| Where a phone takes push messages: push tokens, which app they belong to, whether you want the card on the lock screen and a name for each Live Activity on show, or a browser's push address and keys | when a phone registers |
+| Whether a card is needed, that is whether an agent worked in the last quarter of an hour or a request waits. How the agents are is encrypted for each phone, always in the same length | when something changes and every ten minutes, **only while a phone wants the card** |
 | Event identifier, kind of delivery, urgency, expiry time | for each request |
 | Direction, epoch, session identifier and sequence number of each envelope | for each request |
 | The size of each envelope, in steps of 512 bytes. A request that is too long for a push message is compressed when that makes it fit, and then the size also depends a little on what it says. `compress_events = false` turns that off ([configuration](configuration.md)) | for each request |
@@ -86,9 +87,21 @@ From the data above and the connection, whoever runs the relay can tell:
 It cannot tell the command, the files, the repository, the risk reasons or
 whether you approved. The answer is inside the envelope.
 
-The protocol also has a cleartext field for a lock-screen activity (how many
-agents run, how many wait) and uploads for large diffs. The daemon uses
-neither today. The protocol's own list is in
+**The card on the lock screen adds one thing.** A phone can show on its lock
+screen how your agents are. The relay, Apple and Google cannot read it: it is
+encrypted for that phone. But it is sent when something changes, so whoever runs
+the relay can tell roughly when agents work, also when they ask nothing. As long
+as no phone wants the card, the daemon sends none of this. The switch is in the
+phone's app.
+
+On an iPhone the key for the card lies in a file that the app shares with the
+part of it that draws on the lock screen, because that part may not read the
+keychain. The key does not change until you pair again. Whoever takes it can read
+the states they have recorded, and those can hold the command of a request that
+waited. It opens no request and signs no answer.
+
+The protocol also has uploads for large diffs. The daemon does not use them
+today. The protocol's own list is in
 [protocol/README.md](protocol/README.md) and
 [R-10](protocol/open-items.md#r-10-metadata-the-relay-sees).
 
@@ -116,7 +129,10 @@ encrypted. A backup of your home directory contains them.
 Session keys move forward with every message, and the old ones are
 overwritten. The disk may keep old copies; Latch does not try to prevent that.
 
-Waiting requests are kept in memory only.
+Waiting requests are kept in memory only, and so is what the daemon knows of your
+agents' sessions: when a turn began, when it ended, and the names the agent gives
+to them. The hooks for that also read what you type and what a tool returned,
+because Claude Code hands it to them. They pass none of it on.
 
 `latch init` also writes `settings.json` and `settings.json.latch-backup` in
 Claude Code's directory.

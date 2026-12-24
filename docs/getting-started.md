@@ -182,7 +182,7 @@ latch init
 ```
 
 `latch init` finds Claude Code, shows the change it wants to make, and asks.
-On a yes it adds four hooks to `~/.claude/settings.json` and keeps the old file
+On a yes it adds its hooks to `~/.claude/settings.json` and keeps the old file
 as `settings.json.latch-backup`. That is your real settings file, even with a
 throwaway `LATCH_HOME`.
 

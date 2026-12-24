@@ -46,6 +46,7 @@ anything fails.
 | | `has no Latch hooks`, `no hook for ...` | `latch init` |
 | | `the hooks run ..., which does not exist` | `latch` was moved. Run `latch init` again |
 | | `disableAllHooks` | Remove that setting from Claude Code's settings |
+| | `note`: `phones can't show whether its agents work` | Requests work. Only the state of the agents is missing, in `latch status` and on a phone's lock screen. Run `latch init` for hooks that are missing, or update Claude Code to 2.1.335 or later and run it then |
 | `codex` | `note`: `has no Latch hooks` | Shown only when Codex is found. `latch init` does not set Codex up: see [adapters.md](adapters.md#codex) |
 | | `no hook for ...`, `which does not exist`, `loads no hook` | Fix `~/.codex/hooks.json` as [adapters.md](adapters.md#codex) shows |
 
