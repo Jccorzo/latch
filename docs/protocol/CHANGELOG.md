@@ -237,4 +237,16 @@ and a hook without an answer lets the action run:
 | `status`: `agents`, `not_followed` | How the agents are, as the phones are told, and the harnesses of which that cannot be said |
 | `card_needs_pairing` in each entry of `devices` | The phone wants the card and has to pair again for it |
 
+Stated about [the card](05-phone-api.md#the-card), with no change of any message:
+
+- a push to an iPhone that names fewer than five workstations is the complete list, and
+  one that ends the card names none;
+- a question that a newer state does not repeat is over when the first request of that
+  state runs out after it;
+- of two states with the same time, an events answer brings back a card that was taken
+  off, and a push does not;
+- a relay may hold back news that are not urgent for two minutes, and for Android for
+  three; the urgent ones have no collapse key there;
+- how a push starts a card is not defined yet.
+
 Stated, and not changed: `pair.confirm` with `accept: false` answers `ok`.

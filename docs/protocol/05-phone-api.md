@@ -1919,6 +1919,8 @@ shows another. It is over when an entry of type `resolved` names it, when its
 time is up, when a newer state of the same workstation names another request,
 and when a newer state has another status. `not_here` says nothing about it:
 the request may still wait, and in a push most states are in the short form.
+Only when `first_expires_at_unix_ms` of that newer state is later than the end of
+the question on show is that one over, because it would have run out first.
 
 ### Answering from the card
 
@@ -2004,8 +2006,10 @@ no news, and for nothing else.
 - **The later one counts.** Pushes come out of order, late and twice. A phone
   keeps, for each workstation, the state with the latest `said_at_unix_ms`. Of
   two with the same time it takes what the later answer or push said about
-  "away". It keeps that time also when the card is taken off, so that an old state
-  brings none back.
+  "away", and the question from the one that has it: they can be the two forms of
+  one state. It keeps that time also when the card is taken off, so that an old state
+  brings none back. A push with that same time brings none back either. An events
+  answer with it does, because the relay holds the state now.
 - **A state from the future counts for nothing.** When `said_at_unix_ms` is more than
   five minutes ahead of the phone's own clock (`MAX_CLOCK_SKEW_MS`), the phone MUST
   NOT show the state and MUST NOT keep it. Otherwise no later state would count until
@@ -2061,7 +2065,21 @@ One card stands for every workstation of the phone, so there is one entry for
 each: `device_id`, the phone's identifier in the pairing with that workstation,
 which selects the key, and the members of a `CardEntry`. A relay sends them all
 each time, five at the most (`CARD_COMPUTERS_MAX`); with more it leaves out
-those whose states are oldest.
+those whose states are oldest, but never the one whose event has waited longest.
+
+**With fewer than five the list is complete.** A workstation of this relay that is
+missing needs no card any more, and the phone takes it off the card as after an
+[events answer](#how-old-a-state-is) without a state. Otherwise the question of a
+workstation whose phones were switched off would stay until its time is up. So a relay
+MUST NOT leave one out because it could not learn its state at that moment: it
+pushes nothing then, and looks again. When five are named, one that is missing has
+said nothing, and what the phone has of it gets old by itself. A push that ends the
+card names none: `"computers": []`. The phone then shows no question any more, also
+while the system has not taken the card away yet.
+
+A push speaks for the workstations of the relay that sent it, and for no other. A
+phone that is paired through two relays should know that the end of a card from
+one of them ends it for both.
 
 **One of them is in the full form, and the others are in the short one**,
 because a push has no room for more. The full one is that of the workstation
@@ -2086,8 +2104,13 @@ Three things a relay should know, and has to verify with Apple's service:
   then, without a push and without the app. (Seen on one iPhone with iOS 27.2.1
   and in the simulator, with an activity the app had updated itself.)
 - Apple slows down an app that sends many urgent updates. Only the beginning
-  and the end of waiting are urgent.
-- Whether a card that was started by a push has to ring.
+  and the end of waiting are urgent. A relay MAY hold back other news, such as another
+  number of agents, for two minutes. It keeps enough of what it may send in a day for
+  the urgent ones.
+- Whether a card that was started by a push has to ring. Starting one is not defined
+  yet: Apple's `attributes-type` and `attributes` are missing here. Until they are
+  written down, an app SHOULD leave `start_token` out, and its card begins while the
+  app is open.
 
 **For Android.** A data message, as for deliveries, with other members
 (`latch_proto::card::CardPush`, `schemas/card-push.json`):
@@ -2117,9 +2140,22 @@ card finds no body in it that it can read, and
 [asks for the list](#what-a-phone-does-with-a-push); it gets none of them unless
 it asks for the card.
 
-The priority SHOULD be `NORMAL`, because the user is shown nothing new, and the
-collapse key the `device_id`, so that a newer state takes the place of one that
-was not delivered yet. To verify: how long Android holds such a message back.
+The priority SHOULD be `NORMAL`, because the user is shown nothing new. To
+verify: how long Android holds such a message back.
+
+- **The beginning and the end of waiting**, and that no card is needed, SHOULD go
+  without a collapse key and with a short `ttl`, 300 seconds. Google delays
+  messages with a collapse key after the first 20: it lets one through every three
+  minutes. It stores at most 100 without one for a device that is off, and with more
+  it throws all of them away, the deliveries too. So a relay keeps far below that.
+- **Other news** SHOULD have the `device_id` as the collapse key, so that a newer
+  state takes the place of one that was not delivered yet, and SHOULD go every three
+  minutes at the most. Google keeps four different collapse keys for a device that is
+  off, so one with more workstations can miss a state.
+
+A push without `l` has no time in it, so a late one looks like a new one. For all these
+reasons an app SHOULD [ask the relay](#get-v1devicesdevice_ideventsafterseq) after a
+push about the card, when the system lets it: the events answer is complete.
 
 ### What others can learn
 

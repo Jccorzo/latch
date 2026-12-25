@@ -1283,7 +1283,9 @@ A relay:
   the card;
 - pushes nothing about this workstation to a device it holds no state for.
   With `needed: false` it takes the workstation off the cards it is on, and
-  ends a card that no other workstation needs.
+  ends a card that no other workstation needs;
+- tells the workstation with a new list when a device stops wanting the card for a
+  reason of its own, such as a push service that says that the token is dead.
 
 Nothing here may hold up an event, a decision or a message: a relay sends an
 alert before it sends a push about the card.
