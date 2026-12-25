@@ -341,6 +341,13 @@ pub fn open_card_state(card_key: JsValue, sealed: JsValue) -> Answer {
     answer(ffi::open_card_state(arg(&card_key, "cardKey")?, arg(&sealed, "sealed")?))
 }
 
+#[wasm_bindgen(js_name = cardNews)]
+pub fn card_news(said_at_unix_ms: JsValue, kept_said_at_unix_ms: JsValue, now_unix_ms: JsValue) -> Answer {
+    start_call();
+    let kept = arg(&kept_said_at_unix_ms, "keptSaidAtUnixMs")?;
+    Ok(ffi::card_news(arg(&said_at_unix_ms, "saidAtUnixMs")?, kept, arg(&now_unix_ms, "nowUnixMs")?).to_js())
+}
+
 #[wasm_bindgen(js_name = parseCardPush)]
 pub fn parse_card_push(body: JsValue) -> Answer {
     start_call();

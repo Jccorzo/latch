@@ -197,7 +197,12 @@ impl Daemon {
             log.error("wishes.unreadable", &[("error", json!(e.to_string()))]);
             Vec::new()
         });
-        let state = State::new(devices, &saved, grants, wishes, latch_proto::ids::unix_ms());
+        let said = store.load_card_said().unwrap_or_else(|e| {
+            log.error("card.unreadable", &[("error", json!(e.to_string()))]);
+            0
+        });
+        let cards = cards::Cards::after(said);
+        let state = State::new(devices, &saved, grants, wishes, cards, latch_proto::ids::unix_ms());
         let scrub = latch_scrub::Options::from_workstation(&latch_scrub::WorkstationRules::default())
             .map_err(|e| StartError::Setup(format!("cannot set up the secret scrubber: {e}")))?;
 

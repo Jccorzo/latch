@@ -11,6 +11,7 @@ use latch_proto::command::{CommandOutcome, CommandRefusal};
 use latch_proto::decision::{DecisionKind, DecisionRef, GrantScope, PatternGrant, UserPresence};
 use latch_proto::event::{Event, EventType, RiskLevel};
 use latch_proto::phone::{DecisionOutcome, EndedBy, RefusalReason};
+use latch_proto::text::is_hidden;
 use latch_testphone::auto::{self, AutoOptions, Policy, Report, Verb};
 use latch_testphone::{AgentSession, DecideOptions, Error, Item, TestPhone};
 
@@ -557,7 +558,8 @@ fn card(state: &StateArg, off: bool, wait: Duration) -> CliResult {
         poll.items.iter().for_each(print_item);
         if let Some(card) = poll.card {
             let away_since = card.away_since_unix_ms;
-            println!("{}", serde_json::json!({"state": card.state, "away_since_unix_ms": away_since}));
+            let shown = serde_json::json!({"state": card.state, "away_since_unix_ms": away_since});
+            println!("{}", clean_json(&shown.to_string()));
             return Ok(());
         }
         if off || Instant::now() >= give_up {
@@ -699,6 +701,9 @@ fn describe_item(item: &Item) -> String {
             "the workstation cannot use this pairing any more: pair this phone again\n".to_owned()
         }
         Item::CardFailed { why } => format!("a state for the card did not open: {}\n", clean(&why.to_string())),
+        Item::CardClocksDiffer { said_at_unix_ms } => {
+            format!("a state for the card says {said_at_unix_ms}, which is not yet: the clocks differ\n")
+        }
         Item::NoticeIgnored { why } => {
             format!("a notice that this pairing is broken was ignored: {}\n", clean(&why.to_string()))
         }
@@ -794,14 +799,28 @@ fn describe(event: &Event) -> String {
     format!("{} {}{note} from {}\n{out}", clean(&event.event_id), clean(kind), clean(&event.workstation.label))
 }
 
+/// The same JSON with every character in its texts that nobody would see
+/// written as its number. Outside a text there is none.
+fn clean_json(json: &str) -> String {
+    let mut out = String::with_capacity(json.len());
+    for c in json.chars() {
+        match c {
+            c if is_hidden(c) => c.encode_utf16(&mut [0; 2]).iter().for_each(|unit| {
+                let _ = write!(out, "\\u{unit:04x}");
+            }),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// Makes text from the other side safe to print. An agent chooses the command
 /// text, and terminal control or text-direction characters could make it look
 /// like a different command.
 fn clean(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        let hides = matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-        if (c.is_control() && c != '\t') || hides {
+        if is_hidden(c) && c != '\t' {
             out.extend(c.escape_unicode());
         } else {
             out.push(c);
@@ -838,6 +857,9 @@ mod tests {
     fn printed_text_cannot_control_the_terminal() {
         assert_eq!(clean("rm -rf /\r\u{1b}[2Kls"), "rm -rf /\\u{d}\\u{1b}[2Kls");
         assert_eq!(clean("a\u{202e}b"), "a\\u{202e}b");
+        let value = serde_json::json!({"a\u{200b}": "\u{202e}\n\u{e0041}é"});
+        assert_eq!(clean_json(&value.to_string()), r#"{"a\u200b":"\u202e\n\udb40\udc41é"}"#);
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&clean_json(&value.to_string())).unwrap(), value);
         assert_eq!(clean("tab\tand accents: é"), "tab\tand accents: é");
     }
 }

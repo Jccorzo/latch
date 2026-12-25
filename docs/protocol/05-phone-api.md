@@ -767,7 +767,7 @@ list, under one counter.
   "more": true,
   "paired": true,
   "live_activity": {
-    "state": "AQAAAANmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmbdifOAJtledZ_4U6toHjsEZFS3_8jjEJeQT6XMGooQ1RxInFjqY6OEUhXPeYHFhsPNtpP1P3lV_g5YgtzWmvAwiGXK9M8EOfLfJgWSQQDoP-kxQmgwLhFn8eMyK8dPscu2tVwg6gCqrpiCl6A626QnxJUSsA4lbbs2uyeMLth4lVmDQrCNjPVfSym5gdqHojMoeDniCKlUt22TejU-Emhr3Lu4OZ680L3gARtOZUspRfDb20cUYVrOKh1YVGvKjQoq8V78QyJ7H1fj00mUnlwD6ilox91g_I20qHlxUsQsH0X9fG0bM8-x5uGrrfKhbwxKWi4zMQ9eXV_Y31D95GF6CFAxxLjHxF2CDm2uqlKe5Vy4VKbbdT0cXUh29sGc3gnzikOGKQZreW0eP9fOquSWHE6hR3Rrd104ORCoCNdDPdJhNUYQb2tUi7_k3ULXwVLV8zlH38RIPK2rMqvcNJ9XGeKFtPjtOjWp0vf6KKc9yCtWEhi0StJno-6ldAJ_m7Oi-gRezNfm5eOHihVrYuDxmEqBckL-Ox7x3BvpyoRp8efbxIyjCgYhLkcHdRGZe_iGG9bwnm3i2vKCnGDrERbbny7yLW1YOUX5pFfLdny5KBSVSwnpo1UclgP2ORXTmiYZ_P-lJGKfe-moA0Oi5PoWTwzqm5BCeg2h6M5dtphqv-VeJVqbKMrjkfkwgZQlqJv5JzzmTisxO8mWmY2zAVQgvabe_nEYXS8T-9hpA_TSWNwu1pnTU85B035cKzZ0Diz8QwYtNuwThukRjesQPrd7crhpZ4NJaXc5aaPlZ_5WkbQ51gSBawbxHr3NFhMo5YX8GD8bvb-MLN8AF5M7Vo0AVHccNJOF3UqwkKTxt8gjLULm4gB9yK9dKF3JPxuecAkGVUP1Y4jAzGc4ZJFI_NTfw-WUUtLtKztUm33Llin5xEwLJSTg-kHJ2p4c2JjKgaaGIbmstsneMtT5Wy5l-gP8--26ykvxrTZWoIjR15PJk-v03ROK0GYmO_GiiBI00Rth_e4VGnz21fl1Mx5CjgrlTYbEtT1PeoSg90y3DW5XtLpEgRrtdixEQaRBxOktvSJDG8OPGlTEKJnBE8oKRMKUxjzmqmuM1Hrn6fHYFfAx3Ne7_7wz8NmeApnKYdTUYEo76wnvizeuE026K04V4J5w_swUm0IMb0COq5-5UAzqLawoq_90prSM0MUENgwPyPvCI35LZXEkzclhaeCr221PUywXrU8ol5VqBktmyPM6SVlZAJcDOixGDVD6g86m9rriDqSVkxtzsCiBndlpknSQhjLk1uLvwPemIodpF-at4Q-dOb66BL2v-3ZKkR4zoAwupeIb3j-2cQYHp2HCgNIEKzctHdVPuzE1gHTJ6NiTSalQzDNTk0DxjlJqyDfYy6HWFNbN_m8DvGHz6MtmkSnzr4pIRAnUJFFsHlCW4WultUWz5gGtJe1eMd8GGwkKvVpowMr9mK18XJZ1ddzS620fYpY2-N7eh6HqUpfcL347A-agr5UkWjbSOqNyTs_WgHD_vHnk8skdo5X_54oONIkC"
+    "state": "AQAAAANmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmbdy_OAJtledZ_4U6toHjsEZFS3_8jjEJeQT6XMGooQ1RxInFjqY6OEUhXPeYHFhsPNtpP1P3lV_g5YgtzWmvAwiGXK9M8EOfLfJgWSQQDoP-kxQmgwLhFn8eMyK8dPscu2tVwg6gCqrpiCl6A626QnxJUSsA4lbbs2uyeMLth4lVmDQrCNjPVfSym5gdqHojMoeDniCKlUt22TejU-Emhr3Lu4OZ680L3gARtOZUspRfDb20cUYVrOKh1YVGvKjQoq8V78QyJ7H1fj00mUnlwD6ilox91g_I20qHlxUsQsH0X9fG0bM8-x5uGrrfKhbwxKWi4zMQ9eXV_Y31D95GF6CFAxxLjHxF2CDm2uqlKe5Vy4VKbbdT0cXUh29sGc3gnzikOGKQZreW0eP9fOquSWHE6hR3Rrd104ORCoCNdDPdJhNUYQb2tUi7nuwkGqlRHa92gV34oDIqixN5OdIoxAA6nc85eEXAuT7b6ieKM7nngbGiKmVpwi87rvIU91j6LztkUe2sP9qL6OhAFgdLbz0xCXOAa-YA6vtELpj9U2sb_KsfjSdGZYP14WcRSPKq-NcZSqzDq23OmO3TjkUA7B3GWjSj0MakT-zRKNJ3reaUiSHw7t4loJkQX3bhTSynYTrvjxIzWeLeiuV0Kov61ATF3rncMRcVjwssocqNkorrJiflTILJ3f1-hnh_k18pn5cTinRmoxO9nZiZrkGhJhteeb9SwXCm4NuollXPqBVYpv3tiRXoxPwW0cIXd6XW-jSVM8ZftExb8Xz-RNJKc0YropY8IIcXlgQeT_cr8H1LE-zAaAFQjpG7PMCBdq3YWyUyIQoqfYAI9TUs4nVMxLUHIZYsyHllyyn-Tq_IhtJV7mvFEimKJoaVqKIQ35AmZzOyepQbKmrQtLAb0U3qC2roD7J6axCQFiqwDpuguasygpHwbPiTOq9fx1tPSj78GrUtzewKC9V_aEJi5l-gP8--26ykvxrTZWoIjR15PJk-v03ROK0GYmO_GiiBI00Rth_e4VGnz21fl1Mx5CjgrlTYbEtT1PeoSg90y3DW5XtLpEgRrtdixEQaRBxOktvSJDG8OPGlTEKJnBE8oKRMKUxjzmqmuM1Hrn6fHYFfAx3Ne7_7wz8NmeApnKYdTUYEo76wnvizeuE026K04V4J5w_swUm0IMb0COq5-5UAzqLawoq_90prSM0MUENgwPyPvCI35LZXEkzclhaeCr221PUywXrU8ol5VqBktmyPM6SVlZAJcDOixGDVD6g86m9rriDqSVkxtzsCiBndlpknSQhjLk1uLvwPemIodpF-at4Q-dOb66BL2v-3ZKkR4zoAwupeIb3j-2cQYHp2HCgNIEKzctHdVPuzE1gHTJ6NiTSalQzDNTk0DxjlJqyDfYy6HWFNbN_m8DvGHz6MtmkSnzr4pIRAnUJFFsHlCW4WultUWz5gGtJe1eMd8GGwkKvVpowMr9mK18XJZ1ddzS620fYpY2-N7eh6HqUpfcL347A-agr5UkWjbSOqNyTs_WgHAe7kwXBh8A2pcCtaMQ91IZ"
   }
 }
 ```
@@ -1783,6 +1783,8 @@ Reference type: `latch_proto::card::CardState`. Schema:
     "event_type": "APPROVAL_REQUEST",
     "expires_at_unix_ms": 1800001800000,
     "harness": "example-harness",
+    "repo_name": "billing-service",
+    "worktree": "feat/webhook-retry",
     "tool": "bash",
     "risk_level": "MEDIUM",
     "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
@@ -1797,7 +1799,11 @@ Reference type: `latch_proto::card::CardState`. Schema:
 
 `said_at_unix_ms` is in every state: when the workstation said this, by its
 clock. Each state has a later time than the one before it, also when the
-workstation's clock was set back. `status` says how its agents are. The first
+workstation's clock was set back, and also after it was started again: it keeps
+the last time on disk. The one exception is a last time that lies more than five
+minutes ahead of its clock (`MAX_CLOCK_SKEW_MS`). No phone goes by such a time
+([below](#how-old-a-state-is)), so the workstation goes on with its clock.
+`status` says how its agents are. The first
 of these that is true counts, in this order:
 
 | `status` | Meaning | Beside it, all required unless it says otherwise |
@@ -1851,13 +1857,15 @@ can offer an answer on the card itself. `question` is an object, or the text
 | `event_id`, `event_type` | yes | The event ([07-events.md](07-events.md)) |
 | `expires_at_unix_ms` | yes | When this request runs out |
 | `harness` | yes | The program that asks |
+| `bypass_mode` | no | `true` when the harness runs without its own approval prompts: nobody else is asked. Left out when it is not so |
+| `repo_name`, `worktree` | no | The repository, and the worktree or branch, as the event names them |
 | `tool`, `risk_level` | no | Of the event's action. Left out when it has none, which counts as risk `HIGH` |
 | `action_sha256`, `pre_image_tree_sha256` | no | The two hashes of the event's `integrity`. They go into the decision |
 | `text` | yes | How much of what is asked stands here, below |
 
 | `text` | Beside it | Meaning |
 |:--|:--|:--|
-| `whole` | `command`, `args`, `cwd` and `risk_reasons`, each when the action has it | **All there is to decide by.** The request is an `APPROVAL_REQUEST`, nothing in it was hidden or cut, and the event holds no diff. With `tool` these are the members that `action_sha256` is over |
+| `whole` | `command`, `args`, `cwd` and `risk_reasons`, each when the action has it | **The whole action.** The request is an `APPROVAL_REQUEST`, nothing in it was replaced or cut, and the event holds no diff. With `tool`, the first three are the members that `action_sha256` is over |
 | `command` | `command` | The command, whole. The event holds more |
 | `path` | `path` | The file the tool works on, whole. The event holds more |
 | `not_here` | Nothing | It does not fit, or it is neither a command nor a file |
@@ -1881,9 +1889,20 @@ value of `text` that says so. The short form always has
 }
 ```
 
-A command of 300 characters still fits as `whole`, with its arguments and its
-directory. Of longer ones the command alone fits, up to about twice that
-length. `vectors/card.json` (`questions`) has one of each.
+A command of 300 characters still fits as `whole`, with its arguments, its
+directory and names of a usual length. Of longer ones the command alone fits, up
+to about 500 characters. `vectors/card.json` (`questions`) has one of each.
+
+**What a question never says**, also where the text is `whole`: which sub-agent
+asks, the version of the harness, what started it, its session, and the grants
+that the event suggests. None of it changes what the action does. Who needs it
+opens the app.
+
+`action_sha256` covers the action, and not where it comes from: `harness`,
+`bypass_mode`, `repo_name` and `worktree` are the workstation's word, and so are
+`risk_level` and `risk_reasons`. Whoever can write states can write something else
+there. A phone shows them, and decides nothing by them that a false one would make
+less strict.
 
 **A reader MUST check `whole`.** It computes the action's digest
 ([04-decisions.md](04-decisions.md)) from `tool`, `command`, `args` and `cwd` as
@@ -1921,11 +1940,27 @@ one. A phone that offers answers on the card:
   command of the next state signed;
 - MUST NOT offer anything but `DENY` and `APPROVE`, and those for an
   `APPROVAL_REQUEST` only. Every other answer needs the event itself;
+- MUST show, beside the question, its own name for the workstation that asks, when
+  it is paired with more than one. The name comes from the phone's list of
+  pairings, by the key that opened the state. Nothing in a state says it, and two
+  computers can ask the same in directories of the same name;
+- MUST show that `bypass_mode` is `true`, when it offers `APPROVE`;
 - MUST NOT offer `APPROVE` unless `text` is `whole`, and all of it can be read
-  on the card at that moment. Beyond that it offers one only where it would in
-  a notification: the rule is the phone's own, and there is one of it. A
-  reasonable one leaves out risk `HIGH` and above, text that does not fit, and
-  characters that look like others;
+  on the card at that moment;
+- MUST NOT offer or sign `APPROVE` when a text of the question holds a character
+  that a person who reads it does not see: a control character, one that shows
+  nothing, or one that turns the direction of the text. An agent chooses these texts,
+  and one such character makes somebody read another command than the one that runs.
+  The characters are listed once, in `vectors/card.json` (`hidden_characters`): the
+  control characters, Unicode's `Default_Ignorable_Code_Point`, the separators of
+  lines and paragraphs, and the marks of an annotation. In `command`, and in the texts
+  and the member names inside `args`, a line feed and a tab are allowed; in every other
+  member none is. What counts in `args` is the character, also where the JSON text
+  writes it as a number. `DENY` stays possible. `vectors/card.json` (`approvals`) has
+  sealed states of both kinds;
+- beyond that offers `APPROVE` only where it would in a notification: the rule is
+  the phone's own, and there is one of it. A reasonable one leaves out risk `HIGH`
+  and above, text that does not fit, and characters that look like others;
 - MUST apply the presence rule ([04-decisions.md](04-decisions.md#user_presence)):
   the phone is unlocked for either answer, and `biometric` for `APPROVE` at
   risk `HIGH` and above. The workstation goes by the risk it gave the action,
@@ -1945,7 +1980,9 @@ On an iPhone it hands the press of a button to the app. (Seen on one iPhone with
 27.2.1: the button of a Live Activity runs in the app's own process, also when the
 app was closed, and signs there with a key of the Secure Enclave.)
 
-Reference: `latch_proto::card::CardRequest::event` gives a phone what its own
+Reference: `latch_proto::card::CardRequest::can_approve` is the rule for a yes, as
+far as the library can know it, and `latch_proto::text::is_hidden` the list of
+characters. `CardRequest::event` gives a phone what its own
 check needs before it signs; the bindings have one function that does all of
 it ([docs/bindings.md](../bindings.md)).
 
@@ -1967,7 +2004,15 @@ no news, and for nothing else.
 - **The later one counts.** Pushes come out of order, late and twice. A phone
   keeps, for each workstation, the state with the latest `said_at_unix_ms`. Of
   two with the same time it takes what the later answer or push said about
-  "away".
+  "away". It keeps that time also when the card is taken off, so that an old state
+  brings none back.
+- **A state from the future counts for nothing.** When `said_at_unix_ms` is more than
+  five minutes ahead of the phone's own clock (`MAX_CLOCK_SKEW_MS`), the phone MUST
+  NOT show the state and MUST NOT keep it. Otherwise no later state would count until
+  that time has come. It SHOULD say that the clocks of the two differ. The same holds
+  for the state it keeps: when a clock was set back and the kept one lies that far ahead
+  now, any other takes its place. `vectors/card.json` (`news`) has a case for each, and
+  `latch_proto::card::CardNews` is the rule.
 - **An events answer is complete.** One without `live_activity` says that no
   card is needed for this workstation. It takes the workstation off the card.
 - **A state gets old.** A workstation says it again after ten minutes at the
@@ -2001,7 +2046,7 @@ and is not defined here. Its `content-state` is this object
   "computers": [
     {
       "device_id": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
-      "state": "AQAAAANmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmbdifOAJtledZ_4U6toHjsEZFS3_8jjEJeQT6XMGooQ1RxInFjqY6OEUhXPeYHFhsPNtpP1P3lV_g5YgtzWmvAwiGXK9M8EOfLfJgWSQQDoP-kxQmgwLhFn8eMyK8dPscu2tVwg6gCqrpiCl6A626QnxJUSsA4lbbs2uyeMLth4lVmDQrCNjPVfSym5gdqHojMoeDniCKlUt22TejU-Emhr3Lu4OZ680L3gARtOZUspRfDb20cUYVrOKh1YVGvKjQoq8V78QyJ7H1fj00mUnlwD6ilox91g_I20qHlxUsQsH0X9fG0bM8-x5uGrrfKhbwxKWi4zMQ9eXV_Y31D95GF6CFAxxLjHxF2CDm2uqlKe5Vy4VKbbdT0cXUh29sGc3gnzikOGKQZreW0eP9fOquSWHE6hR3Rrd104ORCoCNdDPdJhNUYQb2tUi7_k3ULXwVLV8zlH38RIPK2rMqvcNJ9XGeKFtPjtOjWp0vf6KKc9yCtWEhi0StJno-6ldAJ_m7Oi-gRezNfm5eOHihVrYuDxmEqBckL-Ox7x3BvpyoRp8efbxIyjCgYhLkcHdRGZe_iGG9bwnm3i2vKCnGDrERbbny7yLW1YOUX5pFfLdny5KBSVSwnpo1UclgP2ORXTmiYZ_P-lJGKfe-moA0Oi5PoWTwzqm5BCeg2h6M5dtphqv-VeJVqbKMrjkfkwgZQlqJv5JzzmTisxO8mWmY2zAVQgvabe_nEYXS8T-9hpA_TSWNwu1pnTU85B035cKzZ0Diz8QwYtNuwThukRjesQPrd7crhpZ4NJaXc5aaPlZ_5WkbQ51gSBawbxHr3NFhMo5YX8GD8bvb-MLN8AF5M7Vo0AVHccNJOF3UqwkKTxt8gjLULm4gB9yK9dKF3JPxuecAkGVUP1Y4jAzGc4ZJFI_NTfw-WUUtLtKztUm33Llin5xEwLJSTg-kHJ2p4c2JjKgaaGIbmstsneMtT5Wy5l-gP8--26ykvxrTZWoIjR15PJk-v03ROK0GYmO_GiiBI00Rth_e4VGnz21fl1Mx5CjgrlTYbEtT1PeoSg90y3DW5XtLpEgRrtdixEQaRBxOktvSJDG8OPGlTEKJnBE8oKRMKUxjzmqmuM1Hrn6fHYFfAx3Ne7_7wz8NmeApnKYdTUYEo76wnvizeuE026K04V4J5w_swUm0IMb0COq5-5UAzqLawoq_90prSM0MUENgwPyPvCI35LZXEkzclhaeCr221PUywXrU8ol5VqBktmyPM6SVlZAJcDOixGDVD6g86m9rriDqSVkxtzsCiBndlpknSQhjLk1uLvwPemIodpF-at4Q-dOb66BL2v-3ZKkR4zoAwupeIb3j-2cQYHp2HCgNIEKzctHdVPuzE1gHTJ6NiTSalQzDNTk0DxjlJqyDfYy6HWFNbN_m8DvGHz6MtmkSnzr4pIRAnUJFFsHlCW4WultUWz5gGtJe1eMd8GGwkKvVpowMr9mK18XJZ1ddzS620fYpY2-N7eh6HqUpfcL347A-agr5UkWjbSOqNyTs_WgHD_vHnk8skdo5X_54oONIkC"
+      "state": "AQAAAANmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmbdy_OAJtledZ_4U6toHjsEZFS3_8jjEJeQT6XMGooQ1RxInFjqY6OEUhXPeYHFhsPNtpP1P3lV_g5YgtzWmvAwiGXK9M8EOfLfJgWSQQDoP-kxQmgwLhFn8eMyK8dPscu2tVwg6gCqrpiCl6A626QnxJUSsA4lbbs2uyeMLth4lVmDQrCNjPVfSym5gdqHojMoeDniCKlUt22TejU-Emhr3Lu4OZ680L3gARtOZUspRfDb20cUYVrOKh1YVGvKjQoq8V78QyJ7H1fj00mUnlwD6ilox91g_I20qHlxUsQsH0X9fG0bM8-x5uGrrfKhbwxKWi4zMQ9eXV_Y31D95GF6CFAxxLjHxF2CDm2uqlKe5Vy4VKbbdT0cXUh29sGc3gnzikOGKQZreW0eP9fOquSWHE6hR3Rrd104ORCoCNdDPdJhNUYQb2tUi7nuwkGqlRHa92gV34oDIqixN5OdIoxAA6nc85eEXAuT7b6ieKM7nngbGiKmVpwi87rvIU91j6LztkUe2sP9qL6OhAFgdLbz0xCXOAa-YA6vtELpj9U2sb_KsfjSdGZYP14WcRSPKq-NcZSqzDq23OmO3TjkUA7B3GWjSj0MakT-zRKNJ3reaUiSHw7t4loJkQX3bhTSynYTrvjxIzWeLeiuV0Kov61ATF3rncMRcVjwssocqNkorrJiflTILJ3f1-hnh_k18pn5cTinRmoxO9nZiZrkGhJhteeb9SwXCm4NuollXPqBVYpv3tiRXoxPwW0cIXd6XW-jSVM8ZftExb8Xz-RNJKc0YropY8IIcXlgQeT_cr8H1LE-zAaAFQjpG7PMCBdq3YWyUyIQoqfYAI9TUs4nVMxLUHIZYsyHllyyn-Tq_IhtJV7mvFEimKJoaVqKIQ35AmZzOyepQbKmrQtLAb0U3qC2roD7J6axCQFiqwDpuguasygpHwbPiTOq9fx1tPSj78GrUtzewKC9V_aEJi5l-gP8--26ykvxrTZWoIjR15PJk-v03ROK0GYmO_GiiBI00Rth_e4VGnz21fl1Mx5CjgrlTYbEtT1PeoSg90y3DW5XtLpEgRrtdixEQaRBxOktvSJDG8OPGlTEKJnBE8oKRMKUxjzmqmuM1Hrn6fHYFfAx3Ne7_7wz8NmeApnKYdTUYEo76wnvizeuE026K04V4J5w_swUm0IMb0COq5-5UAzqLawoq_90prSM0MUENgwPyPvCI35LZXEkzclhaeCr221PUywXrU8ol5VqBktmyPM6SVlZAJcDOixGDVD6g86m9rriDqSVkxtzsCiBndlpknSQhjLk1uLvwPemIodpF-at4Q-dOb66BL2v-3ZKkR4zoAwupeIb3j-2cQYHp2HCgNIEKzctHdVPuzE1gHTJ6NiTSalQzDNTk0DxjlJqyDfYy6HWFNbN_m8DvGHz6MtmkSnzr4pIRAnUJFFsHlCW4WultUWz5gGtJe1eMd8GGwkKvVpowMr9mK18XJZ1ddzS620fYpY2-N7eh6HqUpfcL347A-agr5UkWjbSOqNyTs_WgHAe7kwXBh8A2pcCtaMQ91IZ"
     },
     {
       "device_id": "dev_22f2a1cdaf3ceb36496a0fdba841cbb5b3d58084",
@@ -2052,7 +2097,7 @@ Three things a relay should know, and has to verify with Apple's service:
 {
   "d": "dev_81a80a87462cf5ae638f924c48d53ae07e0a44b8",
   "k": "card",
-  "l": "AQAAAANmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmbdifOAJtledZ_4U6toHjsEZFS3_8jjEJeQT6XMGooQ1RxInFjqY6OEUhXPeYHFhsPNtpP1P3lV_g5YgtzWmvAwiGXK9M8EOfLfJgWSQQDoP-kxQmgwLhFn8eMyK8dPscu2tVwg6gCqrpiCl6A626QnxJUSsA4lbbs2uyeMLth4lVmDQrCNjPVfSym5gdqHojMoeDniCKlUt22TejU-Emhr3Lu4OZ680L3gARtOZUspRfDb20cUYVrOKh1YVGvKjQoq8V78QyJ7H1fj00mUnlwD6ilox91g_I20qHlxUsQsH0X9fG0bM8-x5uGrrfKhbwxKWi4zMQ9eXV_Y31D95GF6CFAxxLjHxF2CDm2uqlKe5Vy4VKbbdT0cXUh29sGc3gnzikOGKQZreW0eP9fOquSWHE6hR3Rrd104ORCoCNdDPdJhNUYQb2tUi7_k3ULXwVLV8zlH38RIPK2rMqvcNJ9XGeKFtPjtOjWp0vf6KKc9yCtWEhi0StJno-6ldAJ_m7Oi-gRezNfm5eOHihVrYuDxmEqBckL-Ox7x3BvpyoRp8efbxIyjCgYhLkcHdRGZe_iGG9bwnm3i2vKCnGDrERbbny7yLW1YOUX5pFfLdny5KBSVSwnpo1UclgP2ORXTmiYZ_P-lJGKfe-moA0Oi5PoWTwzqm5BCeg2h6M5dtphqv-VeJVqbKMrjkfkwgZQlqJv5JzzmTisxO8mWmY2zAVQgvabe_nEYXS8T-9hpA_TSWNwu1pnTU85B035cKzZ0Diz8QwYtNuwThukRjesQPrd7crhpZ4NJaXc5aaPlZ_5WkbQ51gSBawbxHr3NFhMo5YX8GD8bvb-MLN8AF5M7Vo0AVHccNJOF3UqwkKTxt8gjLULm4gB9yK9dKF3JPxuecAkGVUP1Y4jAzGc4ZJFI_NTfw-WUUtLtKztUm33Llin5xEwLJSTg-kHJ2p4c2JjKgaaGIbmstsneMtT5Wy5l-gP8--26ykvxrTZWoIjR15PJk-v03ROK0GYmO_GiiBI00Rth_e4VGnz21fl1Mx5CjgrlTYbEtT1PeoSg90y3DW5XtLpEgRrtdixEQaRBxOktvSJDG8OPGlTEKJnBE8oKRMKUxjzmqmuM1Hrn6fHYFfAx3Ne7_7wz8NmeApnKYdTUYEo76wnvizeuE026K04V4J5w_swUm0IMb0COq5-5UAzqLawoq_90prSM0MUENgwPyPvCI35LZXEkzclhaeCr221PUywXrU8ol5VqBktmyPM6SVlZAJcDOixGDVD6g86m9rriDqSVkxtzsCiBndlpknSQhjLk1uLvwPemIodpF-at4Q-dOb66BL2v-3ZKkR4zoAwupeIb3j-2cQYHp2HCgNIEKzctHdVPuzE1gHTJ6NiTSalQzDNTk0DxjlJqyDfYy6HWFNbN_m8DvGHz6MtmkSnzr4pIRAnUJFFsHlCW4WultUWz5gGtJe1eMd8GGwkKvVpowMr9mK18XJZ1ddzS620fYpY2-N7eh6HqUpfcL347A-agr5UkWjbSOqNyTs_WgHD_vHnk8skdo5X_54oONIkC",
+  "l": "AQAAAANmZmZmZmZmZmZmZmZmZmZmZmZmZmZmZmbdy_OAJtledZ_4U6toHjsEZFS3_8jjEJeQT6XMGooQ1RxInFjqY6OEUhXPeYHFhsPNtpP1P3lV_g5YgtzWmvAwiGXK9M8EOfLfJgWSQQDoP-kxQmgwLhFn8eMyK8dPscu2tVwg6gCqrpiCl6A626QnxJUSsA4lbbs2uyeMLth4lVmDQrCNjPVfSym5gdqHojMoeDniCKlUt22TejU-Emhr3Lu4OZ680L3gARtOZUspRfDb20cUYVrOKh1YVGvKjQoq8V78QyJ7H1fj00mUnlwD6ilox91g_I20qHlxUsQsH0X9fG0bM8-x5uGrrfKhbwxKWi4zMQ9eXV_Y31D95GF6CFAxxLjHxF2CDm2uqlKe5Vy4VKbbdT0cXUh29sGc3gnzikOGKQZreW0eP9fOquSWHE6hR3Rrd104ORCoCNdDPdJhNUYQb2tUi7nuwkGqlRHa92gV34oDIqixN5OdIoxAA6nc85eEXAuT7b6ieKM7nngbGiKmVpwi87rvIU91j6LztkUe2sP9qL6OhAFgdLbz0xCXOAa-YA6vtELpj9U2sb_KsfjSdGZYP14WcRSPKq-NcZSqzDq23OmO3TjkUA7B3GWjSj0MakT-zRKNJ3reaUiSHw7t4loJkQX3bhTSynYTrvjxIzWeLeiuV0Kov61ATF3rncMRcVjwssocqNkorrJiflTILJ3f1-hnh_k18pn5cTinRmoxO9nZiZrkGhJhteeb9SwXCm4NuollXPqBVYpv3tiRXoxPwW0cIXd6XW-jSVM8ZftExb8Xz-RNJKc0YropY8IIcXlgQeT_cr8H1LE-zAaAFQjpG7PMCBdq3YWyUyIQoqfYAI9TUs4nVMxLUHIZYsyHllyyn-Tq_IhtJV7mvFEimKJoaVqKIQ35AmZzOyepQbKmrQtLAb0U3qC2roD7J6axCQFiqwDpuguasygpHwbPiTOq9fx1tPSj78GrUtzewKC9V_aEJi5l-gP8--26ykvxrTZWoIjR15PJk-v03ROK0GYmO_GiiBI00Rth_e4VGnz21fl1Mx5CjgrlTYbEtT1PeoSg90y3DW5XtLpEgRrtdixEQaRBxOktvSJDG8OPGlTEKJnBE8oKRMKUxjzmqmuM1Hrn6fHYFfAx3Ne7_7wz8NmeApnKYdTUYEo76wnvizeuE026K04V4J5w_swUm0IMb0COq5-5UAzqLawoq_90prSM0MUENgwPyPvCI35LZXEkzclhaeCr221PUywXrU8ol5VqBktmyPM6SVlZAJcDOixGDVD6g86m9rriDqSVkxtzsCiBndlpknSQhjLk1uLvwPemIodpF-at4Q-dOb66BL2v-3ZKkR4zoAwupeIb3j-2cQYHp2HCgNIEKzctHdVPuzE1gHTJ6NiTSalQzDNTk0DxjlJqyDfYy6HWFNbN_m8DvGHz6MtmkSnzr4pIRAnUJFFsHlCW4WultUWz5gGtJe1eMd8GGwkKvVpowMr9mK18XJZ1ddzS620fYpY2-N7eh6HqUpfcL347A-agr5UkWjbSOqNyTs_WgHAe7kwXBh8A2pcCtaMQ91IZ",
   "v": "1"
 }
 ```

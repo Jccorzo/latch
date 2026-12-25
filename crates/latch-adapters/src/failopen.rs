@@ -27,26 +27,45 @@ pub enum Guarded<T> {
     Failed(String),
 }
 
+/// Work on a thread of its own, for a caller that may wait more than once.
+pub struct Work<T> {
+    result: mpsc::Receiver<std::thread::Result<T>>,
+}
+
+impl<T: Send + 'static> Work<T> {
+    /// Starts `work`. The error says why no thread could be started.
+    pub fn start(work: impl FnOnce() -> T + Send + 'static) -> Result<Work<T>, String> {
+        let (sender, result) = mpsc::sync_channel(1);
+        let spawned = std::thread::Builder::new().name("latch-guarded".into()).spawn(move || {
+            // The receiver is gone when the caller stopped waiting.
+            let _ = sender.send(catch_unwind(AssertUnwindSafe(work)));
+        });
+        match spawned {
+            Ok(_) => Ok(Work { result }),
+            Err(error) => Err(format!("could not start a worker thread: {error}")),
+        }
+    }
+
+    /// Waits at most `limit` for the result.
+    pub fn wait(&self, limit: Duration) -> Guarded<T> {
+        match self.result.recv_timeout(limit) {
+            Ok(Ok(value)) => Guarded::Done(value),
+            Ok(Err(payload)) => Guarded::Failed(format!("panic: {}", panic_message(payload.as_ref()))),
+            Err(mpsc::RecvTimeoutError::Timeout) => Guarded::TimedOut,
+            Err(mpsc::RecvTimeoutError::Disconnected) => Guarded::Failed("the worker ended without a result".into()),
+        }
+    }
+}
+
 /// Runs `work` on a new thread and waits at most `limit` for its result.
 pub fn run_with_deadline<T, F>(limit: Duration, work: F) -> Guarded<T>
 where
     T: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
 {
-    let (sender, receiver) = mpsc::sync_channel(1);
-    let spawned = std::thread::Builder::new().name("latch-guarded".into()).spawn(move || {
-        let result = catch_unwind(AssertUnwindSafe(work));
-        // The receiver is gone when the caller stopped waiting.
-        let _ = sender.send(result);
-    });
-    if let Err(error) = spawned {
-        return Guarded::Failed(format!("could not start a worker thread: {error}"));
-    }
-    match receiver.recv_timeout(limit) {
-        Ok(Ok(value)) => Guarded::Done(value),
-        Ok(Err(payload)) => Guarded::Failed(format!("panic: {}", panic_message(payload.as_ref()))),
-        Err(mpsc::RecvTimeoutError::Timeout) => Guarded::TimedOut,
-        Err(mpsc::RecvTimeoutError::Disconnected) => Guarded::Failed("the worker ended without a result".into()),
+    match Work::start(work) {
+        Ok(work) => work.wait(limit),
+        Err(problem) => Guarded::Failed(problem),
     }
 }
 

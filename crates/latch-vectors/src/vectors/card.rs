@@ -4,11 +4,13 @@
 
 use latch_crypto::card::CardKey;
 use latch_proto::card::{
-    CardEntry, CardPush, CardQuestion, CardRequest, CardState, CardWork, CARD_FULL_PLAINTEXT_LEN,
+    CardEntry, CardNews, CardPush, CardQuestion, CardRequest, CardState, CardWork, CARD_FULL_PLAINTEXT_LEN,
     CARD_SHORT_PLAINTEXT_LEN, CARD_STEPS_AHEAD_MAX,
 };
 use latch_proto::event::{Event, EventType, RiskLevel};
 use latch_proto::json_text::JsonText;
+use latch_proto::phone::MAX_CLOCK_SKEW_MS;
+use latch_proto::text::hidden_ranges;
 use serde::{Deserialize, Serialize};
 
 use crate::parts::{crypto_error_name, join, proto_error_name, unhex, unhex_n, Part, Parts};
@@ -52,6 +54,14 @@ pub struct CardFile {
     /// States that open with it and hold a question that is not what it says
     /// it is. A phone MUST NOT offer or sign an answer to one.
     pub false_questions: Vec<FalseQuestion>,
+    /// States that open with it and hold a question that is what it says, and
+    /// whether a phone may offer a yes to it.
+    pub approvals: Vec<ApprovalCase>,
+    /// The characters that a person who reads a text does not see, as ranges:
+    /// the first and the last, in hexadecimal.
+    pub hidden_characters: Vec<[String; 2]>,
+    /// States that opened, beside the one the phone keeps.
+    pub news: Vec<NewsCase>,
     /// Texts of a state, and what a phone reads.
     pub reading: Vec<ReadingCase>,
     /// Waiting requests, and what the two forms of a state say of them.
@@ -86,6 +96,37 @@ pub struct FalseQuestion {
     pub sealed_hex: String,
     /// The same state as this version writes what it read.
     pub reads_as: String,
+}
+
+/// One state with a question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalCase {
+    /// Short name.
+    pub name: String,
+    /// What the case shows.
+    pub description: String,
+    /// The JSON text of the state.
+    pub text: String,
+    /// The sealed state, in the full form.
+    pub sealed_hex: String,
+    /// Whether a phone may offer `APPROVE` on the card. When not, it MUST NOT
+    /// sign one either.
+    pub can_approve: bool,
+}
+
+/// One state that opened, by its time only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewsCase {
+    /// Short name.
+    pub name: String,
+    /// `said_at_unix_ms` of the state.
+    pub said_at_unix_ms: u64,
+    /// The same of the state the phone keeps, or null.
+    pub kept_said_at_unix_ms: Option<u64>,
+    /// The phone's clock.
+    pub now_unix_ms: u64,
+    /// `newer`, `same`, `older` or `clocks_differ`.
+    pub news: String,
 }
 
 /// One sealed state.
@@ -270,7 +311,7 @@ fn events() -> Vec<(&'static str, &'static str, Event)> {
         (
             "command_fits_alone",
             "The action does not fit whole and its command does.",
-            with_command(format!("echo {}", "a".repeat(560))),
+            with_command(format!("echo {}", "a".repeat(480))),
         ),
         (
             "command_does_not_fit",
@@ -279,6 +320,60 @@ fn events() -> Vec<(&'static str, &'static str, Event)> {
         ),
         ("no_action", "A detected loop has no action, and so no risk level: it counts as HIGH.", loop_event),
     ]
+}
+
+/// Requests that a card shows whole, and one that it does not.
+fn approvals() -> Vec<(&'static str, &'static str, Event)> {
+    let with = |change: &dyn Fn(&mut Event)| {
+        let mut event = fixtures::approval_event(RiskLevel::Medium);
+        change(&mut event);
+        event.integrity.action_sha256 = event.action.as_ref().map(|action| action.digest());
+        event
+    };
+    fn action(event: &mut Event) -> &mut latch_proto::event::Action {
+        event.action.as_mut().expect("an approval has an action")
+    }
+    let command = |text: &str| with(&|event| action(event).command = Some(text.into()));
+    let args = |text: &str| with(&|event| action(event).args = Some(JsonText::new(text).expect("JSON text")));
+    let (_, _, diff) = events().remove(1);
+    vec![
+        ("as_it_is", "A person who reads it sees all of it.", with(&|_| {})),
+        ("several_lines", "A command can have several lines, and tabs.", command("npm ci\n\tnpm test")),
+        ("other_letters", "Letters of every script are seen.", command("echo 'déjà vu 日本 עברית ✔'")),
+        ("a_diff_beside_it", "Not whole.", diff),
+        ("text_turned_around", "U+202E turns what follows around.", command("rm -rf \u{202e}dliub")),
+        ("a_space_of_no_width", "U+200B shows nothing.", command("npm te\u{200b}st")),
+        ("a_tag", "U+E0041 shows nothing.", command("npm test\u{e0041}")),
+        ("a_filler", "U+3164 looks like a space and is none.", command("npm\u{3164}test")),
+        ("back_to_the_beginning", "A carriage return makes the rest cover what came before.", command("rm x\rls")),
+        ("a_control_character", "An escape character.", command("ls \u{1b}[8m; rm x")),
+        ("in_the_arguments", "The same inside a text of the arguments.", args("{\"path\":\"a\u{2066}b\"}")),
+        ("in_the_arguments_as_a_number", "JSON can write the character as its number.", args(r#"{"path":"a\u2066b"}"#)),
+        ("in_the_name_of_an_argument", "And in the name of a member.", args(r#"{"p\u00adath":"a"}"#)),
+        (
+            "a_line_break_in_the_directory",
+            "A name has one line: this one would make two.",
+            with(&|event| action(event).cwd = Some("/src\nrisk: low".into())),
+        ),
+        (
+            "in_the_repository",
+            "The same in what the digest does not cover and the card shows.",
+            with(&|event| {
+                let agent = event.agent.as_mut().expect("an approval has an agent");
+                agent.repo_name = Some("shop\u{200b}".into());
+            }),
+        ),
+    ]
+}
+
+/// The word for a [`CardNews`] in the vectors.
+fn news_name(news: CardNews) -> &'static str {
+    match news {
+        CardNews::Newer => "newer",
+        CardNews::Same => "same",
+        CardNews::Older => "older",
+        CardNews::ClocksDiffer => "clocks_differ",
+    }
 }
 
 fn read(text: &str) -> Result<CardState, String> {
@@ -519,6 +614,40 @@ pub fn generate() -> CardFile {
     })
     .to_vec();
 
+    let approvals = approvals()
+        .into_iter()
+        .map(|(name, description, event)| {
+            let text = asks(&event).full_text();
+            ApprovalCase {
+                name: name.into(),
+                description: description.into(),
+                sealed_hex: hex::encode(seal(&seal_key, &aad, text.as_bytes(), CARD_FULL_PLAINTEXT_LEN)),
+                can_approve: CardRequest::of(&event).can_approve(),
+                text,
+            }
+        })
+        .collect();
+    let latest = SAID_AT + MAX_CLOCK_SKEW_MS;
+    let news = [
+        ("the_first", SAID_AT, None),
+        ("a_later_one", SAID_AT + 1, Some(SAID_AT)),
+        ("the_same_again", SAID_AT, Some(SAID_AT)),
+        ("an_earlier_one", SAID_AT - 1, Some(SAID_AT)),
+        ("as_far_ahead_as_clocks_differ", latest, Some(SAID_AT)),
+        ("further_ahead", latest + 1, Some(SAID_AT)),
+        ("further_ahead_and_the_first", latest + 1, None),
+        ("the_kept_one_is_as_far_ahead_as_clocks_differ", SAID_AT, Some(latest)),
+        ("the_kept_one_is_further_ahead", SAID_AT, Some(latest + 1)),
+    ]
+    .map(|(name, said_at_unix_ms, kept_said_at_unix_ms)| NewsCase {
+        name: name.into(),
+        said_at_unix_ms,
+        kept_said_at_unix_ms,
+        now_unix_ms: SAID_AT,
+        news: news_name(CardNews::of(said_at_unix_ms, kept_said_at_unix_ms, SAID_AT)).into(),
+    })
+    .to_vec();
+
     let questions = events()
         .into_iter()
         .map(|(name, description, event)| QuestionCase {
@@ -575,8 +704,10 @@ pub fn generate() -> CardFile {
              of that one, and none of an earlier step opens any more. A state that did not open changes nothing."
                 .into(),
             "A phone compares what it read, not the text: the order of members in a JSON object means nothing.".into(),
-            "Only a question whose text is `whole` may be answered with a yes from the card, and only where the \
-             phone's rule for a notification allows it. A phone computes the digest from the very `tool`, `command`, \
+            "Only a question whose text is `whole` may be answered with a yes from the card, and only when no text in \
+             it holds one of hidden_characters: in `command` and in the texts and names inside `args` a line feed \
+             (U+000A) and a tab (U+0009) are allowed, in every other member none is. Beyond that the phone's rule \
+             for a notification decides. A phone computes the digest from the very `tool`, `command`, \
              `args` and `cwd` that it shows, and signs that one."
                 .into(),
         ],
@@ -589,6 +720,12 @@ pub fn generate() -> CardFile {
         sealed,
         rejections,
         false_questions,
+        approvals,
+        hidden_characters: hidden_ranges()
+            .into_iter()
+            .map(|(first, last)| [first, last].map(|c| format!("{:04X}", u32::from(c))))
+            .collect(),
+        news,
         reading,
         questions,
         pushes,
@@ -665,6 +802,27 @@ pub fn verify(file: &CardFile) -> Result<(), String> {
         let state = key.open(&sealed).map_err(|e| format!("{}: does not open: {e}", case.name))?.state;
         if state != waiting(CardQuestion::NotHere) || write(&state) != case.reads_as {
             return Err(format!("{}: the question is offered", case.name));
+        }
+    }
+    for case in &file.approvals {
+        let sealed = unhex(&case.sealed_hex)?;
+        let state = key.open(&sealed).map_err(|e| format!("{}: does not open: {e}", case.name))?.state;
+        let CardWork::WaitingForYou { question: CardQuestion::Asked(asked), .. } = &state.work else {
+            return Err(format!("{}: the question is not here", case.name));
+        };
+        if state != read(&case.text)? || asked.can_approve() != case.can_approve {
+            return Err(format!("{}: another answer is offered", case.name));
+        }
+    }
+    let ranges =
+        hidden_ranges().into_iter().map(|(first, last)| [first, last].map(|c| format!("{:04X}", u32::from(c))));
+    if !ranges.eq(file.hidden_characters.iter().cloned()) {
+        return Err("other characters are hidden".into());
+    }
+    for case in &file.news {
+        let news = CardNews::of(case.said_at_unix_ms, case.kept_said_at_unix_ms, case.now_unix_ms);
+        if news_name(news) != case.news {
+            return Err(format!("{}: it is {}", case.name, news_name(news)));
         }
     }
     for case in &file.reading {

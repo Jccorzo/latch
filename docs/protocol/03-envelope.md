@@ -1292,7 +1292,8 @@ with the one it has, which gets old, and shows no error.
 
 Opening by itself changes nothing, and a state opens any number of times. Two
 states of one step both open, so a phone goes by the time in them: it keeps the
-one with the later `said_at_unix_ms` and drops the other.
+one with the later `said_at_unix_ms` and drops the other, and it takes none that lies
+in the future ([05-phone-api.md](05-phone-api.md#how-old-a-state-is)).
 
 `vectors/card.json` holds sealed states in both forms and ones that MUST NOT
 open.

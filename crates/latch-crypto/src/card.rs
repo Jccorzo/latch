@@ -242,13 +242,18 @@ impl CardKey {
     }
 
     /// Whether `self` has to take the place of `stored`, the bytes that lie
-    /// where the code that draws the card reads them. Not when the same
-    /// pairing's key is there already at this step or a later one: that
-    /// copy never goes back. Everything else that can lie there is replaced:
-    /// nothing, the key of another pairing, or bytes that are no key.
+    /// where the code that draws the card reads them. Not when this very key
+    /// is there already, or the one it becomes at a later step: that copy
+    /// never goes back. Everything else that can lie there is replaced:
+    /// nothing, the key of an earlier step or of another pairing, bytes that
+    /// are no key, and a key that only says it is this one. That a copy
+    /// names a later step proves nothing, so this key is moved there and
+    /// compared.
     pub fn replaces(&self, stored: Option<&[u8]>) -> bool {
         let there = stored.and_then(|bytes| CardKey::from_bytes(bytes).ok());
-        !there.is_some_and(|there| self.is_same_pairing(&there) && there.step() >= self.step())
+        !there.is_some_and(|there| {
+            self.is_same_pairing(&there) && self.chain.at(there.step()).is_ok_and(|ours| ours.key == there.chain.key)
+        })
     }
 
     fn is_same_pairing(&self, other: &CardKey) -> bool {
@@ -511,6 +516,26 @@ mod tests {
         ] {
             assert!(new.replaces(Some(&other.to_bytes())), "paired again: {other:?}");
         }
+    }
+
+    /// A copy that opens nothing must not stay for ever because it says that it
+    /// is further on.
+    #[test]
+    fn a_copy_that_holds_a_wrong_key_is_replaced() {
+        let ours = at(STEP + 1);
+        let damaged = |step: u32| {
+            let key = CardKey::from_parts("wks_1", "dev_1", [0x5d; 16], step, [0x77; 32]);
+            key.to_bytes()
+        };
+        for step in
+            [STEP, STEP + 1, STEP + 2, STEP + 1 + CARD_STEPS_AHEAD_MAX, STEP + 2 + CARD_STEPS_AHEAD_MAX, u32::MAX]
+        {
+            assert!(ours.replaces(Some(&damaged(step))), "step {step}");
+        }
+        // The right one is as far as a phone can follow, and stays.
+        assert!(!ours.replaces(Some(&at(STEP + 2).to_bytes())));
+        let far = CardKey { chain: ours.chain.at(STEP + 1 + CARD_STEPS_AHEAD_MAX).unwrap(), ..ours.clone() };
+        assert!(!ours.replaces(Some(&far.to_bytes())));
     }
 
     #[test]

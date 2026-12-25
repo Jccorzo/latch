@@ -55,6 +55,7 @@ const IDENTITY_FILE: &str = "identity.json";
 const GRANTS_FILE: &str = "grants.json";
 const STATE_FILE: &str = "state.json";
 const STOPS_FILE: &str = "stops.json";
+const CARD_FILE: &str = "card.json";
 const DEVICES_DIR: &str = "devices";
 
 /// Largest state file that is read.
@@ -268,6 +269,14 @@ struct GrantsFile {
 struct StopsFile {
     version: u32,
     wishes: Vec<Wish>,
+}
+
+/// The time in the newest state for the card. A file of its own: only the
+/// task that runs the engine writes it, and several write [`DaemonState`].
+#[derive(Serialize, Deserialize)]
+struct CardFile {
+    version: u32,
+    said_at_unix_ms: u64,
 }
 
 /// Small state that must survive a restart.
@@ -657,6 +666,26 @@ impl Store {
         self.replace(&self.home.join(STOPS_FILE), &bytes)
     }
 
+    /// Loads the time in the newest state that was sent for the card. A
+    /// missing file gives zero.
+    pub fn load_card_said(&self) -> Result<u64, StoreError> {
+        let path = self.home.join(CARD_FILE);
+        let Some(bytes) = self.read(&path)? else { return Ok(0) };
+        let file: CardFile =
+            serde_json::from_slice(&bytes).map_err(|_| Self::corrupt(&path, "it is not a valid card file"))?;
+        if file.version != STATE_VERSION {
+            return Err(Self::corrupt(&path, format!("unsupported version {}", file.version)));
+        }
+        Ok(file.said_at_unix_ms)
+    }
+
+    /// Replaces the time in the newest state that was sent for the card.
+    pub fn save_card_said(&self, said_at_unix_ms: u64) -> Result<(), StoreError> {
+        let file = CardFile { version: STATE_VERSION, said_at_unix_ms };
+        let bytes = serde_json::to_vec(&file).expect("a card file serialises");
+        self.replace(&self.home.join(CARD_FILE), &bytes)
+    }
+
     /// Loads the small daemon state. A missing file gives the defaults.
     pub fn load_state(&self) -> Result<DaemonState, StoreError> {
         let path = self.home.join(STATE_FILE);
@@ -851,6 +880,21 @@ pub(crate) mod tests {
         record.device_id = "../escape".into();
         assert!(store.save_device(&record).is_err());
         assert!(!dir.path().join("escape.json").exists());
+    }
+
+    #[test]
+    fn the_time_of_the_last_state_for_the_card_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.load_card_said().unwrap(), 0);
+        for said in [u64::MAX, 7] {
+            store.save_card_said(said).unwrap();
+            assert_eq!(store.load_card_said().unwrap(), said);
+        }
+        for bad in [&b"{"[..], b"[]", br#"{"version":2,"said_at_unix_ms":7}"#] {
+            fs::write(dir.path().join(CARD_FILE), bad).unwrap();
+            assert!(store.load_card_said().is_err());
+        }
     }
 
     #[test]

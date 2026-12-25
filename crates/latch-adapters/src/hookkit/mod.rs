@@ -44,7 +44,7 @@ use serde_json::Value;
 
 use crate::daemon::{ask, decision_summary, tell, tell_of_run};
 pub use crate::daemon::{label, shorten, GateRequest, Telling, MAX_NOTICE_CHARS};
-use crate::failopen::{panic_message, run_with_deadline, Deadline, Guarded};
+use crate::failopen::{panic_message, run_with_deadline, Deadline, Guarded, Work};
 use crate::hooklog::{default_log_path, HookLog};
 use crate::repo::repo_info;
 use crate::skim::{Skim, Skimmer};
@@ -245,9 +245,10 @@ pub trait Harness {
     /// must be read from short top-level fields, as every harness sends
     /// them.
     ///
-    /// This runs under the deadline for reading the input, on another
-    /// thread. It may look at the file system (the repository of the
-    /// working directory); if that hangs, the hook gives up on time.
+    /// This runs on another thread than the hook's own. What it looks at
+    /// beside the input, in the file system or elsewhere, may hang or be made
+    /// to hang by the project, and goes through `look`: a call is asked about
+    /// without it.
     fn decode(&self, raw: &[u8], env: &HookEnv) -> Result<Decoded, serde_json::Error>;
 
     /// The line to print for the daemon's answer, or `None` to print
@@ -354,7 +355,7 @@ where
     let (worker, worker_env, worker_arrived) = (Arc::clone(harness), env.clone(), Arc::clone(&arrived));
     let worker_too_large = Arc::clone(&too_large);
     let read_until = started + env.input_deadline * 3 / 4;
-    let decoded = run_with_deadline(env.input_deadline, move || {
+    let work = Work::start(move || {
         let raw = match read_capped(stdin, max_bytes, read_until, &worker_too_large) {
             Ok(raw) => raw,
             Err(ReadProblem::Failed(problem)) => return Err(InputProblem::Read(problem)),
@@ -380,6 +381,15 @@ where
             }
         }
     });
+    let mut decoded = match &work {
+        Ok(work) => work.wait(env.input_deadline),
+        Err(problem) => Guarded::Failed(problem.clone()),
+    };
+    // The input came late, and the looks beside it began late. They end by
+    // themselves, and the call can still be asked about.
+    if let (Guarded::TimedOut, Ok(work), true) = (&decoded, &work, arrived.load(Ordering::SeqCst)) {
+        decoded = work.wait(LOOKS_LIMIT);
+    }
     let decoded = match decoded {
         Guarded::Done(Ok(Input::Read(decoded))) => *decoded,
         Guarded::Done(Ok(Input::Unjudged(call, why))) => return refuse(&call, why, env, harness.as_ref(), log),
@@ -583,6 +593,23 @@ fn send(
 // Helpers for adapters
 // ---------------------------------------------------------------------------
 
+/// Longest look for the repository of a directory.
+const REPO_LIMIT: Duration = Duration::from_secs(1);
+
+/// Longest that all looks of one hook call can take together ([`look`]).
+const LOOKS_LIMIT: Duration = Duration::from_secs(4);
+
+/// Looks at something beside the hook input that is good to know, for `limit`
+/// at the most. When it takes longer, or breaks, nothing is known, which is
+/// the default value. A decision never waits for more than this, and is never
+/// lost for it.
+pub(crate) fn look<T: Default + Send + 'static>(limit: Duration, at: impl FnOnce() -> T + Send + 'static) -> T {
+    match run_with_deadline(limit, at) {
+        Guarded::Done(seen) => seen,
+        Guarded::TimedOut | Guarded::Failed(_) => T::default(),
+    }
+}
+
 /// Builds the `agent` part of a request. `cwd` is used to find the
 /// repository name and branch, when it is an absolute path.
 pub fn agent_info(
@@ -592,7 +619,8 @@ pub fn agent_info(
     cwd: Option<&str>,
     bypass_mode: bool,
 ) -> AgentInfo {
-    let repo = cwd.map(Path::new).filter(|dir| dir.is_absolute()).map(repo_info).unwrap_or_default();
+    let dir = cwd.map(PathBuf::from).filter(|dir| dir.is_absolute());
+    let repo = dir.map(|dir| look(REPO_LIMIT, move || repo_info(&dir))).unwrap_or_default();
     AgentInfo {
         adapter: ADAPTER.into(),
         harness: harness.into(),
@@ -806,12 +834,12 @@ mod tests {
         // For example a working directory on a file system that never
         // answers, while the repository is looked up.
         let stuck = Scripted(|| {
-            std::thread::sleep(Duration::from_secs(5));
+            std::thread::sleep(Duration::from_secs(60));
             Ok(Decoded::Ignore { event: None })
         });
         let (printed, took, log) = run_scripted("stuck", stuck, |env| env.input_deadline = Duration::from_millis(200));
         assert_eq!(printed, "");
-        assert!(took < Duration::from_secs(3), "the hook waited {took:?}");
+        assert!(took < LOOKS_LIMIT + Duration::from_secs(3), "the hook waited {took:?}");
         assert!(log.contains("no decision: looking at the hook input took too long"), "{log}");
         assert!(!log.contains("did not arrive in time"), "the input did arrive: {log}");
     }

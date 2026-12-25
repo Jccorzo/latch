@@ -13,7 +13,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use common::{fixture, fixture_dir, fixture_in, hello, FakeDaemon, Reply, Scratch};
-use latch_adapters::claude::{run_hook, GateOn, HookEnv, CLIENT_NAME, EXIT_OK};
+use latch_adapters::claude::{run_hook, Caller, CallerFrom, GateOn, HookEnv, CLIENT_NAME, EXIT_OK};
 use latch_proto::event::{AgentInfo, Capabilities, RunSummary};
 use latch_proto::local::{
     ActionInput, AnswerSign, DecidedBy, GateMode, GateOutcome, LocalErrorCode, Notice, Operation, Outcome, RunRef,
@@ -42,7 +42,7 @@ fn prompts_env_in(home: &Path) -> HookEnv {
 /// The same, when Latch hears of everything in the session.
 fn followed_env_in(home: &Path) -> HookEnv {
     let mut env = env_in(home);
-    env.followed = true;
+    env.caller = CallerFrom::Known(Caller { version: None, followed: true });
     env
 }
 
@@ -91,13 +91,55 @@ fn log_text(home: &Path) -> String {
 // PreToolUse: what is sent, and what is printed for each verdict
 // ---------------------------------------------------------------------------
 
+/// What is good to know about the caller is looked up in files that the
+/// project controls. However that goes, the call is asked about.
+#[test]
+fn a_look_at_the_caller_that_hangs_or_breaks_costs_no_decision() {
+    /// Hands out its text only after a while.
+    struct Late(Cursor<Vec<u8>>);
+    impl std::io::Read for Late {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.position() == 0 {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            self.0.read(buffer)
+        }
+    }
+    fn hangs() -> Caller {
+        std::thread::sleep(Duration::from_secs(60));
+        Caller::default()
+    }
+    fn slow() -> Caller {
+        std::thread::sleep(Duration::from_millis(500));
+        Caller { version: Some("2.1.355".into()), followed: true }
+    }
+    let nothing = Caller::default;
+    type LookUp = fn() -> Caller;
+    let lookups: [(&str, LookUp, Caller); 3] =
+        [("hangs", hangs, nothing()), ("breaks", || panic!("a bug"), nothing()), ("takes a while", slow, slow())];
+    for (name, look_up, found) in lookups {
+        let scratch = Scratch::new();
+        let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Deny, DecidedBy::Policy, None));
+        let mut env = env_in(&scratch.path);
+        env.caller = CallerFrom::Lookup(look_up);
+        // The input comes just in time, and the look only begins then.
+        env.input_deadline = Duration::from_millis(600);
+        let input = Late(Cursor::new(fixture_in("pre_tool_use_bash.json", &scratch.path)));
+        let mut stdout = Vec::new();
+        assert_eq!(run_hook(input, &mut stdout, &env), EXIT_OK);
+        assert!(String::from_utf8(stdout).unwrap().contains(r#""permissionDecision":"deny""#), "{name}");
+        let Operation::Gate { agent, run, .. } = daemon.requests().remove(1).operation else { panic!("{name}") };
+        assert_eq!(Caller { version: agent.version, followed: run.unwrap().followed }, found, "{name}");
+    }
+}
+
 #[test]
 fn allow_prints_the_allow_decision_and_sends_the_full_action() {
     let scratch = Scratch::new();
     let cwd = repository(&scratch);
     let daemon = FakeDaemon::answering(&scratch.path, outcome(Verdict::Allow, DecidedBy::Phone, None));
     let mut env = env_in(&scratch.path);
-    env.harness_version = Some("2.1.355".into());
+    env.caller = CallerFrom::Known(Caller { version: Some("2.1.355".into()), followed: false });
     env.launched_by = Some("example-wrapper".into());
 
     let result = run(fixture_in("pre_tool_use_bash.json", &cwd), &env);
@@ -650,7 +692,7 @@ fn a_session_that_is_not_followed_reports_nothing_and_says_so_with_its_gates() {
     // Asked on permission prompts, a question of Claude Code's is a gate and
     // no report, so the session is not followed either.
     let mut prompts = prompts_env_in(&scratch.path);
-    prompts.followed = true;
+    prompts.caller = CallerFrom::Known(Caller { version: None, followed: true });
     assert_silent(&run(fixture_in("captured_interrupt.json", &scratch.path), &prompts));
     assert_eq!(daemon.operations().len(), 2);
 }

@@ -18,6 +18,7 @@ pub mod pairing;
 pub mod phone;
 pub mod push;
 pub mod relay;
+pub mod text;
 pub mod unknown;
 mod url;
 

@@ -241,10 +241,15 @@ fun main(args: Array<String>) {
     check(nextKey.contentEquals(cardKey(state)) && cardKeyToStore(state, nextKey) == null)
     check(openCard(state, sealedCard).newState == null)
     check(openCardState(key, sealedCard).saidAtUnixMs == openedCard.card.saidAtUnixMs)
+    val said = openedCard.card.saidAtUnixMs
+    check(cardNews(said, null, said) == CardNews.NEWER && cardNews(said, said, said) == CardNews.SAME)
+    check(cardNews(said, said + 1UL, said) == CardNews.OLDER)
+    check(cardNews(said + 300_001UL, said, said) == CardNews.CLOCKS_DIFFER)
     val waiting = openedCard.card.work as CardWork.WaitingForYou
     check(waiting.pendingCount == 1u && waiting.runningCount == 1u)
     val asked = (waiting.question as CardQuestion.Asked).request
     val whole = asked.text as CardText.Whole
+    check(asked.canApprove && !asked.bypassMode)
     check(asked.riskLevel == RiskLevel.MEDIUM && asked.eventType == EventType.APPROVAL_REQUEST)
     check(whole.command == "rm -rf build" && whole.cwd == "/src/app")
     expectError<LatchException.InvalidArgument>("an answer for another event than the one on the card") {

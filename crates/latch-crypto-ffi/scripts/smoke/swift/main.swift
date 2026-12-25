@@ -295,6 +295,11 @@ check(cardPush == CardPush(deviceId: pairing.deviceId, entry: CardEntry(state: s
 let openedCard = try openCard(state: state, sealed: sealedCard)
 let card = openedCard.card
 check(try openCardState(cardKey: key, sealed: sealedCard) == card)
+let said = card.saidAtUnixMs
+check(cardNews(saidAtUnixMs: said, keptSaidAtUnixMs: nil, nowUnixMs: said) == .newer)
+check(cardNews(saidAtUnixMs: said, keptSaidAtUnixMs: said, nowUnixMs: said) == .same)
+check(cardNews(saidAtUnixMs: said, keptSaidAtUnixMs: said + 1, nowUnixMs: said) == .older)
+check(cardNews(saidAtUnixMs: said + 300_001, keptSaidAtUnixMs: said, nowUnixMs: said) == .clocksDiffer)
 guard let stateWithNextKey = openedCard.newState else {
     check(false, "the key did not move on")
     exit(1)
@@ -313,6 +318,7 @@ else {
 }
 check(pendingCount == 1 && runningCount == 1 && asked.riskLevel == .medium && asked.eventType == .approvalRequest)
 check(command == "rm -rf build" && cwd == "/src/app")
+check(asked.canApprove && !asked.bypassMode)
 do {
     _ = try prepareCardDecision(
         state: state, sealed: sealedCard, eventId: "evt_other", actionSha256: asked.actionSha256,

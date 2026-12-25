@@ -12,8 +12,12 @@
 //! It also says when the key that seals a phone's states moves on
 //! ([`KeyInUse`]).
 
+use std::collections::BTreeSet;
+
 use latch_crypto::card::CardKey;
-use latch_proto::card::{CardWork, CARD_REPEAT_MS, CARD_STEP_MS, MIN_CARD_UPDATES_PER_MINUTE};
+use latch_proto::card::{CardWork, CARD_DEVICES_MAX, CARD_REPEAT_MS, CARD_STEP_MS, MIN_CARD_UPDATES_PER_MINUTE};
+use latch_proto::ids::is_valid_id;
+use latch_proto::phone::MAX_CLOCK_SKEW_MS;
 use tokio::time::Instant;
 
 /// The least time between two updates. Every relay takes this many.
@@ -77,33 +81,61 @@ enum Line {
     #[default]
     Quiet,
     Open {
-        /// The devices that want the card.
+        /// The devices that want the card, each once, in identifier order.
         wanted: Vec<String>,
-        /// The last update, and when it went out.
-        last: Option<(u64, Update)>,
+        told: Told,
     },
+}
+
+/// What the relay was told on this connection, as far as it still holds it.
+#[derive(Debug, Default)]
+enum Told {
+    #[default]
+    Nothing,
+    /// An update at this time. The relay has named the devices anew since: it
+    /// forgets the states of one that stops wanting the card, and one list
+    /// can stand for a phone that stopped and began again. So what it holds
+    /// is not known.
+    Before { at: u64 },
+    /// This update, at this time.
+    This { at: u64, update: Update },
 }
 
 /// The sending side of the card.
 #[derive(Debug, Default)]
 pub struct Cards {
     line: Line,
-    /// The time in the newest state that was sent.
+    /// The time in the newest state that was sent, by this process or an
+    /// earlier one: the engine keeps it in a file of its own.
     last_said: u64,
 }
 
 impl Cards {
+    /// Goes on after the state that was said last at `last_said`.
+    pub fn after(last_said: u64) -> Cards {
+        Cards { line: Line::Quiet, last_said }
+    }
+
     /// The connection ended, or a new one began.
     pub fn reset(&mut self) {
         self.line = Line::Quiet;
     }
 
-    /// The relay says which devices want the card.
-    pub fn set_wanted(&mut self, device_ids: Vec<String>) {
-        match &mut self.line {
-            Line::Open { wanted, .. } => *wanted = device_ids,
-            Line::Quiet => self.line = Line::Open { wanted: device_ids, last: None },
+    /// The relay says which devices want the card. It is not trusted to keep
+    /// to the form: each counts once, and no more than there can be.
+    pub fn set_wanted(&mut self, device_ids: impl IntoIterator<Item = String>) {
+        let mut wanted = BTreeSet::new();
+        for id in device_ids.into_iter().filter(|id| is_valid_id(id)) {
+            if wanted.len() == CARD_DEVICES_MAX {
+                break;
+            }
+            wanted.insert(id);
         }
+        let told = match &self.line {
+            Line::Quiet | Line::Open { told: Told::Nothing, .. } => Told::Nothing,
+            Line::Open { told: Told::Before { at } | Told::This { at, .. }, .. } => Told::Before { at: *at },
+        };
+        self.line = Line::Open { wanted: wanted.into_iter().collect(), told };
     }
 
     /// The devices that want the card, as far as the relay has said.
@@ -116,14 +148,18 @@ impl Cards {
 
     /// Whether `update` should go out now.
     pub fn is_due(&self, update: &Update, now: u64) -> bool {
-        let Line::Open { wanted, last } = &self.line else { return false };
+        let Line::Open { wanted, told } = &self.line else { return false };
         if wanted.is_empty() {
             return false;
         }
-        let Some((at, told)) = last else { return true };
+        let (at, is_known) = match told {
+            Told::Nothing => return true,
+            Told::Before { at } => (*at, false),
+            Told::This { at, update: told } => (*at, told == update),
+        };
         // A clock that was set back must not stop the updates.
-        let Some(since) = now.checked_sub(*at) else { return true };
-        if told == update {
+        let Some(since) = now.checked_sub(at) else { return true };
+        if is_known {
             update.needed && since >= CARD_REPEAT_MS
         } else {
             since >= SPACING_MS
@@ -132,15 +168,22 @@ impl Cards {
 
     /// The time to write into the states of the next update: later than in
     /// all before it, also when the clock was set back.
+    ///
+    /// Not when the last one lies further ahead than clocks may differ: no
+    /// phone takes a state from there, nor lets one it has from there stand
+    /// in the way (`latch_proto::card::CardNews`). Then the clock counts.
     pub fn next_said(&mut self, now: u64) -> u64 {
-        self.last_said = now.max(self.last_said.saturating_add(1));
+        self.last_said = match self.last_said.saturating_add(1) {
+            next if next > now.saturating_add(MAX_CLOCK_SKEW_MS) => now,
+            next => next.max(now),
+        };
         self.last_said
     }
 
     /// `update` went out.
     pub fn told(&mut self, update: Update, now: u64) {
-        if let Line::Open { last, .. } = &mut self.line {
-            *last = Some((now, update));
+        if let Line::Open { told, .. } = &mut self.line {
+            *told = Told::This { at: now, update };
         }
     }
 }
@@ -198,6 +241,36 @@ mod tests {
         assert!(cards.is_due(&Update::default(), T0 + 1), "the relay may hold an older state");
     }
 
+    /// A relay forgets the states of a phone that turns the card off. When it
+    /// is on again, the same state is news to the relay, and it is due as soon
+    /// as any other: not ten minutes later.
+    #[test]
+    fn a_phone_that_turns_the_card_off_and_on_is_told_again() {
+        for between in [vec![], vec!["dev_2".to_owned()], vec!["dev_1".to_owned()]] {
+            let mut cards = Cards::default();
+            cards.set_wanted(vec!["dev_1".into()]);
+            cards.told(update(1), T0);
+            assert!(!cards.is_due(&update(1), T0 + 60_000));
+            // The last case is a relay that was quick, and says only how it is
+            // in the end.
+            cards.set_wanted(between.clone());
+            cards.set_wanted(vec!["dev_1".into()]);
+            assert!(!cards.is_due(&update(1), T0 + 1999), "{between:?}: a list does not make the daemon talk faster");
+            assert!(cards.is_due(&update(1), T0 + 2000), "{between:?}");
+        }
+    }
+
+    /// The list comes from the relay, which nobody has to trust.
+    #[test]
+    fn a_list_of_devices_names_each_once_and_no_more_than_there_can_be() {
+        let mut cards = Cards::default();
+        let twice = ["dev_2", "dev_1", "dev_2", "dev_1", "", "no name", "dev_2"].map(str::to_owned).to_vec();
+        cards.set_wanted(twice);
+        assert_eq!(cards.wanted(), ["dev_1", "dev_2"]);
+        cards.set_wanted((0..100_000).map(|n| format!("dev_{n:06}")));
+        assert_eq!(cards.wanted().len(), latch_proto::card::CARD_DEVICES_MAX);
+    }
+
     #[test]
     fn every_state_is_later_than_the_one_before() {
         let mut cards = Cards::default();
@@ -207,5 +280,12 @@ mod tests {
         cards.reset();
         assert_eq!(cards.next_said(T0 + 1), T0 + 3);
         assert_eq!(cards.next_said(T0 + 9), T0 + 9);
+        // After a restart too.
+        assert_eq!(Cards::after(T0 + 60_000).next_said(T0), T0 + 60_001);
+        // The clock was ahead by more than a phone puts up with, and is right
+        // now.
+        assert_eq!(Cards::after(T0 + MAX_CLOCK_SKEW_MS).next_said(T0), T0);
+        assert_eq!(Cards::after(T0 + MAX_CLOCK_SKEW_MS - 1).next_said(T0), T0 + MAX_CLOCK_SKEW_MS);
+        assert_eq!(Cards::after(u64::MAX).next_said(T0), T0);
     }
 }

@@ -15,7 +15,7 @@
 //! - `UserPromptSubmit`, `PostToolBatch`, `SubagentStart`, `StopFailure`,
 //!   `Interrupt`, `SessionEnd`: report what the session does, print nothing.
 //!   These reports, and those of the events above, are sent only when Latch
-//!   hears of everything in the session ([`HookEnv::followed`]).
+//!   hears of everything in the session ([`Caller::followed`]).
 //! - `PostToolUse`: nothing. `PostToolBatch` says once for all calls of a
 //!   step that they are over, and `latchd` sees every call through
 //!   `PreToolUse`, which is what repeat detection needs. The installer does
@@ -34,6 +34,7 @@ use std::time::Duration;
 use latch_proto::event::{Capabilities, RunSummary};
 use latch_proto::local::{ActionInput, AnswerSign, GateOutcome, Notice, RunRef, RunReport, TurnEnd};
 
+use super::detect::VERSION_QUERY_LIMIT;
 use super::input::{Event, HookInput};
 use super::install::{GATE_HOOK_TIMEOUT_SECS, NOTIFY_HOOK_TIMEOUT_SECS};
 use super::output::{permission_request_output, pre_tool_use_output};
@@ -124,18 +125,50 @@ pub struct HookEnv {
     pub input_deadline: Duration,
     /// Input larger than this is not read, and the hook gives no answer.
     pub max_input_bytes: usize,
-    /// Claude Code's version, when the caller knows it. The hook input does
-    /// not carry it.
-    pub harness_version: Option<String>,
+    /// What is known of the Claude Code that called.
+    pub caller: CallerFrom,
     /// The tool that started Claude Code, when the caller knows it.
     pub launched_by: Option<String>,
     /// Which events ask the daemon. Must match what was installed.
     pub gate_on: GateOn,
+}
+
+/// What the hook knows of the Claude Code that called it, beside the input.
+/// The default is that nothing is known.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Caller {
+    /// Its version. The hook input does not carry it.
+    pub version: Option<String>,
     /// Whether Latch hears of everything that can end a turn
-    /// ([`following`](super::following)). `false`, the default, reports
-    /// nothing about what the session does.
+    /// ([`following`](super::following)). When not, nothing is reported about
+    /// what the session does.
     pub followed: bool,
 }
+
+/// Where a [`Caller`] comes from.
+#[derive(Debug, Clone)]
+pub enum CallerFrom {
+    /// It is known already.
+    Known(Caller),
+    /// It is looked up, for example with [`caller`](super::caller). That
+    /// reads files which a project controls. So it is done after the input
+    /// was read, for [`CALLER_LIMIT`] at the most, and when anything goes
+    /// wrong with it nothing is known. **No decision depends on it.**
+    Lookup(fn() -> Caller),
+}
+
+impl CallerFrom {
+    fn get(&self) -> Caller {
+        match self {
+            CallerFrom::Known(caller) => caller.clone(),
+            CallerFrom::Lookup(look_up) => hookkit::look(CALLER_LIMIT, *look_up),
+        }
+    }
+}
+
+/// Longest look for what is known of the caller. Asking Claude Code for its
+/// version is a part of it.
+const CALLER_LIMIT: Duration = VERSION_QUERY_LIMIT.saturating_add(Duration::from_millis(500));
 
 impl HookEnv {
     /// Settings for a given Latch home directory, with the default limits.
@@ -147,10 +180,9 @@ impl HookEnv {
             notify_deadline: Duration::from_secs(NOTIFY_HOOK_TIMEOUT_SECS - 4),
             input_deadline: Duration::from_secs(5),
             max_input_bytes: 16 * 1024 * 1024,
-            harness_version: None,
+            caller: CallerFrom::Known(Caller::default()),
             launched_by: None,
             gate_on: GateOn::default(),
-            followed: false,
         }
     }
 
@@ -176,7 +208,7 @@ where
     R: Read + Send + 'static,
     W: Write,
 {
-    hookkit::run(stdin, stdout, &env.shared(), ClaudeCode { gate_on: env.gate_on, followed: env.followed })
+    hookkit::run(stdin, stdout, &env.shared(), ClaudeCode { gate_on: env.gate_on, caller: env.caller.clone() })
 }
 
 impl HookEnv {
@@ -189,7 +221,7 @@ impl HookEnv {
             notify_deadline: self.notify_deadline,
             input_deadline: self.input_deadline,
             max_input_bytes: self.max_input_bytes,
-            harness_version: self.harness_version.clone(),
+            harness_version: None,
             launched_by: self.launched_by.clone(),
         }
     }
@@ -198,7 +230,7 @@ impl HookEnv {
 /// Claude Code's side of a hook call.
 struct ClaudeCode {
     gate_on: GateOn,
-    followed: bool,
+    caller: CallerFrom,
 }
 
 impl Harness for ClaudeCode {
@@ -227,12 +259,17 @@ impl Harness for ClaudeCode {
         if asks {
             return Ok(self.gate(event, input, env));
         }
-        let notice = notice_for(event, &input);
-        let report = self.follows().then(|| report_for(event, &input)).flatten();
+        let (notice, report) = (notice_for(event, &input), report_for(event, &input));
         if notice.is_none() && report.is_none() {
             return Ok(Decoded::Ignore { event: None });
         }
-        let telling = Telling { agent: agent_info(env, &input), run: self.run(&input), report, notice };
+        let caller = self.caller.get();
+        let run = self.run(&input, &caller);
+        let report = report.filter(|_| run.followed);
+        if notice.is_none() && report.is_none() {
+            return Ok(Decoded::Ignore { event: None });
+        }
+        let telling = Telling { agent: agent_info(env, &input, caller), run, report, notice };
         Ok(Decoded::Run { event: input.hook_event_name, telling: Box::new(telling) })
     }
 
@@ -250,15 +287,12 @@ const PERMISSION_REQUEST: &str = "PermissionRequest";
 const PRE_TOOL_USE: &str = "PreToolUse";
 
 impl ClaudeCode {
-    /// Whether what the session does is reported. With
-    /// [`GateOn::PermissionPrompts`] nobody hears of a question that Claude
-    /// Code asks.
-    fn follows(&self) -> bool {
-        self.followed && self.gate_on == GateOn::EveryToolCall
-    }
-
-    fn run(&self, input: &HookInput) -> RunRef {
-        RunRef { turn_id: hookkit::text(&input.prompt_id), followed: self.follows() }
+    /// The run an event belongs to, and whether what it does is reported.
+    /// With [`GateOn::PermissionPrompts`] nobody hears of a question that
+    /// Claude Code asks.
+    fn run(&self, input: &HookInput, caller: &Caller) -> RunRef {
+        let followed = caller.followed && self.gate_on == GateOn::EveryToolCall;
+        RunRef { turn_id: hookkit::text(&input.prompt_id), followed }
     }
 
     /// What a `PreToolUse` or `PermissionRequest` call turns into.
@@ -275,7 +309,9 @@ impl ClaudeCode {
         if NOT_GATED.contains(&tool.as_str()) {
             return Decoded::Ignore { event: None };
         }
-        let (agent, run) = (agent_info(env, &input), self.run(&input));
+        let caller = self.caller.get();
+        let run = self.run(&input, &caller);
+        let agent = agent_info(env, &input, caller);
         let command = if SHELL_TOOLS.contains(&tool.as_str()) {
             hookkit::string_field(input.tool_input.as_ref(), "command")
         } else {
@@ -295,9 +331,10 @@ impl ClaudeCode {
     }
 }
 
-fn agent_info(env: &hookkit::HookEnv, input: &HookInput) -> latch_proto::event::AgentInfo {
+fn agent_info(env: &hookkit::HookEnv, input: &HookInput, caller: Caller) -> latch_proto::event::AgentInfo {
     let session =
         hookkit::agent_info(env, HARNESS, input.session_id.as_deref(), input.cwd.as_deref(), input.bypass_mode());
+    let session = latch_proto::event::AgentInfo { version: caller.version, ..session };
     hookkit::of_subagent(session, &input.agent_id, &input.agent_type)
 }
 
@@ -467,8 +504,10 @@ mod tests {
     #[test]
     fn what_a_call_turns_into_depends_on_the_event_the_tool_and_the_setting() {
         let env = HookEnv::for_home(Path::new("/latch-home")).shared();
-        let decode =
-            |gate_on: GateOn, json: &str| ClaudeCode { gate_on, followed: true }.decode(json.as_bytes(), &env).unwrap();
+        let decode = |gate_on: GateOn, json: &str| {
+            let caller = CallerFrom::Known(Caller { version: None, followed: true });
+            ClaudeCode { gate_on, caller }.decode(json.as_bytes(), &env).unwrap()
+        };
         let bash = r#"{"hook_event_name":"PreToolUse","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
         let Decoded::Gate(call) = decode(GateOn::EveryToolCall, bash) else { panic!("not a gate") };
         assert_eq!((call.event.as_str(), call.native_tool.as_str()), ("PreToolUse", "Bash"));
@@ -505,7 +544,8 @@ mod tests {
     #[test]
     fn missing_session_and_relative_directory_still_give_agent_info() {
         let env = HookEnv::for_home(Path::new("/latch-home")).shared();
-        let agent = agent_info(&env, &input(r#"{"hook_event_name":"PreToolUse","cwd":"relative/dir"}"#));
+        let agent =
+            agent_info(&env, &input(r#"{"hook_event_name":"PreToolUse","cwd":"relative/dir"}"#), Caller::default());
         assert_eq!(agent.session_id, "unknown");
         assert_eq!(agent.repo_name, None);
         assert_eq!(agent.worktree, None);

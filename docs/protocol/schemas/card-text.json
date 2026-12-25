@@ -3,7 +3,7 @@
   "description": "How much of a request a card holds. Nothing is ever cut: a text is here\nwhole, or the value says that it is not.",
   "oneOf": [
     {
-      "description": "All of it: with `tool` these are the members the action's digest\ncovers, nothing in them was hidden or cut, and the event holds\nnothing else to decide by. **Only here may a phone offer to let the\naction run**, by the rule it has for a notification.",
+      "description": "The whole action: with `tool` these are the members its digest\ncovers, nothing in them was replaced or cut, and the event holds no\ndiff. What the event has beside it and a card does not is in\n`docs/protocol/05-phone-api.md`, \"The question\". **Only here may a\nphone offer to let the action run**, and only when\n[`CardRequest::can_approve`] says so.",
       "properties": {
         "args": {
           "type": [

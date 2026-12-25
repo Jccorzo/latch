@@ -1,8 +1,7 @@
 //! Finds a working tree and reads the few things Latch needs from its
 //! repository, without running git on it.
 
-use std::fs::{self, File};
-use std::io::Read;
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::{path, Error, IoContext};
@@ -86,14 +85,12 @@ pub(crate) struct IndexFiles {
 
 /// Reads a regular file of at most `limit` bytes. `None` when there is no such file.
 pub(crate) fn read_small(file: &Path, limit: u64) -> Result<Option<Vec<u8>>, Error> {
-    // Checked before opening, because opening a pipe would block.
     match fs::metadata(file) {
         Ok(meta) if meta.is_file() => {}
         Ok(_) => return Err(Error::BadRepository(format!("{} is not a regular file", file.display()))),
         Err(_) => return Ok(None),
     }
-    let mut out = Vec::new();
-    File::open(file).context("opening", file)?.take(limit + 1).read_to_end(&mut out).context("reading", file)?;
+    let out = latch_client::files::read_regular(file, limit).context("reading", file)?;
     if out.len() as u64 > limit {
         return Err(Error::BadRepository(format!("{} is larger than {limit} bytes", file.display())));
     }

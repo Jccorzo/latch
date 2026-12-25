@@ -27,6 +27,8 @@ use serde::{Deserialize, Serialize};
 use crate::event::{action_digest, Action, Capabilities, Event, EventType, Integrity, RiskLevel, WorkstationRef};
 use crate::ids::is_valid_id;
 use crate::json_text::JsonText;
+use crate::phone::MAX_CLOCK_SKEW_MS;
+use crate::text::is_hidden;
 use crate::ProtoError;
 
 /// Most workstations in one push to a card of the iPhone ([`CardContent`]).
@@ -176,6 +178,17 @@ pub struct CardRequest {
     pub expires_at_unix_ms: u64,
     /// The harness that asks.
     pub harness: String,
+    /// The harness runs without its own approval prompts, so this answer is
+    /// the only one that anybody gives. Left out when it is not so.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bypass_mode: bool,
+    /// The repository the agent works in, as the event names it. The digest
+    /// does not cover it, nor `worktree`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_name: Option<String>,
+    /// The worktree or branch, as the event names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<String>,
     /// The tool it wants to use. Absent when the event has no action.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool: Option<String>,
@@ -201,10 +214,12 @@ pub struct CardRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "text", rename_all = "snake_case")]
 pub enum CardText {
-    /// All of it: with `tool` these are the members the action's digest
-    /// covers, nothing in them was hidden or cut, and the event holds
-    /// nothing else to decide by. **Only here may a phone offer to let the
-    /// action run**, by the rule it has for a notification.
+    /// The whole action: with `tool` these are the members its digest
+    /// covers, nothing in them was replaced or cut, and the event holds no
+    /// diff. What the event has beside it and a card does not is in
+    /// `docs/protocol/05-phone-api.md`, "The question". **Only here may a
+    /// phone offer to let the action run**, and only when
+    /// [`CardRequest::can_approve`] says so.
     Whole {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         command: Option<String>,
@@ -242,7 +257,7 @@ impl CardRequest {
     /// What a card can say about `event`, which is the event **as the phone
     /// gets it**: with its secrets replaced.
     pub fn of(event: &Event) -> Self {
-        let action = event.action.as_ref();
+        let (action, agent) = (event.action.as_ref(), event.agent.as_ref());
         let digest = event.integrity.action_sha256;
         let is_whole = event.event_type == EventType::ApprovalRequest
             && !event.redacted
@@ -252,7 +267,10 @@ impl CardRequest {
             event_id: event.event_id.clone(),
             event_type: event.event_type.clone(),
             expires_at_unix_ms: event.integrity.expires_at_unix_ms,
-            harness: event.agent.as_ref().map(|agent| agent.harness.clone()).unwrap_or_default(),
+            harness: agent.map(|agent| agent.harness.clone()).unwrap_or_default(),
+            bypass_mode: agent.is_some_and(|agent| agent.bypass_mode),
+            repo_name: agent.and_then(|agent| agent.repo_name.clone()),
+            worktree: agent.and_then(|agent| agent.worktree.clone()),
             tool: action.map(|action| action.tool.clone()),
             risk_level: action.map(|action| action.risk_level.clone()),
             action_sha256: digest,
@@ -330,6 +348,20 @@ impl CardRequest {
         }
     }
 
+    /// Whether a card may offer to let the action run. It is the one rule
+    /// for that, and what a phone offers can only be less: the request is an
+    /// approval request, its text is whole, and a person who reads the texts
+    /// sees all that is in them ([`is_hidden`]). A command and the arguments
+    /// can have several lines; a name cannot.
+    pub fn can_approve(&self) -> bool {
+        let CardText::Whole { command, args, cwd, risk_reasons } = &self.text else { return false };
+        let names = [&self.tool, &self.repo_name, &self.worktree, cwd].into_iter().flatten();
+        self.event_type == EventType::ApprovalRequest
+            && names.chain(risk_reasons).chain([&self.harness]).all(|name| !name.chars().any(is_hidden))
+            && command.as_deref().is_none_or(shows_all)
+            && args.as_ref().is_none_or(|args| shows_all_of(&args.to_value()))
+    }
+
     /// Whether the text that claims to be whole is the one the digest is
     /// over. A question that is not sound is read as `not_here`, so nothing
     /// is offered for it.
@@ -337,6 +369,23 @@ impl CardRequest {
         let is_whole = matches!(self.text, CardText::Whole { .. });
         let digest = self.digest_to_sign();
         is_valid_id(&self.event_id) && digest == self.action_sha256 && (digest.is_some() || !is_whole)
+    }
+}
+
+/// Whether somebody who reads `text`, which may have several lines, sees all
+/// of it.
+fn shows_all(text: &str) -> bool {
+    !text.chars().any(|c| is_hidden(c) && !matches!(c, '\n' | '\t'))
+}
+
+/// The same for every text inside a JSON value. JSON can write a character
+/// as its number, and what counts is the character.
+fn shows_all_of(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::String(text) => shows_all(text),
+        serde_json::Value::Array(items) => items.iter().all(shows_all_of),
+        serde_json::Value::Object(members) => members.iter().all(|(key, value)| shows_all(key) && shows_all_of(value)),
+        _ => true,
     }
 }
 
@@ -500,6 +549,44 @@ impl From<CardFields> for CardState {
         };
         let work = work.unwrap_or(CardWork::Unknown { since_unix_ms, work_began_at_unix_ms: began });
         CardState { said_at_unix_ms: said, work }
+    }
+}
+
+/// What a state that a phone has opened is to it, beside the one it keeps
+/// for the same workstation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CardNews {
+    /// It is newer, or there was none: show it and keep it.
+    Newer,
+    /// Both were said at the same time, so they are one state, perhaps in
+    /// its other form. The phone keeps the one it has; what the later answer
+    /// or push said about "away" counts.
+    Same,
+    /// It is older: drop it.
+    Older,
+    /// It says that it was said in the future, by more than clocks may
+    /// differ. The phone does not show it and does not keep it, or nothing
+    /// that comes later would count. It says that the clocks differ.
+    ClocksDiffer,
+}
+
+impl CardNews {
+    /// What a state said at `said_at_unix_ms` is at `now_unix_ms`, by the
+    /// phone's clock, for a phone that keeps one said at `kept`.
+    ///
+    /// The kept one is looked at in the same way. When it lies that far in
+    /// the future, because a clock was set back since, it does not stand in
+    /// the way of any other.
+    pub fn of(said_at_unix_ms: u64, kept: Option<u64>, now_unix_ms: u64) -> CardNews {
+        let latest = now_unix_ms.saturating_add(MAX_CLOCK_SKEW_MS);
+        if said_at_unix_ms > latest {
+            return CardNews::ClocksDiffer;
+        }
+        match kept.filter(|kept| *kept <= latest) {
+            Some(kept) if kept > said_at_unix_ms => CardNews::Older,
+            Some(kept) if kept == said_at_unix_ms => CardNews::Same,
+            _ => CardNews::Newer,
+        }
     }
 }
 
@@ -803,6 +890,43 @@ mod tests {
         // The short form of the same state never holds it.
         assert!(state.short_text().contains(r#""question":"not_here""#));
         assert_eq!(serde_json::from_str::<CardState>(&state.short_text()).unwrap(), state.short());
+    }
+
+    /// Two agents on one computer can ask the same in two folders with the
+    /// same name, and one that asks nobody else is another matter than one
+    /// that does.
+    #[test]
+    fn a_question_says_where_it_comes_from_and_that_nobody_else_is_asked() {
+        let event = event(|event| {
+            let agent = event.agent.as_mut().unwrap();
+            agent.repo_name = Some("shop".into());
+            agent.worktree = Some("fix/checkout".into());
+            agent.bypass_mode = true;
+        });
+        let question =
+            serde_json::from_str::<serde_json::Value>(&waiting(&event).full_text()).unwrap()["question"].take();
+        assert_eq!(question["text"], "whole");
+        assert_eq!(question["repo_name"], "shop");
+        assert_eq!(question["worktree"], "fix/checkout");
+        assert_eq!(question["bypass_mode"], true);
+    }
+
+    #[test]
+    fn a_state_counts_by_its_time_as_far_as_clocks_can_agree() {
+        const NOW: u64 = 1_800_000_000_000;
+        const LATEST: u64 = NOW + MAX_CLOCK_SKEW_MS;
+        let news = |said: u64, kept: Option<u64>| CardNews::of(said, kept, NOW);
+        assert_eq!(news(1, None), CardNews::Newer);
+        assert_eq!(news(LATEST, None), CardNews::Newer);
+        assert_eq!(news(LATEST + 1, None), CardNews::ClocksDiffer);
+        assert_eq!(news(u64::MAX, Some(u64::MAX)), CardNews::ClocksDiffer);
+        assert_eq!(news(5, Some(4)), CardNews::Newer);
+        assert_eq!(news(5, Some(5)), CardNews::Same);
+        assert_eq!(news(5, Some(6)), CardNews::Older);
+        assert_eq!(news(5, Some(LATEST)), CardNews::Older);
+        // The clock that made the kept one was wrong, and was set back.
+        assert_eq!(news(5, Some(LATEST + 1)), CardNews::Newer);
+        assert_eq!(CardNews::of(u64::MAX, Some(1), u64::MAX), CardNews::Newer);
     }
 
     #[test]

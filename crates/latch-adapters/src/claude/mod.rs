@@ -26,8 +26,8 @@ pub use detect::{
     detect, detect_in, detect_with_version, query_version, version_from_output, DetectEnv, Detection,
     VERSION_QUERY_LIMIT,
 };
-pub use follow::{following, has_all_events, settings_files, Following, FOLLOW_EVENTS, FOLLOW_SINCE};
-pub use hook::{run_hook, GateOn, HookEnv, CLIENT_NAME, EXIT_OK};
+pub use follow::{caller, following, has_all_events, settings_files, Following, FOLLOW_EVENTS, FOLLOW_SINCE};
+pub use hook::{run_hook, Caller, CallerFrom, GateOn, HookEnv, CLIENT_NAME, EXIT_OK};
 pub use input::{BackgroundTask, Event, HookInput};
 pub use install::{
     events_for, handler_program, hook_command, install, install_in_form, install_with, installed_events, uninstall,

@@ -69,9 +69,13 @@ fn a_state_is_read_with_the_card_key_alone() {
                 event_type: EventType::ApprovalRequest,
                 expires_at_unix_ms,
                 harness: "claude-code".into(),
+                bypass_mode: event.agent.as_ref().unwrap().bypass_mode,
+                repo_name: event.agent.as_ref().unwrap().repo_name.clone(),
+                worktree: event.agent.as_ref().unwrap().worktree.clone(),
                 tool: Some("bash".into()),
                 risk_level: RiskLevel::High,
                 action_sha256: shown(&event),
+                can_approve: true,
                 text: CardText::Whole {
                     command: Some("rm -rf build".into()),
                     args_json: Some(r#"{"timeout":60}"#.into()),
@@ -228,6 +232,46 @@ fn the_card_takes_only_the_answers_it_can_show() {
     assert_eq!(refused.map(|_| ()), Err(LatchError::AuthenticationFailed));
 }
 
+/// An agent chooses the text of a command. A character that shows nothing, or
+/// that turns the text around, makes a person read another command than the
+/// one that runs.
+#[test]
+fn a_command_that_does_not_show_all_it_is_takes_no_yes_on_the_card() {
+    let (workstation, phone) = pair();
+    let try_with = |change: &dyn Fn(&mut latch_proto::event::Action)| {
+        let mut event = workstation.event(ProtoRiskLevel::Medium);
+        let action = event.action.as_mut().unwrap();
+        change(action);
+        event.integrity.action_sha256 = Some(action.digest());
+        let (full, _) = seal(&workstation, &asks(&event));
+        [DecisionKind::Approve, DecisionKind::Deny].map(|kind| {
+            let (state, id, digest) = (phone.state.clone(), event.event_id.clone(), shown(&event));
+            prepare_card_decision(state, full.clone(), id, digest, kind, UserPresence::Biometric).map(|_| ())
+        })
+    };
+    let refused = [Err(LatchError::DecisionNotAccepted), Ok(())];
+    for hidden in
+        ['\u{202e}', '\u{200b}', '\u{2066}', '\u{feff}', '\u{ad}', '\u{3164}', '\u{e0041}', '\r', '\u{1b}', '\u{7f}']
+    {
+        let text = format!("npm test{hidden} #x");
+        assert_eq!(try_with(&|action| action.command = Some(text.clone())), refused, "command {hidden:?}");
+        assert_eq!(try_with(&|action| action.cwd = Some(text.clone())), refused, "cwd {hidden:?}");
+        assert_eq!(try_with(&|action| action.tool = text.clone()), refused, "tool {hidden:?}");
+        assert_eq!(try_with(&|action| action.risk_reasons = vec![text.clone()]), refused, "reason {hidden:?}");
+        // JSON text can hold the character itself, or its number.
+        let number: String = hidden.encode_utf16(&mut [0; 2]).iter().map(|unit| format!("\\u{unit:04x}")).collect();
+        for args in [serde_json::json!({ "x": text }).to_string(), format!(r#"{{"x":"a{number}b"}}"#)] {
+            let args = latch_proto::json_text::JsonText::new(args).unwrap();
+            assert_eq!(try_with(&|action| action.args = Some(args.clone())), refused, "args {hidden:?} {args:?}");
+        }
+    }
+    for fine in ["cargo test\n\tcargo doc", "echo 'ünïcödé 日本語 ✔ עברית'"] {
+        assert_eq!(try_with(&|action| action.command = Some(fine.to_owned())), [Ok(()), Ok(())], "{fine}");
+    }
+    // A line break in a name makes two lines of one.
+    assert_eq!(try_with(&|action| action.cwd = Some("/src\nRisk: low".into())), refused);
+}
+
 /// Whoever can write states, a thief of the key who also runs the relay,
 /// cannot have one command read and another one signed: not in one state,
 /// and not in two that follow each other.
@@ -339,6 +383,34 @@ fn the_app_follows_the_key_and_its_copy_never_goes_back() {
     assert_eq!(open_card(phone.state.clone(), false_step.clone()).unwrap_err(), LatchError::AuthenticationFailed);
     false_step[1] = 1;
     assert_eq!(open_card(phone.state.clone(), false_step).unwrap_err(), LatchError::TooFarAhead);
+}
+
+/// A copy that somebody or something damaged says that it is as far as the
+/// session, or further, and opens nothing. The next call puts it right.
+#[test]
+fn a_damaged_copy_of_the_key_is_made_good() {
+    let (_, phone) = pair();
+    let good = card_key(phone.state.clone()).unwrap().unwrap();
+    for step in [0, 1, 5_000] {
+        let mut copy: serde_json::Value = serde_json::from_slice(&good).unwrap();
+        copy["chain"]["step"] = step.into();
+        copy["chain"]["key"] = "A".repeat(43).into();
+        let copy = serde_json::to_vec(&copy).unwrap();
+        assert!(open_card_state(copy.clone(), vec![1; 301]).is_err_and(|e| e != LatchError::InvalidState), "a key");
+        assert_eq!(card_key_to_store(phone.state.clone(), Some(copy)).unwrap(), Some(good.clone()), "step {step}");
+    }
+    assert_eq!(card_key_to_store(phone.state, Some(good)).unwrap(), None);
+}
+
+#[test]
+fn a_state_from_the_future_is_no_news() {
+    let now = unix_ms();
+    let five_minutes = 5 * 60 * 1000;
+    assert_eq!(card_news(now + five_minutes, None, now), CardNews::Newer);
+    assert_eq!(card_news(now + five_minutes + 1, None, now), CardNews::ClocksDiffer);
+    assert_eq!(card_news(now, Some(now + five_minutes + 1), now), CardNews::Newer);
+    assert_eq!(card_news(now, Some(now + 1), now), CardNews::Older);
+    assert_eq!(card_news(now, Some(now), now), CardNews::Same);
 }
 
 #[test]

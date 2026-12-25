@@ -3,12 +3,14 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
+use latch_proto::text::is_hidden;
+
 use crate::Error;
 
 /// A path relative to the top of the working tree.
 ///
-/// Its text form is safe to send: secrets are replaced by markers, and control
-/// and text-direction characters are escaped. It may therefore not name the
+/// Its text form is safe to send: secrets are replaced by markers, and
+/// characters that nobody would see ([`is_hidden`]) are escaped. It may therefore not name the
 /// file exactly.
 #[derive(Clone, PartialEq, Eq)]
 pub struct FilePath {
@@ -23,8 +25,7 @@ impl FilePath {
         let scrubbed = latch_scrub::scrub(&String::from_utf8_lossy(raw), options)?;
         let mut shown = String::with_capacity(scrubbed.text.len());
         for c in scrubbed.text.chars() {
-            let direction = matches!(c, '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-            if c.is_control() || direction {
+            if is_hidden(c) {
                 shown.extend(c.escape_default());
             } else {
                 shown.push(c);

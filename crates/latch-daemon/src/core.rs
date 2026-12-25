@@ -416,8 +416,11 @@ pub enum TakeBackRefusal {
 /// Every event that waits for a decision.
 #[derive(Debug, Default)]
 pub struct Core {
-    /// Event identifiers sort by creation time, so the first is the oldest.
     pending: BTreeMap<String, Pending>,
+    /// The waiting events in the order in which they came. Not by their
+    /// times, nor by their identifiers, which hold a time: a clock can be set
+    /// back.
+    order: Vec<String>,
     decided: HashSet<String>,
     decided_order: VecDeque<String>,
 }
@@ -456,12 +459,19 @@ impl Core {
         if self.pending.len() >= MAX_PENDING || self.pending.contains_key(id) || self.decided.contains(id) {
             return false;
         }
+        self.order.push(id.clone());
         self.pending.insert(id.clone(), pending);
         true
     }
 
+    /// The events that hold a hook, in the order in which they came.
+    fn held(&self) -> impl Iterator<Item = &Pending> {
+        self.order.iter().filter_map(|id| self.pending.get(id)).filter(|pending| pending.has_waiter)
+    }
+
     fn finish(&mut self, event_id: &str) -> Option<Pending> {
         let pending = self.pending.remove(event_id)?;
+        self.order.retain(|id| id != event_id);
         if self.decided_order.len() >= REMEMBER_DECIDED {
             if let Some(oldest) = self.decided_order.pop_front() {
                 self.decided.remove(&oldest);
@@ -790,20 +800,19 @@ impl Core {
     }
 
     /// What waits for a phone's answer, as `device_id` is told it on its
-    /// card. The question is the event that was asked first, so another one
+    /// card. The question is the event that came first, so another one
     /// takes its place only when it is over. A device it was not sent to is
     /// not told what it asks. `None` when no hook waits.
     pub fn waiting(&self, device_id: &str) -> Option<Waiting> {
-        let waiting = || self.pending.values().filter(|p| p.has_waiter);
-        let asked = |p: &&Pending| p.event.integrity.issued_at_unix_ms;
-        let first = waiting().min_by_key(asked)?;
+        let waiting = || self.held();
+        let first = waiting().next()?;
         let sessions: HashSet<_> =
             waiting().map(|p| p.event.agent.as_ref().map(|agent| (&agent.harness, &agent.session_id))).collect();
         Some(Waiting {
             count: u32::try_from(waiting().count()).unwrap_or(u32::MAX),
             sessions: u32::try_from(sessions.len()).unwrap_or(u32::MAX),
             first_expires_at_unix_ms: waiting().map(Pending::expires_at).min()?,
-            oldest_issued_at_unix_ms: asked(&first),
+            oldest_issued_at_unix_ms: first.event.integrity.issued_at_unix_ms,
             question: if first.devices.iter().any(|id| id == device_id) {
                 CardQuestion::Asked(Box::new(CardRequest::of(&first.event)))
             } else {
@@ -816,9 +825,7 @@ impl Core {
     /// waiting on are listed. The command is the shown one, with secrets
     /// already taken out.
     pub fn summaries(&self) -> Vec<PendingSummary> {
-        self.pending
-            .values()
-            .filter(|p| p.has_waiter)
+        self.held()
             .map(|p| PendingSummary {
                 event_id: p.event.event_id.clone(),
                 harness: p.event.agent.as_ref().map(|a| a.harness.clone()).unwrap_or_default(),
@@ -1655,6 +1662,27 @@ mod tests {
         assert_eq!(ended.iter().filter(|r| r.had_waiter).count(), 1);
         assert!(core.is_empty());
         assert_eq!(core.len(), 0);
+    }
+
+    /// The clock is set back while a question is on a phone's card. The next
+    /// one has an earlier time and an identifier that sorts first, and it
+    /// must not take the place of the one that somebody is reading.
+    #[test]
+    fn the_first_question_is_the_one_that_came_first() {
+        let asked = |core: &Core| match core.waiting("dev_a").unwrap().question {
+            CardQuestion::Asked(request) => request.event_id.clone(),
+            CardQuestion::NotHere => panic!("it was sent to this phone"),
+        };
+        let (mut core, _) = core_with(pending("evt_5", RiskLevel::Medium, &["dev_a"], false));
+        let mut later = pending("evt_1", RiskLevel::Medium, &["dev_a"], false);
+        later.event.integrity.issued_at_unix_ms = T0 - 500_000;
+        assert!(core.register(later));
+        assert!(core.register(pending("evt_3", RiskLevel::Medium, &["dev_a"], false)));
+        assert_eq!(asked(&core), "evt_5");
+        let listed = |core: &Core| core.summaries().into_iter().map(|s| s.event_id).collect::<Vec<_>>();
+        assert_eq!(listed(&core), ["evt_5", "evt_1", "evt_3"], "`latch status` says the same");
+        core.expire("evt_5", EXPIRES).unwrap();
+        assert_eq!((asked(&core), listed(&core)), ("evt_1".into(), vec!["evt_1".into(), "evt_3".into()]));
     }
 
     #[test]

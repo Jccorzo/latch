@@ -14,10 +14,9 @@
 
 use latch_crypto::card::CardKey;
 use latch_proto::card::{
-    CardPush as ProtoCardPush, CardQuestion as ProtoCardQuestion, CardRequest as ProtoCardRequest,
-    CardState as ProtoCardState, CardText as ProtoCardText, CardWork as ProtoCardWork,
+    CardNews as ProtoCardNews, CardPush as ProtoCardPush, CardQuestion as ProtoCardQuestion,
+    CardRequest as ProtoCardRequest, CardState as ProtoCardState, CardText as ProtoCardText, CardWork as ProtoCardWork,
 };
-use latch_proto::event::EventType as ProtoEventType;
 
 use crate::decision::{prepare, DecisionOptions, PreparedDecision, UserPresence};
 use crate::error::{guard, LatchError};
@@ -55,12 +54,30 @@ pub struct CardPush {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Record))]
 pub struct CardState {
-    /// When the workstation said this, by its clock. Of two states of one
-    /// workstation, the one with the higher value is the newer. Never show
-    /// a state in place of a newer one.
+    /// When the workstation said this, by its clock. It says which of two
+    /// states is the newer one: ask [`card_news`], and never show a state in
+    /// place of a newer one.
     pub said_at_unix_ms: u64,
     /// How the agents are.
     pub work: CardWork,
+}
+
+/// What a state is to a phone, beside the one it keeps for the same
+/// workstation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
+pub enum CardNews {
+    /// Show it and keep it.
+    Newer,
+    /// The same state again, perhaps in its other form. Keep the one there
+    /// is, and take what the later answer or push says about
+    /// `away_since_unix_ms`.
+    Same,
+    /// Drop it.
+    Older,
+    /// It lies in the future, by more than clocks may differ. Do not show it
+    /// and do not keep it. Say that the clocks differ.
+    ClocksDiffer,
 }
 
 /// How the agents of one workstation are.
@@ -141,6 +158,13 @@ pub struct CardRequest {
     pub expires_at_unix_ms: u64,
     /// The harness that asks.
     pub harness: String,
+    /// The harness runs without its own approval prompts: nobody else is
+    /// asked. Show it.
+    pub bypass_mode: bool,
+    /// The repository the agent works in, as the workstation names it.
+    pub repo_name: Option<String>,
+    /// The worktree or branch, as the workstation names it.
+    pub worktree: Option<String>,
     /// The tool it wants to use. Absent when the event has no action.
     pub tool: Option<String>,
     /// How risky the action is. `High` when the event has no action.
@@ -151,6 +175,12 @@ pub struct CardRequest {
     /// keeps it, with `event_id`: see [`prepare_card_decision`]. Absent when
     /// the event has no action.
     pub action_sha256: Option<Vec<u8>>,
+    /// Whether the card may offer a yes. `false` when `text` is not
+    /// [`CardText::Whole`], and also when a text here holds a character that
+    /// a person who reads it does not see. [`prepare_card_decision`] refuses
+    /// a yes then. The app's rule for a notification can offer it less often,
+    /// and never more.
+    pub can_approve: bool,
     /// How much of what is asked stands here.
     pub text: CardText,
 }
@@ -160,9 +190,9 @@ pub struct CardRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "uniffi", derive(uniffi::Enum))]
 pub enum CardText {
-    /// All of it: nothing was hidden or cut, and the event holds nothing
-    /// else to decide by. Only here may a card offer a yes, and only where
-    /// the app's rule for a notification offers one.
+    /// The whole action: nothing in it was replaced or cut, and the event
+    /// holds no diff. Only here may a card offer a yes, and only when
+    /// [`CardRequest::can_approve`] says so.
     Whole {
         /// The command.
         command: Option<String>,
@@ -227,6 +257,10 @@ impl CardRequest {
     fn from_proto(request: ProtoCardRequest) -> Self {
         CardRequest {
             action_sha256: request.digest_to_sign().map(Vec::from),
+            can_approve: request.can_approve(),
+            bypass_mode: request.bypass_mode,
+            repo_name: request.repo_name,
+            worktree: request.worktree,
             event_id: request.event_id,
             event_type: EventType::from_proto(&request.event_type),
             expires_at_unix_ms: request.expires_at_unix_ms,
@@ -332,7 +366,8 @@ pub fn card_key_to_store(state: Vec<u8>, stored: Option<Vec<u8>>) -> Result<Opti
 /// and has to be stored, or states that somebody recorded stay open to
 /// whoever takes the phone's key.
 ///
-/// A state that does not open is no news: go on with the one there is.
+/// A state that does not open is no news: go on with the one there is. What
+/// one that opens is, says [`card_news`].
 ///
 /// Errors: `InvalidState`, `InvalidArgument` (the pairing has no card),
 /// `MalformedEnvelope`, `AuthenticationFailed` (another pairing's state, or a
@@ -359,7 +394,7 @@ pub fn open_card(state: Vec<u8>, sealed: Vec<u8>) -> Result<OpenedCard, LatchErr
 /// moved on, it finds the later one each time, until the app has stored it.
 ///
 /// A state that does not open is no news: go on with the one there is. Of two
-/// that open, the one with the later `said_at_unix_ms` counts.
+/// that open, [`card_news`] says which one counts.
 ///
 /// Errors: `InvalidState` (`card_key` is not one), `MalformedEnvelope`,
 /// `AuthenticationFailed` (another pairing's state, or a changed one),
@@ -371,6 +406,26 @@ pub fn open_card_state(card_key: Vec<u8>, sealed: Vec<u8>) -> Result<CardState, 
         let key = CardKey::from_bytes(&card_key).map_err(|_| LatchError::InvalidState)?;
         Ok(CardState::from_proto(key.open(&sealed)?.state))
     })
+}
+
+/// Says what a state that opened is to the phone: the rule by which an old
+/// one never takes the place of a newer one.
+///
+/// - `said_at_unix_ms`: of the state that opened.
+/// - `kept_said_at_unix_ms`: of the newest state of the same workstation that
+///   the app took. Keep it also when the card is taken off. `None`: none yet.
+/// - `now_unix_ms`: the phone's clock.
+///
+/// The app and the code that draws the card both ask this, and compare
+/// nothing themselves.
+#[cfg_attr(feature = "uniffi", uniffi::export)]
+pub fn card_news(said_at_unix_ms: u64, kept_said_at_unix_ms: Option<u64>, now_unix_ms: u64) -> CardNews {
+    match ProtoCardNews::of(said_at_unix_ms, kept_said_at_unix_ms, now_unix_ms) {
+        ProtoCardNews::Newer => CardNews::Newer,
+        ProtoCardNews::Same => CardNews::Same,
+        ProtoCardNews::Older => CardNews::Older,
+        ProtoCardNews::ClocksDiffer => CardNews::ClocksDiffer,
+    }
 }
 
 /// Reads the data of a push to an Android app, given as one JSON object,
@@ -394,8 +449,9 @@ pub fn parse_card_push(body: Vec<u8>) -> Result<CardPush, LatchError> {
 ///
 /// It is the decision `prepare_decision` makes from the event itself, and
 /// the workstation checks it in the same way. The card knows less than the
-/// event, so it takes two answers only: `Deny`, and `Approve` where the text
-/// is [`CardText::Whole`]. For every other answer the user opens the app.
+/// event, so it takes two answers only: `Deny`, and `Approve` where
+/// [`CardRequest::can_approve`] is true. For every other answer the user
+/// opens the app.
 ///
 /// - `event_id` and `action_sha256`: of the [`CardRequest`] that the button
 ///   was drawn for. They stand for what the user has read.
@@ -452,13 +508,11 @@ pub fn prepare_card_decision_at(
         if asked.digest_to_sign().as_ref().map(<[u8; 32]>::as_slice) != action_sha256.as_deref() {
             return Err(LatchError::InvalidArgument("the card asks about another action"));
         }
-        let is_whole = matches!(asked.text, ProtoCardText::Whole { .. });
-        let is_offered = asked.event_type == ProtoEventType::ApprovalRequest
-            && match kind {
-                DecisionKind::Approve => is_whole,
-                DecisionKind::Deny => true,
-                _ => false,
-            };
+        let is_offered = match kind {
+            DecisionKind::Approve => asked.can_approve(),
+            DecisionKind::Deny => asked.event_type == latch_proto::event::EventType::ApprovalRequest,
+            _ => false,
+        };
         if !is_offered {
             return Err(LatchError::DecisionNotAccepted);
         }

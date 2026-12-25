@@ -662,6 +662,7 @@ impl State {
         saved: &DaemonState,
         grant_records: Vec<GrantRecord>,
         wishes: Vec<Wish>,
+        cards: Cards,
         now_unix_ms: u64,
     ) -> State {
         // A stored grant or wish counts only while the device that gave it
@@ -704,7 +705,7 @@ impl State {
             caller_waits: BTreeMap::new(),
             notice_times: HashMap::new(),
             runs: Runs::new(now_unix_ms),
-            cards: Cards::default(),
+            cards,
         }
     }
 
@@ -721,10 +722,8 @@ impl State {
             return Update::default();
         }
         let gets_one = |id: &&String| self.devices.get(*id).is_some_and(|device| device.card_key.is_some());
-        let mut ids: Vec<&String> = self.cards.wanted().iter().filter(gets_one).collect();
-        ids.sort();
-        let states: Vec<_> =
-            ids.into_iter().filter_map(|id| self.work_for(id, now).map(|work| (id.clone(), work))).collect();
+        let ids = self.cards.wanted().iter().filter(gets_one);
+        let states: Vec<_> = ids.filter_map(|id| self.work_for(id, now).map(|work| (id.clone(), work))).collect();
         Update { needed: !states.is_empty(), states }
     }
 
@@ -3033,7 +3032,7 @@ impl Engine {
             self.tell_commands().await;
         }
         self.move_card_keys(now).await;
-        self.update_cards(now);
+        self.update_cards(now).await;
     }
 
     /// Moves the keys for the card on, each when its day is over. It does so
@@ -3084,9 +3083,10 @@ impl Engine {
     }
 
     /// Tells the relay how the agents are, when it is time to
-    /// ([`crate::cards`]). It never waits, goes past the outbox and the
-    /// quota, and is not sent again: the next one says it all.
-    fn update_cards(&self, now: u64) {
+    /// ([`crate::cards`]). It goes past the outbox and the quota, and is not
+    /// sent again: the next one says it all. Only the task that runs the
+    /// engine does this, so nothing about the card changes while it writes.
+    async fn update_cards(&self, now: u64) {
         let (update, said, keys) = {
             let mut state = self.state();
             let update = state.card_update(now);
@@ -3097,6 +3097,11 @@ impl Engine {
             let keys: Vec<Option<Arc<Device>>> = update.states.iter().map(device).collect();
             (update, state.cards.next_said(now), keys)
         };
+        // First the file: after a restart the times have to go on from here,
+        // or the phones take what comes then for old. When it cannot be
+        // written the card goes on, because that is only lost if the clock is
+        // set back too.
+        self.save("card", move |store| store.save_card_said(said)).await;
         let seal = |(work, device): (&(String, CardWork), &Option<Arc<Device>>)| {
             let state = CardState { said_at_unix_ms: said, work: work.1.clone() };
             let sealed = device.as_ref()?.card_key()?.key.seal(&state).ok()?;
@@ -3200,10 +3205,15 @@ impl Engine {
                 RelayFrame::DeviceRevoked { device_id } => self.on_device_revoked(device_id).await,
                 RelayFrame::SessionBroken { device_id, notice } => self.on_session_broken(device_id, notice).await,
                 RelayFrame::LiveActivityWanted { device_ids } => {
-                    let devices = device_ids.len();
-                    self.state().cards.set_wanted(device_ids);
+                    let devices = {
+                        let mut state = self.state();
+                        let State { cards, devices, .. } = &mut *state;
+                        // A device is here before the relay hears of it.
+                        cards.set_wanted(device_ids.into_iter().filter(|id| devices.contains_key(id)));
+                        cards.wanted().len()
+                    };
                     self.log.info("card.wanted", &[("devices", json!(devices))]);
-                    self.update_cards(unix_ms());
+                    self.update_cards(unix_ms()).await;
                 }
                 // Not asked for by this version, or only part of the login.
                 RelayFrame::BlobTicket { .. }
@@ -4092,6 +4102,30 @@ mod tests {
         daemon.shutdown().await;
     }
 
+    /// A relay takes an update with a device in it twice for a broken one, and
+    /// drops it whole. So a list that names one twice must not make one.
+    #[tokio::test]
+    async fn a_hostile_list_makes_an_update_with_each_phone_once() {
+        let home = tempfile::tempdir().unwrap();
+        let daemon = daemon(home.path()).await;
+        let engine = &daemon.engine;
+        pair_with_card(engine);
+        let mut hostile = vec!["dev_1".to_owned(); 50_000];
+        hostile.extend((0..50_000).map(|n| format!("dev_x{n}")));
+        engine.on_link_event(LinkEvent::Frame(RelayFrame::LiveActivityWanted { device_ids: hostile })).await;
+        let now = unix_ms();
+        let update = {
+            let mut state = engine.state();
+            assert!(state.cards.wanted().len() <= latch_proto::card::CARD_DEVICES_MAX);
+            state.runs.call(&agent(), None, now);
+            let run = latch_proto::local::RunRef { turn_id: Some("t1".into()), followed: true };
+            state.runs.report(&agent(), &run, &latch_proto::local::RunReport::TurnStarted, now);
+            state.card_update(now)
+        };
+        assert_eq!(update.states.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["dev_1"]);
+        daemon.shutdown().await;
+    }
+
     /// What is sealed with a key that is not on disk could not be sealed
     /// again after a crash, and the phone would have moved on.
     #[cfg(unix)]
@@ -4381,7 +4415,8 @@ mod tests {
             Due::Apply(decisions) => decisions.into_iter().map(|d| d.event_id).collect::<Vec<_>>(),
             Due::Incomplete(_) => panic!("refused before the limit"),
         };
-        let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 1_000);
+        let mut state =
+            State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), Cards::default(), 1_000);
         // Nothing announced: looked at when it comes.
         assert_eq!(names(state.arrived(Some(decision("evt_0")))), ["evt_0"]);
 
@@ -4408,7 +4443,8 @@ mod tests {
         let settings = Settings::for_home(Path::new("unused"));
         let patience = settings.backlog_patience;
         let ago = |time: Duration| Instant::now().checked_sub(time).expect("the computer runs for longer than this");
-        let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 1_000);
+        let mut state =
+            State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), Cards::default(), 1_000);
         // Three connections on which the relay goes quiet half way.
         for round in 1..=3 {
             state.backlog_begins(3);
@@ -4466,7 +4502,7 @@ mod tests {
         // A grant of a device that is not paired does not come back.
         let stranger = GrantRecord { device_id: Some("dev_gone".into()), ..record("make", 2_500, 60) };
         let records = [records, vec![stranger]].concat();
-        let state = State::new(Vec::new(), &DaemonState::default(), records, Vec::new(), 10_000);
+        let state = State::new(Vec::new(), &DaemonState::default(), records, Vec::new(), Cards::default(), 10_000);
         assert_eq!(state.grant_records.len(), 1);
         assert_eq!(state.grant_records[0].grant.pattern, "npm test");
         let context = Context {
@@ -4509,7 +4545,8 @@ mod tests {
             live.sort();
             live
         };
-        let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 2_000);
+        let mut state =
+            State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), Cards::default(), 2_000);
         state.grant_records = vec![
             record("npm test", Some("dev_a")),
             record("cargo test", Some("dev_b")),
@@ -4519,7 +4556,8 @@ mod tests {
         assert_eq!(live(&state), ["cargo test", "go test", "make check", "npm test"]);
 
         // A device that gave nothing, while every giver is known: no change.
-        let mut known = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 2_000);
+        let mut known =
+            State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), Cards::default(), 2_000);
         known.grant_records = vec![record("cargo test", Some("dev_b"))];
         assert_eq!(known.end_grants_of("dev_c", 2_000), 0);
         assert_eq!((known.grant_records.len(), known.grants_version), (1, 0));
@@ -4557,7 +4595,8 @@ mod tests {
             live.sort();
             live
         };
-        let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 2_000);
+        let mut state =
+            State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), Cards::default(), 2_000);
         state.grant_records = vec![
             record("npm test", "s1", GrantScope::Session),
             record("cargo test", "s1", GrantScope::Repository),

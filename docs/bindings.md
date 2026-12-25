@@ -1030,8 +1030,17 @@ does not add up what several workstations say.
 4. **Draw.** `openCardState(cardKey, sealed)` opens a state with the copy, any number
    of times, and writes nothing. When the key has moved on and the app has not run
    yet, it finds the later key each time by itself.
-5. **Keep the newer one**, by `saidAtUnixMs`. Pushes come out of order. A state that
-   does not open (`TooOld` when it is from before the key moved on) is no news.
+5. **Keep the newer one.** Pushes come out of order. `cardNews(saidAt, keptSaidAt, now)`
+   says what a state is beside the last one the app took from this workstation: `newer`
+   (show it and keep its time), `same` (take only what is said about "away"), `older`
+   (drop it) or `clocksDiffer`. The last is a state from more than five minutes in the
+   phone's future: do not show it and do not keep it, and say that the clocks differ.
+   Compare the times nowhere else. A state that does not open (`TooOld` when it is
+   from before the key moved on) is no news.
+6. **Say which computer asks.** With more than one paired, the card MUST show the
+   app's own name for the workstation. No state holds it: it comes from the pairing whose
+   key opened the state. Show `bypassMode` too, and `repoName` and `worktree` where there
+   is room.
 
 ```swift
 // Sketch, not compiled. In the app, for each state it gets, and once at each start with
@@ -1039,7 +1048,9 @@ does not add up what several workstations say.
 try withSessionLock {
     var state = try loadState()
     if let sealed, let opened = try? openCard(state: state, sealed: sealed) {
-        keep(opened.card)                                      // if it is the newer one
+        if cardNews(saidAtUnixMs: opened.card.saidAtUnixMs, keptSaidAtUnixMs: lastSaidAt, nowUnixMs: now()) == .newer {
+            keep(opened.card)
+        }
         if let next = opened.newState { try storeState(next); state = next }
     }
     if let copy = try cardKeyToStore(state: state, stored: try? Data(contentsOf: sharedFile)) {
@@ -1051,7 +1062,8 @@ try withSessionLock {
 **Only the app writes the copy, and only in this order**, so a crash between the two
 leaves a key that works: a copy that is behind still opens what is newer, and the
 next start writes it. A copy never goes back: `cardKeyToStore` returns nothing when
-the file is as far as the session or further.
+the file holds this pairing's key and is as far as the session or further. It checks the key
+and not only the number beside it, so a damaged file is written again.
 
 ```swift
 // Sketch, not compiled. In the extension that draws the Live Activity.
@@ -1100,9 +1112,12 @@ let prepared = try prepareCardDecision(
   is refused (`InvalidArgument`) and nothing is signed: draw the card again.
 - `TooOld` says that the key moved on since the card was drawn. Use the newest state.
   When there is none that asks the same, open the app with the request.
-- It takes `deny`, and `approve` only where `CardText` is `whole`; anything else is
-  `DecisionNotAccepted`. Whether the card *shows* "approve" is up to the app, by the
-  same rule as in its notifications: all of it can be read there, and it is not risky.
+- It takes `deny`, and `approve` only where `CardRequest.canApprove` is true; anything
+  else is `DecisionNotAccepted`. That is where `CardText` is `whole` and no text of the
+  request holds a character that nobody would see, such as one that turns the text
+  around. The card MUST NOT show "approve" where it is false. Where it is true, the app
+  decides by the same rule as in its notifications: all of it can be read there, and it is
+  not risky.
 - `PresenceRequired` and `EventExpired` are as for `prepareDecision`. The decision is the
   same one that `prepareDecision` makes from the event, field for field.
 
@@ -1793,7 +1808,7 @@ not change that.
 
 ### Size and build settings
 
-The module is 937,732 bytes; 330,778 with `gzip -9`; 263,285 with brotli at
+The module is 941,854 bytes; 332,334 with `gzip -9`; 264,751 with brotli at
 its highest setting. The JavaScript around it is about 29 KB in one bundle,
 before minifying. Serve the module compressed, with the content type
 `application/wasm`.
@@ -1882,6 +1897,7 @@ Names are as Swift, Kotlin and JavaScript spell them.
 | `cardKey` | the key that opens the states of the card, or nothing for a pairing from before there was one | `InvalidState` |
 | `cardKeyToStore` | what to write where the drawing code reads its key, or nothing when that is right | `InvalidState` |
 | `openCard` | how the agents of one workstation are, and what waits; **new state** when the key moved on | `InvalidState`, `InvalidArgument`, `MalformedEnvelope`, `AuthenticationFailed`, `TooOld`, `TooFarAhead` |
+| `cardNews` | what a state is beside the one the app keeps: newer, the same, older, or from the future | none |
 | `openCardState` | the same for the drawing code, with the key alone | `InvalidState`, `MalformedEnvelope`, `AuthenticationFailed`, `TooOld`, `TooFarAhead` |
 | `parseCardPush` | what a push to an Android app says about the card | `InvalidArgument` |
 | `prepareCardDecision` | the bytes to sign, and the prepared decision, for an answer on the card. `finishDecision` goes on from there | `InvalidState`, `InvalidArgument`, `MalformedEnvelope`, `AuthenticationFailed`, `TooOld`, `TooFarAhead`, `EventExpired`, `ClockBehind`, `DecisionNotAccepted`, `PresenceRequired` |
@@ -2153,10 +2169,11 @@ Run on Linux, x86-64:
 - The card (`tests/card.rs`): the key of a pairing opens the workstation's
   states and those of no other pairing; a pairing from before there was a card
   has none; the app follows the key when it moves on, a recording from before does
-  not open then, and a crash between the two writes leaves keys that work; an answer
+  not open then, and a crash between the two writes leaves keys that work, and a damaged
+  copy is written again; a state from the future is no news; an answer
   on the card passes the workstation's check over the event it holds, and every
   answer a card does not take is refused, one for another action than the one on show
-  among them. That it is byte for
+  and a yes to a text with characters that nobody sees among them. That it is byte for
   byte what `prepareDecision` gives for the event is checked in `vectors.test.ts`.
 - On macOS (Apple chip, 2026-12-24), with the functions for the card in them: the
   Swift source compiled and its smoke test ran, with Xcode 27.3, and the Kotlin
@@ -2168,7 +2185,7 @@ Run on Linux, x86-64:
 The JavaScript binding, run on Linux, x86-64, with Node 22.23 and the
 headless Chromium 158 that Playwright 1.63 installs, and again on macOS (Apple
 chip) with Node 24.22 once the card was in it
-(`integrations/latch-crypto-web/test`; 144 tests in Node, 19 in Chromium):
+(`integrations/latch-crypto-web/test`; 154 tests in Node, 19 in Chromium):
 
 - **The surface** (`cargo test -p latch-crypto-web`, `surface.test.ts`). Every
   function Swift and Kotlin have is exported with the same arguments; the

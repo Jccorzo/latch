@@ -26,6 +26,9 @@ pub enum Error {
     /// whose session this state directory does not hold.
     #[error("the push is for {0:?}, which is not this pairing's device")]
     OtherDevice(String),
+    /// An answer that a phone must not give on the card.
+    #[error("the card does not take this answer; decide with the event itself")]
+    NotOnTheCard,
     #[error("the downloaded blob does not match its hash")]
     BlobHash,
     /// The value handed over as the workstation's reveal is not the one

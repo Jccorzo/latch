@@ -120,6 +120,7 @@ mod native {
             "cardKeyToStore" => answer(ffi::card_key_to_store(arg(a, 0)?, arg(a, 1)?)),
             "openCard" => answer(ffi::open_card(arg(a, 0)?, arg(a, 1)?)),
             "openCardState" => answer(ffi::open_card_state(arg(a, 0)?, arg(a, 1)?)),
+            "cardNews" => Ok(ffi::card_news(arg(a, 0)?, arg(a, 1)?, arg(a, 2)?).to_js()),
             "parseCardPush" => answer(ffi::parse_card_push(arg(a, 0)?)),
             "prepareCardDecision" => answer(ffi::prepare_card_decision_at(
                 arg(a, 0)?,

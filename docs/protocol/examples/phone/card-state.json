@@ -10,6 +10,8 @@
     "event_type": "APPROVAL_REQUEST",
     "expires_at_unix_ms": 1800001800000,
     "harness": "example-harness",
+    "repo_name": "billing-service",
+    "worktree": "feat/webhook-retry",
     "tool": "bash",
     "risk_level": "MEDIUM",
     "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",

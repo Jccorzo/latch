@@ -108,6 +108,72 @@ async fn a_phone_that_wants_the_card_sees_the_agents_start_wait_and_end() {
     world.stop().await;
 }
 
+/// The command reads as another one than it is. The card shows it and takes a
+/// no, and no yes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_reads_as_another_takes_only_a_no_on_the_card() {
+    let world = World::start().await;
+    let phone = world.pair("phone").await;
+    phone.want_card(true).await;
+    let gate = world.gate(Gate::bash(&format!("{MEDIUM} # \u{202e}tset")).session("a").in_turn("t1"));
+    let card = phone.wait_card(|card| waits(card, 1)).await.unwrap();
+    let CardWork::WaitingForYou { question: CardQuestion::Asked(asked), .. } = card.state.work else {
+        panic!("the question fits")
+    };
+    assert!(matches!(&asked.text, CardText::Whole { .. }) && !asked.can_approve());
+    let again = asked.clone();
+    let refused = phone.with(move |p| p.decide_on_card(&again, DecisionKind::Approve, DecideOptions::default())).await;
+    assert!(matches!(refused, Err(latch_testphone::Error::NotOnTheCard)), "{refused:?}");
+    let sent = phone.with(move |p| p.decide_on_card(&asked, DecisionKind::Deny, DecideOptions::default())).await;
+    sent.expect("the decision is sent");
+    let outcome = answer(gate).await;
+    assert_eq!((outcome.verdict, outcome.decided_by), (Verdict::Deny, DecidedBy::Phone));
+    world.stop().await;
+}
+
+/// Nothing happens on the workstation while the card is off, so the state is
+/// the one from before. The phone must not wait for the next regular word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_that_is_turned_off_and_on_shows_the_agents_again() {
+    let world = World::start().await;
+    let phone = world.pair("phone").await;
+    phone.want_card(true).await;
+    report(&world, "a", "t1", RunReport::TurnStarted).await;
+    phone.wait_card(is_running).await;
+    phone.want_card(false).await;
+    phone.wait_card(|card| card.is_none()).await;
+    phone.want_card(true).await;
+    phone.wait_card(is_running).await;
+    world.stop().await;
+}
+
+/// Of two states a phone keeps the one with the later time. So the time goes
+/// on after a restart, also when the clock was set back a little meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_after_the_clock_was_set_back_does_not_make_the_card_old() {
+    let mut world = World::start().await;
+    let phone = world.pair("phone").await;
+    let relay = world.relay.base_url.clone();
+    phone.want_card(true).await;
+    report(&world, "a", "t1", RunReport::TurnStarted).await;
+    let before = phone.wait_card(is_running).await.unwrap().state.said_at_unix_ms;
+    world.stop_daemon().await;
+    // What the daemon would have written with a clock two minutes ahead.
+    let file = world.home.path().join("card.json");
+    let ahead = before + 120_000;
+    let restart = |said: u64| {
+        std::fs::write(&file, serde_json::json!({"version": 1, "said_at_unix_ms": said}).to_string()).unwrap();
+        Daemon::start(settings(world.home.path(), Some(&relay)))
+    };
+    let daemon = restart(ahead).await.unwrap();
+    world.daemon = Some(daemon);
+    report(&world, "a", "t2", RunReport::TurnStarted).await;
+    let later = move |card: Option<&Card>| card.is_some_and(|card| card.state.said_at_unix_ms != before);
+    let after = phone.wait_card(later).await.unwrap().state.said_at_unix_ms;
+    assert!(after > ahead, "{after} is not later than {ahead}");
+    world.stop().await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn nothing_is_shown_while_the_phones_are_switched_off() {
     let world = World::start().await;

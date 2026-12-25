@@ -1051,6 +1051,21 @@ both systems, and can answer the first question there. Chosen here
   years, pairs again for its card.
 - **The step is in clear**, so that no clock of the two has to be right. It tells
   a relay how long a pairing has been in use, which it knows.
+- **Five minutes for a state from the future**, the same as for a signed request.
+  A phone takes none from further ahead, and a workstation whose last state lies
+  further ahead than that starts again from its clock. Without a limit, one hour
+  with a wrong clock would hide every state of the hour after it.
+- **The time of the last state is in a file of its own** (`card.json`), written
+  before each update. When it cannot be written the card goes on: the time is only
+  needed when the clock is set back and the daemon starts again.
+- **Every list of devices is answered with an update**, also one that names the same
+  phones as before. One list can stand for a phone that turned the card off and on.
+- **No `APPROVE` where a text holds a character that nobody sees.** The list is
+  the control characters, what Unicode calls default ignorable, and a few separators.
+  It also refuses a joined emoji, which is harmless; that request is approved in the
+  app.
+- **The repository, the worktree and bypass mode are beside the digest**, not under
+  it, as in an event. Whoever holds the card's key can lie about them.
 - **A pairing from before has no card.** Another way would be to send a new key in
   an envelope, signed like every message. It would spare the user a new pairing.
   It would also need a second way to get a key, for a case that ends with the

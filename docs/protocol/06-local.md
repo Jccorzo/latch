@@ -464,7 +464,9 @@ somebody asks:
 | Gave no sign for 15 minutes, or for an hour while it asks | Not known. After 45 minutes more it is left out |
 | Ended its turn less than 5 seconds ago | Works. Another hook may send the agent on |
 | Ended its turn, with no sub-agent left | Stopped |
-| Is not followed, or no prompt of it was seen since the daemon started | Nothing. It keeps the daemon from saying that no agent works, for an hour after its last sign |
+| Is followed, and no prompt of it was seen since the daemon started | Not known, until its next prompt |
+| Names more than 256 sub-agents and open questions together, or a turn or a sub-agent with a name of more than 256 bytes | The same. The daemon keeps no more than that, and leaves nothing out in silence |
+| Is not followed | Nothing. It keeps the daemon from saying that no agent works, for an hour after its last sign |
 
 The daemon adds up all of them, and the requests that wait, to one
 [state](05-phone-api.md#what-a-state-says). It says `done` for 15 minutes, and

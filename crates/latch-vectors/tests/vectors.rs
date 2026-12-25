@@ -408,6 +408,17 @@ fn card_vectors_hold() {
     let refused = |name: &str| file.rejections.iter().find(|r| r.name == name).unwrap().expected_error.as_str();
     assert_eq!(refused("past_the_limit"), "too_far_ahead");
     assert_eq!(refused("an_earlier_step"), format!("too_old: {}", held - 1));
+    // A yes is offered to what shows all it is, and to nothing else.
+    let offered: Vec<&str> = file.approvals.iter().filter(|c| c.can_approve).map(|c| c.name.as_str()).collect();
+    assert_eq!(offered, ["as_it_is", "several_lines", "other_letters"]);
+    assert_eq!(file.approvals.len(), 15);
+    assert!(file.hidden_characters.contains(&["2028".to_owned(), "202E".to_owned()]));
+    let news = |name: &str| file.news.iter().find(|case| case.name == name).expect(name).news.as_str();
+    assert_eq!(news("the_first"), "newer");
+    assert_eq!(news("as_far_ahead_as_clocks_differ"), "newer");
+    assert_eq!(news("further_ahead"), "clocks_differ");
+    assert_eq!(news("the_kept_one_is_as_far_ahead_as_clocks_differ"), "older");
+    assert_eq!(news("the_kept_one_is_further_ahead"), "newer");
     // Every way a question can stand in a state is there, and only the one
     // that says all of it is `whole`.
     let says = |name: &str| {
@@ -570,6 +581,15 @@ fn verification_notices_a_wrong_vector() {
     let mut v = committed();
     v.card.false_questions[0].reads_as = v.card.false_questions[0].text.clone();
     assert!(card::verify(&v.card).unwrap_err().contains("the question is offered"));
+    let mut v = committed();
+    v.card.approvals[4].can_approve = true;
+    assert!(card::verify(&v.card).unwrap_err().contains("another answer is offered"));
+    let mut v = committed();
+    v.card.hidden_characters.remove(3);
+    assert!(card::verify(&v.card).unwrap_err().contains("other characters are hidden"));
+    let mut v = committed();
+    v.card.news[0].news = "older".into();
+    assert!(card::verify(&v.card).unwrap_err().contains("it is newer"));
     let mut v = committed();
     v.card.rejections[0].sealed_hex = v.card.sealed[0].sealed_hex.clone();
     assert!(card::verify(&v.card).unwrap_err().contains("opened"));

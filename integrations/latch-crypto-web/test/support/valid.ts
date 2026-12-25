@@ -176,6 +176,7 @@ const blobEvent = (() => {
 export const VALID: Record<string, unknown[]> = {
   cardKey: [cardState],
   cardKeyToStore: [cardState, utf8("half a fi")],
+  cardNews: [1_800_000_120_000n, 1_800_000_119_000n, 1_800_000_121_000n],
   checkSessionBroken: [
     stateFrom({
       decisionPublicKey,

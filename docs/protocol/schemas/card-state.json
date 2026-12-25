@@ -16,7 +16,7 @@
       "description": "A waiting request, as the card can show it.\n\nIt holds what a decision about it is made of: a phone copies `event_id`\nand the two hashes into the decision as it does from the event itself.\nNothing about a decision changes: the workstation checks the one that\ncomes from a card like any other.",
       "oneOf": [
         {
-          "description": "All of it: with `tool` these are the members the action's digest\ncovers, nothing in them was hidden or cut, and the event holds\nnothing else to decide by. **Only here may a phone offer to let the\naction run**, by the rule it has for a notification.",
+          "description": "The whole action: with `tool` these are the members its digest\ncovers, nothing in them was replaced or cut, and the event holds no\ndiff. What the event has beside it and a card does not is in\n`docs/protocol/05-phone-api.md`, \"The question\". **Only here may a\nphone offer to let the action run**, and only when\n[`CardRequest::can_approve`] says so.",
           "properties": {
             "args": {
               "type": [
@@ -109,6 +109,10 @@
             "null"
           ]
         },
+        "bypass_mode": {
+          "description": "The harness runs without its own approval prompts, so this answer is\nthe only one that anybody gives. Left out when it is not so.",
+          "type": "boolean"
+        },
         "event_id": {
           "type": "string"
         },
@@ -132,6 +136,13 @@
             "null"
           ]
         },
+        "repo_name": {
+          "description": "The repository the agent works in, as the event names it. The digest\ndoes not cover it, nor `worktree`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "risk_level": {
           "anyOf": [
             {
@@ -145,6 +156,13 @@
         },
         "tool": {
           "description": "The tool it wants to use. Absent when the event has no action.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "worktree": {
+          "description": "The worktree or branch, as the event names it.",
           "type": [
             "string",
             "null"

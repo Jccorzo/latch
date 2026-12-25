@@ -49,6 +49,12 @@ const DONE_SAID_MS: u64 = 15 * MINUTE_MS;
 const SETTLE_MS: u64 = 5 * 1000;
 /// Most sessions that are kept.
 const MAX_ROWS: usize = 256;
+/// Most sub-agents and open questions a run is followed with, together. Many
+/// more than anybody runs: they come from reports, and a program that a
+/// project starts can send any number.
+const MAX_PARTS: usize = 256;
+/// Longest name of a turn or a sub-agent, in bytes.
+const MAX_NAME_LEN: usize = 256;
 /// Most turns that are over a session remembers.
 const MAX_PAST_TURNS: usize = 8;
 
@@ -187,6 +193,18 @@ impl Run {
         }
     }
 
+    /// Whether it says more of itself than is kept. Nothing of it can be left
+    /// out: the run would seem to stop while that part works.
+    fn is_too_much(&self) -> bool {
+        let turn = match &self.main {
+            Main::Turn { id, .. } => id.as_ref(),
+            Main::Idle { .. } | Main::Closed { .. } => None,
+        };
+        let asking = self.questions.iter().filter_map(|question| question.by.as_ref());
+        let mut names = turn.into_iter().chain(&self.past_turns).chain(self.subagents.keys()).chain(asking);
+        self.subagents.len() + self.questions.len() > MAX_PARTS || names.any(|name| name.len() > MAX_NAME_LEN)
+    }
+
     fn is_past(&self, turn_id: Option<&str>) -> bool {
         turn_id.is_some_and(|id| self.past_turns.iter().any(|past| past == id))
     }
@@ -314,7 +332,11 @@ impl Run {
                 if by.is_none() && !self.main_sign(turn_id, now) {
                     return;
                 }
-                self.questions.push(Question { by: by.map(str::to_owned), answered_by: *answered_by, at: now });
+                // The same again is one question, open since the first time:
+                // what answers one answers all.
+                if !self.questions.iter().any(|q| q.by.as_deref() == by && q.answered_by == *answered_by) {
+                    self.questions.push(Question { by: by.map(str::to_owned), answered_by: *answered_by, at: now });
+                }
             }
             RunReport::SubagentStarted => {
                 if let Some(id) = by.filter(|_| !matches!(self.main, Main::Closed { .. })) {
@@ -431,6 +453,18 @@ impl Runs {
         let Some(run) = run else { return self.seen(agent, now) };
         if let Some(followed) = self.row(agent, run.followed, now) {
             followed.call(agent, run.turn_id.as_deref(), now);
+            self.keep_small(&key(agent));
+        }
+    }
+
+    /// A run that says too much of itself is not known any more, until its
+    /// next prompt.
+    fn keep_small(&mut self, key: &(String, String)) {
+        let Some(row) = self.rows.get_mut(key) else { return };
+        if let Row::Followed(run) = row {
+            if run.is_too_much() {
+                *row = Row::Unproven { began: run.began, last_sign: run.last_sign };
+            }
         }
     }
 
@@ -473,7 +507,8 @@ impl Runs {
             match report {
                 RunReport::TurnStarted => {
                     self.make_room(now);
-                    self.rows.insert(key, Row::Followed(Run::new(turn_id, now)));
+                    self.rows.insert(key.clone(), Row::Followed(Run::new(turn_id, now)));
+                    self.keep_small(&key);
                     return;
                 }
                 // This end was seen, whatever was missed before.
@@ -496,6 +531,7 @@ impl Runs {
         }
         if let Some(followed) = self.row(agent, run.followed, now) {
             followed.report(agent, turn_id, report, now);
+            self.keep_small(&key);
         }
     }
 
@@ -759,6 +795,74 @@ mod tests {
         assert_eq!(began(&desk), first);
         desk.main("t2", ended(TurnEnd::Completed, &[])).wait(MINUTE_MS).main("t3", RunReport::TurnStarted);
         assert_eq!(began(&desk), desk.now);
+    }
+
+    /// Reports come from programs that a project can start. However many
+    /// agents and questions they name, the daemon keeps few, and it does not
+    /// say that somebody stopped who may still work.
+    #[test]
+    fn what_a_session_says_of_itself_is_kept_within_bounds() {
+        fn kept(desk: &Desk) -> usize {
+            let kept = |row: &Row| match row {
+                Row::Followed(run) => run.subagents.len() + run.questions.len(),
+                Row::Unproven { .. } | Row::NotFollowed { .. } => 0,
+            };
+            desk.runs.rows.values().map(kept).sum()
+        }
+        const FEW: usize = 1_000;
+        // The same question again and again is one question.
+        let mut desk = Desk::new();
+        desk.main("t1", RunReport::TurnStarted);
+        for _ in 0..5_000 {
+            desk.main("t1", asks(AnswerSign::StepEnd));
+        }
+        assert!(kept(&desk) < FEW, "{}", kept(&desk));
+        assert_eq!(desk.word(), "blocked");
+        desk.main("t1", RunReport::StepEnded);
+        assert_eq!(desk.word(), "running", "and one answer ends it");
+        // The first time of a question that nothing answers counts.
+        desk.main("t1", asks(AnswerSign::None)).wait(ANSWER_LIKELY_MS - 100);
+        desk.main("t1", asks(AnswerSign::None));
+        assert_eq!(desk.word(), "unknown");
+
+        // A name can be long too.
+        let mut desk = Desk::new();
+        desk.main("t1", RunReport::TurnStarted);
+        desk.report("t1", Some(&"a".repeat(100_000)), RunReport::SubagentStarted);
+        assert_eq!((kept(&desk), desk.word()), (0, "unknown"));
+        desk.main(&"t".repeat(100_000), RunReport::TurnStarted);
+        assert_eq!((kept(&desk), desk.word()), (0, "unknown"));
+
+        type Say = fn(&mut Desk, String);
+        let many: [(&str, Say); 3] = [
+            ("sub-agents", |desk, id| {
+                desk.report("t1", Some(&id), RunReport::SubagentStarted);
+            }),
+            ("questions", |desk, id| {
+                desk.report("t1", Some(&id), asks(AnswerSign::StepEnd));
+            }),
+            ("a list", |desk, id| {
+                let ids: Vec<String> = (0..5_000).map(|n| format!("{id}-{n}")).collect();
+                let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+                desk.main("t1", ended(TurnEnd::Completed, &ids));
+            }),
+        ];
+        for (name, say) in many {
+            let mut desk = Desk::new();
+            desk.main("t1", RunReport::TurnStarted);
+            for n in 0..2_000 {
+                say(&mut desk, format!("agent-{n}"));
+                assert!(kept(&desk) < FEW, "{name}: {}", kept(&desk));
+            }
+            assert_eq!(desk.word(), "unknown", "{name}: too many to follow");
+            desk.main("t1", ended(TurnEnd::Completed, &["agent-7"]));
+            assert_ne!(desk.settled(), "done", "{name}: one still works");
+            // The next prompt begins anew.
+            desk.main("t2", RunReport::TurnStarted);
+            assert_eq!(desk.word(), "running", "{name}");
+            desk.main("t2", ended(TurnEnd::Completed, &[]));
+            assert_eq!(desk.settled(), "done", "{name}");
+        }
     }
 
     #[test]

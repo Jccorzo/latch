@@ -895,7 +895,7 @@ test("push-registration.json: which endpoints a Web Push registration may name",
 // --------------------------------------------------------------- the card
 
 /** A state of the card, from its JSON text, as the module gives it. */
-function stateOf(wire: string): unknown {
+function stateOf(wire: string, canApprove = true): unknown {
   const { said_at_unix_ms: saidAtUnixMs, status, question, ...rest } = JSON.parse(wire) as Record<string, unknown>;
   const work: Record<string, unknown> = { type: camel(String(status)) };
   for (const [name, value] of Object.entries(rest)) {
@@ -912,9 +912,13 @@ function stateOf(wire: string): unknown {
         eventType: camel(asked.event_type!),
         expiresAtUnixMs: BigInt(asked.expires_at_unix_ms!),
         harness: asked.harness,
+        bypassMode: Boolean(asked.bypass_mode),
+        repoName: asked.repo_name,
+        worktree: asked.worktree,
         tool: asked.tool,
         riskLevel: camel(asked.risk_level!),
         actionSha256: hex(asked.action_sha256!),
+        canApprove,
         text: { type: "whole", command: asked.command, argsJson: asked.args, cwd: asked.cwd, riskReasons: asked.risk_reasons ?? [] },
       },
     };
@@ -984,6 +988,10 @@ test("card.json: a phone that followed opens nothing of an earlier step, and its
   assert.equal(latch.cardKeyToStore(held, copy), undefined);
   assert.deepEqual(latch.cardKeyToStore(later, copy), newer);
   assert.equal(latch.cardKeyToStore(held, newer), undefined);
+  // A copy that only says that it is this key is written again.
+  const damaged = JSON.parse(Buffer.from(newer).toString()) as { chain: { key: string } };
+  damaged.chain.key = "A".repeat(43);
+  assert.deepEqual(latch.cardKeyToStore(held, utf8(JSON.stringify(damaged))), copy);
   assert.equal(latch.cardKeyToStore(cardPhone(), undefined), undefined);
 });
 
@@ -999,6 +1007,31 @@ test("card.json: a question that is not what its digest covers takes no answer",
       const answer = () => atTime(now, () => latch.prepareCardDecision(phone, sealed, question.event_id, digest, kind, "biometric"));
       throwsCode(answer, "InvalidArgument", lie.name);
     }
+  }
+});
+
+test("card.json: a yes is taken only where a person sees all there is", () => {
+  const phone = cardPhone(card.held_step);
+  assert.equal(card.approvals.length, 15);
+  for (const one of card.approvals) {
+    const sealed = hex(one.sealed_hex);
+    const { question, said_at_unix_ms: now } = JSON.parse(one.text);
+    if (question.text === "whole") {
+      assert.deepEqual(latch.openCard(phone, sealed).card, present(stateOf(one.text, one.can_approve)), one.name);
+    }
+    const answer = (kind: DecisionKind) => () =>
+      atTime(now, () => latch.prepareCardDecision(phone, sealed, question.event_id, hex(question.action_sha256), kind, "biometric"));
+    if (one.can_approve) answer("approve")();
+    else throwsCode(answer("approve"), "DecisionNotAccepted", one.name);
+    answer("deny")();
+  }
+});
+
+test("card.json: which of two states counts", () => {
+  assert.equal(card.news.length, 9);
+  for (const one of card.news) {
+    const kept = one.kept_said_at_unix_ms === null ? undefined : BigInt(one.kept_said_at_unix_ms);
+    assert.equal(latch.cardNews(BigInt(one.said_at_unix_ms), kept, BigInt(one.now_unix_ms)), camel(one.news), one.name);
   }
 });
 
@@ -1134,6 +1167,7 @@ test("unknown-values.json: what a phone reads of a value it does not know", () =
 // - phone-request.json, `timestamps`: how the relay reads the header.
 // - push-registration.json, `order`: which registration the relay keeps.
 // - card.json, `reading` and `questions`: texts to seal, which only a
-//   workstation does. The Rust tests read them.
+//   workstation does. The Rust tests read them. `hidden_characters`: the list
+//   by which `approvals` is decided.
 // - identifiers.json, `generated`: identifiers the workstation and the
 //   relay make.
