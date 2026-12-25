@@ -531,7 +531,7 @@ refused.
 | Field | Required | Value |
 |:--|:--|:--|
 | `start_token` | no | The token that lets the relay start a Live Activity on this device |
-| `updates` | no | The Live Activities on show now, at most **8** (`LIVE_ACTIVITY_UPDATES_MAX`), each with `activity_id` and `token`, both required. `activity_id` is the app's name for the activity, an identifier ([00-conventions.md](00-conventions.md#identifiers)) that occurs once in the list; `token` is the token that updates this activity |
+| `updates` | no | The Live Activities on show now, at most **8** (`LIVE_ACTIVITY_UPDATES_MAX`), each with `activity_id` and `token`, both required. `activity_id` is the app's name for the activity, an identifier ([00-conventions.md](00-conventions.md#identifiers)) that occurs once in the list; `token` is the token that updates this activity. The newest stands last. A phone needs one card, and two for a moment, so a relay MAY keep only the last two up to date |
 
 Each Live Activity has an update token of its own, and the system may give it
 a new one while it runs. Because a registration replaces the earlier one as a
@@ -2008,8 +2008,10 @@ no news, and for nothing else.
   two with the same time it takes what the later answer or push said about
   "away", and the question from the one that has it: they can be the two forms of
   one state. It keeps that time also when the card is taken off, so that an old state
-  brings none back. A push with that same time brings none back either. An events
-  answer with it does, because the relay holds the state now.
+  brings none back. A push to an Android phone with that same time brings none back
+  either, because it can be late. An events answer with it does, because the relay
+  holds the state now, and so does a push to an iPhone: iOS drops one that is older
+  than what it shows, by Apple's `timestamp`.
 - **A state from the future counts for nothing.** When `said_at_unix_ms` is more than
   five minutes ahead of the phone's own clock (`MAX_CLOCK_SKEW_MS`), the phone MUST
   NOT show the state and MUST NOT keep it. Otherwise no later state would count until
@@ -2072,7 +2074,8 @@ missing needs no card any more, and the phone takes it off the card as after an
 [events answer](#how-old-a-state-is) without a state. Otherwise the question of a
 workstation whose phones were switched off would stay until its time is up. So a relay
 MUST NOT leave one out because it could not learn its state at that moment: it
-pushes nothing then, and looks again. When five are named, one that is missing has
+pushes nothing then, and looks again. After a minute of that it MAY go on without
+the missing one, so that one fault does not silence the others. When five are named, one that is missing has
 said nothing, and what the phone has of it gets old by itself. A push that ends the
 card names none: `"computers": []`. The phone then shows no question any more, also
 while the system has not taken the card away yet.
@@ -2144,7 +2147,7 @@ The priority SHOULD be `NORMAL`, because the user is shown nothing new. To
 verify: how long Android holds such a message back.
 
 - **The beginning and the end of waiting**, and that no card is needed, SHOULD go
-  without a collapse key and with a short `ttl`, 300 seconds. Google delays
+  without a collapse key. Google delays
   messages with a collapse key after the first 20: it lets one through every three
   minutes. It stores at most 100 without one for a device that is off, and with more
   it throws all of them away, the deliveries too. So a relay keeps far below that.
@@ -2152,6 +2155,9 @@ verify: how long Android holds such a message back.
   state takes the place of one that was not delivered yet, and SHOULD go every three
   minutes at the most. Google keeps four different collapse keys for a device that is
   off, so one with more workstations can miss a state.
+
+The `ttl` of both SHOULD be the same and short, 300 seconds. Otherwise a phone that was
+out of reach gets the news and not the word that took them back.
 
 A push without `l` has no time in it, so a late one looks like a new one. For all these
 reasons an app SHOULD [ask the relay](#get-v1devicesdevice_ideventsafterseq) after a

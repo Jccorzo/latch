@@ -243,8 +243,9 @@ Stated about [the card](05-phone-api.md#the-card), with no change of any message
   one that ends the card names none;
 - a question that a newer state does not repeat is over when the first request of that
   state runs out after it;
-- of two states with the same time, an events answer brings back a card that was taken
-  off, and a push does not;
+- of two states with the same time, an events answer and a push to an iPhone bring back
+  a card that was taken off, and a push to an Android phone does not;
+- the newest activity stands last in `updates`, and a relay may update only the last two;
 - a relay may hold back news that are not urgent for two minutes, and for Android for
   three; the urgent ones have no collapse key there;
 - how a push starts a card is not defined yet.
