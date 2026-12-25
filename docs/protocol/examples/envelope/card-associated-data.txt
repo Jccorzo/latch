@@ -1,0 +1,13 @@
+offset  length  field                   bytes
+     0      14  label                   6c 61 74 63 68 2f 76 31 2f 63 61 72 64 00
+    14       1  version                 01
+    15       4  step                    00 00 00 03
+    19      16  session_id              5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e 5e
+    35       4  workstation_id: length  00 00 00 1e
+    39      30  workstation_id          77 6b 73 5f 30 30 30 30 30 30 30 30 30 30 30 30
+                                        30 30 30 30 30 30 30 30 30 30 30 30 30 31
+    69       4  device_id: length       00 00 00 2c
+    73      44  device_id               64 65 76 5f 38 31 61 38 30 61 38 37 34 36 32 63
+                                        66 35 61 65 36 33 38 66 39 32 34 63 34 38 64 35
+                                        33 61 65 30 37 65 30 61 34 34 62 38
+   117          (end)

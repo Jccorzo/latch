@@ -117,6 +117,31 @@ What the adapters do not see:
 `SubagentStop`. Every tool call except `AskUserQuestion` goes to the daemon. The
 end of a run, the end of a sub-agent and "needs your attention" become notices.
 
+With Claude Code 2.1.335 or later it installs seven more, which only report:
+`UserPromptSubmit`, `PermissionRequest`, `PostToolBatch`, `SubagentStart`,
+`StopFailure`, `Interrupt` and `SessionEnd`. They answer nothing and hold nothing
+up. An older version does not know all of them, and would show a warning about its
+settings at every start, so it does not get them.
+
+#### Whether an agent works
+
+From these reports the daemon knows whether an agent works, waits for you or has
+stopped. `latch status` says it, and a phone can show it on its lock screen. It is
+said only for sessions whose every end Latch hears of: Claude Code from 2.1.335
+on, with all hooks. No other tool is followed yet. What was seen:
+
+| What happens | What Latch says |
+|:--|:--|
+| The agent works, also with a sub-agent in the background | Works |
+| Its turn ends, you press Esc or Ctrl+C, the connection to the model fails, the terminal is closed, the session is left | Stopped, a few seconds later |
+| It asks you a question, shows a plan, or asks before it changes a file | Asked something on this computer |
+| It asks before it runs a **command** | Works, and after a minute "not known". Claude Code does not report a "yes" before the command is over, so a question that is still open and a command that runs look the same |
+| Its process is killed (`kill -9`), or it gives no sign for 15 minutes | Not known since the last sign. A long command looks the same, and the next sign puts it right |
+| A server that it started goes on running after its turn | Stopped |
+| You run a command yourself with `!` | Nothing. Claude Code reports no beginning for it |
+| Another hook sends the agent on after its turn | Stopped for a moment at most, then works |
+| The daemon starts while a session runs | Not known until your next prompt in it |
+
 MCP tools that Claude Code calls are covered by the hook. They have medium risk,
 because Latch does not know what they do.
 

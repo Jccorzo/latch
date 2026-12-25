@@ -495,18 +495,30 @@ the same `h` and `ck`.
 5. `session_id = HKDF-Expand(PRK, info = "latch/v1/session-id", 16 bytes)`.
    The session identifier is not secret
    ([03-envelope.md](03-envelope.md#session-identifier)).
+6. `card_key = HKDF-Expand(PRK, info = "latch/v1/card-key", 32 bytes)`. It is
+   the first key of a chain, step 0, from which come the keys that seal how the
+   agents are, for the card on the phone's lock screen, and nothing else
+   ([03-envelope.md](03-envelope.md#the-sealed-state-of-the-card)).
 
 The info strings are the ASCII bytes shown, with no terminator.
 
 Each side then starts a session ([03-envelope.md](03-envelope.md)) with the
-two chain keys, the session identifier, both sequence counters at 0, epoch 0,
-the workstation identifier from the link, and the device identifier from the
-device description. The workstation sends with the workstation-to-phone chain and
+two chain keys, the session identifier, the card key at step 0, both sequence counters
+at 0, epoch 0, the workstation identifier from the link, and the device
+identifier from the device description. The workstation sends with the workstation-to-phone chain and
 receives with the other; the phone does the opposite.
 
 The reference implementation erases `k1`, `k2` and the 64 bytes of chain key
 material once the session is built. Noise would normally use `k1` and `k2`
 directly as transport keys; Latch does not.
+
+**A pairing made before there was a card key has none**, and it cannot get
+one: `PRK` is gone on both sides, and what they still share, the chain keys,
+has moved on differently on each. Everything else works as before. The phone
+gets no card for that workstation until it
+[pairs again](#pairing-again), and the workstation says so in `latch status`
+([06-local.md](06-local.md#status)). A pairing between an old and a new program
+gives a key to the new one only, with the same effect.
 
 ## The six-digit code
 

@@ -1,0 +1,24 @@
+{
+  "said_at_unix_ms": 1800000120000,
+  "status": "waiting_for_you",
+  "pending_count": 1,
+  "first_expires_at_unix_ms": 1800001800000,
+  "running_count": 2,
+  "work_began_at_unix_ms": 1799999400000,
+  "question": {
+    "event_id": "evt_00000000000000000000000004",
+    "event_type": "APPROVAL_REQUEST",
+    "expires_at_unix_ms": 1800001800000,
+    "harness": "example-harness",
+    "repo_name": "billing-service",
+    "worktree": "feat/webhook-retry",
+    "tool": "bash",
+    "risk_level": "MEDIUM",
+    "action_sha256": "a9c483948992fb6144c824ff22c575e343bb3815754353efb88e5123ea096c96",
+    "pre_image_tree_sha256": "2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c2c",
+    "text": "whole",
+    "command": "pnpm prisma migrate deploy",
+    "args": "{\"background\":false,\"timeout\":60}",
+    "cwd": "/src/billing-service"
+  }
+}

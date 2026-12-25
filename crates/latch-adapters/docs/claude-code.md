@@ -9,7 +9,9 @@ This file records where each fact used by `src/claude/` comes from.
 - **Observed** means "seen in a real run of Claude Code 2.1.355 on Linux on
   2026-12-22". The runs are described under [Real runs](#real-runs). An
   observation holds for that version, that system and the cases that were
-  run. It says nothing about macOS, Windows or other versions.
+  run. It says nothing about macOS, Windows or other versions. The one
+  exception is [Following a session](#following-a-session): those runs were
+  made with 2.1.358 on macOS.
 
 What neither covers is listed under [To verify](#to-verify).
 
@@ -172,15 +174,105 @@ with the real daemon, relay and test phone.
 | While a `PreToolUse` hook waits, an interactive session shows a line like `running PreToolUse hook · 3s` under the spinner, and no dialog. `Esc` ends the wait: the hook gets `SIGTERM`, the call does not run, and the session asks what to do instead. | interactive |
 | While a `PermissionRequest` hook waits, an interactive session shows its normal permission dialog at the same time. `Esc` in the dialog sends the hook `SIGTERM` and the call does not run. | interactive |
 
+## Following a session
+
+To say that an agent works, or that it stopped, the daemon has to hear of every
+way in which a turn can end. What follows was seen on 2026-12-24 with Claude
+Code 2.1.358 on macOS, in about 95 short sessions in temporary folders with
+settings of their own, driven through a pseudo-terminal. A small program stood in
+for the model, so what the "model" said was fixed. Two sessions used 2.1.334.
+
+### Which events come
+
+| What happens | Events, in order |
+|:--|:--|
+| A normal turn | `UserPromptSubmit`, `PreToolUse` and `PostToolUse` for each call, `PostToolBatch` after the calls of one step, `Stop`. All but `SessionStart` have a `prompt_id`, which names the turn |
+| `Esc` or `Ctrl+C` while the agent works | `Interrupt`, about 0.1 seconds later. No `Stop` |
+| "No" or `Esc` in a permission dialog | `Interrupt` with the reason `permission_denied`. In a sub-agent there is none: a `PostToolBatch` and a `SubagentStop` come instead |
+| "No" with a text for the agent | `PostToolBatch`, and the turn goes on |
+| The model cannot be reached | `StopFailure`. No `Stop` |
+| The terminal is closed, or `SIGTERM` | `SessionEnd` with the reason `other`, 0.3 to 0.5 seconds later. No `Stop` and no `Interrupt` |
+| `/exit`, `Ctrl+D` twice | `SessionEnd` with `prompt_input_exit` |
+| `/clear` | `SessionEnd` with `clear`, and a new session id after it |
+| `kill -9` | Nothing |
+| A command is still running in the background when the turn ends | `Stop`, with the command in `background_tasks` (`"type": "shell"`). Its end wakes the session: `UserPromptSubmit` and later `Stop` |
+| A command runs for more than two minutes | It is moved to the background, and a `Stop` follows |
+| A sub-agent in the background | `Stop` lists it in `background_tasks` while it works. `SubagentStop` still lists the one that has just stopped. Then the session is woken, as above |
+| `Esc` while a sub-agent works in the foreground | `Interrupt`, and **no** `SubagentStop` |
+| `Esc` while one works in the background | `Interrupt`. The sub-agent goes on and later wakes the session |
+| The user types a prompt while the agent works | `UserPromptSubmit` at once, with the `prompt_id` of the turn that runs. The prompt is taken in at the end of a step, or it begins a turn of its own after `Stop` or `Interrupt`. That turn has a new `prompt_id` and **no** `UserPromptSubmit` |
+| A command after `!` | No `UserPromptSubmit`. A `Stop` at the end |
+| `/compact` | `PreCompact`, and a `SubagentStop` with an empty `agent_type`. No `Stop` |
+| Another `Stop` hook sends the agent on | `Stop`, and at the end a second `Stop` with `stop_hook_active` |
+| Nothing for 60 seconds after `Stop` | `Notification` of type `idle_prompt` |
+
+### Questions
+
+`PermissionRequest` comes about 0.1 seconds after the `PreToolUse` of the same
+call, and has no `tool_use_id`. It fires in the default mode, in `auto`, and for
+`AskUserQuestion` in `bypassPermissions` mode too. Under `-p` it fires and the call
+is refused at once. Several can be open at the same time.
+
+**"Yes" has no event.** The next one comes when the call is over. So the end of a
+question can be seen for tools that end the moment they are allowed:
+`AskUserQuestion`, `ExitPlanMode`, `Edit`, `Write`, `NotebookEdit` and `Read`. For a
+command, an MCP tool or a web request it cannot: the next event comes after it ran.
+A `touch` that was allowed and a `sleep 12` that was allowed look the same as an open
+question until then. The adapter says so with each question (`answered_by`), and
+after a minute the daemon says that it does not know.
+
+### An event that Claude Code does not know
+
+`Interrupt` in the settings of version 2.1.334, which does not have it: each start of
+an interactive session shows a dialog "Settings Warning" that has to be answered. So
+the installer writes the seven events of this section only for a version that has
+them all, 2.1.335 or later (`FOLLOW_SINCE`), and `latch init` takes them away again
+when it finds an older one.
+
+### Tried with the real daemon
+
+45 sessions with the built `latch` and `latchd`, one for each row above and for
+mixtures of them. `latch status` was right in each: "at work" while the agent
+worked, "asked something" for the questions whose end can be seen, "not known" for an
+open question about a command after a minute, and "none at work" five seconds after
+the end. After `kill -9` it goes on saying "at work" until 15 minutes without a sign
+have passed; that was checked in a test with a moved clock. With 2.1.334, and with
+hooks that were missing, it named Claude Code as not followed.
+
+### To verify
+
+- Windows and Linux, for all of this section.
+- A session that runs an older Claude Code than the one on `PATH`. The version is
+  that of the program that is found, so such a session counts as followed, and its
+  interrupts are not heard. After 15 minutes it reads as not known.
+- Hooks in a managed settings file, in a plugin or given with `--settings`. The adapter
+  looks at the user's file and at the two of the project, so these sessions count as
+  not followed.
+
 ## Decisions made in this adapter
 
 - **Events.** By default the installer registers `PreToolUse`,
   `Notification`, `Stop` and `SubagentStop`, and `PreToolUse` asks the daemon
-  about every tool call. `PostToolUse` is not registered: the local protocol
-  has no message for a finished tool call, and the daemon already sees every
+  about every tool call. For a Claude Code of 2.1.335 or later it also registers
+  the events that only report ([Following a session](#following-a-session)).
+  `PostToolUse` is not registered: `PostToolBatch` says once for all calls of a
+  step that they are over, and the daemon already sees every
   call through `PreToolUse`. The handler accepts a `PostToolUse` payload and
   does nothing. See [PreToolUse or PermissionRequest](#pretooluse-or-permissionrequest)
-  for why `PermissionRequest` is handled but not registered by default.
+  for why `PermissionRequest` asks nobody by default: it reports that Claude Code
+  shows a question.
+- **No decision depends on what lies in a project.** A gating hook reads its input
+  first. Then it looks at what is good to know beside it: the version of Claude Code,
+  whether the session is followed, the repository and the branch. For that it opens
+  files that the project chose, so it opens regular files only, up to a size, and never
+  waits for a pipe or a device. Each look has a time limit, one or two and a half
+  seconds, on a thread of its own. Whatever goes wrong there, the call is
+  asked about, without the version or the branch and as a session that is not followed.
+- **A report never holds anything up.** The hook of a reporting event sends one
+  line, waits for `ok` for a moment, prints nothing and ends with 0, whatever
+  comes back. Together they start more processes: one for each prompt, each step
+  and each question. A prompt's text and a tool's result arrive in the hook's input
+  and go no further: neither the daemon nor the log gets them.
 - **Shell form away from Windows, exec form on Windows.** Away from
   Windows the command is written as one string, `<binary> hook claude`,
   quoted for a POSIX shell when the path needs it. A Claude Code that did
@@ -291,10 +383,11 @@ The adapter therefore has two ways of asking, chosen with `HookEnv::gate_on`
 and installed with `install_with`:
 
 - `GateOn::EveryToolCall` (the default). The daemon is asked from
-  `PreToolUse` for every call. `PermissionRequest` is not registered.
+  `PreToolUse` for every call. `PermissionRequest` only reports.
 - `GateOn::PermissionPrompts`. The daemon is asked from `PermissionRequest`.
   `PreToolUse` stays registered, and asks the daemon only in
-  `bypassPermissions` mode, where nothing else would.
+  `bypassPermissions` mode, where nothing else would. Sessions are not followed
+  then, because this hook cannot also report.
 
 **The default stays `EveryToolCall`**, for these reasons:
 
@@ -351,8 +444,9 @@ system, or information the documentation does not give. What was run is under
 5. **To verify:** `allow` with the unchanged input approves an `ExitPlanMode`
    plan. No run used plan mode.
 6. **To verify:** whether a `Notification` fires while `AskUserQuestion`
-   waits for an answer. If none does, the phone never learns that the agent
-   is waiting on a question. No run used that tool.
+   waits for an answer. If none does, a phone gets no notification that the
+   agent is waiting on a question. The daemon knows it from `PermissionRequest`,
+   which was seen to fire ([Questions](#questions)).
 7. **To verify:** the input field names of the `Monitor` tool. Its command
    line is not copied into `command`; it is still inside `args`.
 8. **To verify:** `PreToolUse` does not fire for `@` file mentions, for
@@ -369,7 +463,8 @@ system, or information the documentation does not give. What was run is under
 11. **To verify:** payloads from older Claude Code versions. Every field
     except `hook_event_name` is optional in the parser, but only 2.1.355 was
     run.
-12. **To verify:** macOS. Nothing here was run on a Mac.
+12. **To verify:** macOS. Only [Following a session](#following-a-session) was
+    run on a Mac, and the hooks with it.
 13. **To verify:** Windows. Nothing here was run on Windows; the code is
     only compiled and linted for that target. Not known: that Claude Code
     on Windows starts an exec-form command as documented and passes the
@@ -391,11 +486,10 @@ system, or information the documentation does not give. What was run is under
     2.1.355 lists `manual` where the hook input says `default`. Only
     `default` and `bypassPermissions` were seen in hook input.
 17. **To verify:** `PermissionRequest` does not fire in `bypassPermissions`
-    mode, does not fire for a call one of the user's allow rules covers, and
-    does fire for a call made by a subagent. In the one bypass run and the
-    one subagent run, Latch denied the call at `PreToolUse`, so the
-    permission step was never reached. `GateOn::PermissionPrompts` depends
-    on the first of these.
+    mode for a command, and does not fire for a call one of the user's allow
+    rules covers. Seen on macOS with 2.1.358: it does fire in that mode for
+    `AskUserQuestion`, and for a call made by a subagent.
+    `GateOn::PermissionPrompts` depends on the first of these.
 
 ## Sample payloads
 
@@ -408,7 +502,8 @@ ids and agent ids with fixed made-up values, replaced the project directory
 with `/home/dev/src/latch-verify` and the transcript paths with made-up
 paths, and replaced the text of replies with `(text removed)`. Field names, field
 order, value types, tool inputs and message texts of notifications are as
-sent.
+sent. The files marked 2.1.358 were captured on macOS on 2026-12-24, with a
+program in place of the model, and went the same way.
 
 **Written by hand** files have no `captured_` in the name. "Verified" means
 every field name and value type matches an example or a field table on the
@@ -431,10 +526,19 @@ page shows no complete payload of this kind, so the combination is a guess.
 | `captured_notification_permission_prompt.json` | `Notification`, `permission_prompt` | Captured, 2.1.355, interactive |
 | `captured_notification_idle_prompt.json` | `Notification`, `idle_prompt` | Captured, 2.1.355, interactive |
 | `captured_stop.json` | `Stop` | Captured, 2.1.355 |
-| `captured_subagent_start.json` | `SubagentStart`, which the adapter ignores | Captured, 2.1.355 |
+| `captured_subagent_start.json` | `SubagentStart` | Captured, 2.1.355 |
 | `captured_subagent_stop.json` | `SubagentStop` | Captured, 2.1.355 |
 | `captured_session_start.json` | `SessionStart`, which the adapter ignores | Captured, 2.1.355 |
-| `captured_session_end.json` | `SessionEnd`, which the adapter ignores | Captured, 2.1.355 |
+| `captured_session_end.json` | `SessionEnd` | Captured, 2.1.355 |
+| `captured_user_prompt_submit.json` | `UserPromptSubmit` | Captured, 2.1.358 |
+| `captured_post_tool_batch.json` | `PostToolBatch` | Captured, 2.1.358 |
+| `captured_permission_request_question.json` | `PermissionRequest`, `AskUserQuestion` | Captured, 2.1.358 |
+| `captured_interrupt.json` | `Interrupt`, after `Esc` | Captured, 2.1.358 |
+| `captured_interrupt_permission_denied.json` | `Interrupt`, after "No" in a permission dialog | Captured, 2.1.358 |
+| `captured_stop_failure.json` | `StopFailure` | Captured, 2.1.358 |
+| `captured_stop_background_shell.json` | `Stop`, while a command runs in the background | Captured, 2.1.358 |
+| `captured_stop_background_subagent.json` | `Stop`, while a subagent works in the background | Captured, 2.1.358 |
+| `captured_subagent_stop_background.json` | `SubagentStop` of that subagent | Captured, 2.1.358 |
 | `pre_tool_use_bash.json` | `PreToolUse`, `Bash` | Written by hand. Verified. Also used by the daemon's tests |
 | `pre_tool_use_edit_bypass.json` | `PreToolUse`, `Edit`, in `bypassPermissions` mode | Written by hand. Assumed. Also used by the daemon's tests |
 | `pre_tool_use_mcp.json` | `PreToolUse`, an MCP tool, with `mcp_server` | Written by hand. Assumed |

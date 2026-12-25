@@ -135,7 +135,9 @@ everything, and only the deny rules that can still be read apply.
 
 **6. Check the rules** as described below.
 
-**7. Install the hooks** with `latch init`, and start Claude Code again.
+**7. Install the hooks** with `latch init`, and start Claude Code again. A
+`PermissionRequest` hook of Latch that you added by hand only reports now: the
+question goes to the phone from `PreToolUse`.
 
 **8. Clean up Claude Code's rules.** Remove `ask` rules that Latch covers, or
 you are asked twice. Make wide `allow` rules narrower. Leave `deny` rules.

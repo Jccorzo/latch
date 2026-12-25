@@ -1,0 +1,92 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "How much of a request a card holds. Nothing is ever cut: a text is here\nwhole, or the value says that it is not.",
+  "oneOf": [
+    {
+      "description": "The whole action: with `tool` these are the members its digest\ncovers, nothing in them was replaced or cut, and the event holds no\ndiff. What the event has beside it and a card does not is in\n`docs/protocol/05-phone-api.md`, \"The question\". **Only here may a\nphone offer to let the action run**, and only when\n[`CardRequest::can_approve`] says so.",
+      "properties": {
+        "args": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "risk_reasons": {
+          "description": "Why the action has its risk level.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "text": {
+          "const": "whole",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The command, and there is more to read in the event.",
+      "properties": {
+        "command": {
+          "type": "string"
+        },
+        "text": {
+          "const": "command",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "command"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "The file, and there is more to read in the event.",
+      "properties": {
+        "path": {
+          "type": "string"
+        },
+        "text": {
+          "const": "path",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "path"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Neither: it does not fit, or it is no command and no file.",
+      "properties": {
+        "text": {
+          "const": "not_here",
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    }
+  ],
+  "title": "CardText"
+}

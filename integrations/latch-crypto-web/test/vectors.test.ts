@@ -34,6 +34,7 @@ const notice = vectors("notice.json");
 const blob = vectors("blob.json");
 const identifiers = vectors("identifiers.json");
 const push = vectors("push-registration.json");
+const card = vectors("card.json");
 const pushBody = vectors("push-body.json");
 const digests = vectors("action-digest.json");
 const unknown = vectors("unknown-values.json");
@@ -828,6 +829,11 @@ function registration(wire: Record<string, unknown>): PushRegistration {
   for (const [name, value] of Object.entries(rest)) {
     fields[camel(name)] = name === "p256dh" || name === "auth" ? bytes(value) : value;
   }
+  // For Android the app says yes or no, and the wire has an empty object or
+  // nothing. Anything else goes to the module as it is.
+  if (service === "fcm" && ["{}", undefined].includes(JSON.stringify(fields.liveActivity))) {
+    fields.liveActivity = fields.liveActivity !== undefined;
+  }
   // The one member that is an object: its members get their names too.
   // `updates` is required here, and may be left out on the wire.
   if (typeof fields.liveActivity === "object" && fields.liveActivity !== null) {
@@ -883,6 +889,191 @@ test("push-registration.json: which endpoints a Web Push registration may name",
   assert.equal(push.endpoint_rejections.length, 26);
   for (const refused of push.endpoint_rejections) {
     throwsCode(() => latch.pushTokenRequest(device.device_id, withEndpoint(refused.text)), "InvalidArgument", refused.description);
+  }
+});
+
+// --------------------------------------------------------------- the card
+
+/** A state of the card, from its JSON text, as the module gives it. */
+function stateOf(wire: string, canApprove = true): unknown {
+  const { said_at_unix_ms: saidAtUnixMs, status, question, ...rest } = JSON.parse(wire) as Record<string, unknown>;
+  const work: Record<string, unknown> = { type: camel(String(status)) };
+  for (const [name, value] of Object.entries(rest)) {
+    work[camel(name)] = name.endsWith("_unix_ms") ? BigInt(value as number) : value;
+  }
+  if (question === "not_here") work.question = { type: "notHere" };
+  if (typeof question === "object" && question !== null) {
+    const asked = question as Record<string, string & string[]>;
+    assert.equal(asked.text, "whole", "the one question in `sealed`");
+    work.question = {
+      type: "asked",
+      request: {
+        eventId: asked.event_id,
+        eventType: camel(asked.event_type!),
+        expiresAtUnixMs: BigInt(asked.expires_at_unix_ms!),
+        harness: asked.harness,
+        bypassMode: Boolean(asked.bypass_mode),
+        repoName: asked.repo_name,
+        worktree: asked.worktree,
+        tool: asked.tool,
+        riskLevel: camel(asked.risk_level!),
+        actionSha256: hex(asked.action_sha256!),
+        canApprove,
+        text: { type: "whole", command: asked.command, argsJson: asked.args, cwd: asked.cwd, riskReasons: asked.risk_reasons ?? [] },
+      },
+    };
+  }
+  return { saidAtUnixMs: BigInt(saidAtUnixMs as number), work };
+}
+
+/** `value` without the members that are `undefined`, as the module leaves them out. */
+function present<T>(value: T): T {
+  if (Array.isArray(value)) return value.map(present) as T;
+  if (typeof value !== "object" || value === null || value instanceof Uint8Array) return value;
+  return Object.fromEntries(Object.entries(value).filter(([, inner]) => inner !== undefined).map(([name, inner]) => [name, present(inner)])) as T;
+}
+
+/** The phone of card.json, at one of its steps, or without a card key. */
+const cardPhone = (step?: number) =>
+  stateFrom({
+    decisionPublicKey,
+    identityKey: new Uint8Array(32).fill(9),
+    workstationId: card.workstation_id,
+    deviceId: card.device_id,
+    sessionId: hex(card.session_id_hex),
+    sendKey: new Uint8Array(32).fill(1),
+    recvKey: new Uint8Array(32).fill(2),
+    ...(step !== undefined && {
+      cardChain: { step, key: hex(card.steps.find((keys: Vectors) => keys.step === step).chain_key_hex) },
+    }),
+  });
+
+test("card.json: every state opens with the pairing's card key, and nothing else does", () => {
+  const phone = cardPhone(card.held_step);
+  const key = latch.cardKey(phone)!;
+  assert.equal(card.sealed.length, 12);
+  for (const state of card.sealed) {
+    const sealed = hex(state.sealed_hex);
+    const opened = latch.openCardState(key, sealed);
+    assert.deepEqual(opened, present(stateOf(state.text)), state.name);
+    // Any number of times: who draws the card only reads.
+    assert.deepEqual(latch.openCardState(key, sealed), opened);
+    // The app gets a new state to store when the key moved on, with the key
+    // of that very step in it.
+    const { card: read, newState } = latch.openCard(phone, sealed);
+    assert.deepEqual(read, opened, state.name);
+    assert.equal(newState !== undefined, state.step > card.held_step, state.name);
+    if (newState !== undefined) assert.deepEqual(latch.cardKey(newState), latch.cardKey(cardPhone(state.step)), state.name);
+  }
+  assert.equal(card.rejections.length, 16);
+  for (const refused of card.rejections) {
+    const codes: Record<string, LatchErrorCode> = { authentication: "AuthenticationFailed", too_old: "TooOld", too_far_ahead: "TooFarAhead" };
+    const code = codes[refused.expected_error.split(":")[0]] ?? "MalformedEnvelope";
+    throwsCode(() => latch.openCardState(key, hex(refused.sealed_hex)), code, refused.name);
+    throwsCode(() => latch.openCard(phone, hex(refused.sealed_hex)), code, refused.name);
+  }
+  // A pairing from before there was a card has no key, and that is no error.
+  assert.equal(latch.cardKey(cardPhone()), undefined);
+  // The session state is no card key.
+  throwsCode(() => latch.openCardState(phone, hex(card.sealed[0].sealed_hex)), "InvalidState");
+});
+
+test("card.json: a phone that followed opens nothing of an earlier step, and its copy of the key never goes back", () => {
+  const [held, later] = [cardPhone(card.held_step), cardPhone(card.held_step + 1)];
+  const [copy, newer] = [latch.cardKey(held)!, latch.cardKey(later)!];
+  const recorded = hex(card.sealed[0].sealed_hex);
+  throwsCode(() => latch.openCard(later, recorded), "TooOld");
+  throwsCode(() => latch.openCardState(newer, recorded), "TooOld");
+  assert.deepEqual(latch.cardKeyToStore(held, undefined), copy);
+  assert.equal(latch.cardKeyToStore(held, copy), undefined);
+  assert.deepEqual(latch.cardKeyToStore(later, copy), newer);
+  assert.equal(latch.cardKeyToStore(held, newer), undefined);
+  // A copy that only says that it is this key is written again.
+  const damaged = JSON.parse(Buffer.from(newer).toString()) as { chain: { key: string } };
+  damaged.chain.key = "A".repeat(43);
+  assert.deepEqual(latch.cardKeyToStore(held, utf8(JSON.stringify(damaged))), copy);
+  assert.equal(latch.cardKeyToStore(cardPhone(), undefined), undefined);
+});
+
+test("card.json: a question that is not what its digest covers takes no answer", () => {
+  const phone = cardPhone(card.held_step);
+  assert.equal(card.false_questions.length, 7);
+  for (const lie of card.false_questions) {
+    const sealed = hex(lie.sealed_hex);
+    assert.deepEqual(latch.openCard(phone, sealed).card, present(stateOf(lie.reads_as)), lie.name);
+    const { question, said_at_unix_ms: now } = JSON.parse(lie.text);
+    const digest = question.action_sha256 === undefined ? undefined : hex(question.action_sha256);
+    for (const kind of ["approve", "deny"] as const) {
+      const answer = () => atTime(now, () => latch.prepareCardDecision(phone, sealed, question.event_id, digest, kind, "biometric"));
+      throwsCode(answer, "InvalidArgument", lie.name);
+    }
+  }
+});
+
+test("card.json: a yes is taken only where a person sees all there is", () => {
+  const phone = cardPhone(card.held_step);
+  assert.equal(card.approvals.length, 15);
+  for (const one of card.approvals) {
+    const sealed = hex(one.sealed_hex);
+    const { question, said_at_unix_ms: now } = JSON.parse(one.text);
+    if (question.text === "whole") {
+      assert.deepEqual(latch.openCard(phone, sealed).card, present(stateOf(one.text, one.can_approve)), one.name);
+    }
+    const answer = (kind: DecisionKind) => () =>
+      atTime(now, () => latch.prepareCardDecision(phone, sealed, question.event_id, hex(question.action_sha256), kind, "biometric"));
+    if (one.can_approve) answer("approve")();
+    else throwsCode(answer("approve"), "DecisionNotAccepted", one.name);
+    answer("deny")();
+  }
+});
+
+test("card.json: which of two states counts", () => {
+  assert.equal(card.news.length, 9);
+  for (const one of card.news) {
+    const kept = one.kept_said_at_unix_ms === null ? undefined : BigInt(one.kept_said_at_unix_ms);
+    assert.equal(latch.cardNews(BigInt(one.said_at_unix_ms), kept, BigInt(one.now_unix_ms)), camel(one.news), one.name);
+  }
+});
+
+test("card.json: an answer on the card is the decision the event itself gives", () => {
+  const state = cardPhone(card.held_step);
+  const sealed = hex(card.sealed.find((one: Vectors) => one.name === "waiting_for_you_full").sealed_hex);
+  const { event, full_text } = card.questions.find((question: Vectors) => question.name === "whole");
+  const { event_id: eventId, integrity } = JSON.parse(event) as { event_id: string; integrity: { action_sha256: string } };
+  const digest = hex(integrity.action_sha256);
+  const now: number = JSON.parse(full_text).said_at_unix_ms;
+  const same = <T>(work: () => T): T => withRandom((bytes) => bytes.fill(0x0d), () => atTime(now, work));
+  for (const kind of ["approve", "deny"] as const) {
+    const fromCard = same(() => latch.prepareCardDecision(state, sealed, eventId, digest, kind, "deviceUnlocked"));
+    const fromEvent = same(() => latch.prepareDecision(state, event, kind, { userPresence: "deviceUnlocked" }));
+    assert.equal(toHex(fromCard.signingInput), toHex(fromEvent.signingInput), kind);
+  }
+  const answer = (from: Uint8Array, id: string, kind: DecisionKind, at = now, shown: Uint8Array | undefined = digest) => () =>
+    atTime(at, () => latch.prepareCardDecision(state, from, id, shown, kind, "deviceUnlocked"));
+  throwsCode(answer(sealed, "evt_other", "approve"), "InvalidArgument", "another event than the card asks about");
+  throwsCode(answer(sealed, eventId, "approve", now, new Uint8Array(32)), "InvalidArgument", "another action than the button was drawn for");
+  throwsCode(answer(sealed, eventId, "steer"), "DecisionNotAccepted", "an answer a card does not take");
+  throwsCode(answer(sealed, eventId, "deny", JSON.parse(full_text).first_expires_at_unix_ms + 1), "EventExpired");
+  for (const name of ["waiting_for_you_short", "running_full"]) {
+    const other = hex(card.sealed.find((one: Vectors) => one.name === name).sealed_hex);
+    throwsCode(answer(other, eventId, "deny"), "InvalidArgument", `${name} asks nothing`);
+  }
+});
+
+test("card.json: a push about the card is read, and another one is not", () => {
+  assert.equal(card.pushes.length, 3);
+  for (const example of card.pushes) {
+    const read = latch.parseCardPush(utf8(example.json));
+    assert.equal(read.deviceId, example.device_id, example.name);
+    assert.equal(read.entry === undefined ? null : toHex(read.entry.state), example.state_hex, example.name);
+    const away = example.away_since_unix_ms === null ? undefined : BigInt(example.away_since_unix_ms);
+    assert.equal(read.entry?.awaySinceUnixMs, away, example.name);
+    // It is no delivery: nobody can take it for an event.
+    throwsCode(() => latch.parsePushBody(utf8(example.json)), "InvalidArgument", example.name);
+  }
+  assert.equal(card.push_rejections.length, 5);
+  for (const refused of card.push_rejections) {
+    throwsCode(() => latch.parseCardPush(utf8(refused.json)), "InvalidArgument", refused.name);
   }
 });
 
@@ -975,5 +1166,8 @@ test("unknown-values.json: what a phone reads of a value it does not know", () =
 //   the agent.
 // - phone-request.json, `timestamps`: how the relay reads the header.
 // - push-registration.json, `order`: which registration the relay keeps.
+// - card.json, `reading` and `questions`: texts to seal, which only a
+//   workstation does. The Rust tests read them. `hidden_characters`: the list
+//   by which `approvals` is decided.
 // - identifiers.json, `generated`: identifiers the workstation and the
 //   relay make.

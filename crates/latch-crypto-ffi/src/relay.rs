@@ -13,6 +13,7 @@ use latch_proto::phone::{
 use latch_proto::push::{PushBody as ProtoPushBody, PushKind as ProtoPushKind};
 use latch_proto::relay::{AfterRefusal, DeliveryKind as ProtoDeliveryKind, ErrorCode};
 
+use crate::card::CardEntry;
 use crate::error::{guard, LatchError};
 use crate::keys::auth_identity;
 use crate::pairing::PushRegistration;
@@ -419,8 +420,6 @@ pub enum DeliveryKind {
     Alert,
     /// A silent push.
     Background,
-    /// A Live Activity update only.
-    LiveActivity,
 }
 
 /// What an entry of the relay's list is.
@@ -488,6 +487,12 @@ pub struct EventsResponse {
     /// `check_session_broken` before believing it: the relay repeats it in
     /// every answer, and anyone can write one.
     pub session_broken: Option<Vec<u8>>,
+    /// The newest state for the card, when the phone's registration asks for
+    /// the card and the workstation needs one. It takes the place of the one
+    /// the app has, unless that one is newer
+    /// (`CardState.said_at_unix_ms`). Absent: this workstation needs no
+    /// card.
+    pub card: Option<CardEntry>,
 }
 
 /// Reads the body of the relay's answer to [`events_request`].
@@ -511,6 +516,7 @@ pub fn parse_events_response(body: Vec<u8>) -> Result<EventsResponse, LatchError
             more: response.more,
             pairing_reveal: response.pairing_reveal,
             session_broken,
+            card: response.live_activity.map(CardEntry::from_proto),
         })
     })
 }
@@ -530,7 +536,6 @@ impl From<QueuedEvent> for QueuedEntry {
             kind: match queued.kind {
                 ProtoDeliveryKind::Alert => DeliveryKind::Alert,
                 ProtoDeliveryKind::Background => DeliveryKind::Background,
-                ProtoDeliveryKind::LiveActivity => DeliveryKind::LiveActivity,
             },
             expires_at_unix_ms: queued.expires_at_unix_ms,
             envelope: Some(queued.ciphertext).filter(|envelope| !envelope.is_empty()),

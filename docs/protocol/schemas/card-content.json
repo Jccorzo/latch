@@ -1,0 +1,46 @@
+{
+  "$defs": {
+    "CardComputer": {
+      "description": "One workstation in a [`CardContent`].",
+      "properties": {
+        "away_since_unix_ms": {
+          "description": "Present while the workstation is away: its connection ended, or\nnothing came on it for [`AWAY_AFTER_MS`]. The value is when the relay\nlast heard from it, by the relay's clock. The relay's word, which\nnothing proves.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "device_id": {
+          "description": "The phone's identifier in the pairing with this workstation. It\nselects the key that opens the state.",
+          "type": "string"
+        },
+        "state": {
+          "description": "The sealed state, base64url: [`SEALED_CARD_FULL_LEN`] or\n[`SEALED_CARD_SHORT_LEN`] bytes. In the events answer and in a push\nfor Android it is the full form.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "device_id",
+        "state"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "What a push to a card of the iPhone holds: the `content-state` of an APNs\npush of type `liveactivity`. One card stands for every workstation of the\nphone, so it holds the newest entry of each, [`CARD_COMPUTERS_MAX`] at\nthe most.\n\nOne of them is in the full form, the others in the short one. The full\none is the workstation whose event for this phone has been open longest,\nwhich the relay knows from `event.send` and `event.resolved`; without\nany open event, the one with the newest state. So the question on the\ncard changes only when the one on show is over.",
+  "properties": {
+    "computers": {
+      "items": {
+        "$ref": "#/$defs/CardComputer"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "computers"
+  ],
+  "title": "CardContent",
+  "type": "object"
+}

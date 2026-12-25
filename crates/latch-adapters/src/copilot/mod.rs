@@ -200,6 +200,7 @@ impl Harness for Copilot {
                         action: ActionInput { tool, command, args, cwd: input.cwd },
                         capabilities: CAPABILITIES,
                         diff: None,
+                        run: None,
                     },
                 }))
             }

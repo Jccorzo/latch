@@ -22,6 +22,7 @@ use latch_crypto::keys::{random_bytes, AgreementKeypair, SigningIdentity};
 use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowed, sign_session_broken};
 use latch_crypto::session::{EnvelopeHeader, Role, Session};
 use latch_crypto::CryptoError;
+use latch_proto::card::{CardNews, CardRequest, CardState};
 use latch_proto::command::{
     Command, CommandKind, CommandOutcome, CommandRefusal, SignedCommand, MAX_COMMAND_LIFETIME_MS,
 };
@@ -110,6 +111,23 @@ pub enum Item {
     /// The relay handed out a "session broken" notice that does not count.
     /// It is ignored.
     NoticeIgnored { why: CryptoError },
+    /// The relay handed out a state for the card that did not open. The
+    /// card shows nothing of it.
+    CardFailed { why: CryptoError },
+    /// The relay handed out a state for the card that lies too far in the
+    /// future by this phone's clock. The card shows nothing of it.
+    CardClocksDiffer { said_at_unix_ms: u64 },
+}
+
+/// What this phone's card shows about its workstation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Card {
+    /// How the agents are, as the workstation said it.
+    pub state: CardState,
+    /// Since when the workstation is away. The relay's word.
+    pub away_since_unix_ms: Option<u64>,
+    /// The state as the relay handed it out, still sealed.
+    pub sealed: Vec<u8>,
 }
 
 /// Result of [`TestPhone::poll`].
@@ -119,6 +137,9 @@ pub struct Poll {
     /// [`TestPhone::is_paired`] is the workstation's own, encrypted word.
     pub paired: bool,
     pub items: Vec<Item>,
+    /// `None` when there is no card for this workstation: the phone does not
+    /// want one ([`TestPhone::want_card`]), or none is needed.
+    pub card: Option<Card>,
 }
 
 /// The parts of a decision that depend on its kind.
@@ -158,6 +179,33 @@ pub struct TestPhone {
     auth_key: SigningIdentity,
     decision_key: SoftwareDecisionKey,
     client: RelayClient,
+    card: KeptCard,
+}
+
+/// What the phone keeps of the card, for as long as it runs.
+#[derive(Debug, Clone, Default)]
+struct KeptCard {
+    /// What the card shows. `None`: there is no card.
+    shown: Option<Card>,
+    /// When the newest state was said that it took. It outlives the card: an
+    /// older state must not bring one back.
+    said_at_unix_ms: Option<u64>,
+}
+
+impl KeptCard {
+    /// Takes a state that opened, by the rule of [`CardNews`].
+    fn take(&mut self, card: Card, now: u64) -> CardNews {
+        let said = card.state.said_at_unix_ms;
+        let news = CardNews::of(said, self.said_at_unix_ms, now);
+        match (news, &mut self.shown) {
+            (CardNews::Newer, _) | (CardNews::Same, None) => {
+                *self = KeptCard { shown: Some(card), said_at_unix_ms: Some(said) };
+            }
+            (CardNews::Same, Some(shown)) => shown.away_since_unix_ms = card.away_since_unix_ms,
+            (CardNews::Older | CardNews::ClocksDiffer, _) => {}
+        }
+        news
+    }
 }
 
 /// How long [`TestPhone::pair`] waits for the workstation's revealed value.
@@ -244,7 +292,8 @@ impl TestPhone {
             push: Some(PushRegistration::None),
         };
         client.post_json(&path, &request, None)?;
-        let phone = TestPhone { store, state, session: response.session, auth_key, decision_key, client };
+        let card = KeptCard::default();
+        let phone = TestPhone { store, state, session: response.session, auth_key, decision_key, client, card };
         // No code yet. The workstation reveals its value once it has read
         // the handshake; the code needs that value, and the value must be
         // the one the link committed to.
@@ -290,6 +339,7 @@ impl TestPhone {
             auth_key: SigningIdentity::from_bytes(&key(&state.auth_secret)?),
             decision_key: SoftwareDecisionKey::from_bytes(&key(&state.decision_secret)?)?,
             client: RelayClient::new(&state.relay),
+            card: KeptCard::default(),
             store,
             state,
         })
@@ -430,7 +480,48 @@ impl TestPhone {
         if state.pending.len() != self.state.pending.len() {
             self.commit(state, self.session.clone())?;
         }
-        Ok(Poll { paired: response.paired, items })
+        match response.live_activity.map(|entry| (self.open_card(&entry.state), entry)) {
+            Some((Ok(state), entry)) => {
+                let said_at_unix_ms = state.said_at_unix_ms;
+                let card = Card { state, away_since_unix_ms: entry.away_since_unix_ms, sealed: entry.state };
+                if self.card.take(card, unix_ms()) == CardNews::ClocksDiffer {
+                    items.push(Item::CardClocksDiffer { said_at_unix_ms });
+                }
+            }
+            // No news. The card goes on with what it has.
+            Some((Err(Error::Crypto(why)), _)) => items.push(Item::CardFailed { why }),
+            Some((Err(error), _)) => return Err(error),
+            // The answer is complete: no card is needed.
+            None => self.card.shown = None,
+        }
+        Ok(Poll { paired: response.paired, items, card: self.card.shown.clone() })
+    }
+
+    /// Opens a sealed state for the card, in either form. When it was sealed
+    /// with a later key than this phone holds, the phone takes that one and
+    /// forgets its own, on disk too, before the state is shown: states from
+    /// before do not open any more.
+    pub fn open_card(&mut self, sealed: &[u8]) -> Result<CardState> {
+        let opened = self.session.card_key().ok_or(CryptoError::Authentication)?.open(sealed)?;
+        let mut session = self.session.clone();
+        if session.follow_card_key(&opened)? {
+            self.commit(self.state.clone(), session)?;
+        }
+        Ok(opened.state)
+    }
+
+    /// The step of the key for the card that this phone holds. `None`: it was
+    /// paired before there was one.
+    pub fn card_step(&self) -> Option<u32> {
+        self.session.card_key().map(|key| key.step())
+    }
+
+    /// Tells the relay whether this phone wants the card. It registers for
+    /// no push: the state comes with [`TestPhone::poll`].
+    pub fn want_card(&self, wanted: bool) -> Result<()> {
+        let push = PushRegistration::Fcm { token: None, app_id: None, live_activity: wanted };
+        let path = format!("/v1/devices/{}/push-token", path_segment(&self.state.device_id)?);
+        self.client.put_json(&path, &push, &self.signer())
     }
 
     /// Handles the body of a push, as an app's push handler would, and
@@ -620,17 +711,51 @@ impl TestPhone {
         kind: DecisionKind,
         options: DecideOptions,
     ) -> Result<(SignedDecision, Vec<u8>)> {
+        let integrity = &event.integrity;
+        self.seal_about(&event.event_id, integrity.action_sha256, integrity.pre_image_tree_sha256, kind, options)
+    }
+
+    /// Decides from the card: with what [`CardRequest`] holds and nothing
+    /// else. It makes the decision [`TestPhone::decide`] makes. The digest is
+    /// computed from the action as it stands on the card.
+    ///
+    /// A yes that a card must not offer ([`CardRequest::can_approve`]) is not
+    /// signed. No workstation can tell where a decision was made, so nobody
+    /// but the phone can hold to this.
+    pub fn decide_on_card(
+        &mut self,
+        asked: &CardRequest,
+        kind: DecisionKind,
+        options: DecideOptions,
+    ) -> Result<SignedDecision> {
+        if kind != DecisionKind::Deny && !(kind == DecisionKind::Approve && asked.can_approve()) {
+            return Err(Error::NotOnTheCard);
+        }
+        let (action, pre_image) = (asked.digest_to_sign(), asked.pre_image_tree_sha256);
+        let (signed, envelope) = self.seal_about(&asked.event_id, action, pre_image, kind, options)?;
+        self.send_envelope(&asked.event_id, envelope)?;
+        Ok(signed)
+    }
+
+    fn seal_about(
+        &mut self,
+        event_id: &str,
+        action_sha256: Option<[u8; 32]>,
+        pre_image_tree_sha256: Option<[u8; 32]>,
+        kind: DecisionKind,
+        options: DecideOptions,
+    ) -> Result<(SignedDecision, Vec<u8>)> {
         let decision = Decision {
-            event_id: event.event_id.clone(),
-            workstation_id: event.workstation.id.clone(),
+            event_id: event_id.to_owned(),
+            workstation_id: self.state.workstation_id.clone(),
             device_id: self.state.device_id.clone(),
             decision: kind,
             steer_text: options.steer_text,
             pattern_grant: options.pattern_grant,
             edited_args: options.edited_args,
             comments: options.comments,
-            action_sha256: event.integrity.action_sha256,
-            pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
+            action_sha256,
+            pre_image_tree_sha256,
             decided_at_unix_ms: unix_ms(),
             nonce: random_bytes::<16>().to_vec(),
             user_presence: options.presence,
@@ -738,4 +863,39 @@ fn open_message(
     let identity_key: [u8; 32] = identity_key.try_into().map_err(|_| CryptoError::MessageSignature)?;
     let plaintext = session.open_signed(envelope, &identity_key)?;
     serde_json::from_slice(&plaintext).map_err(|e| OpenError::Message(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use latch_proto::card::CardWork;
+    use latch_proto::phone::MAX_CLOCK_SKEW_MS;
+
+    use super::*;
+
+    #[test]
+    fn the_card_keeps_the_newest_state_and_none_from_the_future() {
+        const NOW: u64 = 1_800_000_000_000;
+        let card = |said_at_unix_ms: u64, away_since_unix_ms: Option<u64>| Card {
+            state: CardState { said_at_unix_ms, work: CardWork::Done { since_unix_ms: 1 } },
+            away_since_unix_ms,
+            sealed: Vec::new(),
+        };
+        let mut kept = KeptCard::default();
+        assert_eq!(kept.take(card(NOW + MAX_CLOCK_SKEW_MS + 1, None), NOW), CardNews::ClocksDiffer);
+        assert!(kept.shown.is_none());
+        assert_eq!(kept.take(card(NOW, None), NOW), CardNews::Newer);
+        assert_eq!(kept.take(card(NOW, Some(7)), NOW), CardNews::Same);
+        assert_eq!(kept.shown, Some(card(NOW, Some(7))));
+        assert_eq!(kept.take(card(NOW - 1, None), NOW), CardNews::Older);
+        assert_eq!(kept.take(card(NOW + MAX_CLOCK_SKEW_MS + 1, None), NOW), CardNews::ClocksDiffer);
+        assert_eq!(kept.shown, Some(card(NOW, Some(7))));
+        // Taken off, and an old one does not bring it back.
+        kept.shown = None;
+        assert_eq!(kept.take(card(NOW - 1, None), NOW), CardNews::Older);
+        assert!(kept.shown.is_none());
+        assert_eq!(kept.take(card(NOW, None), NOW), CardNews::Same);
+        assert!(kept.shown.is_some());
+        // The phone's clock was an hour ahead when it took that one.
+        assert_eq!(kept.take(card(NOW - 3_600_000, None), NOW - 3_600_000), CardNews::Newer);
+    }
 }

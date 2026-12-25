@@ -11,8 +11,8 @@
 //! so the WebAssembly module holds none of UniFFI's exported symbols, and
 //! for `wasm32-unknown-unknown`, which has no system clock, it uses the
 //! forms that take the time as an argument ([`sign_request_at`],
-//! [`prepare_decision_at`], [`finish_decision_at`], [`prepare_stop_at`],
-//! [`finish_command_at`]).
+//! [`prepare_decision_at`], [`prepare_card_decision_at`],
+//! [`finish_decision_at`], [`prepare_stop_at`], [`finish_command_at`]).
 //!
 //! How the surface is shaped:
 //!
@@ -36,6 +36,7 @@
 uniffi::setup_scaffolding!();
 
 mod blob;
+mod card;
 mod clock;
 mod command;
 mod decision;
@@ -49,6 +50,12 @@ mod signature;
 mod state;
 
 pub use blob::open_blob;
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+pub use card::prepare_card_decision;
+pub use card::{
+    card_key, card_key_to_store, card_news, open_card, open_card_state, parse_card_push, prepare_card_decision_at,
+    CardEntry, CardNews, CardPush, CardQuestion, CardRequest, CardState, CardText, CardWork, OpenedCard,
+};
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use command::{finish_command, prepare_stop};
 pub use command::{

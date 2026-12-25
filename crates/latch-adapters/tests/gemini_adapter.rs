@@ -256,7 +256,7 @@ mod hook {
         let (result, operations) = exchange(&fixture("after_agent.json"), kit::allow());
         result.assert_silent();
         match operations.as_slice() {
-            [Operation::Notify { agent, notice: Notice::RunComplete { summary }, capabilities }] => {
+            [Operation::Notify { agent, notice: Notice::RunComplete { summary }, capabilities, .. }] => {
                 assert_eq!(*capabilities, harness::CAPABILITIES);
                 assert_eq!(agent.harness, "gemini");
                 assert_eq!(summary.outcome, "completed");

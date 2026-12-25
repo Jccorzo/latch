@@ -1,7 +1,7 @@
 {
   "$defs": {
     "LiveActivityTokens": {
-      "description": "The tokens for the Live Activities of an iPhone app: the member\n`live_activity` of an `apns` registration.\n\nLike the rest of a registration it is the whole state, not a change to\nit: an activity that is over is left out of the next one, and a value\nwith no token at all is the same as no `live_activity`.",
+      "description": "The tokens for the Live Activities of an iPhone app: the member\n`live_activity` of an `apns` registration.\n\nThat the member is there says that the app wants the card\n([`crate::card`]), also when it holds no token: the app may be open and\nabout to start one. Like the rest of a registration it is the whole\nstate, not a change to it: an activity that is over is left out of the\nnext one, and an app whose user switched the card off leaves out the\nmember.",
       "properties": {
         "start_token": {
           "description": "The token that starts an activity while the app is not running.",
@@ -36,6 +36,10 @@
         "activity_id",
         "token"
       ],
+      "type": "object"
+    },
+    "NoTokens": {
+      "description": "An object without members.",
       "type": "object"
     },
     "PushEnvironment": {
@@ -76,7 +80,8 @@
                 {
                   "type": "null"
                 }
-              ]
+              ],
+              "description": "Present when the app wants the card, also without any token."
             },
             "service": {
               "const": "apns",
@@ -103,6 +108,17 @@
                 "string",
                 "null"
               ]
+            },
+            "live_activity": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/NoTokens"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Present when the app wants the card. An object without members:\nthis service has no tokens for it."
             },
             "service": {
               "const": "fcm",

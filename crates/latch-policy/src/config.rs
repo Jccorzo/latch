@@ -1,7 +1,6 @@
 //! Configuration: the user's file, the repository's file, and how they merge.
 
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -803,14 +802,11 @@ fn read_file(path: &Path) -> Result<Option<String>, ConfigError> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && std::fs::symlink_metadata(path).is_err() => {
             return Ok(None);
         }
-        Err(e) => return Err(error(e)),
-        // A repository can hold a link to a device or a pipe, and reading that
-        // may never end.
-        Ok(metadata) if !metadata.is_file() => return Err(error(std::io::Error::other("it is not a regular file"))),
-        Ok(_) => {}
+        _ => {}
     }
-    let mut bytes = Vec::new();
-    std::fs::File::open(path).and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)).map_err(error)?;
+    // A repository can hold a link to a device or a pipe, and reading that may
+    // never end: only a regular file is opened.
+    let bytes = latch_client::files::read_regular(path, MAX_FILE_BYTES).map_err(error)?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(ConfigError::TooLarge { path: path.to_owned() });
     }

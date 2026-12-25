@@ -77,7 +77,7 @@ mod native {
     }
 
     /// Calls the function of `latch-crypto-ffi` that JavaScript knows as
-    /// `function`. `now` is the time for the three calls that read the clock
+    /// `function`. `now` is the time for the calls that read the clock
     /// in Swift and Kotlin: the test gives the time it gave the module.
     fn call(function: &str, a: &[Value], now: Option<u64>) -> Result<Value, LatchError> {
         let now = || now.ok_or(LatchError::InvalidArgument("this call needs nowUnixMs"));
@@ -116,6 +116,21 @@ mod native {
             "prepareDecision" => {
                 answer(ffi::prepare_decision_at(arg(a, 0)?, arg(a, 1)?, arg(a, 2)?, arg(a, 3)?, now()?))
             }
+            "cardKey" => answer(ffi::card_key(arg(a, 0)?)),
+            "cardKeyToStore" => answer(ffi::card_key_to_store(arg(a, 0)?, arg(a, 1)?)),
+            "openCard" => answer(ffi::open_card(arg(a, 0)?, arg(a, 1)?)),
+            "openCardState" => answer(ffi::open_card_state(arg(a, 0)?, arg(a, 1)?)),
+            "cardNews" => Ok(ffi::card_news(arg(a, 0)?, arg(a, 1)?, arg(a, 2)?).to_js()),
+            "parseCardPush" => answer(ffi::parse_card_push(arg(a, 0)?)),
+            "prepareCardDecision" => answer(ffi::prepare_card_decision_at(
+                arg(a, 0)?,
+                arg(a, 1)?,
+                arg(a, 2)?,
+                arg(a, 3)?,
+                arg(a, 4)?,
+                arg(a, 5)?,
+                now()?,
+            )),
             "maxGrantTtlSeconds" => Ok(ffi::max_grant_ttl_seconds().to_js()),
             "commentLimits" => Ok(ffi::comment_limits().to_js()),
             "finishDecision" => answer(ffi::finish_decision_at(arg(a, 0)?, arg(a, 1)?, arg(a, 2)?, arg(a, 3)?, now()?)),

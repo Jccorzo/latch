@@ -224,6 +224,7 @@ change. If you move `latch`, run `latch init` again.
 | `~/.latch/identity.json` | **Secret.** This workstation's identity key | `latchd` |
 | `~/.latch/devices/` | **Secret.** One file for each paired phone, with session keys | `latchd` |
 | `~/.latch/grants.json`, `state.json` | Temporary allow rules; away mode and revocations not sent yet | `latchd` |
+| `~/.latch/card.json` | When the last state for a phone's lock screen was sent | `latchd` |
 | `~/.latch/latchd.lock`, `latchd.sock` | Lock and local socket | `latchd` |
 | `~/.latch/decisions/` | The decision record: who decided what, without the commands | `latchd` |
 | `~/.latch/logs/` | `latchd.log` and older copies, `hooks.log` | `latchd`, `latch hook` |

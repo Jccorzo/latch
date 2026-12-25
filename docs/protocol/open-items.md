@@ -92,8 +92,8 @@ The types carry these values; nothing says what they are or bounds them:
   on requests to a slot;
 - the length of the challenge nonce;
 - what one "push" is for the quota (per event, per device, per delivery
-  kind), and whether `paired`, `background` and `live_activity` deliveries
-  count;
+  kind), and whether `paired` and `background` deliveries count. That an
+  update of the card never does is settled;
 - the largest frame, envelope and number of deliveries in one `event.send`;
 - how long the relay keeps an undelivered event, and whether it may drop one
   before or after `expires_at_unix_ms`;
@@ -104,7 +104,7 @@ The types carry these values; nothing says what they are or bounds them:
   direction that it has to;
 - whether frames are answered in order, what happens to frames sent before
   `hello_ack`, and whether an `error` closes the connection;
-- the meaning of `ping.t` and `pong.t`, and the keep-alive interval;
+- the meaning of `ping.t` and `pong.t`;
 - the WebSocket subprotocol, if any;
 - which form of the pairing link goes into the QR code.
 
@@ -199,12 +199,12 @@ holding the notes is not misled.
 | D-13 | `hello` | Fields `pubkey`, `sig`; signature over nonce and relay host | Fields `identity_key`, `signature`, optional `client`; signature over a label, the nonce, the relay host and the workstation identifier |
 | D-14 | `hello_ack` | Account, tier, quota, features, server time | Also `devices` |
 | D-15 | Pairing frames | `pair.init`, `pair.slot`, `pair.completed{slot_id, device}` | `pair.completed` also carries `handshake`. `pair.accept` and `pair.reject` are new, as are `request_id` fields |
-| D-16 | `event.send` | One `ciphertext`, a list `devices`, `la_state`, kind `liveactivity` | `deliveries`: one envelope per device; `live_activity`; kind `live_activity` |
+| D-16 | `event.send` | One `ciphertext`, a list `devices`, `la_state`, kind `liveactivity` | `deliveries`: one envelope per device. The state of a Live Activity is in none of its fields: it is encrypted, in the frame `live_activity.update` |
 | D-17 | Other frames | — | `event.accepted`, `device.revoked`, `error`, `ping`, `pong` are in the code and not in the notes. `blob.request` has `request_id` and names its hash `ciphertext_sha256` |
 | D-18 | Phone requests | Five requests, each signed with the device key | Five requests. The pairing request is not signed. The signing key is a separate Ed25519 request key, not the decision key (N-8) |
 | D-19 | Phone agreement key | Decrypts envelopes in the notification extension | Used once, as the static key of the pairing handshake. Envelopes are opened with the session's chain keys |
 | D-20 | Decision validity | Signature, both hashes still matching what is pending and on disk, before expiry, event not used before, biometric for high risk | `check` covers signature, hashes equal to the event's, expiry and biometric, and adds target, accepted kind and completeness. "Not used before" and "still matches the disk" are left to the caller |
-| D-21 | What the relay sees | Account, workstation, device tokens, event identifier, urgency, expiry, ciphertext | Also delivery kind, Live Activity state, the envelope header (direction, epoch, sequence number), each device's request key, and the handshake message |
+| D-21 | What the relay sees | Account, workstation, device tokens, event identifier, urgency, expiry, ciphertext | Also delivery kind, whether a card is needed and when its state changes, the envelope header (direction, epoch, sequence number), each device's request key, and the handshake message |
 | D-22 | Limits per device class | Some device classes may approve only lower-risk actions | No such field or rule. `platform` is `ios`, `android` or `test` |
 | D-23 | Slot lifetime | Five minutes | Whatever `pair.slot.expires_at_unix_ms` says (N-12) |
 | D-24 | Event lifetime | Thirty minutes | Whatever the workstation writes in `expires_at_unix_ms` |
@@ -394,8 +394,8 @@ on it ([00-conventions.md](00-conventions.md#open-enumerations)). Left open:
   workstation must not depend on an answer to a new type. The `paired`
   message is the natural place for such an exchange.
 - **Enumerations that are still closed and could be opened:** the `kind` and
-  `urgency` of a delivery as the relay reads them, the Live Activity
-  `status`, the push `service` and `environment`, the reason of a refused
+  `urgency` of a delivery as the relay reads them, the push `service` and
+  `environment`, the reason of a refused
   decision, and the notices and error codes of the local protocol. A new
   value of any of them needs a new version.
 - **The unknown text is not limited.** Except for a device platform, which
@@ -443,7 +443,9 @@ Beyond what any relay must know to route:
 - `urgency` and `kind` approximate the risk level and type of every event;
 - envelope sizes step by 512 bytes, which separates a short approval from one
   with a diff; blob sizes are exact;
-- Live Activity counts show how many agents run and how many requests wait;
+- while a phone wants the card, the times of `live_activity.update` show
+  roughly when agents work, also when they ask nothing. What they say is
+  encrypted and has always the same length;
 - a phone's message that is not a decision is a stop today, so the relay
   knows that the user stopped something, when, and how long the workstation
   took to answer. It does not learn which agent. A `message.send` with
@@ -453,12 +455,28 @@ None of this is content. It is a fairly detailed activity record. Whether the
 sequence number and epoch need to be in clear at all (they could be encrypted
 under a header key, as in other ratchets) is worth asking.
 
-### R-12. Live Activity state is not authenticated
+### R-12. What a stolen card key opens
 
-By design it is cleartext. It is also unauthenticated: the relay or the push
-service can show "done" for an agent that is waiting, or the reverse. The app
-should never let a user act on it without a decrypted event behind it. A
-signed state would not help, because no app code runs to verify it.
+The state that a phone shows on its lock screen is encrypted and authenticated
+with a key that both sides hold, and that moves on once a day by a one-way step
+([03-envelope.md](03-envelope.md#the-key-moves-on)). A stolen key opens nothing
+from before its step. Four things are left:
+
+- **A day, and not a message.** The states of the present step can be read by
+  whoever recorded them and takes the key, and those can hold commands. On the
+  phone the step lasts until the app has opened a state of the next one, so
+  longer than a day when the app does not run.
+- **What comes after can be read too.** A chain in one direction does not lock a
+  thief out again. New random bytes in each step would, and would need a message
+  from the phone that both sides count alike. Pairing again does it today.
+- **The key lies in a file on an iPhone**, not in the keychain, because the
+  extension that draws a Live Activity is refused the keychain.
+- **No signature by the workstation.** A thief of the key who also controls the
+  relay can write states. They cannot get another action approved, and they can
+  show a lower risk than an action has. A signature costs 64 bytes in each form.
+  The room for them is not there: 86 bytes of the push are unused, and five need
+  430 characters. So it would mean a full form about 260 bytes shorter, or one
+  workstation less.
 
 ### R-13. What pairing binds, and what it does not
 
@@ -1006,6 +1024,56 @@ tokens of the Live Activities. Chosen here
 - **`activity_id` is an identifier** of this protocol. That the names
   ActivityKit gives fit was not checked; an app can choose its own.
 
+### C-26. To confirm: the card
+
+Decided: a phone can show how the agents are on its lock screen, encrypted on
+both systems, and can answer the first question there. Chosen here
+([05-phone-api.md](05-phone-api.md#the-card)):
+
+- **Two forms of each state**, 1197 and 301 bytes. One form of one length would
+  have to be the short one, because a push to an iPhone has room for five
+  workstations: then no question fits, and no answer from the card. Or it would
+  have to be the full one, and then the card stands for two workstations. The
+  price is that every update carries both.
+- **1152 bytes for the full form.** With four short ones, 3754 of the 3840 bytes
+  are used that a push leaves. Apple's limit of 4096 and the 256 bytes for the
+  rest are assumed, as in C-12.
+- **The full form goes to the workstation whose event waits longest.** The relay
+  knows that already, so choosing tells it nothing. With questions on two
+  workstations the card asks one and counts the other.
+- **The numbers**: 10 minutes between two states at the most, a `ping` every 30
+  seconds, away after 90, a state kept for an hour, 30 updates in a minute. None
+  was measured with a real push service.
+- **The key moves on once a day, and a phone follows 4096 steps at once.** More
+  often would close recordings sooner and cost a write of the device's file each
+  time. The limit is far above what a phone can be behind in practice, and the
+  work for it is a few milliseconds. A phone that is further behind, after eleven
+  years, pairs again for its card.
+- **The step is in clear**, so that no clock of the two has to be right. It tells
+  a relay how long a pairing has been in use, which it knows.
+- **Five minutes for a state from the future**, the same as for a signed request.
+  A phone takes none from further ahead, and a workstation whose last state lies
+  further ahead than that starts again from its clock. Without a limit, one hour
+  with a wrong clock would hide every state of the hour after it.
+- **The time of the last state is in a file of its own** (`card.json`), written
+  before each update. When it cannot be written the card goes on: the time is only
+  needed when the clock is set back and the daemon starts again.
+- **Every list of devices is answered with an update**, also one that names the same
+  phones as before. One list can stand for a phone that turned the card off and on.
+- **No `APPROVE` where a text holds a character that nobody sees.** The list is
+  the control characters, what Unicode calls default ignorable, and a few separators.
+  It also refuses a joined emoji, which is harmless; that request is approved in the
+  app.
+- **The repository, the worktree and bypass mode are beside the digest**, not under
+  it, as in an event. Whoever holds the card's key can lie about them.
+- **A pairing from before has no card.** Another way would be to send a new key in
+  an envelope, signed like every message. It would spare the user a new pairing.
+  It would also need a second way to get a key, for a case that ends with the
+  first pairing after this release, so it is left out.
+- **To verify with Apple and Google**: how many updates in an hour get through,
+  whether a card that a push starts has to ring, and how long Android holds back a
+  message of priority `NORMAL`. Nothing was sent to either from this repository.
+
 ### C-18. To confirm: fetching one event, and long lists
 
 Decided: a phone can fetch the one event a push left out, and learns from
@@ -1064,6 +1132,7 @@ it is written.
 | N-7. The push payload | One body for APNs, FCM and Web Push, where it sits in each, what a relay sets for each kind and urgency, and the one length that decides whether an envelope travels inside. A browser learns the relay's key with `GET /v1/push/web-key` and is sent alerts only. What the services accept is assumed and marked "To verify". The choices are C-11, C-12, C-15 and C-16 | [05-phone-api.md](05-phone-api.md#push-payloads), `vectors/push-body.json` |
 | N-8 (part). How a phone learns that it was removed | From a second 401. Every answer of a relay carries `Date`, readable for a page of another origin. After a 401 the phone signs once more with that time; a second 401 means that this relay does not know the device any more. There is no error of its own for it, and a relay keeps no memory of removed phones | [05-phone-api.md](05-phone-api.md#after-a-401) |
 | N-8 (part). One event, and long lists | `GET /v1/events/{event_id}` returns one event the relay holds for the device. The events answer has rising `seq` and says `more` when there is more. `after` moves only with that answer, never with a push. The choices are C-18 | [05-phone-api.md](05-phone-api.md#get-v1eventsevent_id) |
+| R-12 (part). The state of the card is encrypted, with a key that moves on | It was cleartext and not authenticated, because the design took it that iOS runs no code of the app for a Live Activity. It does, so the state is sealed for each device. What is left is the new R-12 above, and what was chosen is C-26 | [05-phone-api.md](05-phone-api.md#the-card), `vectors/card.json` |
 | Push registration: the app, the Live Activities, the relay's key | `apns` and `fcm` carry `app_id`; `apns` carries `live_activity`, with the token that starts one and at most 8 that update one; `web_push` carries `key_id`. Tokens are printable ASCII without a space, at most 4,096 bytes. The choices are C-16 and C-17 | [05-phone-api.md](05-phone-api.md#pushregistration), `vectors/push-registration.json` |
 | N-6 (part). Blob size | `BLOB_MAX_BYTES` = 5,000,000, and `BlobRef.size` is the stored size (nonce, ciphertext, tag). Upload, lifetime and associated data are still open in N-6 | [07-events.md](07-events.md#diff_summary) |
 | What the phone is shown | `Event.redacted` and `Action.redacted` say that the phone sees a scrubbed form. `integrity.action_sha256` covers the real action, and a phone never compares it with what it displays | [07-events.md](07-events.md#what-the-phone-is-shown) |

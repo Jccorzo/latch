@@ -16,8 +16,10 @@
 //!   only, because settings files can hold credentials.
 
 use std::fs::OpenOptions;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+
+use latch_client::files::read_regular;
 
 use crate::ordered_json::Node;
 
@@ -64,7 +66,8 @@ pub struct Loaded {
     pub root: Node,
 }
 
-/// Reads and parses the settings file at `path`.
+/// Reads and parses the settings file at `path`. It can lie in a project,
+/// where anything can lie in its place: only a regular file is opened.
 pub fn load(path: &Path) -> Result<Loaded, SettingsError> {
     let read_error = |source| SettingsError::Read { path: path.to_owned(), source };
     let real_path = match std::fs::canonicalize(path) {
@@ -79,9 +82,7 @@ pub fn load(path: &Path) -> Result<Loaded, SettingsError> {
         }
         Err(error) => return Err(read_error(error)),
     };
-    let file = std::fs::File::open(&real_path).map_err(read_error)?;
-    let mut bytes = Vec::new();
-    file.take(MAX_SETTINGS_BYTES + 1).read_to_end(&mut bytes).map_err(read_error)?;
+    let bytes = read_regular(&real_path, MAX_SETTINGS_BYTES).map_err(read_error)?;
     if bytes.len() as u64 > MAX_SETTINGS_BYTES {
         return Err(SettingsError::TooLarge { path: path.to_owned() });
     }

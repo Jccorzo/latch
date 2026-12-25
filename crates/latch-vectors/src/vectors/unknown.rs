@@ -277,6 +277,7 @@ pub fn generate() -> UnknownFile {
                 paired: true,
                 pairing_reveal: None,
                 session_broken: None,
+                live_activity: None,
             }),
         ),
         case(

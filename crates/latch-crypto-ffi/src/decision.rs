@@ -328,61 +328,72 @@ pub fn prepare_decision_at(
     guard(|| {
         let state = PhoneState::from_bytes(state)?;
         let event = parse_event(&event_json)?;
-        if path_segment(&event.event_id).is_none() {
-            return Err(LatchError::InvalidArgument("the event identifier is not valid"));
-        }
         if event.workstation.id != state.session.workstation_id() {
             return Err(LatchError::WrongSession);
         }
-        let edited_args = match options.edited_args_json {
-            None => None,
-            // The text is kept as the app wrote it: the decision carries it
-            // and the signature covers its bytes. The value `null` is not
-            // arguments and counts as left out.
-            Some(text) => Some(
-                JsonText::new(text)
-                    .map_err(|_| LatchError::InvalidArgument("the edited arguments are not JSON text"))?,
-            )
-            .filter(|text| !text.is_null()),
-        };
-        let decision = Decision {
-            event_id: event.event_id.clone(),
-            workstation_id: event.workstation.id.clone(),
-            device_id: state.session.device_id().to_owned(),
-            decision: kind.into_proto(),
-            steer_text: options.steer_text,
-            pattern_grant: options.pattern_grant.map(|grant| ProtoPatternGrant {
-                pattern: grant.pattern,
-                ttl_seconds: grant.ttl_seconds,
-                scope: grant.scope.into_proto(),
-            }),
-            edited_args,
-            comments: options
-                .comments
-                .into_iter()
-                .map(|comment| ProtoLineComment {
-                    path: comment.path,
-                    side: match comment.side {
-                        DiffSide::Old => ProtoDiffSide::Old,
-                        DiffSide::New => ProtoDiffSide::New,
-                    },
-                    line: comment.line,
-                    text: comment.text,
-                })
-                .collect(),
-            action_sha256: event.integrity.action_sha256,
-            pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
-            decided_at_unix_ms: now_unix_ms,
-            nonce: random_bytes::<16>().to_vec(),
-            user_presence: options.user_presence.into_proto(),
-        };
-        // Every rule of the workstation's check except the signature.
-        check_unsigned(&event, &decision, state.session.device_id(), decision.decided_at_unix_ms).map_err(refusal)?;
-        let signing_input = decision.signing_input();
-        let prepared =
-            serde_json::to_vec(&Prepared { v: PREPARED_VERSION, decision, event }).map_err(|_| LatchError::Internal)?;
-        Ok(PreparedDecision { signing_input, prepared })
+        prepare(&state, event, kind, options, now_unix_ms)
     })
+}
+
+/// Builds and checks the decision. The one place where a decision is made,
+/// from an event the phone opened or from what the card knows of one.
+pub(crate) fn prepare(
+    state: &PhoneState,
+    event: Event,
+    kind: DecisionKind,
+    options: DecisionOptions,
+    now_unix_ms: u64,
+) -> Result<PreparedDecision, LatchError> {
+    if path_segment(&event.event_id).is_none() {
+        return Err(LatchError::InvalidArgument("the event identifier is not valid"));
+    }
+    let edited_args = match options.edited_args_json {
+        None => None,
+        // The text is kept as the app wrote it: the decision carries it
+        // and the signature covers its bytes. The value `null` is not
+        // arguments and counts as left out.
+        Some(text) => Some(
+            JsonText::new(text).map_err(|_| LatchError::InvalidArgument("the edited arguments are not JSON text"))?,
+        )
+        .filter(|text| !text.is_null()),
+    };
+    let decision = Decision {
+        event_id: event.event_id.clone(),
+        workstation_id: event.workstation.id.clone(),
+        device_id: state.session.device_id().to_owned(),
+        decision: kind.into_proto(),
+        steer_text: options.steer_text,
+        pattern_grant: options.pattern_grant.map(|grant| ProtoPatternGrant {
+            pattern: grant.pattern,
+            ttl_seconds: grant.ttl_seconds,
+            scope: grant.scope.into_proto(),
+        }),
+        edited_args,
+        comments: options
+            .comments
+            .into_iter()
+            .map(|comment| ProtoLineComment {
+                path: comment.path,
+                side: match comment.side {
+                    DiffSide::Old => ProtoDiffSide::Old,
+                    DiffSide::New => ProtoDiffSide::New,
+                },
+                line: comment.line,
+                text: comment.text,
+            })
+            .collect(),
+        action_sha256: event.integrity.action_sha256,
+        pre_image_tree_sha256: event.integrity.pre_image_tree_sha256,
+        decided_at_unix_ms: now_unix_ms,
+        nonce: random_bytes::<16>().to_vec(),
+        user_presence: options.user_presence.into_proto(),
+    };
+    // Every rule of the workstation's check except the signature.
+    check_unsigned(&event, &decision, state.session.device_id(), decision.decided_at_unix_ms).map_err(refusal)?;
+    let signing_input = decision.signing_input();
+    let prepared =
+        serde_json::to_vec(&Prepared { v: PREPARED_VERSION, decision, event }).map_err(|_| LatchError::Internal)?;
+    Ok(PreparedDecision { signing_input, prepared })
 }
 
 /// Reads a signature in the stated encoding and returns it as DER, the form

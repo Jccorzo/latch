@@ -308,5 +308,7 @@ fn status(away: bool) -> DaemonStatus {
         config_problem: None,
         devices: Vec::new(),
         pending: Vec::new(),
+        agents: None,
+        not_followed: Vec::new(),
     }
 }

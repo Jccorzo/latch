@@ -6,10 +6,12 @@
 //! Claude Code still parses.
 //!
 //! The names and types below were compared with inputs captured from Claude
-//! Code 2.1.355 (`tests/fixtures/claude/captured_*.json`). That version also
-//! sends `transcript_path`, `prompt_id`, `tool_use_id`, `model`, `effort`,
+//! Code 2.1.355 and 2.1.358 (`tests/fixtures/claude/captured_*.json`). Those
+//! versions also send `transcript_path`, `tool_use_id`, `model`, `effort`,
 //! `context_window`, and on `PermissionRequest` a `permission_suggestions`
-//! list. None of them is used here.
+//! list. None of them is used here. Nor are the user's prompt in
+//! `UserPromptSubmit` and the output of the tools in `PostToolBatch`: they
+//! are not kept and go nowhere.
 
 use serde::Deserialize;
 use serde_json::Value;
@@ -17,14 +19,24 @@ use serde_json::Value;
 /// The hook events this adapter knows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Event {
+    /// The user gave a prompt, also while a turn still runs.
+    UserPromptSubmit,
     PreToolUse,
     /// Claude Code is about to ask the user for permission, or, in a run
     /// with nobody to ask, to refuse the call.
     PermissionRequest,
     PostToolUse,
+    /// All calls the agent made in one step are over.
+    PostToolBatch,
     Notification,
-    Stop,
+    SubagentStart,
     SubagentStop,
+    Stop,
+    /// The turn ended with an error of the model's service.
+    StopFailure,
+    /// The user stopped the turn.
+    Interrupt,
+    SessionEnd,
 }
 
 impl Event {
@@ -32,12 +44,18 @@ impl Event {
     /// does not handle.
     pub fn from_name(name: &str) -> Option<Event> {
         match name {
+            "UserPromptSubmit" => Some(Event::UserPromptSubmit),
             "PreToolUse" => Some(Event::PreToolUse),
             "PermissionRequest" => Some(Event::PermissionRequest),
             "PostToolUse" => Some(Event::PostToolUse),
+            "PostToolBatch" => Some(Event::PostToolBatch),
             "Notification" => Some(Event::Notification),
-            "Stop" => Some(Event::Stop),
+            "SubagentStart" => Some(Event::SubagentStart),
             "SubagentStop" => Some(Event::SubagentStop),
+            "Stop" => Some(Event::Stop),
+            "StopFailure" => Some(Event::StopFailure),
+            "Interrupt" => Some(Event::Interrupt),
+            "SessionEnd" => Some(Event::SessionEnd),
             _ => None,
         }
     }
@@ -50,6 +68,10 @@ pub struct HookInput {
     pub hook_event_name: String,
     #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub session_id: Option<String>,
+    /// The turn: the same on every event from a prompt to its end, those of
+    /// its subagents among them. Not sent before the first prompt.
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    pub prompt_id: Option<String>,
     /// Working directory when the hook was called.
     #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub cwd: Option<String>,
@@ -85,6 +107,24 @@ pub struct HookInput {
     /// `Stop` and `SubagentStop`: the text of the final reply.
     #[serde(default, deserialize_with = "crate::lenient::lenient")]
     pub last_assistant_message: Option<String>,
+    /// `Stop` and `SubagentStop`: what still runs in the background. The
+    /// subagent that stops is itself still in it.
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    pub background_tasks: Option<Vec<BackgroundTask>>,
+}
+
+/// Something that goes on when the turn that started it is over.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct BackgroundTask {
+    /// For a subagent, its `agent_id`.
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    pub id: Option<String>,
+    /// `subagent`, `shell`, `monitor`, `workflow`, `teammate`, `cloud
+    /// session` or `MCP task`.
+    #[serde(default, rename = "type", deserialize_with = "crate::lenient::lenient")]
+    pub kind: Option<String>,
+    #[serde(default, deserialize_with = "crate::lenient::lenient")]
+    pub agent_type: Option<String>,
 }
 
 impl HookInput {
@@ -157,6 +197,9 @@ mod tests {
     #[test]
     fn events_outside_the_handled_set_are_unknown() {
         assert_eq!(Event::from_name("SessionStart"), None);
+        for event in crate::claude::FOLLOW_EVENTS {
+            assert!(Event::from_name(event).is_some(), "{event}");
+        }
         assert_eq!(Event::from_name("PermissionDenied"), None);
         assert_eq!(Event::from_name("pretooluse"), None);
         assert_eq!(Event::from_name("PermissionRequest"), Some(Event::PermissionRequest));

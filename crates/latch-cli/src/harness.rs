@@ -3,7 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use latch_adapters::claude::{detect_in, installed_events, DetectEnv, Detection, HOOK_EVENTS};
+use latch_adapters::claude::{
+    detect_with_version, events_for, following, installed_events, DetectEnv, Detection, Following, GateOn,
+    FOLLOW_SINCE, HOOK_EVENTS, VERSION_QUERY_LIMIT,
+};
 use latch_adapters::ordered_json::Node;
 use latch_adapters::settings_file::{load, SettingsError};
 use latch_adapters::shellwords;
@@ -16,9 +19,11 @@ pub struct Claude {
     pub settings: Option<PathBuf>,
 }
 
+/// Looks for Claude Code. When its files do not say the version, the program
+/// is asked. The answer is not kept: `latch doctor` writes nothing.
 pub fn find_claude() -> Claude {
     let env = DetectEnv::from_process();
-    let found = detect_in(&env);
+    let found = detect_with_version(&env, None, VERSION_QUERY_LIMIT);
     // The program can be there before its directory is: Claude Code makes the
     // directory when it first runs. The install then creates it.
     let settings = found.settings_path().or_else(|| {
@@ -36,38 +41,72 @@ impl Claude {
             None => "Claude Code".into(),
         }
     }
+
+    /// The events that should have a hook.
+    pub fn events(&self) -> Vec<&'static str> {
+        events_for(self.found.version.as_deref(), GateOn::EveryToolCall)
+    }
+
+    /// Why phones can't show whether its agents work, and what to do about
+    /// it. `None`: they can.
+    pub fn follow_problem(&self) -> Option<String> {
+        let settings: Vec<PathBuf> = self.settings.iter().cloned().collect();
+        match following(&settings, self.found.version.as_deref()) {
+            Following::Yes => None,
+            Following::HooksMissing => {
+                Some("some of Latch's hooks are missing. Run `latch init`, then restart its sessions".into())
+            }
+            Following::ClaudeTooOld => {
+                let since = FOLLOW_SINCE.map(|number| number.to_string()).join(".");
+                Some(format!("only version {since} and later report every end. Update it, then run `latch init`"))
+            }
+            Following::VersionUnknown => {
+                Some("its version is not known, because `claude --version` gave no answer".into())
+            }
+        }
+    }
 }
 
 /// Latch's hooks in a settings file.
 pub struct Hooks {
     /// The events that should have a hook and have none.
     pub missing: Vec<&'static str>,
+    /// The events that should have a hook.
+    pub wanted: Vec<&'static str>,
     /// The programs the hooks run, each once.
     pub programs: Vec<String>,
     /// The settings file turns every hook off.
     pub disabled: bool,
     /// The top-level keys of the file.
     pub top_level_keys: Vec<String>,
-    /// How many events should have a hook.
-    wanted: usize,
     commands: Vec<(String, String)>,
 }
 
 impl Hooks {
-    /// True when every event has a hook that runs exactly `command`.
+    /// True when every event that should have a hook has one that runs
+    /// exactly `command`, and no other event has a hook of Latch: an older
+    /// Claude Code warns about an event it does not know at every start.
     pub fn all_run(&self, command: &str) -> bool {
-        HOOK_EVENTS.iter().all(|event| self.commands.iter().any(|(e, c)| e == event && c == command))
+        self.wanted.iter().all(|event| self.commands.iter().any(|(e, c)| e == event && c == command))
+            && self.commands.iter().all(|(event, _)| self.wanted.iter().any(|wanted| wanted == event))
     }
 
     /// True when there is no Latch hook at all.
     pub fn none(&self) -> bool {
-        self.missing.len() == self.wanted
+        self.missing.len() == self.wanted.len()
+    }
+
+    /// The missing events without which a request does not reach a phone, or
+    /// a phone is not told that a run ended.
+    pub fn missing_for_requests(&self) -> Vec<&'static str> {
+        self.missing.iter().copied().filter(|event| HOOK_EVENTS.contains(event)).collect()
     }
 }
 
-/// Latch's hooks in Claude Code's settings file.
-pub fn read_hooks(settings: &Path) -> Result<Hooks, SettingsError> {
-    read_hooks_of(settings, "claude", HOOK_EVENTS, installed_events(settings)?)
+/// Latch's hooks in Claude Code's settings file. `events` are the ones that
+/// should have a hook ([`Claude::events`]).
+pub fn read_hooks(settings: &Path, events: Vec<&'static str>) -> Result<Hooks, SettingsError> {
+    read_hooks_of(settings, "claude", events, installed_events(settings)?)
 }
 
 /// Codex as found on this machine.
@@ -78,7 +117,7 @@ pub fn find_codex() -> latch_adapters::codex::Detection {
 /// Latch's hooks in Codex's `hooks.json`.
 pub fn read_codex_hooks(hooks_file: &Path) -> Result<Hooks, SettingsError> {
     use latch_adapters::codex;
-    read_hooks_of(hooks_file, "codex", codex::HOOK_EVENTS, codex::installed_events(hooks_file)?)
+    read_hooks_of(hooks_file, "codex", codex::HOOK_EVENTS.to_vec(), codex::installed_events(hooks_file)?)
 }
 
 /// Reads the hooks that run `latch hook <harness>` from a file laid out
@@ -86,7 +125,7 @@ pub fn read_codex_hooks(hooks_file: &Path) -> Result<Hooks, SettingsError> {
 fn read_hooks_of(
     settings: &Path,
     harness: &str,
-    events: &'static [&'static str],
+    events: Vec<&'static str>,
     installed: Vec<String>,
 ) -> Result<Hooks, SettingsError> {
     let missing = events.iter().copied().filter(|event| !installed.iter().any(|i| i == event)).collect();
@@ -96,7 +135,7 @@ fn read_hooks_of(
         programs: Vec::new(),
         disabled: root.get("disableAllHooks") == Some(&Node::Bool(true)),
         top_level_keys: root.as_object().into_iter().flatten().map(|(key, _)| key.clone()).collect(),
-        wanted: events.len(),
+        wanted: events,
         commands: Vec::new(),
     };
     for (event, groups) in root.get("hooks").and_then(Node::as_object).into_iter().flatten() {

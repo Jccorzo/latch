@@ -18,6 +18,8 @@
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+use latch_client::files::open_regular;
+
 /// Parent directories searched for `.git` before giving up.
 const MAX_ANCESTORS: usize = 64;
 
@@ -116,7 +118,8 @@ fn read_branch(git_dir: &Path) -> Option<String> {
 }
 
 fn read_first_line(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
+    // The project chose what lies here.
+    let file = open_regular(path).ok()?;
     let mut bytes = Vec::new();
     file.take(MAX_GIT_FILE_BYTES).read_to_end(&mut bytes).ok()?;
     let text = String::from_utf8(bytes).ok()?;

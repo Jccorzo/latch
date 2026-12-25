@@ -16,6 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::card::CardEntry;
 use crate::command::{CommandOutcome, CommandRefusal, SignedCommand};
 use crate::decision::{DecisionRef, SignedDecision};
 use crate::encoding::put_field;
@@ -170,9 +171,12 @@ pub fn validate_push_app_id(app_id: &str) -> Result<(), ProtoError> {
 /// The tokens for the Live Activities of an iPhone app: the member
 /// `live_activity` of an `apns` registration.
 ///
-/// Like the rest of a registration it is the whole state, not a change to
-/// it: an activity that is over is left out of the next one, and a value
-/// with no token at all is the same as no `live_activity`.
+/// That the member is there says that the app wants the card
+/// ([`crate::card`]), also when it holds no token: the app may be open and
+/// about to start one. Like the rest of a registration it is the whole
+/// state, not a change to it: an activity that is over is left out of the
+/// next one, and an app whose user switched the card off leaves out the
+/// member.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LiveActivityTokens {
     /// The token that starts an activity while the app is not running.
@@ -205,7 +209,7 @@ where
 
 impl LiveActivityTokens {
     /// True when there is no token at all.
-    pub fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.start_token.is_none() && self.updates.is_empty()
     }
 
@@ -236,7 +240,7 @@ impl LiveActivityTokens {
 ///
 /// - `apns`: `token`, `app_id`, `live_activity`, `environment`, each
 ///   optional;
-/// - `fcm`: `token`, `app_id`, each optional;
+/// - `fcm`: `token`, `app_id`, `live_activity`, each optional;
 /// - `web_push`: `endpoint`, `p256dh`, `auth`, `key_id`, all required;
 /// - `none`: nothing.
 ///
@@ -256,8 +260,9 @@ pub enum PushRegistration {
         /// The app the tokens belong to: its bundle identifier. Without
         /// one, the relay uses the app it is set up for.
         app_id: Option<String>,
-        /// The tokens for Live Activities. Not written when it holds none.
-        live_activity: LiveActivityTokens,
+        /// Present when the app wants the card: the tokens for its Live
+        /// Activities, which may be none.
+        live_activity: Option<LiveActivityTokens>,
         /// Which of Apple's two services the tokens belong to.
         environment: Option<PushEnvironment>,
     },
@@ -268,6 +273,10 @@ pub enum PushRegistration {
         /// The app the token belongs to: its application identifier.
         /// Without one, the relay uses the app it is set up for.
         app_id: Option<String>,
+        /// Whether the app wants the card. The app draws it itself, so
+        /// there is no token: on the wire it is the empty object `{}`, and
+        /// left out when the app does not want the card.
+        live_activity: bool,
     },
     /// A browser's push subscription (RFC 8030, RFC 8291).
     WebPush {
@@ -298,6 +307,15 @@ impl PushRegistration {
         }
     }
 
+    /// Whether the device wants the card ([`crate::card`]).
+    pub fn wants_live_activity(&self) -> bool {
+        match self {
+            PushRegistration::Apns { live_activity, .. } => live_activity.is_some(),
+            PushRegistration::Fcm { live_activity, .. } => *live_activity,
+            PushRegistration::WebPush { .. } | PushRegistration::None => false,
+        }
+    }
+
     /// Checks the values. The form itself cannot be wrong: the type has no
     /// place for a field of another service.
     ///
@@ -317,9 +335,9 @@ impl PushRegistration {
             PushRegistration::Apns { token, app_id, live_activity, environment: _ } => {
                 token.as_deref().map_or(Ok(()), validate_push_token)?;
                 app_id.as_deref().map_or(Ok(()), validate_push_app_id)?;
-                live_activity.check()
+                live_activity.as_ref().map_or(Ok(()), LiveActivityTokens::check)
             }
-            PushRegistration::Fcm { token, app_id } => {
+            PushRegistration::Fcm { token, app_id, live_activity: _ } => {
                 token.as_deref().map_or(Ok(()), validate_push_token)?;
                 app_id.as_deref().map_or(Ok(()), validate_push_app_id)
             }
@@ -495,7 +513,7 @@ impl TryFrom<PushFields> for PushRegistration {
         }
         let browser_field = f.endpoint.is_some() || f.p256dh.is_some() || f.auth.is_some() || f.key_id.is_some();
         let app_field = f.token.is_some() || f.app_id.is_some();
-        let apple_field = f.live_activity.is_some() || f.environment.is_some();
+        let card = f.live_activity.is_some();
         let registration = match f.service {
             PushService::Apns if browser_field => {
                 return Err(err("an apns registration takes token, app_id, live_activity and environment only"))
@@ -503,14 +521,17 @@ impl TryFrom<PushFields> for PushRegistration {
             PushService::Apns => PushRegistration::Apns {
                 token: f.token,
                 app_id: f.app_id,
-                live_activity: f.live_activity.unwrap_or_default(),
+                live_activity: f.live_activity,
                 environment: f.environment,
             },
-            PushService::Fcm if browser_field || apple_field => {
-                return Err(err("an fcm registration takes token and app_id only"))
+            PushService::Fcm if browser_field || f.environment.is_some() => {
+                return Err(err("an fcm registration takes token, app_id and live_activity only"))
             }
-            PushService::Fcm => PushRegistration::Fcm { token: f.token, app_id: f.app_id },
-            PushService::WebPush if app_field || apple_field => {
+            PushService::Fcm if f.live_activity.is_some_and(|tokens| !tokens.is_empty()) => {
+                return Err(err("live_activity of an fcm registration holds no token"))
+            }
+            PushService::Fcm => PushRegistration::Fcm { token: f.token, app_id: f.app_id, live_activity: card },
+            PushService::WebPush if app_field || card || f.environment.is_some() => {
                 return Err(err("a web_push registration takes endpoint, p256dh, auth and key_id only"))
             }
             PushService::WebPush => {
@@ -525,7 +546,7 @@ impl TryFrom<PushFields> for PushRegistration {
                     key_id: f.key_id.ok_or(err("a web_push registration needs key_id"))?,
                 }
             }
-            PushService::None if app_field || browser_field || apple_field => {
+            PushService::None if app_field || browser_field || card || f.environment.is_some() => {
                 return Err(err("a registration with service none takes no other field"))
             }
             PushService::None => PushRegistration::None,
@@ -553,12 +574,13 @@ impl From<PushRegistration> for PushFields {
             PushRegistration::Apns { token, app_id, live_activity, environment } => {
                 fields.token = token;
                 fields.app_id = app_id;
-                fields.live_activity = Some(live_activity).filter(|tokens| !tokens.is_empty());
+                fields.live_activity = live_activity;
                 fields.environment = environment;
             }
-            PushRegistration::Fcm { token, app_id } => {
+            PushRegistration::Fcm { token, app_id, live_activity } => {
                 fields.token = token;
                 fields.app_id = app_id;
+                fields.live_activity = live_activity.then(LiveActivityTokens::default);
             }
             PushRegistration::WebPush { endpoint, p256dh, auth, key_id } => {
                 fields.key_id = Some(key_id);
@@ -587,6 +609,7 @@ enum PushRegistrationForms {
         /// The app's bundle identifier: 1 to 155 characters from
         /// `A-Z a-z 0-9 . - _`.
         app_id: Option<String>,
+        /// Present when the app wants the card, also without any token.
         live_activity: Option<LiveActivityTokens>,
         environment: Option<PushEnvironment>,
     },
@@ -596,6 +619,9 @@ enum PushRegistrationForms {
         /// The app's application identifier: 1 to 155 characters from
         /// `A-Z a-z 0-9 . - _`.
         app_id: Option<String>,
+        /// Present when the app wants the card. An object without members:
+        /// this service has no tokens for it.
+        live_activity: Option<NoTokens>,
     },
     WebPush {
         /// An https URL.
@@ -609,6 +635,11 @@ enum PushRegistrationForms {
     },
     None,
 }
+
+/// An object without members.
+#[allow(dead_code)]
+#[derive(JsonSchema)]
+struct NoTokens {}
 
 impl JsonSchema for PushRegistration {
     fn schema_name() -> std::borrow::Cow<'static, str> {
@@ -761,6 +792,13 @@ pub struct DeviceEventsResponse {
     /// device is removed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_broken: Option<SessionBrokenNotice>,
+    /// The newest state of the workstation for the card, sealed for this
+    /// device, in its full form. Left out when the relay holds none: the
+    /// device does not want the card, or the workstation has said that none
+    /// is needed. A phone that gets no state here takes this workstation off
+    /// its card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_activity: Option<CardEntry>,
 }
 
 /// Body of `POST /v1/devices/{device_id}/session-broken`: the phone tells
@@ -1162,6 +1200,8 @@ mod tests {
             serde_json::json!({"service": "fcm", "token": "t", "app_id": "com.example.app"}),
             serde_json::json!({"service": "fcm"}),
             serde_json::json!({"service": "apns"}),
+            serde_json::json!({"service": "fcm", "token": "t", "live_activity": {}}),
+            serde_json::json!({"service": "apns", "token": "t", "live_activity": {}}),
             serde_json::json!({"service": "apns", "live_activity": {"start_token": "s"}}),
             serde_json::json!({
                 "service": "apns", "token": "t", "app_id": "com.example.app", "environment": "sandbox",
@@ -1191,6 +1231,9 @@ mod tests {
                 ("live_activity", serde_json::json!({})),
                 ("environment", "production".into()),
             ] {
+                if service == "fcm" && member == serde_json::json!({}) {
+                    continue;
+                }
                 let mut value =
                     if service == "web_push" { web_push_json(|_| {}) } else { serde_json::json!({"service": service}) };
                 value[field] = member;
@@ -1219,18 +1262,28 @@ mod tests {
     }
 
     #[test]
-    fn a_registration_without_live_activity_tokens_has_one_form() {
-        let plain = read(serde_json::json!({"service": "apns", "token": "t"})).unwrap();
-        for empty in [
-            serde_json::json!({}),
-            serde_json::json!(null),
-            serde_json::json!({"updates": []}),
-            serde_json::json!({"start_token": null, "updates": null}),
-        ] {
-            let registration = read(serde_json::json!({"service": "apns", "token": "t", "live_activity": empty}));
-            assert_eq!(registration.as_ref(), Ok(&plain), "{empty}");
+    fn a_registration_wants_the_card_or_does_not() {
+        for service in ["apns", "fcm"] {
+            let with = |card: serde_json::Value| {
+                read(serde_json::json!({"service": service, "token": "t", "live_activity": card})).unwrap()
+            };
+            let plain = read(serde_json::json!({"service": service, "token": "t"})).unwrap();
+            assert!(!plain.wants_live_activity());
+            // As everywhere, null counts as left out.
+            assert_eq!(with(serde_json::json!(null)), plain);
+            let wants = with(serde_json::json!({}));
+            assert!(wants.wants_live_activity(), "without a token too");
+            assert_ne!(wants, plain, "the wish alone makes it another registration");
+            for same in [serde_json::json!({"updates": []}), serde_json::json!({"start_token": null, "updates": null})]
+            {
+                assert_eq!(with(same.clone()), wants, "{same}");
+            }
+            let written = serde_json::json!({"service": service, "token": "t", "live_activity": {}});
+            assert_eq!(serde_json::to_value(&wants).unwrap(), written);
         }
-        assert_eq!(serde_json::to_value(&plain).unwrap(), serde_json::json!({"service": "apns", "token": "t"}));
+        for none in [web_push_json(|_| {}), serde_json::json!({"service": "none"})] {
+            assert!(!read(none).unwrap().wants_live_activity());
+        }
     }
 
     #[test]
@@ -1424,8 +1477,8 @@ mod tests {
     #[test]
     fn a_late_request_cannot_put_an_old_registration_back() {
         use PushRegistrationOrder::*;
-        let old = PushRegistration::Fcm { token: Some("old".into()), app_id: None };
-        let new = PushRegistration::Fcm { token: Some("new".into()), app_id: None };
+        let old = PushRegistration::Fcm { token: Some("old".into()), app_id: None, live_activity: false };
+        let new = PushRegistration::Fcm { token: Some("new".into()), app_id: None, live_activity: false };
         let none = PushRegistration::None;
         // After pairing the relay holds a registration with timestamp 0:
         // any signed request replaces it.

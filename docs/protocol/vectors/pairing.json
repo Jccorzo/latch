@@ -3,7 +3,7 @@
   "notes": [
     "The handshake is Noise_Xpsk1_25519_ChaChaPoly_SHA256, one message from phone to workstation.",
     "With the inputs given, every output is fixed, because the vector also fixes the phone's ephemeral key. A real phone uses a new random ephemeral key each time.",
-    "The chain keys are not listed. An implementation is correct when it produces the same code and the same session identifier, and can open and reproduce the envelopes.",
+    "The chain keys are not listed. An implementation is correct when it produces the same code, the same session identifier and the same card key, and can open and reproduce the envelopes.",
     "The handshake rejections are checked by the workstation of the vector named `pairing`.",
     "For a refused link, expected_error names the reason the reference parser gives. Another parser must refuse the link; it need not use the same words.",
     "A handshake rejection with the error `device_key: ...` is a sound handshake whose device description carries a public key that is not usable. `pairing_payload` is a sound handshake whose device description cannot be read or names the device with an invalid identifier.",
@@ -139,6 +139,7 @@
         ],
         "code": "824441",
         "session_id_hex": "5154419be96c6d72ae13db76d9a9ff2f",
+        "card_key_hex": "b05ccb4b05df4e9260322f5a5118eb6a12f3174a6df10788488d598ca09bbaaa",
         "envelopes": [
           {
             "sender": "workstation",
@@ -305,6 +306,7 @@
         ],
         "code": "824441",
         "session_id_hex": "5154419be96c6d72ae13db76d9a9ff2f",
+        "card_key_hex": "b05ccb4b05df4e9260322f5a5118eb6a12f3174a6df10788488d598ca09bbaaa",
         "envelopes": []
       }
     },
@@ -435,6 +437,7 @@
         ],
         "code": "807833",
         "session_id_hex": "ba35f2a334dd32df54615ef07bd8bb63",
+        "card_key_hex": "61eab3481aaa9971aab2f9453671e4da6b495fc15f448d0a7e67508362337816",
         "envelopes": []
       }
     }

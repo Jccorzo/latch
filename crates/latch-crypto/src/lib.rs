@@ -15,6 +15,7 @@
 //! review yet; see `SECURITY.md`.
 
 pub mod blob;
+pub mod card;
 pub mod command;
 pub mod decision;
 pub mod keys;

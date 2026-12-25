@@ -140,6 +140,7 @@ test("the module asks its environment for the time and for random bytes, and for
   const names = [...new Set(imports.map((one) => one.name.replace(/^__wbg_/, "").replace(/_[0-9a-f]{16}$/, "")))].sort();
   assert.deepEqual(names, [
     "__wbindgen_bigint_get_as_i64",
+    "__wbindgen_boolean_get",
     "__wbindgen_generic",
     "__wbindgen_init_externref_table",
     "__wbindgen_is_null_or_undefined",

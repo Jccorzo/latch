@@ -9,6 +9,7 @@ repository.workspace = true
 
 [dependencies]
 latch-proto.workspace = true
+latch-client.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

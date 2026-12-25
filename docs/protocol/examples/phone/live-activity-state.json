@@ -1,6 +1,0 @@
-{
-  "status": "waiting_for_you",
-  "pending_count": 1,
-  "running_count": 2,
-  "oldest_expires_at_unix_ms": 1800001800000
-}

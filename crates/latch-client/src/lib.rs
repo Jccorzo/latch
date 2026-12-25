@@ -33,6 +33,7 @@
 
 #[cfg(any(unix, windows))]
 mod connection;
+pub mod files;
 pub mod pipe_file;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod sddl;

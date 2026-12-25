@@ -171,6 +171,7 @@ impl Harness for Crush {
                         action: ActionInput { tool, command, args: input.tool_input, cwd: input.cwd },
                         capabilities: CAPABILITIES,
                         diff: None,
+                        run: None,
                     },
                 }))
             }

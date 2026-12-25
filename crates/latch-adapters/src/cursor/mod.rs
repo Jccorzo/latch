@@ -138,7 +138,13 @@ impl Harness for Cursor {
             Decoded::Gate(Box::new(GateCall {
                 event: event.clone(),
                 native_tool: native,
-                request: GateRequest { agent: agent.clone(), action, capabilities: CAPABILITIES, diff: None },
+                request: GateRequest {
+                    agent: agent.clone(),
+                    action,
+                    capabilities: CAPABILITIES,
+                    diff: None,
+                    run: None,
+                },
             }))
         };
         Ok(match event.as_str() {

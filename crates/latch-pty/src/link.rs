@@ -169,7 +169,7 @@ fn deliver(
         Outcome::Status { .. } => return Ok(Delivery::NotNow),
         other => return Err(std::io::Error::other(format!("unexpected reply to status: {other:?}"))),
     }
-    match connection.call(Operation::Notify { agent: agent.clone(), notice, capabilities }, PROMPT_ANSWER)? {
+    match connection.call(Operation::Notify { agent: agent.clone(), notice, capabilities, run: None }, PROMPT_ANSWER)? {
         Outcome::Ok => Ok(Delivery::Sent),
         other => Err(std::io::Error::other(format!("unexpected reply to notify: {other:?}"))),
     }

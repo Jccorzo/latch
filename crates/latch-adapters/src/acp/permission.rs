@@ -267,6 +267,7 @@ impl PermissionRequest {
             },
             capabilities: Self::capabilities(),
             diff: (!diffs.is_empty()).then(|| diff_summary(&diffs)),
+            run: None,
         }
     }
 

@@ -6,6 +6,8 @@
 //! so that a newline or an escape sequence in an argument cannot change how
 //! the command looks on a screen.
 
+use latch_proto::text::is_hidden;
+
 /// Quotes one argument.
 ///
 /// In `NAME=value` only the value is quoted. That means the same to a shell,
@@ -25,7 +27,7 @@ fn quote_word(argument: &[u8]) -> String {
     let safe = |b: &u8| b.is_ascii_alphanumeric() || b"_@%+=:,./-".contains(b);
     match std::str::from_utf8(argument) {
         Ok(text) if !text.is_empty() && argument.iter().all(safe) => text.to_owned(),
-        Ok(text) if !text.chars().any(is_unprintable) => format!("'{}'", text.replace('\'', "'\\''")),
+        Ok(text) if !text.chars().any(is_hidden) => format!("'{}'", text.replace('\'', "'\\''")),
         _ => quote_escaped(argument),
     }
 }
@@ -33,13 +35,6 @@ fn quote_word(argument: &[u8]) -> String {
 /// Quotes a command and its arguments, separated by spaces.
 pub fn command_line<'a>(arguments: impl IntoIterator<Item = &'a [u8]>) -> String {
     arguments.into_iter().map(quote).collect::<Vec<_>>().join(" ")
-}
-
-/// Control characters, and the invisible characters that can reorder or hide
-/// text on a screen.
-fn is_unprintable(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
 }
 
 fn quote_escaped(argument: &[u8]) -> String {
@@ -52,7 +47,7 @@ fn quote_escaped(argument: &[u8]) -> String {
                 '\r' => out.push_str("\\r"),
                 '\'' => out.push_str("\\'"),
                 '\\' => out.push_str("\\\\"),
-                c if is_unprintable(c) => c.encode_utf8(&mut [0; 4]).bytes().for_each(|b| push_octal(&mut out, b)),
+                c if is_hidden(c) => c.encode_utf8(&mut [0; 4]).bytes().for_each(|b| push_octal(&mut out, b)),
                 c => out.push(c),
             }
         }

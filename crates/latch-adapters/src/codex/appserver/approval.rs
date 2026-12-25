@@ -173,6 +173,7 @@ impl ApprovalRequest {
             action: ActionInput { tool: tool.into(), command, args: Some(Value::Object(args)), cwd },
             capabilities: self.capabilities(),
             diff,
+            run: None,
         }
     }
 

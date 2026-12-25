@@ -12,6 +12,10 @@ latch-proto.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
+# Opening a file without waiting for the other end of a pipe.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
 # The pipe client needs reads and writes that can time out, and the check of
 # who owns the pipe. The standard library has neither.
 [target.'cfg(windows)'.dependencies]

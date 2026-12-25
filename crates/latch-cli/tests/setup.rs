@@ -6,7 +6,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::{device, status, FakeDaemon, Reply, Scratch};
-use latch_adapters::claude::{installed_events, HOOK_EVENTS};
+use latch_adapters::claude::{installed_events, FOLLOW_EVENTS, HOOK_EVENTS};
 use latch_proto::local::{LocalErrorCode, Operation, Outcome};
 
 const SETTINGS: &str = "home/.claude/settings.json";
@@ -18,14 +18,27 @@ fn paired(scratch: &Scratch) -> FakeDaemon {
     })
 }
 
+/// A Claude Code that says nothing about its version.
 fn install_fake_claude(scratch: &Scratch) {
-    scratch.write("bin/claude", "#!/bin/sh\nexit 1\n");
+    install_claude(scratch, "exit 1");
+}
+
+fn install_claude(scratch: &Scratch, script: &str) {
+    scratch.write("bin/claude", &format!("#!/bin/sh\n{script}\n"));
     scratch.chmod("bin/claude", 0o755);
 }
 
+fn has_hooks(settings: &Path, events: &[&str]) -> bool {
+    let mut installed = installed_events(settings).unwrap();
+    installed.sort();
+    let mut events = events.to_vec();
+    events.sort();
+    installed == events
+}
+
+/// The hooks for a Claude Code whose version is not known.
 fn has_all_hooks(settings: &Path) -> bool {
-    let installed = installed_events(settings).unwrap();
-    HOOK_EVENTS.iter().all(|event| installed.iter().any(|i| i == event))
+    has_hooks(settings, HOOK_EVENTS)
 }
 
 /// Every file under the home directory.
@@ -67,6 +80,36 @@ fn init_shows_the_change_and_makes_it_after_a_yes() {
     // Now there is nothing to ask.
     let ran = scratch.run(&["init"]).exits(0);
     assert!(ran.stdout.contains("already in"), "{}", ran.stdout);
+}
+
+/// An event that Claude Code does not know makes it warn about the settings
+/// at every start, so only a version that has the later ones gets them.
+#[test]
+fn init_writes_the_events_this_claude_code_has() {
+    let scratch = Scratch::new();
+    let settings = scratch.write(SETTINGS, "{}");
+    let doctor = |scratch: &Scratch| scratch.run(&["doctor"]).stdout;
+    install_claude(&scratch, "echo '2.1.334 (Claude Code)'");
+    scratch.run(&["init", "--yes"]).exits(0);
+    assert!(has_hooks(&settings, HOOK_EVENTS));
+    assert!(doctor(&scratch).contains("only version 2.1.335 and later report every end"), "{}", doctor(&scratch));
+
+    // It was updated: the same command brings the hooks up to date.
+    install_claude(&scratch, "echo '2.1.335 (Claude Code)'");
+    let text = doctor(&scratch);
+    assert!(text.contains("ok    claude       Claude Code 2.1.335 has the Latch hooks that requests need"), "{text}");
+    assert!(text.contains("some of Latch's hooks are missing. Run `latch init`"), "{text}");
+    let ran = scratch.run(&["init", "--yes"]).exits(0);
+    assert!(ran.stdout.contains("update hooks for UserPromptSubmit, PreToolUse, "), "{}", ran.stdout);
+    assert!(has_hooks(&settings, FOLLOW_EVENTS));
+    let text = doctor(&scratch);
+    assert!(text.contains("has all 11 Latch hooks") && !text.contains("can't show"), "{text}");
+    assert!(scratch.run(&["init"]).exits(0).stdout.contains("already in"));
+
+    // And back again.
+    install_claude(&scratch, "echo '2.1.334 (Claude Code)'");
+    scratch.run(&["init", "--yes"]).exits(0);
+    assert!(has_hooks(&settings, HOOK_EVENTS));
 }
 
 #[test]
@@ -164,7 +207,7 @@ fn init_offers_pairing_when_no_phone_is_paired() {
 #[test]
 fn doctor_is_content_with_a_complete_setup() {
     let scratch = Scratch::new();
-    install_fake_claude(&scratch);
+    install_claude(&scratch, "echo '2.1.358 (Claude Code)'");
     scratch.write("latch/config.toml", "[general]\nafk_threshold_sec = 60\n");
     let _daemon = paired(&scratch);
     scratch.run(&["init", "--yes"]).exits(0);

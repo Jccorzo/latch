@@ -31,9 +31,27 @@ record!(both RelayRequest { method, path, body });
 record!(out HttpHeader { name, value });
 record!(out HttpRequest { method, url, headers, body });
 record!(out QueuedEntry { seq, entry_type, event_id, message_id, kind, expires_at_unix_ms, envelope });
-record!(out EventsResponse { paired, entries, more, pairing_reveal, session_broken });
+record!(out EventsResponse { paired, entries, more, pairing_reveal, session_broken, card });
 record!(out WebPushKey { key_id, public_key });
 record!(out PushBody { kind, event_id, message_id, device_id, seq, expires_at_unix_ms, envelope });
+record!(out CardEntry { state, away_since_unix_ms });
+record!(out CardPush { device_id, entry });
+record!(out CardState { said_at_unix_ms, work });
+record!(out OpenedCard { card, new_state });
+record!(out CardRequest {
+    event_id,
+    event_type,
+    expires_at_unix_ms,
+    harness,
+    bypass_mode,
+    repo_name,
+    worktree,
+    tool,
+    risk_level,
+    action_sha256,
+    can_approve,
+    text
+});
 record!(in LiveActivityTokens { start_token, updates });
 record!(in LiveActivityUpdate { activity_id, token });
 record!(out RelayRefusal { code, message, sealed_envelope });
@@ -78,7 +96,7 @@ record!(out SessionBroken { workstation_id, device_id, sent_at_unix_ms });
 
 cases!(in Platform { Ios, Android, Web });
 cases!(in PushEnvironment { Sandbox, Production });
-cases!(out DeliveryKind { Alert, Background, LiveActivity });
+cases!(out DeliveryKind { Alert, Background });
 cases!(out EntryType { Event, Message, Resolved, Unknown });
 cases!(out PushKind { Alert, Background, Clear, Unknown });
 cases!(out RelayErrorCode {
@@ -100,6 +118,7 @@ cases!(in DiffSide { Old, New });
 cases!(in SignatureEncoding { Der, Raw });
 cases!(out EventType { ApprovalRequest, DiffReview, LoopDetected, RunComplete, Attention, Unknown });
 cases!(out RiskLevel { Low, Medium, High, Critical, Unknown });
+cases!(out CardNews { Newer, Same, Older, ClocksDiffer });
 cases!(both DecisionKind {
     Approve,
     ApprovePattern,
@@ -192,8 +211,12 @@ impl FromJs for PushRegistration {
                 })
             }
             "fcm" => {
-                let object = fields(&["token", "app_id"])?;
-                Some(PushRegistration::Fcm { token: object.field("token")?, app_id: object.field("app_id")? })
+                let object = fields(&["token", "app_id", "live_activity"])?;
+                Some(PushRegistration::Fcm {
+                    token: object.field("token")?,
+                    app_id: object.field("app_id")?,
+                    live_activity: object.field("live_activity")?,
+                })
             }
             "webPush" => {
                 let object = fields(&["endpoint", "p256dh", "auth", "key_id"])?;
@@ -248,6 +271,90 @@ impl ToJs for IncomingMessage {
                 out.field("reason", reason);
                 out.done()
             }
+        }
+    }
+}
+
+impl ToJs for CardWork {
+    fn to_js(&self) -> Value {
+        match self {
+            CardWork::WaitingForYou {
+                pending_count,
+                first_expires_at_unix_ms,
+                running_count,
+                work_began_at_unix_ms,
+                question,
+            } => {
+                let out = case("WaitingForYou");
+                out.field("pending_count", pending_count);
+                out.field("first_expires_at_unix_ms", first_expires_at_unix_ms);
+                out.field("running_count", running_count);
+                out.field("work_began_at_unix_ms", work_began_at_unix_ms);
+                out.field("question", question);
+                out.done()
+            }
+            CardWork::Blocked { running_count, work_began_at_unix_ms } => {
+                let out = case("Blocked");
+                out.field("running_count", running_count);
+                out.field("work_began_at_unix_ms", work_began_at_unix_ms);
+                out.done()
+            }
+            CardWork::Running { running_count, work_began_at_unix_ms } => {
+                let out = case("Running");
+                out.field("running_count", running_count);
+                out.field("work_began_at_unix_ms", work_began_at_unix_ms);
+                out.done()
+            }
+            CardWork::Unknown { since_unix_ms, work_began_at_unix_ms } => {
+                let out = case("Unknown");
+                out.field("since_unix_ms", since_unix_ms);
+                out.field("work_began_at_unix_ms", work_began_at_unix_ms);
+                out.done()
+            }
+            CardWork::Done { since_unix_ms } => {
+                let out = case("Done");
+                out.field("since_unix_ms", since_unix_ms);
+                out.done()
+            }
+        }
+    }
+}
+
+impl ToJs for CardQuestion {
+    fn to_js(&self) -> Value {
+        match self {
+            CardQuestion::NotHere => case("NotHere").done(),
+            CardQuestion::Asked { request } => {
+                let out = case("Asked");
+                out.field("request", request);
+                out.done()
+            }
+        }
+    }
+}
+
+impl ToJs for CardText {
+    fn to_js(&self) -> Value {
+        match self {
+            CardText::Whole { command, args_json, cwd, risk_reasons } => {
+                let out = case("Whole");
+                out.field("command", command);
+                out.field("args_json", args_json);
+                out.field("cwd", cwd);
+                out.field("risk_reasons", risk_reasons);
+                out.done()
+            }
+            CardText::Command { command } => {
+                let out = case("Command");
+                out.field("command", command);
+                out.done()
+            }
+            CardText::Path { path } => {
+                let out = case("Path");
+                out.field("path", path);
+                out.done()
+            }
+            CardText::NotHere => case("NotHere").done(),
         }
     }
 }

@@ -7,6 +7,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::card::{CARD_DEVICES_MAX, SEALED_CARD_FULL_LEN, SEALED_CARD_SHORT_LEN};
 use crate::notice::SessionBrokenNotice;
 
 /// How the relay should deliver an event to a device.
@@ -17,8 +18,6 @@ pub enum DeliveryKind {
     Alert,
     /// A silent push, for example to clear a resolved event.
     Background,
-    /// A Live Activity update only.
-    LiveActivity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
@@ -28,30 +27,6 @@ pub enum Urgency {
     Normal,
     High,
     Critical,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum LiveActivityStatus {
-    Running,
-    WaitingForYou,
-    Blocked,
-    Done,
-}
-
-/// Cleartext state for a Live Activity.
-///
-/// The operating system delivers Live Activity content without running app
-/// code, so it cannot be end-to-end encrypted. This struct is therefore
-/// limited to a status, counts and a time. It must never carry repository
-/// names, paths, commands or any other text from the workstation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct LiveActivityState {
-    pub status: LiveActivityStatus,
-    pub pending_count: u32,
-    pub running_count: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub oldest_expires_at_unix_ms: Option<u64>,
 }
 
 /// How long a relay keeps the word that an event is over, with the result
@@ -114,6 +89,9 @@ pub const FEATURE_MESSAGES: &str = "messages";
 /// Feature name in `hello_ack`: the relay stores messages of phones, passes
 /// them on as `message` frames and takes `message.ack`.
 pub const FEATURE_COMMANDS: &str = "commands";
+/// Feature name in `hello_ack`: the relay takes `live_activity.update` and
+/// says with `live_activity.wanted` which devices want the card.
+pub const FEATURE_LIVE_ACTIVITY: &str = "live_activity";
 
 fn is_false(value: &bool) -> bool {
     !*value
@@ -132,6 +110,43 @@ pub struct Delivery {
     #[serde(with = "crate::encoding::b64")]
     #[schemars(with = "String")]
     pub ciphertext: Vec<u8>,
+}
+
+/// One device's copy of the state of the workstation's agents, for the card:
+/// the same state twice, sealed for this device. The relay can open neither.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DeviceCardState {
+    pub device_id: String,
+    /// The full form, base64url: [`SEALED_CARD_FULL_LEN`] bytes.
+    #[serde(with = "crate::encoding::b64")]
+    #[schemars(with = "String")]
+    pub full: Vec<u8>,
+    /// The short form, base64url: [`SEALED_CARD_SHORT_LEN`] bytes.
+    #[serde(with = "crate::encoding::b64")]
+    #[schemars(with = "String")]
+    pub short: Vec<u8>,
+}
+
+/// Checks what a `live_activity.update` says: a card that is not needed has
+/// no states, there are at most [`CARD_DEVICES_MAX`], each for a device of
+/// its own, and each form has the length it always has.
+pub fn validate_card_update(needed: bool, states: &[DeviceCardState]) -> Result<(), crate::ProtoError> {
+    let err = crate::ProtoError::CardUpdate;
+    if !needed && !states.is_empty() {
+        return Err(err("states for a card that is not needed"));
+    }
+    if states.len() > CARD_DEVICES_MAX {
+        return Err(err("more than 16 states"));
+    }
+    for (index, state) in states.iter().enumerate() {
+        if states[..index].iter().any(|earlier| earlier.device_id == state.device_id) {
+            return Err(err("a device is named twice"));
+        }
+        if state.full.len() != SEALED_CARD_FULL_LEN || state.short.len() != SEALED_CARD_SHORT_LEN {
+            return Err(err("a sealed state has another length"));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -272,8 +287,6 @@ pub enum WorkstationFrame {
         urgency: Urgency,
         expires_at_unix_ms: u64,
         deliveries: Vec<Delivery>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        live_activity: Option<LiveActivityState>,
     },
     /// The event is over; clear it on every device. `deliveries` holds one
     /// envelope for each device that is told how it ended: the plaintext is
@@ -333,6 +346,20 @@ pub enum WorkstationFrame {
     /// device and hands it out with the device's events.
     #[serde(rename = "session.broken.send")]
     SessionBrokenSend { device_id: String, notice: SessionBrokenNotice },
+    /// How the agents are, for the card on the phones: one sealed state for
+    /// each device that wants it. The frame is the whole truth: a device it
+    /// does not name has no state any more. It is no delivery: it waits in
+    /// no queue, counts against no push quota and has no answer when all is
+    /// well.
+    #[serde(rename = "live_activity.update")]
+    LiveActivityUpdate {
+        /// Whether a card should be on show. `false`: the last agent stopped
+        /// long ago, or nothing is known for long; `states` is then empty.
+        needed: bool,
+        /// Each device once, [`CARD_DEVICES_MAX`] at the most.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        states: Vec<DeviceCardState>,
+    },
     #[serde(rename = "ping")]
     Ping { t: u64 },
     /// A frame of a type this version does not know. A relay does not act
@@ -343,7 +370,7 @@ pub enum WorkstationFrame {
 }
 
 /// The `type` values of [`WorkstationFrame`] this version knows.
-pub const WORKSTATION_FRAME_TYPES: [&str; 14] = [
+pub const WORKSTATION_FRAME_TYPES: [&str; 15] = [
     "hello",
     "pair.init",
     "pair.accept",
@@ -357,6 +384,7 @@ pub const WORKSTATION_FRAME_TYPES: [&str; 14] = [
     "blob.request",
     "device.revoke",
     "session.broken.send",
+    "live_activity.update",
     "ping",
 ];
 
@@ -388,6 +416,7 @@ impl WorkstationFrame {
             }
             WorkstationFrame::Hello { .. }
             | WorkstationFrame::DecisionAck { .. }
+            | WorkstationFrame::LiveActivityUpdate { .. }
             | WorkstationFrame::Ping { .. }
             | WorkstationFrame::Unknown(_) => None,
         }
@@ -480,6 +509,11 @@ pub enum RelayFrame {
     /// device.
     #[serde(rename = "message.accepted")]
     MessageAccepted { message_id: String },
+    /// Which devices want the card now: the whole list. Sent after every
+    /// login, behind the backlog that `hello_ack` announces, and whenever it
+    /// changes.
+    #[serde(rename = "live_activity.wanted")]
+    LiveActivityWanted { device_ids: Vec<String> },
     #[serde(rename = "error")]
     Error {
         code: ErrorCode,
@@ -498,7 +532,7 @@ pub enum RelayFrame {
 }
 
 /// The `type` values of [`RelayFrame`] this version knows.
-pub const RELAY_FRAME_TYPES: [&str; 14] = [
+pub const RELAY_FRAME_TYPES: [&str; 15] = [
     "challenge",
     "hello_ack",
     "pair.slot",
@@ -511,6 +545,7 @@ pub const RELAY_FRAME_TYPES: [&str; 14] = [
     "device.revoked",
     "session.broken",
     "message.accepted",
+    "live_activity.wanted",
     "error",
     "pong",
 ];
@@ -658,6 +693,38 @@ mod tests {
             parsed,
             RelayFrame::PairSlot { request_id: "r1".into(), slot_id: "slot_1".into(), expires_at_unix_ms: 5 }
         );
+    }
+
+    #[test]
+    fn a_card_update_names_each_device_once_or_none() {
+        let state = |id: usize| DeviceCardState {
+            device_id: format!("dev_{id}"),
+            full: vec![1; SEALED_CARD_FULL_LEN],
+            short: vec![1; SEALED_CARD_SHORT_LEN],
+        };
+        let states = |count: usize| (0..count).map(state).collect::<Vec<_>>();
+        for (needed, good) in [(true, states(CARD_DEVICES_MAX)), (true, states(0)), (false, states(0))] {
+            assert!(validate_card_update(needed, &good).is_ok());
+        }
+        let only = |change: fn(&mut DeviceCardState)| {
+            let mut state = state(1);
+            change(&mut state);
+            vec![state]
+        };
+        for (needed, bad) in [
+            (false, states(1)),
+            (true, states(CARD_DEVICES_MAX + 1)),
+            (true, vec![state(1), state(1)]),
+            (true, only(|state| state.full.truncate(9))),
+            (true, only(|state| state.short.push(1))),
+            (true, only(|state| std::mem::swap(&mut state.full, &mut state.short))),
+        ] {
+            assert!(validate_card_update(needed, &bad).is_err(), "{needed} {bad:?}");
+        }
+        // The open word can't be left out.
+        assert!(serde_json::from_str::<WorkstationFrame>(r#"{"type":"live_activity.update"}"#).is_err());
+        let frame = WorkstationFrame::LiveActivityUpdate { needed: false, states: Vec::new() };
+        assert_eq!(serde_json::to_string(&frame).unwrap(), r#"{"type":"live_activity.update","needed":false}"#);
     }
 
     #[test]

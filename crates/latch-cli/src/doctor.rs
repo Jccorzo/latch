@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use latch_adapters::claude::HOOK_EVENTS;
 use latch_adapters::failopen::{run_with_deadline, Guarded};
 use latch_adapters::hooklog::format_utc;
 use latch_client::{default_socket_path, latch_home};
@@ -430,7 +429,7 @@ fn check_claude(checks: &mut Vec<Check>) {
         return;
     };
     let who = claude.name();
-    let hooks = match read_hooks(settings) {
+    let hooks = match read_hooks(settings, claude.events()) {
         Ok(hooks) => hooks,
         Err(error) => {
             push(checks, name, State::Fail, format!("{who}: {}", safe(&error.to_string())));
@@ -441,23 +440,31 @@ fn check_claude(checks: &mut Vec<Check>) {
         push(checks, name, State::Fail, format!("{who} has no Latch hooks. Run `latch init`"));
         return;
     }
-    let mut problems = hook_problems(&hooks, "Run `latch init`");
+    let mut problems = hook_problems(&hooks, &hooks.missing_for_requests(), "Run `latch init`");
     if hooks.disabled {
         problems.push("its settings have `disableAllHooks`, so no hook runs".into());
     }
     if problems.is_empty() {
-        push(checks, name, State::Ok, format!("{who} has all {} Latch hooks", HOOK_EVENTS.len()));
+        let what = match hooks.missing.is_empty() {
+            true => format!("all {} Latch hooks", hooks.wanted.len()),
+            false => "the Latch hooks that requests need".into(),
+        };
+        push(checks, name, State::Ok, format!("{who} has {what}"));
     }
     for problem in problems {
         push(checks, name, State::Fail, format!("{who}: {problem}"));
     }
+    if let Some(problem) = claude.follow_problem() {
+        let what = format!("{who}: phones can't show whether its agents work: {problem}");
+        push(checks, name, State::Note, what);
+    }
 }
 
 /// The problems of a set of hooks that is partly there.
-fn hook_problems(hooks: &Hooks, again: &str) -> Vec<String> {
+fn hook_problems(hooks: &Hooks, missing: &[&str], again: &str) -> Vec<String> {
     let mut problems = Vec::new();
-    if !hooks.missing.is_empty() {
-        problems.push(format!("no hook for {}. {again}", hooks.missing.join(", ")));
+    if !missing.is_empty() {
+        problems.push(format!("no hook for {}. {again}", missing.join(", ")));
     }
     for program in &hooks.programs {
         // A bare name is looked up on the PATH the harness was started
@@ -490,7 +497,7 @@ fn check_codex(checks: &mut Vec<Check>) {
     if hooks.none() {
         return push(checks, name, State::Note, format!("Codex has no Latch hooks; {how}"));
     }
-    let mut problems = hook_problems(&hooks, "Fix hooks.json");
+    let mut problems = hook_problems(&hooks, &hooks.missing, "Fix hooks.json");
     // With a top-level key it does not know, Codex loads no hook from the
     // file (seen with Codex 0.179.0).
     if let Some(key) = hooks.top_level_keys.iter().find(|key| !["description", "hooks"].contains(&key.as_str())) {
@@ -501,7 +508,7 @@ fn check_codex(checks: &mut Vec<Check>) {
         problems.push("config.toml has hooks as well as hooks.json, and Codex warns about that".into());
     }
     if problems.is_empty() {
-        let count = latch_adapters::codex::HOOK_EVENTS.len();
+        let count = hooks.wanted.len();
         let what = format!(
             "hooks.json has all {count} Latch hooks. Codex runs a new hook only after you approve it inside Codex"
         );

@@ -14,11 +14,15 @@
 //! ```
 //!
 //! Latch adds one group with no `matcher` (so it runs for every tool and
-//! every notification type) to each event in [`HOOK_EVENTS`], after any
-//! groups the user already has. [`install_with`] can add `PermissionRequest`
-//! as well. Nothing else in the file is changed: other
+//! every notification type) to each event in [`events_for`], after any
+//! groups the user already has. Nothing else in the file is changed: other
 //! keys, other events and the user's own handlers stay as they are, in the
 //! same order.
+//!
+//! Which events that are depends on the version of Claude Code. One that
+//! does not know an event warns about the settings file at every start of a
+//! session, so the events that came late are written only for a version that
+//! is known to have them ([`has_all_events`]).
 //!
 //! A command handler has two forms ([`CommandForm`]), and the installer
 //! picks by platform:
@@ -47,20 +51,20 @@
 
 use std::path::{Path, PathBuf};
 
+use super::follow::{has_all_events, FOLLOW_EVENTS};
 use super::hook::GateOn;
 use crate::ordered_json::Node;
 use crate::settings_file::{load, save, SettingsError};
 use crate::shellwords;
 
-/// The events Latch registers a hook for by default. `PostToolUse` is left
-/// out on purpose; see the hook module.
+/// The events Latch registers a hook for with every version of Claude Code.
+/// A version that has them all gets [`FOLLOW_EVENTS`], which holds these
+/// too. `PostToolUse` is left out on purpose; see the hook module.
 pub const HOOK_EVENTS: &[&str] = &["PreToolUse", "Notification", "Stop", "SubagentStop"];
 
-/// The event [`install_with`] adds for [`GateOn::PermissionPrompts`].
+/// The event that asks for a decision with [`GateOn::PermissionPrompts`].
+/// With [`GateOn::EveryToolCall`] its hook only reports.
 pub const PERMISSION_EVENT: &str = "PermissionRequest";
-
-/// The events whose hook waits for a decision.
-const GATE_EVENTS: &[&str] = &["PreToolUse", PERMISSION_EVENT];
 
 /// The `timeout`, in seconds, written for the hooks that wait for a
 /// decision. This is how long Claude Code lets the hook wait for the phone.
@@ -144,17 +148,29 @@ struct Wanted {
     command: String,
     /// The value of `args`: present in the exec form only.
     args: Option<Node>,
+    /// Which events wait for a decision, and so get the longer time.
+    gate_on: GateOn,
 }
 
 impl Wanted {
-    fn new(latch_binary: &Path, form: CommandForm) -> Result<Wanted, SettingsError> {
+    fn new(latch_binary: &Path, gate_on: GateOn, form: CommandForm) -> Result<Wanted, SettingsError> {
         Ok(match form {
-            CommandForm::Shell => Wanted { command: hook_command(latch_binary)?, args: None },
+            CommandForm::Shell => Wanted { command: hook_command(latch_binary)?, args: None, gate_on },
             CommandForm::Exec => Wanted {
                 command: binary_text(latch_binary)?.to_owned(),
                 args: Some(Node::Array(HOOK_ARGS.iter().map(|arg| Node::string(*arg)).collect())),
+                gate_on,
             },
         })
+    }
+
+    fn timeout_secs(&self, event: &str) -> u64 {
+        let waits = event == "PreToolUse" || (event == PERMISSION_EVENT && self.gate_on == GateOn::PermissionPrompts);
+        if waits {
+            GATE_HOOK_TIMEOUT_SECS
+        } else {
+            NOTIFY_HOOK_TIMEOUT_SECS
+        }
     }
 }
 
@@ -162,22 +178,27 @@ impl Wanted {
 /// or brings existing Latch entries up to date. Installing twice changes
 /// nothing the second time.
 ///
+/// `version` is the version of the Claude Code that reads the file, when it
+/// is known. It decides which events get a hook ([`events_for`]).
+///
 /// `latch_binary` should be an absolute path: the hook runs with whatever
 /// `PATH` Claude Code was started with.
 ///
 /// A file that is not valid JSON, or that has `hooks` in a shape Claude Code
 /// does not document, is left untouched and an error is returned.
-pub fn install(settings_path: &Path, latch_binary: &Path) -> Result<Change, SettingsError> {
-    install_with(settings_path, latch_binary, GateOn::EveryToolCall)
+pub fn install(settings_path: &Path, latch_binary: &Path, version: Option<&str>) -> Result<Change, SettingsError> {
+    install_with(settings_path, latch_binary, version, GateOn::EveryToolCall)
 }
 
-/// Like [`install`], for a chosen way of asking. With
-/// [`GateOn::PermissionPrompts`] the `PermissionRequest` event gets a hook
-/// too. With [`GateOn::EveryToolCall`] a Latch hook on that event is
-/// removed. The hook has to run with the same choice
-/// ([`HookEnv::gate_on`](super::HookEnv)).
-pub fn install_with(settings_path: &Path, latch_binary: &Path, gate_on: GateOn) -> Result<Change, SettingsError> {
-    install_in_form(settings_path, latch_binary, gate_on, CommandForm::for_platform())
+/// Like [`install`], for a chosen way of asking. The hook has to run with
+/// the same choice ([`HookEnv::gate_on`](super::HookEnv)).
+pub fn install_with(
+    settings_path: &Path,
+    latch_binary: &Path,
+    version: Option<&str>,
+    gate_on: GateOn,
+) -> Result<Change, SettingsError> {
+    install_in_form(settings_path, latch_binary, version, gate_on, CommandForm::for_platform())
 }
 
 /// Like [`install_with`], writing the handlers in the given form and not
@@ -185,21 +206,30 @@ pub fn install_with(settings_path: &Path, latch_binary: &Path, gate_on: GateOn) 
 pub fn install_in_form(
     settings_path: &Path,
     latch_binary: &Path,
+    version: Option<&str>,
     gate_on: GateOn,
     form: CommandForm,
 ) -> Result<Change, SettingsError> {
-    let wanted = Wanted::new(latch_binary, form)?;
-    apply(settings_path, Some((&wanted, events_for(gate_on))))
+    let wanted = Wanted::new(latch_binary, gate_on, form)?;
+    apply(settings_path, Some((&wanted, events_for(version, gate_on))))
 }
 
-/// The events that get a hook for `gate_on`, in the order they are written.
-pub fn events_for(gate_on: GateOn) -> Vec<&'static str> {
-    let mut events = HOOK_EVENTS.to_vec();
-    if gate_on == GateOn::PermissionPrompts {
+/// The events that get a hook, in the order they are written: everything
+/// that is needed to follow a session ([`FOLLOW_EVENTS`]) when this
+/// `version` of Claude Code has it, and [`HOOK_EVENTS`] when it does not or
+/// is not known.
+///
+/// With [`GateOn::PermissionPrompts`] sessions are not followed:
+/// `PermissionRequest` waits for a decision there, and can't report too.
+pub fn events_for(version: Option<&str>, gate_on: GateOn) -> Vec<&'static str> {
+    match gate_on {
+        GateOn::EveryToolCall if version.is_some_and(has_all_events) => FOLLOW_EVENTS.to_vec(),
+        GateOn::EveryToolCall => HOOK_EVENTS.to_vec(),
         // Next to `PreToolUse`, the other event that waits for a decision.
-        events.insert(1, PERMISSION_EVENT);
+        GateOn::PermissionPrompts => {
+            HOOK_EVENTS[..1].iter().chain(&[PERMISSION_EVENT]).chain(&HOOK_EVENTS[1..]).copied().collect()
+        }
     }
-    events
 }
 
 /// Removes every Latch hook from the settings file at `settings_path`, and
@@ -342,12 +372,11 @@ fn edit(root: &mut Node, command: Option<&Wanted>, on: &[&str], path: &Path) -> 
 }
 
 fn handler(event: &str, wanted: &Wanted) -> Node {
-    let timeout = if GATE_EVENTS.contains(&event) { GATE_HOOK_TIMEOUT_SECS } else { NOTIFY_HOOK_TIMEOUT_SECS };
     let mut fields = vec![("type", Node::string("command")), ("command", Node::string(&wanted.command))];
     if let Some(args) = &wanted.args {
         fields.push(("args", args.clone()));
     }
-    fields.push(("timeout", Node::integer(timeout)));
+    fields.push(("timeout", Node::integer(wanted.timeout_secs(event))));
     Node::object(fields)
 }
 
@@ -471,8 +500,11 @@ mod tests {
     #[test]
     fn an_update_never_leaves_a_handler_between_the_two_forms() {
         let path = Path::new(r"C:\Users\dev\.latch\bin\latch.exe");
-        let exec = handler("Stop", &Wanted::new(path, CommandForm::Exec).unwrap());
-        let shell = handler("Stop", &Wanted::new(Path::new("/usr/bin/latch"), CommandForm::Shell).unwrap());
+        let exec = handler("Stop", &Wanted::new(path, GateOn::EveryToolCall, CommandForm::Exec).unwrap());
+        let shell = handler(
+            "Stop",
+            &Wanted::new(Path::new("/usr/bin/latch"), GateOn::EveryToolCall, CommandForm::Shell).unwrap(),
+        );
         assert_eq!(
             exec,
             node(
@@ -504,7 +536,7 @@ mod tests {
         let mut root =
             node(r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"latch hook claude","timeout":10}]}]}}"#);
         let path = Path::new("settings.json");
-        let latch = Wanted::new(Path::new("latch"), CommandForm::Shell).unwrap();
+        let latch = Wanted::new(Path::new("latch"), GateOn::EveryToolCall, CommandForm::Shell).unwrap();
         let touched = edit(&mut root, Some(&latch), HOOK_EVENTS, path).unwrap();
         assert_eq!(touched, ["PreToolUse", "Notification", "SubagentStop"], "Stop was already up to date");
         let touched = edit(&mut root, Some(&latch), HOOK_EVENTS, path).unwrap();
@@ -518,10 +550,10 @@ mod tests {
     fn the_permission_event_is_added_and_removed_with_the_way_of_asking() {
         let path = Path::new("settings.json");
         let mut root = node("{}");
-        let prompts = events_for(GateOn::PermissionPrompts);
+        let prompts = events_for(None, GateOn::PermissionPrompts);
         assert_eq!(prompts, ["PreToolUse", "PermissionRequest", "Notification", "Stop", "SubagentStop"]);
-        assert_eq!(events_for(GateOn::EveryToolCall), HOOK_EVENTS);
-        let latch = Wanted::new(Path::new("latch"), CommandForm::Shell).unwrap();
+        assert_eq!(events_for(None, GateOn::EveryToolCall), HOOK_EVENTS);
+        let latch = Wanted::new(Path::new("latch"), GateOn::PermissionPrompts, CommandForm::Shell).unwrap();
         edit(&mut root, Some(&latch), &prompts, path).unwrap();
         let timeout = |root: &Node, event: &str| {
             let handler = &root.get("hooks").unwrap().get(event).unwrap().as_array().unwrap()[0];

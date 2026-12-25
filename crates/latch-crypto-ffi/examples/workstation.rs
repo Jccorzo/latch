@@ -15,6 +15,7 @@
 //! | `notice <LOW, MEDIUM, HIGH or CRITICAL>` | `envelope <bytes>`: an approval request whose agent cannot be held back |
 //! | `decision <request body>` | `accepted <kind> <presence>` or `refused <why>` |
 //! | `refuse` | `envelope <bytes>`: tells the phone that its last decision was refused for lack of a biometric check |
+//! | `card <LOW, MEDIUM, HIGH or CRITICAL>` | `card <bytes>`: a sealed state of the card while a new approval request waits, a day after the last one: the key moves on first |
 //! | `stop <request body>` | `envelope <bytes>`: the result of the stop, once its check has passed |
 //!
 //! Anything that goes wrong is answered with `error <why>`.
@@ -23,6 +24,7 @@ use std::io::{BufRead, Write};
 
 use latch_crypto::keys::SigningIdentity;
 use latch_crypto::pairing::{AcceptedPairing, PairingOffer};
+use latch_proto::card::{CardQuestion, CardRequest, CardState, CardWork};
 use latch_proto::command::CommandOutcome;
 use latch_proto::decision::DecisionRef;
 use latch_proto::event::{Action, AgentInfo, Capabilities, Event, EventType, Integrity, RiskLevel, WorkstationRef};
@@ -138,6 +140,24 @@ impl Workstation {
                 let event = self.event(risk, command == "event");
                 self.event = Some(event.clone());
                 self.seal(&WorkstationMessage::Event { event: Box::new(event) })
+            }
+            "card" => {
+                let risk = serde_json::from_value(serde_json::Value::String(argument.to_owned()))
+                    .map_err(|_| "the risk is LOW, MEDIUM, HIGH or CRITICAL")?;
+                let event = self.event(risk, true);
+                let work = CardWork::WaitingForYou {
+                    pending_count: 1,
+                    first_expires_at_unix_ms: event.integrity.expires_at_unix_ms,
+                    running_count: 1,
+                    work_began_at_unix_ms: event.integrity.issued_at_unix_ms,
+                    question: CardQuestion::Asked(Box::new(CardRequest::of(&event))),
+                };
+                self.event = Some(event);
+                let pairing = self.pairing.as_mut().ok_or("not paired yet")?;
+                pairing.session.step_card_key();
+                let key = pairing.session.card_key().ok_or("the pairing gave no card key")?;
+                let sealed = key.seal(&CardState { said_at_unix_ms: unix_ms(), work }).map_err(|e| e.to_string())?;
+                Ok(format!("card {}", hex::encode(sealed.full)))
             }
             "decision" => {
                 let body = hex::decode(argument).map_err(|e| e.to_string())?;

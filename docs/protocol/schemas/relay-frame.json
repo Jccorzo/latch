@@ -141,6 +141,7 @@
               "device.revoked",
               "session.broken",
               "message.accepted",
+              "live_activity.wanted",
               "error",
               "pong"
             ]
@@ -476,6 +477,26 @@
       "required": [
         "type",
         "message_id"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Which devices want the card now: the whole list. Sent after every\nlogin, behind the backlog that `hello_ack` announces, and whenever it\nchanges.",
+      "properties": {
+        "device_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "live_activity.wanted",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "device_ids"
       ],
       "type": "object"
     },

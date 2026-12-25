@@ -14,7 +14,8 @@
 //! - The prologue binds the slot, the workstation identifier and the
 //!   workstation's long-term identity key.
 //!
-//! Both chain keys and the short confirmation code are derived from the
+//! Both chain keys, the key for the card ([`crate::card`]) and the short
+//! confirmation code are derived from the
 //! handshake's secret output, so neither can be computed from what the relay
 //! sees.
 //!
@@ -30,6 +31,7 @@ use latch_proto::pairing::{DeviceDescription, DevicePlatform, PairingLink};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
+use crate::card::CARD_KEY_LABEL;
 use crate::keys::{random_bytes, AgreementKeypair};
 use crate::session::{Role, Session, SESSION_ID_LEN};
 use crate::CryptoError;
@@ -96,6 +98,7 @@ struct Derived {
     workstation_to_phone: [u8; 32],
     phone_to_workstation: [u8; 32],
     code_key: [u8; 32],
+    card_key: [u8; 32],
 }
 
 /// The phone's half of the six-digit code, held from the moment it sends
@@ -175,6 +178,8 @@ fn derive(handshake: &mut snow::HandshakeState) -> Derived {
     hkdf.expand(b"latch/v0/session", &mut chains).expect("64 bytes is a valid HKDF length");
     let mut code_key = [0u8; 32];
     hkdf.expand(CODE_KEY_LABEL, &mut code_key).expect("32 bytes is a valid HKDF length");
+    let mut card_key = [0u8; 32];
+    hkdf.expand(CARD_KEY_LABEL, &mut card_key).expect("32 bytes is a valid HKDF length");
     let mut session_id = [0u8; SESSION_ID_LEN];
     hkdf.expand(SESSION_ID_LABEL, &mut session_id).expect("16 bytes is a valid HKDF length");
 
@@ -183,7 +188,9 @@ fn derive(handshake: &mut snow::HandshakeState) -> Derived {
         phone_to_workstation: chains[..32].try_into().expect("32 bytes"),
         workstation_to_phone: chains[32..].try_into().expect("32 bytes"),
         code_key,
+        card_key,
     };
+    card_key.zeroize();
     chains.zeroize();
     derived
 }
@@ -351,7 +358,8 @@ impl PairingOffer {
             derived.session_id,
             derived.workstation_to_phone,
             derived.phone_to_workstation,
-        );
+        )
+        .with_card_key(derived.card_key);
         let mut code_key = derived.code_key;
         let code = code_for(&code_key, &self.reveal);
         code_key.zeroize();
@@ -482,7 +490,8 @@ fn respond_raw(
         derived.session_id,
         derived.workstation_to_phone,
         derived.phone_to_workstation,
-    );
+    )
+    .with_card_key(derived.card_key);
     let pending_code = PendingCode { code_key: derived.code_key, commitment: link.commitment };
     Ok(PairingResponse { handshake: message, session, pending_code })
 }
@@ -583,6 +592,14 @@ pub(crate) mod tests {
         assert_eq!(commitment(&accepted.reveal), link.commitment);
         assert_eq!(response.pending_code.reveal(&accepted.reveal).unwrap(), accepted.code);
         assert_eq!(accepted.code.len(), 6);
+        // Both hold the key for the card, and another pairing gives another.
+        let key = |session: &Session| session.card_key().unwrap().to_bytes();
+        assert_eq!(key(&accepted.session), key(&response.session));
+        let again = respond(&link, &device(), AgreementKeypair::generate().private()).unwrap();
+        let chain =
+            |session: &Session| serde_json::from_slice::<serde_json::Value>(&key(session)).unwrap()["chain"].clone();
+        assert!(chain(&again.session)["key"].is_string() && chain(&again.session)["step"] == 0);
+        assert_ne!(chain(&again.session)["key"], chain(&response.session)["key"]);
         assert!(accepted.code.bytes().all(|b| b.is_ascii_digit()));
 
         let (mut wks, mut phone) = (accepted.session, response.session);

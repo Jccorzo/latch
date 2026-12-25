@@ -178,6 +178,7 @@ impl ToolCall {
             },
             capabilities: Self::capabilities(),
             diff: None,
+            run: None,
         }
     }
 

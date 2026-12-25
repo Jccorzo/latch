@@ -72,6 +72,7 @@ use std::time::Duration;
 use latch_crypto::notice::{calls_for_notice, check_session_broken, notice_allowed, sign_session_broken};
 use latch_crypto::session::{EnvelopeHeader, Role, Session};
 use latch_policy::{Config as PolicyConfig, Context, Feature, General, GrantStore, Policy, PolicyDecision};
+use latch_proto::card::{CardState, CardWork};
 use latch_proto::command::{CommandOutcome, CommandRefusal, SignedCommand};
 use latch_proto::decision::{GrantScope, PatternGrant};
 use latch_proto::event::{
@@ -86,14 +87,15 @@ use latch_proto::local::{
 use latch_proto::notice::SessionBrokenNotice;
 use latch_proto::phone::{PhoneMessage, WorkstationMessage, MAX_CLOCK_SKEW_MS};
 use latch_proto::relay::{
-    AfterRefusal, Delivery, DeliveryKind, ErrorCode, Quota, RelayFrame, Urgency, WorkstationFrame, FEATURE_COMMANDS,
-    FEATURE_DECISION_ACK, FEATURE_MESSAGES, FEATURE_RESULTS,
+    AfterRefusal, Delivery, DeliveryKind, DeviceCardState, ErrorCode, Quota, RelayFrame, Urgency, WorkstationFrame,
+    FEATURE_COMMANDS, FEATURE_DECISION_ACK, FEATURE_MESSAGES, FEATURE_RESULTS,
 };
 use latch_scrub::Options as ScrubOptions;
 use serde_json::json;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
+use crate::cards::{Cards, KeyInUse, KeyMove, Update};
 use crate::config::Settings;
 use crate::core::{
     action_digest, no_decision, timeout_outcome, Core, Directive, Ending, LocalRefusal, OnTimeout, Pending, Raiser,
@@ -106,6 +108,7 @@ use crate::presence::{AwayState, Presence, Whereabouts};
 use crate::push_fit;
 use crate::record::{command_label, Entry, Recorder, RECORD_FAILED};
 use crate::relay::{Link, LinkEvent, SendError, Welcome, MAX_FRAME_BYTES};
+use crate::runs::Runs;
 use crate::stops::{SessionName, Wish, Wishes};
 use crate::store::{DaemonState, DeviceRecord, GrantRecord, Identity, Store, StoreError};
 use crate::suggest::suggest_grants;
@@ -204,6 +207,10 @@ pub(crate) struct Device {
     /// the live one is in `chain`.
     pub(crate) record: DeviceRecord,
     pub(crate) chain: tokio::sync::Mutex<Chain>,
+    /// The key that seals the card's states. `None` when the device was
+    /// paired before there was one. It changes only while `chain` is held,
+    /// and after the file has the new one: see [`Engine::move_card_key`].
+    card_key: Option<Mutex<KeyInUse>>,
     /// Set when the device is revoked, so that a task that still holds it
     /// does not write its file again.
     pub(crate) revoked: AtomicBool,
@@ -221,9 +228,12 @@ pub(crate) struct Chain {
 
 impl Device {
     pub(crate) fn new(record: DeviceRecord, session: Session) -> Arc<Device> {
+        let since_unix_ms = record.card_key_since_unix_ms.unwrap_or(record.paired_at_unix_ms);
+        let in_use = |key| Mutex::new(KeyInUse { key, since_unix_ms, again_at: None });
         Arc::new(Device {
             broken_since: AtomicU64::new(record.broken_since_unix_ms.unwrap_or(0)),
             record,
+            card_key: session.card_key().map(in_use),
             chain: tokio::sync::Mutex::new(Chain { session, version: 0 }),
             revoked: AtomicBool::new(false),
         })
@@ -234,11 +244,18 @@ impl Device {
         Some(self.broken_since.load(Ordering::SeqCst)).filter(|at| *at != 0)
     }
 
-    /// The record to store: the description, the broken mark as it is now,
-    /// and `session`.
+    /// The key that seals the card's states now.
+    fn card_key(&self) -> Option<MutexGuard<'_, KeyInUse>> {
+        Some(self.card_key.as_ref()?.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+    }
+
+    /// The record to store: the description, the broken mark and the day of
+    /// the card's key as they are now, and `session`. For a caller that holds
+    /// `chain`.
     fn record_with(&self, session: &Session) -> DeviceRecord {
         let mut record = self.record.with_session(session);
         record.broken_since_unix_ms = self.broken_since();
+        record.card_key_since_unix_ms = self.card_key().map(|in_use| in_use.since_unix_ms);
         record
     }
 
@@ -632,6 +649,10 @@ pub(crate) struct State {
     /// When a "session broken" notice was last sent about a device, by
     /// device identifier. Bounded by [`MAX_NOTICE_TIMES`].
     notice_times: HashMap<String, u64>,
+    /// What the agents on this workstation do, as far as it was reported.
+    runs: Runs,
+    /// What the relay was told about them for the card.
+    cards: Cards,
 }
 
 impl State {
@@ -641,6 +662,7 @@ impl State {
         saved: &DaemonState,
         grant_records: Vec<GrantRecord>,
         wishes: Vec<Wish>,
+        cards: Cards,
         now_unix_ms: u64,
     ) -> State {
         // A stored grant or wish counts only while the device that gave it
@@ -682,7 +704,27 @@ impl State {
             notes_said: HashSet::new(),
             caller_waits: BTreeMap::new(),
             notice_times: HashMap::new(),
+            runs: Runs::new(now_unix_ms),
+            cards,
         }
+    }
+
+    /// How the agents are, as `device_id` is told it.
+    fn work_for(&self, device_id: &str, now: u64) -> Option<CardWork> {
+        self.runs.work(self.core.waiting(device_id).as_ref(), now)
+    }
+
+    /// What the card should say on the phones now. Nothing while the user
+    /// has switched the phones off: a state they can't act on is not sent
+    /// either.
+    fn card_update(&self, now: u64) -> Update {
+        if self.away.mode(now) == AwayMode::Off {
+            return Update::default();
+        }
+        let gets_one = |id: &&String| self.devices.get(*id).is_some_and(|device| device.card_key.is_some());
+        let ids = self.cards.wanted().iter().filter(gets_one);
+        let states: Vec<_> = ids.filter_map(|id| self.work_for(id, now).map(|work| (id.clone(), work))).collect();
+        Update { needed: !states.is_empty(), states }
     }
 
     /// Whether the event ended here and its end is not settled yet.
@@ -1306,7 +1348,6 @@ impl Engine {
             urgency,
             expires_at_unix_ms,
             deliveries,
-            live_activity: None,
         };
         if let Some(first) = first {
             if self.link.send(&first).is_err() {
@@ -1834,7 +1875,9 @@ impl Engine {
                     local_protocol_version: LOCAL_PROTOCOL_VERSION,
                 }
             }
-            Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, withdraw_key } => {
+            Operation::Gate { agent, action, capabilities, diff, max_wait_ms, mode, withdraw_key, run } => {
+                self.state().runs.call(&agent, run.as_ref(), unix_ms());
+                let asker = agent.clone();
                 // The key is checked before anything else, and the answer
                 // does not repeat it.
                 let withdraw_key = match withdraw_key.as_deref().map(WithdrawKey::new) {
@@ -1844,9 +1887,16 @@ impl Engine {
                 };
                 let raiser = Raiser { connection: Some(connection), withdraw_key };
                 let call = GateCall { agent, action, capabilities, diff, max_wait_ms, mode, raiser };
-                Outcome::Gate { outcome: self.gate(call).await }
+                let outcome = self.gate(call).await;
+                self.state().runs.answered(&asker, unix_ms());
+                Outcome::Gate { outcome }
             }
-            Operation::Notify { agent, notice, capabilities } => {
+            Operation::Run { agent, run, report } => {
+                self.state().runs.report(&agent, &run, &report, unix_ms());
+                Outcome::Ok
+            }
+            Operation::Notify { agent, notice, capabilities, run } => {
+                self.state().runs.notice(&agent, run.as_ref(), unix_ms());
                 self.notify(agent, notice, capabilities, connection).await;
                 Outcome::Ok
             }
@@ -1971,7 +2021,13 @@ impl Engine {
     }
 
     fn device_summaries(&self) -> Vec<latch_proto::local::DeviceSummary> {
-        let mut devices: Vec<_> = self.state().devices.values().map(|d| d.summary()).collect();
+        let state = self.state();
+        let wants_the_card = |id: &String| state.cards.wanted().contains(id);
+        let summary = |device: &Arc<Device>| latch_proto::local::DeviceSummary {
+            card_needs_pairing: device.card_key.is_none() && wants_the_card(&device.record.device_id),
+            ..device.summary()
+        };
+        let mut devices: Vec<_> = state.devices.values().map(summary).collect();
         devices.sort_by(|a, b| (a.paired_at_unix_ms, &a.device_id).cmp(&(b.paired_at_unix_ms, &b.device_id)));
         devices
     }
@@ -2048,6 +2104,9 @@ impl Engine {
             config_problem: problem,
             devices,
             pending: state.core.summaries(),
+            // No device has this name, so what a request asks is left out.
+            agents: state.work_for("", now).map(|work| CardState { said_at_unix_ms: now, work }),
+            not_followed: state.runs.not_followed(now),
         }
     }
 
@@ -2972,6 +3031,88 @@ impl Engine {
         if commands_to_tell {
             self.tell_commands().await;
         }
+        self.move_card_keys(now).await;
+        self.update_cards(now).await;
+    }
+
+    /// Moves the keys for the card on, each when its day is over. It does so
+    /// for every phone that has one, also when none wants the card now: what
+    /// was recorded before is closed by it.
+    async fn move_card_keys(&self, now: u64) {
+        let is_due = |device: &&Arc<Device>| device.card_key().is_some_and(|key| key.due(now) != KeyMove::Stay);
+        let due: Vec<Arc<Device>> = self.state().devices.values().filter(is_due).cloned().collect();
+        for device in due {
+            self.move_card_key(&device, now).await;
+        }
+    }
+
+    /// The one place that changes the key for a phone's card: the file gets
+    /// the new key first, and only then is anything sealed with it. If the
+    /// file cannot be written, the old key goes on, and it is tried again. A
+    /// crash in between leaves a file that is a step ahead of what was
+    /// sealed, and the phone follows that.
+    async fn move_card_key(&self, device: &Arc<Device>, now: u64) {
+        // The session is in use: the next look is a second away.
+        let Ok(mut chain) = device.chain.try_lock() else { return };
+        if device.revoked.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(due) = device.card_key().map(|key| key.due(now)) else { return };
+        let mut next = chain.session.clone();
+        match due {
+            KeyMove::Stay => return,
+            KeyMove::Step => _ = next.step_card_key(),
+            KeyMove::CountAgain => {}
+        }
+        let mut record = device.record_with(&next);
+        record.card_key_since_unix_ms = Some(now);
+        let saved = self.save("device", move |store| store.save_device(&record)).await.is_some();
+        let (Some(mut in_use), Some(key)) = (device.card_key(), next.card_key()) else { return };
+        if !saved {
+            in_use.again_at = Some(Instant::now() + SAVE_AGAIN);
+            return;
+        }
+        let ids = [("device_id", json!(device.record.device_id)), ("step", json!(key.step()))];
+        *in_use = KeyInUse { key, since_unix_ms: now, again_at: None };
+        drop(in_use);
+        // A seal from before this is not taken back any more
+        // ([`Engine::roll_back_locked`]): that would bring the old key back.
+        chain.session = next;
+        chain.version += 1;
+        self.log.info("card.key_moved", &ids);
+    }
+
+    /// Tells the relay how the agents are, when it is time to
+    /// ([`crate::cards`]). It goes past the outbox and the quota, and is not
+    /// sent again: the next one says it all. Only the task that runs the
+    /// engine does this, so nothing about the card changes while it writes.
+    async fn update_cards(&self, now: u64) {
+        let (update, said, keys) = {
+            let mut state = self.state();
+            let update = state.card_update(now);
+            if !state.cards.is_due(&update, now) {
+                return;
+            }
+            let device = |(id, _): &(String, CardWork)| state.devices.get(id).cloned();
+            let keys: Vec<Option<Arc<Device>>> = update.states.iter().map(device).collect();
+            (update, state.cards.next_said(now), keys)
+        };
+        // First the file: after a restart the times have to go on from here,
+        // or the phones take what comes then for old. When it cannot be
+        // written the card goes on, because that is only lost if the clock is
+        // set back too.
+        self.save("card", move |store| store.save_card_said(said)).await;
+        let seal = |(work, device): (&(String, CardWork), &Option<Arc<Device>>)| {
+            let state = CardState { said_at_unix_ms: said, work: work.1.clone() };
+            let sealed = device.as_ref()?.card_key()?.key.seal(&state).ok()?;
+            Some(DeviceCardState { device_id: work.0.clone(), full: sealed.full, short: sealed.short })
+        };
+        let states = update.states.iter().zip(&keys).filter_map(seal).collect();
+        let frame = WorkstationFrame::LiveActivityUpdate { needed: update.needed, states };
+        match self.link.send(&frame) {
+            Ok(()) => self.state().cards.told(update, now),
+            Err(error) => self.log.debug("card.not_sent", &[("why", json!(error.to_string()))]),
+        }
     }
 
     async fn on_link_event(&self, event: LinkEvent) {
@@ -2982,7 +3123,10 @@ impl Engine {
             }
             LinkEvent::Disconnected => {
                 // Decisions that were not looked at come again.
-                self.state().backlog_lost();
+                let mut state = self.state();
+                state.backlog_lost();
+                state.cards.reset();
+                drop(state);
                 self.log.info("relay.offline", &[]);
             }
             LinkEvent::UnreadableError { reference } => self.on_refusal(reference, None).await,
@@ -3060,6 +3204,17 @@ impl Engine {
                 }
                 RelayFrame::DeviceRevoked { device_id } => self.on_device_revoked(device_id).await,
                 RelayFrame::SessionBroken { device_id, notice } => self.on_session_broken(device_id, notice).await,
+                RelayFrame::LiveActivityWanted { device_ids } => {
+                    let devices = {
+                        let mut state = self.state();
+                        let State { cards, devices, .. } = &mut *state;
+                        // A device is here before the relay hears of it.
+                        cards.set_wanted(device_ids.into_iter().filter(|id| devices.contains_key(id)));
+                        cards.wanted().len()
+                    };
+                    self.log.info("card.wanted", &[("devices", json!(devices))]);
+                    self.update_cards(unix_ms()).await;
+                }
                 // Not asked for by this version, or only part of the login.
                 RelayFrame::BlobTicket { .. }
                 | RelayFrame::Challenge { .. }
@@ -3095,6 +3250,8 @@ impl Engine {
                 messages: names(FEATURE_MESSAGES),
                 commands: names(FEATURE_COMMANDS),
             };
+            // This one has yet to say who wants the card.
+            state.cards.reset();
             state.backlog_begins(welcome.backlog);
             state.refused_results.clear();
             // With two clocks that differ, the relay takes what is still
@@ -3887,6 +4044,142 @@ mod tests {
         });
     }
 
+    const DAY: u64 = latch_proto::card::CARD_STEP_MS;
+
+    /// A device with a key for the card, paired at `T0`.
+    fn pair_with_card(engine: &Engine) -> Arc<Device> {
+        let (mut record, session, _) = crate::store::tests::paired("dev_1");
+        let session = session.with_card_key([0x31; 32]);
+        record.paired_at_unix_ms = T0;
+        let device = Device::new(record, session);
+        engine.state().devices.insert("dev_1".into(), device.clone());
+        device
+    }
+
+    const T0: u64 = 1_000 * DAY;
+
+    /// The step in use, the step in the file, and since when by the file.
+    fn steps(engine: &Engine, device: &Device) -> (u32, u32, Option<u64>) {
+        let (record, session) = engine.store.load_devices().unwrap().0.pop().expect("the file is there");
+        let in_use = device.card_key().unwrap().key.step();
+        (in_use, session.card_key().unwrap().step(), record.card_key_since_unix_ms)
+    }
+
+    #[tokio::test]
+    async fn the_key_for_the_card_moves_once_a_day_and_never_back() {
+        let home = tempfile::tempdir().unwrap();
+        let daemon = daemon(home.path()).await;
+        let engine = &daemon.engine;
+        let device = pair_with_card(engine);
+        engine.move_card_keys(T0 + DAY - 1).await;
+        assert!(engine.store.load_devices().unwrap().0.is_empty(), "nothing was due, so nothing was written");
+        engine.move_card_keys(T0 + DAY).await;
+        assert_eq!(steps(engine, &device), (1, 1, Some(T0 + DAY)));
+        engine.move_card_keys(T0 + 2 * DAY - 1).await;
+        assert_eq!(steps(engine, &device), (1, 1, Some(T0 + DAY)));
+        // A year ahead: one step. Then the clock is right again: no step, and
+        // the day begins anew, or the key would stay for a year.
+        let ahead = T0 + 365 * DAY;
+        engine.move_card_keys(ahead).await;
+        engine.move_card_keys(ahead + 1).await;
+        assert_eq!(steps(engine, &device), (2, 2, Some(ahead)));
+        let right = T0 + 3 * DAY;
+        engine.move_card_keys(right).await;
+        assert_eq!(steps(engine, &device), (2, 2, Some(right)));
+        engine.move_card_keys(right + DAY - 1).await;
+        assert_eq!(steps(engine, &device), (2, 2, Some(right)));
+        engine.move_card_keys(right + DAY).await;
+        assert_eq!(steps(engine, &device), (3, 3, Some(right + DAY)));
+
+        // The next start goes on from the file.
+        let (record, session) = engine.store.load_devices().unwrap().0.pop().unwrap();
+        let again = Device::new(record, session);
+        assert_eq!(again.card_key().unwrap().key.to_bytes(), device.card_key().unwrap().key.to_bytes());
+        assert_eq!(again.card_key().unwrap().due(right + 2 * DAY - 1), KeyMove::Stay);
+        // So does whatever else writes the file.
+        assert!(engine.seal_one(&device, b"{}").await.is_some());
+        assert_eq!(steps(engine, &device), (3, 3, Some(right + DAY)));
+        daemon.shutdown().await;
+    }
+
+    /// A relay takes an update with a device in it twice for a broken one, and
+    /// drops it whole. So a list that names one twice must not make one.
+    #[tokio::test]
+    async fn a_hostile_list_makes_an_update_with_each_phone_once() {
+        let home = tempfile::tempdir().unwrap();
+        let daemon = daemon(home.path()).await;
+        let engine = &daemon.engine;
+        pair_with_card(engine);
+        let mut hostile = vec!["dev_1".to_owned(); 50_000];
+        hostile.extend((0..50_000).map(|n| format!("dev_x{n}")));
+        engine.on_link_event(LinkEvent::Frame(RelayFrame::LiveActivityWanted { device_ids: hostile })).await;
+        let now = unix_ms();
+        let update = {
+            let mut state = engine.state();
+            assert!(state.cards.wanted().len() <= latch_proto::card::CARD_DEVICES_MAX);
+            state.runs.call(&agent(), None, now);
+            let run = latch_proto::local::RunRef { turn_id: Some("t1".into()), followed: true };
+            state.runs.report(&agent(), &run, &latch_proto::local::RunReport::TurnStarted, now);
+            state.card_update(now)
+        };
+        assert_eq!(update.states.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["dev_1"]);
+        daemon.shutdown().await;
+    }
+
+    /// What is sealed with a key that is not on disk could not be sealed
+    /// again after a crash, and the phone would have moved on.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_key_for_the_card_that_is_not_on_disk_seals_nothing() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let daemon = daemon(home.path()).await;
+        let engine = &daemon.engine;
+        let device = pair_with_card(engine);
+        assert!(engine.seal_one(&device, b"{}").await.is_some());
+        let allow = |mode| std::fs::set_permissions(home.path().join("devices"), PermissionsExt::from_mode(mode));
+        allow(0o500).unwrap();
+        engine.move_card_keys(T0 + DAY).await;
+        assert!(device.card_key().unwrap().again_at.is_some(), "it is tried again, and not every second");
+        allow(0o700).unwrap();
+        assert_eq!(steps(engine, &device), (0, 0, Some(T0)));
+        engine.move_card_keys(T0 + DAY).await;
+        assert_eq!(steps(engine, &device), (0, 0, Some(T0)));
+        device.card_key().unwrap().again_at = None;
+        engine.move_card_keys(T0 + DAY + 1).await;
+        assert_eq!(steps(engine, &device), (1, 1, Some(T0 + DAY + 1)));
+        daemon.shutdown().await;
+    }
+
+    /// A seal that the relay refused is taken back with the session as it was
+    /// before it. The key for the card must not come back with it.
+    #[tokio::test]
+    async fn a_seal_that_is_taken_back_does_not_bring_back_the_card_key_of_yesterday() {
+        let home = tempfile::tempdir().unwrap();
+        let daemon = daemon(home.path()).await;
+        let engine = &daemon.engine;
+        let device = pair_with_card(engine);
+        let (_, rollback) = engine.seal_one(&device, b"{}").await.unwrap();
+        engine.move_card_keys(T0 + DAY).await;
+        engine.roll_back(vec![rollback]).await;
+        assert_eq!(steps(engine, &device), (1, 1, Some(T0 + DAY)));
+        // The other way round the seal is taken back, and the key stays.
+        let (_, rollback) = engine.seal_one(&device, b"{}").await.unwrap();
+        engine.roll_back(vec![rollback]).await;
+        assert_eq!(steps(engine, &device), (1, 1, Some(T0 + DAY)));
+
+        // A revoked device's file does not come back, and a session in use is
+        // left alone.
+        let in_use = device.chain.lock().await;
+        engine.move_card_keys(T0 + 2 * DAY).await;
+        drop(in_use);
+        assert_eq!(steps(engine, &device), (1, 1, Some(T0 + DAY)));
+        engine.revoke("dev_1").await;
+        engine.move_card_key(&device, T0 + 2 * DAY).await;
+        assert!(engine.store.load_devices().unwrap().0.is_empty());
+        daemon.shutdown().await;
+    }
+
     #[test]
     fn a_stop_that_waits_is_found_before_anything_is_judged() {
         with_one_blocking_thread(async {
@@ -4122,7 +4415,8 @@ mod tests {
             Due::Apply(decisions) => decisions.into_iter().map(|d| d.event_id).collect::<Vec<_>>(),
             Due::Incomplete(_) => panic!("refused before the limit"),
         };
-        let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 1_000);
+        let mut state =
+            State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), Cards::default(), 1_000);
         // Nothing announced: looked at when it comes.
         assert_eq!(names(state.arrived(Some(decision("evt_0")))), ["evt_0"]);
 
@@ -4149,7 +4443,8 @@ mod tests {
         let settings = Settings::for_home(Path::new("unused"));
         let patience = settings.backlog_patience;
         let ago = |time: Duration| Instant::now().checked_sub(time).expect("the computer runs for longer than this");
-        let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 1_000);
+        let mut state =
+            State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), Cards::default(), 1_000);
         // Three connections on which the relay goes quiet half way.
         for round in 1..=3 {
             state.backlog_begins(3);
@@ -4207,7 +4502,7 @@ mod tests {
         // A grant of a device that is not paired does not come back.
         let stranger = GrantRecord { device_id: Some("dev_gone".into()), ..record("make", 2_500, 60) };
         let records = [records, vec![stranger]].concat();
-        let state = State::new(Vec::new(), &DaemonState::default(), records, Vec::new(), 10_000);
+        let state = State::new(Vec::new(), &DaemonState::default(), records, Vec::new(), Cards::default(), 10_000);
         assert_eq!(state.grant_records.len(), 1);
         assert_eq!(state.grant_records[0].grant.pattern, "npm test");
         let context = Context {
@@ -4250,7 +4545,8 @@ mod tests {
             live.sort();
             live
         };
-        let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 2_000);
+        let mut state =
+            State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), Cards::default(), 2_000);
         state.grant_records = vec![
             record("npm test", Some("dev_a")),
             record("cargo test", Some("dev_b")),
@@ -4260,7 +4556,8 @@ mod tests {
         assert_eq!(live(&state), ["cargo test", "go test", "make check", "npm test"]);
 
         // A device that gave nothing, while every giver is known: no change.
-        let mut known = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 2_000);
+        let mut known =
+            State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), Cards::default(), 2_000);
         known.grant_records = vec![record("cargo test", Some("dev_b"))];
         assert_eq!(known.end_grants_of("dev_c", 2_000), 0);
         assert_eq!((known.grant_records.len(), known.grants_version), (1, 0));
@@ -4298,7 +4595,8 @@ mod tests {
             live.sort();
             live
         };
-        let mut state = State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), 2_000);
+        let mut state =
+            State::new(Vec::new(), &DaemonState::default(), Vec::new(), Vec::new(), Cards::default(), 2_000);
         state.grant_records = vec![
             record("npm test", "s1", GrantScope::Session),
             record("cargo test", "s1", GrantScope::Repository),

@@ -89,6 +89,26 @@
       ],
       "type": "object"
     },
+    "AnswerSign": {
+      "description": "What shows that a question on the workstation was answered.",
+      "oneOf": [
+        {
+          "const": "next_call",
+          "description": "The next call of the same agent, or `step_ended`.",
+          "type": "string"
+        },
+        {
+          "const": "step_end",
+          "description": "Only `step_ended`: several such questions can be open side by side.",
+          "type": "string"
+        },
+        {
+          "const": "none",
+          "description": "Nothing, until what was asked about has run. How long that takes\ncannot be told from how long nobody answers.",
+          "type": "string"
+        }
+      ]
+    },
     "AwayMode": {
       "oneOf": [
         {
@@ -402,6 +422,160 @@
         }
       ]
     },
+    "RunRef": {
+      "description": "What an adapter says about the run a request or a report belongs to.\n\nA run is what one session of a harness does. It has turns: a prompt\nstarts one, and it ends when the main agent stops, fails or is\ninterrupted.",
+      "properties": {
+        "followed": {
+          "description": "Whether the adapter hears of everything that can end a turn of this\nharness as it is set up here. Without that, silence and an end look\nthe same, and the daemon does not say that the run works or that it\nstopped.",
+          "type": "boolean"
+        },
+        "turn_id": {
+          "description": "The harness's own name for the turn, when it has one. A report about\na turn that is over is told by it from one about the next turn.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "RunReport": {
+      "description": "What happened to a run. A report asks nothing and holds nothing up: the\ndaemon answers `ok` at once, and an adapter goes on whatever the answer\nis.\n\nWith `agent_id` in the `agent` of the request, the report is about that\nsub-agent.",
+      "oneOf": [
+        {
+          "description": "The user gave a prompt. When a turn already runs, the prompt waits.",
+          "properties": {
+            "kind": {
+              "const": "turn_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The main agent's turn is over.",
+          "properties": {
+            "how": {
+              "$ref": "#/$defs/TurnEnd"
+            },
+            "kind": {
+              "const": "turn_ended",
+              "type": "string"
+            },
+            "still_working": {
+              "description": "The sub-agents that still work, by `agent_id`. Left out when the\nharness does not say.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "how"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The calls the agent made in one step are all over, and what the user\ntyped meanwhile was taken in.",
+          "properties": {
+            "kind": {
+              "const": "step_ended",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The harness asks its user something, on the workstation.",
+          "properties": {
+            "answered_by": {
+              "$ref": "#/$defs/AnswerSign"
+            },
+            "kind": {
+              "const": "question_shown",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "answered_by"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The sub-agent in `agent` began.",
+          "properties": {
+            "kind": {
+              "const": "subagent_started",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The sub-agent in `agent` is over.",
+          "properties": {
+            "kind": {
+              "const": "subagent_ended",
+              "type": "string"
+            },
+            "still_working": {
+              "description": "The others that still work in the background, as in `turn_ended`.",
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The harness has been waiting for a prompt for a while.",
+          "properties": {
+            "kind": {
+              "const": "idle",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The session is over.",
+          "properties": {
+            "kind": {
+              "const": "session_ended",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "RunSummary": {
       "properties": {
         "duration_ms": {
@@ -427,6 +601,27 @@
         "outcome"
       ],
       "type": "object"
+    },
+    "TurnEnd": {
+      "description": "How a turn ended.",
+      "oneOf": [
+        {
+          "enum": [
+            "completed"
+          ],
+          "type": "string"
+        },
+        {
+          "const": "interrupted",
+          "description": "The user stopped it.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "It could not go on: the model could not be reached, for example.",
+          "type": "string"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -492,6 +687,17 @@
           "const": "gate",
           "type": "string"
         },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run the action belongs to, from an adapter that reports runs\n([`Operation::Run`])."
+        },
         "withdraw_key": {
           "description": "A secret the caller chose for this request, so that it can take\nthe request back later with `withdraw`, also from another\nconnection and before it knows the event's identifier. See\n[`new_withdraw_key`] and [`is_valid_withdraw_key`]. The daemon\nnever shows it: not in `status`, not in an answer, not in a log.",
           "type": [
@@ -505,6 +711,31 @@
         "agent",
         "action",
         "capabilities"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "Reports what a run does, so that the phones can be told whether an\nagent works. The daemon answers `ok` at once. It decides nothing and\ngoes to no phone as an event.",
+      "properties": {
+        "agent": {
+          "$ref": "#/$defs/AgentInfo"
+        },
+        "op": {
+          "const": "run",
+          "type": "string"
+        },
+        "report": {
+          "$ref": "#/$defs/RunReport"
+        },
+        "run": {
+          "$ref": "#/$defs/RunRef"
+        }
+      },
+      "required": [
+        "op",
+        "agent",
+        "run",
+        "report"
       ],
       "type": "object"
     },
@@ -524,6 +755,17 @@
         "op": {
           "const": "notify",
           "type": "string"
+        },
+        "run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RunRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The run the notice is about, from an adapter that reports runs\n([`Operation::Run`])."
         }
       },
       "required": [

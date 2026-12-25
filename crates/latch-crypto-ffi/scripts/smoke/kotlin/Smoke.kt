@@ -109,7 +109,7 @@ fun main(args: Array<String>) {
             pairing.deviceId, PushRegistration.Apns("74657374", "com.example.latch", activity, PushEnvironment.SANDBOX))
     check(registration.method == "PUT")
     expectError<LatchException.InvalidArgument>("a token with a space") {
-        pushTokenRequest(pairing.deviceId, PushRegistration.Fcm("a token", null))
+        pushTokenRequest(pairing.deviceId, PushRegistration.Fcm("a token", null, false))
     }
 
     // A high-risk event that arrives in a push, approved with a DER signature.
@@ -224,6 +224,49 @@ fun main(args: Array<String>) {
     check(stopped.outcome == CommandOutcome.KEPT && stopped.reason == null)
     check(stopped.untilUnixMs == 1_800_000_000_000uL)
     check(sessionInfo(state).generation == 10uL) { "generation is ${sessionInfo(state).generation}" }
+
+    // The card asks, and is answered. The key alone opens the state; the
+    // answer is made with the session, like every other. The workstation's key
+    // has moved on, and the app follows it: the session state first, then the
+    // copy.
+    val key = checkNotNull(cardKeyToStore(state, null)) { "the pairing gave no card key" }
+    val sealedCard = unhex(workstation.ask("card MEDIUM", "card"))
+    val cardData = Base64.getUrlEncoder().withoutPadding().encodeToString(sealedCard)
+    val cardPush = parseCardPush("""{"v":"1","k":"card","d":"${pairing.deviceId}","l":"$cardData"}""".toByteArray())
+    check(cardPush.deviceId == pairing.deviceId)
+    check(cardPush.entry!!.state.contentEquals(sealedCard) && cardPush.entry!!.awaySinceUnixMs == null)
+    val openedCard = openCard(state, sealedCard)
+    state = checkNotNull(openedCard.newState) { "the key did not move on" }
+    val nextKey = checkNotNull(cardKeyToStore(state, key)) { "the copy is behind" }
+    check(nextKey.contentEquals(cardKey(state)) && cardKeyToStore(state, nextKey) == null)
+    check(openCard(state, sealedCard).newState == null)
+    check(openCardState(key, sealedCard).saidAtUnixMs == openedCard.card.saidAtUnixMs)
+    val said = openedCard.card.saidAtUnixMs
+    check(cardNews(said, null, said) == CardNews.NEWER && cardNews(said, said, said) == CardNews.SAME)
+    check(cardNews(said, said + 1UL, said) == CardNews.OLDER)
+    check(cardNews(said + 300_001UL, said, said) == CardNews.CLOCKS_DIFFER)
+    val waiting = openedCard.card.work as CardWork.WaitingForYou
+    check(waiting.pendingCount == 1u && waiting.runningCount == 1u)
+    val asked = (waiting.question as CardQuestion.Asked).request
+    val whole = asked.text as CardText.Whole
+    check(asked.canApprove && !asked.bypassMode)
+    check(asked.riskLevel == RiskLevel.MEDIUM && asked.eventType == EventType.APPROVAL_REQUEST)
+    check(whole.command == "rm -rf build" && whole.cwd == "/src/app")
+    expectError<LatchException.InvalidArgument>("an answer for another event than the one on the card") {
+        prepareCardDecision(
+            state, sealedCard, "evt_other", asked.actionSha256, DecisionKind.APPROVE, UserPresence.DEVICE_UNLOCKED)
+    }
+    expectError<LatchException.InvalidArgument>("an answer for another action than the one on the card") {
+        prepareCardDecision(
+            state, sealedCard, asked.eventId, ByteArray(32), DecisionKind.APPROVE, UserPresence.DEVICE_UNLOCKED)
+    }
+    val onCard = prepareCardDecision(
+        state, sealedCard, asked.eventId, asked.actionSha256, DecisionKind.APPROVE, UserPresence.DEVICE_UNLOCKED)
+    val onCardSignature = sign("SHA256withECDSA", decisionKey, onCard.signingInput)
+    val sealedOnCard = finishDecision(state, onCard.prepared, onCardSignature, SignatureEncoding.DER)
+    state = sealedOnCard.newState
+    check(workstation.ask("decision ${hex(sealedOnCard.request.body)}", "accepted") == "APPROVE device_unlocked")
+    check(sessionInfo(state).generation == 12uL) { "generation is ${sessionInfo(state).generation}" }
 
     // A refusal from the relay, read from its body, and from the status alone.
     val body = """{"code":"not_found","message":"no such event"}""".toByteArray()

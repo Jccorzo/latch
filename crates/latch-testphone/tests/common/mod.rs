@@ -211,6 +211,7 @@ impl Inner {
                     paired: device.paired,
                     pairing_reveal: device.pairing_reveal.clone(),
                     session_broken: device.session_broken.clone(),
+                    live_activity: None,
                 };
                 (200, serde_json::to_vec(&response).unwrap())
             }

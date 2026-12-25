@@ -288,6 +288,7 @@ mod daemon {
             platform: DevicePlatform::Ios,
             paired_at_unix_ms: 1_799_913_600_000,
             broken_since_unix_ms: None,
+            card_needs_pairing: false,
         }
     }
 
@@ -323,6 +324,8 @@ mod daemon {
             config_problem: None,
             devices,
             pending,
+            agents: None,
+            not_followed: Vec::new(),
         }
     }
 

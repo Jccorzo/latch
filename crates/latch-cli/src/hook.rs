@@ -7,7 +7,7 @@
 use std::ffi::OsString;
 use std::io::IsTerminal;
 
-use latch_adapters::claude::{self, HookEnv};
+use latch_adapters::claude::{self, CallerFrom, HookEnv};
 use latch_adapters::codex;
 use latch_adapters::hooklog::{default_log_path, HookLog};
 
@@ -37,9 +37,8 @@ pub fn run(args: &[OsString]) -> i32 {
 
 fn claude_env() -> HookEnv {
     let mut env = HookEnv::from_process();
-    // Read from the install layout, without starting anything. This is the
-    // `claude` on PATH, which is normally the one that called the hook.
-    env.harness_version = claude::detect().version;
+    // Not now: nothing is looked at before the input was read.
+    env.caller = CallerFrom::Lookup(claude::caller);
     // `launched_by` stays empty: nothing says yet which tool started Claude
     // Code. The PATH shim is planned to.
     env

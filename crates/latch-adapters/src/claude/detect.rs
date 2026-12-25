@@ -12,6 +12,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use latch_client::files::open_regular;
 use serde_json::{json, Value};
 
 use crate::system::{self, env_var, find_on_path, looks_like_version};
@@ -237,7 +238,8 @@ fn version_from_layout(binary: &Path) -> Option<String> {
 }
 
 fn version_from_package_json(path: &Path) -> Option<String> {
-    let file = std::fs::File::open(path).ok()?;
+    // The program can be one that the project brings along.
+    let file = open_regular(path).ok()?;
     let mut text = String::new();
     file.take(256 * 1024).read_to_string(&mut text).ok()?;
     let package: serde_json::Value = serde_json::from_str(&text).ok()?;

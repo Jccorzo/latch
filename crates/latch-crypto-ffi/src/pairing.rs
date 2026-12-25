@@ -114,7 +114,8 @@ pub enum PushEnvironment {
     Production,
 }
 
-/// The tokens for this app's Live Activities.
+/// The tokens for the app's card, a Live Activity. An app that wants the
+/// card and has no token yet gives an empty one.
 ///
 /// They are part of the registration, which is sent whole: name every
 /// activity that is running, and leave out one that is over.
@@ -157,7 +158,8 @@ pub enum PushRegistration {
         token: Option<String>,
         /// The app's bundle identifier.
         app_id: Option<String>,
-        /// The tokens for Live Activities, when the app has any.
+        /// The app shows the card, and these are its tokens. Absent: it
+        /// does not, and no computer sends a state for it.
         live_activity: Option<LiveActivityTokens>,
         /// Which side of the service the tokens are for.
         environment: Option<PushEnvironment>,
@@ -168,6 +170,9 @@ pub enum PushRegistration {
         token: Option<String>,
         /// The app's application identifier.
         app_id: Option<String>,
+        /// The app shows the card. It draws the card itself, out of data
+        /// pushes to `token`.
+        live_activity: bool,
     },
     /// A browser's push subscription.
     WebPush {
@@ -207,13 +212,15 @@ impl PushRegistration {
             PushRegistration::Apns { token, app_id, live_activity, environment } => ProtoPushRegistration::Apns {
                 token,
                 app_id,
-                live_activity: live_activity.map(LiveActivityTokens::into_proto).unwrap_or_default(),
+                live_activity: live_activity.map(LiveActivityTokens::into_proto),
                 environment: environment.map(|e| match e {
                     PushEnvironment::Sandbox => ProtoPushEnvironment::Sandbox,
                     PushEnvironment::Production => ProtoPushEnvironment::Production,
                 }),
             },
-            PushRegistration::Fcm { token, app_id } => ProtoPushRegistration::Fcm { token, app_id },
+            PushRegistration::Fcm { token, app_id, live_activity } => {
+                ProtoPushRegistration::Fcm { token, app_id, live_activity }
+            }
             PushRegistration::WebPush { endpoint, p256dh, auth, key_id } => {
                 ProtoPushRegistration::WebPush { endpoint, p256dh, auth, key_id }
             }

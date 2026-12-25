@@ -1,5 +1,27 @@
 {
   "$defs": {
+    "CardEntry": {
+      "description": "The newest state of one workstation for one phone, as the relay hands it\nout: in the answer to the events request, and in a push to a card.",
+      "properties": {
+        "away_since_unix_ms": {
+          "description": "Present while the workstation is away: its connection ended, or\nnothing came on it for [`AWAY_AFTER_MS`]. The value is when the relay\nlast heard from it, by the relay's clock. The relay's word, which\nnothing proves.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "description": "The sealed state, base64url: [`SEALED_CARD_FULL_LEN`] or\n[`SEALED_CARD_SHORT_LEN`] bytes. In the events answer and in a push\nfor Android it is the full form.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
     "DeliveryKind": {
       "description": "How the relay should deliver an event to a device.",
       "oneOf": [
@@ -11,11 +33,6 @@
         {
           "const": "background",
           "description": "A silent push, for example to clear a resolved event.",
-          "type": "string"
-        },
-        {
-          "const": "live_activity",
-          "description": "A Live Activity update only.",
           "type": "string"
         }
       ]
@@ -158,6 +175,17 @@
         "$ref": "#/$defs/QueuedEvent"
       },
       "type": "array"
+    },
+    "live_activity": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CardEntry"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The newest state of the workstation for the card, sealed for this\ndevice, in its full form. Left out when the relay holds none: the\ndevice does not want the card, or the workstation has said that none\nis needed. A phone that gets no state here takes this workstation off\nits card."
     },
     "more": {
       "description": "True when the relay holds more than this answer has room for. The\nphone asks again at once, with the last `seq` it was given. False\nwhen absent.",

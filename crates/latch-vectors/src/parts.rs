@@ -163,6 +163,7 @@ pub fn proto_error_name(error: &ProtoError) -> String {
         ProtoError::PushRegistration(detail) => format!("push_registration: {detail}"),
         ProtoError::PushBody(detail) => format!("push_body: {detail}"),
         ProtoError::WebPushKey(detail) => format!("web_push_key: {detail}"),
+        ProtoError::CardUpdate(detail) => format!("card_update: {detail}"),
     }
 }
 

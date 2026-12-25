@@ -205,6 +205,7 @@ fn gate_request(event: Event, input: &HookInput, env: &hookkit::HookEnv) -> Opti
         action: ActionInput { tool, command, args: input.tool_input.clone(), cwd: input.cwd.clone() },
         capabilities: if event == Event::PreToolUse { PRE_TOOL_CAPABILITIES } else { PERMISSION_CAPABILITIES },
         diff,
+        run: None,
     })
 }
 

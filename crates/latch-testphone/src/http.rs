@@ -51,8 +51,23 @@ impl RelayClient {
 
     /// Sends a JSON body. Whatever a successful response holds is ignored.
     pub fn post_json(&self, path: &str, value: &impl serde::Serialize, signer: Option<&Signer<'_>>) -> Result<()> {
+        self.send_json("POST", path, value, signer)
+    }
+
+    /// As [`RelayClient::post_json`], for what replaces something.
+    pub fn put_json(&self, path: &str, value: &impl serde::Serialize, signer: &Signer<'_>) -> Result<()> {
+        self.send_json("PUT", path, value, Some(signer))
+    }
+
+    fn send_json(
+        &self,
+        method: &str,
+        path: &str,
+        value: &impl serde::Serialize,
+        signer: Option<&Signer<'_>>,
+    ) -> Result<()> {
         let body = serde_json::to_vec(value).map_err(|e| Error::BadResponse(e.to_string()))?;
-        let request = self.request("POST", path, &body, signer)?.header("content-type", "application/json");
+        let request = self.request(method, path, &body, signer)?.header("content-type", "application/json");
         let request = request.body(body).map_err(|e| Error::Network(e.to_string()))?;
         read(self.agent.run(request), MAX_JSON).map(drop)
     }

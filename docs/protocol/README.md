@@ -39,9 +39,9 @@ event the workstation issued.
 - the workstation's identifier, identity public key and client name, and when
   it is connected;
 - each device's identifier, Ed25519 request key and push registration: its
-  push tokens, which app they belong to and how many Live Activities are on
-  show or, for a browser, its push endpoint and the two keys of the
-  subscription;
+  push tokens, which app they belong to, whether the user wants the card on
+  the lock screen and how many Live Activities are on show or, for a browser,
+  its push endpoint and the two keys of the subscription;
 - for each event: its identifier, delivery kind, urgency, expiry time, which
   devices it goes to, and the size of the ciphertext rounded up to 512 bytes.
   For an event that was compressed to fit in a push, that size depends a
@@ -49,8 +49,9 @@ event the workstation issued.
   ([03-envelope.md](03-envelope.md#when-a-workstation-compresses));
 - the cleartext envelope header: direction, epoch and sequence number, so it
   can count messages in each session;
-- the cleartext Live Activity state: a status, two counts and a time
-  ([05-phone-api.md](05-phone-api.md));
+- while a phone wants the card: whether one is needed, and when the state of
+  the agents changes. The state itself is encrypted and has always the same
+  length ([05-phone-api.md](05-phone-api.md#what-others-can-learn));
 - that a device answered an event and when, but not what it answered;
 - during pairing: the slot, the handshake message (the phone's ephemeral public
   key in clear, everything else encrypted), and the device's request key;
@@ -58,7 +59,7 @@ event the workstation issued.
 
 The relay cannot:
 
-- read an event, a diff or a decision;
+- read an event, a diff, a decision or the state of the agents;
 - forge an event for a phone or a decision for a workstation, because it holds
   no session key and no decision key;
 - learn the pairing link. The link's secret is in a QR code on the user's
@@ -66,8 +67,10 @@ The relay cannot:
   not send to a server.
 
 The relay can still drop, delay, repeat or reorder messages, refuse service,
-report false quota numbers, and send false Live Activity state. Repeated
-envelopes are refused by sequence number ([03-envelope.md](03-envelope.md)).
+report false quota numbers, and say falsely that a workstation is away.
+Repeated envelopes are refused by sequence number
+([03-envelope.md](03-envelope.md)). A state of the card that comes again, or
+late, is known by the time in it.
 The rest is a limit of the design, listed in [open-items.md](open-items.md).
 
 ## Files
@@ -77,9 +80,9 @@ The rest is a limit of the design, listed in [open-items.md](open-items.md).
 | [00-conventions.md](00-conventions.md) | Encodings used everywhere: JSON rules, byte strings, length-prefixed fields, JSON text, identifiers, version numbers |
 | [01-pairing.md](01-pairing.md) | The pairing link, the Noise handshake, key derivation, the six-digit code |
 | [02-relay.md](02-relay.md) | The workstation's WebSocket: every frame, the login signature, error codes, quotas |
-| [03-envelope.md](03-envelope.md) | Envelope layout, the ratchet, sequence numbers, stored session state, blobs |
+| [03-envelope.md](03-envelope.md) | Envelope layout, the ratchet, sequence numbers, stored session state, blobs, the sealed state of the card |
 | [04-decisions.md](04-decisions.md) | The decision body, its signing input and signature, every check before it is accepted, and what the phone is told; stopping an agent at any time |
-| [05-phone-api.md](05-phone-api.md) | The phone's HTTPS requests, request signing, the messages inside envelopes, what a push carries |
+| [05-phone-api.md](05-phone-api.md) | The phone's HTTPS requests, request signing, the messages inside envelopes, what a push carries, the card on the lock screen |
 | [06-local.md](06-local.md) | The local socket protocol between `latchd` and hooks, adapters and the command line |
 | [07-events.md](07-events.md) | The event model: every field, the action digest, which decisions each event accepts |
 | [open-items.md](open-items.md) | What this version does not settle, where the code differs from earlier design notes, and a first review of weak points |
@@ -138,6 +141,7 @@ with no pattern or length, and no schema forbids extra properties.
 | `vectors/push-registration.json` | Push registrations of each service, and ones that must be refused; accepted and refused push endpoints of a browser; the rule that orders registrations, case by case |
 | `vectors/push-body.json` | The body of a push, and texts that are not one; which envelopes travel in a push; what a relay sets for each service; the topic of a Web Push request |
 | `vectors/blob.json` | Blob encryption |
+| `vectors/card.json` | The keys of the card for some steps; sealed states in both forms, ones of a later step, and ones that must not open; questions that are not what their digest covers, which take no answer; how a phone reads a state it does not fully understand; what a question says when it fits and when it does not; pushes about the card to an Android app |
 | `vectors/identifiers.json` | Identifiers built from stated inputs; texts that are and are not identifiers; device identifiers with the key each comes from, and pairs of identifier and key that must be refused |
 | `vectors/unknown-values.json` | One text for each open enumeration with a value this version does not know, which a receiver must read and write back unchanged; a decision of an unknown kind, which must be refused |
 
@@ -161,8 +165,8 @@ vector must fail, using the names in the table below.
 | `message_signature` | The envelope opened, and its payload is not a message signed by the workstation's identity key for that sequence number of that session. The phone shows nothing, keeps its session as it was, and reports a possible attack ([03-envelope.md](03-envelope.md#messages-from-the-workstation-are-signed)) |
 | `signature_required` | Not a wire error: the reference crate refuses to seal a workstation's message without a signature, and to open one on a phone without verifying it |
 | `replay: <n>` | Sequence number `n` was opened before |
-| `too_far_ahead` | The sequence number is more than 65536 past the next expected one |
-| `too_old: <n>` | Sequence number `n` is below the receiver's floor: its key was discarded, or it was opened long ago |
+| `too_far_ahead` | The sequence number is more than 65536 past the next expected one. For a state of the card: its step is more than 4096 past the receiver's |
+| `too_old: <n>` | Sequence number `n` is below the receiver's floor: its key was discarded, or it was opened long ago. For a state of the card: `n` is a step before the receiver's |
 | `not_next` | `commit_seal` was given a prepared envelope that is not the next one the session sends |
 | `too_large` | The envelope body is over the size limit |
 | `key` | A key has the wrong length or is not a valid key |
@@ -201,8 +205,8 @@ Several version numbers exist. All are listed in
   these are open: event types, risk levels, hunk encodings, device
   platforms, error codes, the frame types in both directions on the
   WebSocket, the message types in both directions inside envelopes, the
-  types of an entry in the events answer, and the outcomes and reasons in
-  `decision_result` and `command_result`. A
+  types of an entry in the events answer, the outcomes and reasons in
+  `decision_result` and `command_result`, and what a state of the card says. A
   receiver that meets a value it does not know **never fails on it**: it
   ignores the frame or message, shows a generic notice, or treats the value
   as the strictest case, as the table in
@@ -220,8 +224,8 @@ Several version numbers exist. All are listed in
 - **A new value of a closed enumeration is incompatible** and needs a new
   `PROTOCOL_VERSION`. Closed are: the decision kind, the command,
   `user_presence`, the scope of a pattern grant, the signature algorithm,
-  the `kind` and `urgency` of a delivery, a Live Activity
-  `status`, the push `service` and `environment`, and everything in the
+  the `kind` and `urgency` of a delivery, the push `service` and
+  `environment`, and everything in the
   local protocol. A receiver refuses a message that holds a value of these
   that it does not know. For the decision kind this is a safety rule and
   will not change: a workstation never acts on a decision it does not

@@ -317,6 +317,65 @@ pub fn prepare_decision(state: JsValue, event_json: JsValue, kind: JsValue, opti
     ))
 }
 
+#[wasm_bindgen(js_name = cardKey)]
+pub fn card_key(state: JsValue) -> Answer {
+    start_call();
+    answer(ffi::card_key(arg(&state, "state")?))
+}
+
+#[wasm_bindgen(js_name = cardKeyToStore)]
+pub fn card_key_to_store(state: JsValue, stored: JsValue) -> Answer {
+    start_call();
+    answer(ffi::card_key_to_store(arg(&state, "state")?, arg(&stored, "stored")?))
+}
+
+#[wasm_bindgen(js_name = openCard)]
+pub fn open_card(state: JsValue, sealed: JsValue) -> Answer {
+    start_call();
+    answer(ffi::open_card(arg(&state, "state")?, arg(&sealed, "sealed")?))
+}
+
+#[wasm_bindgen(js_name = openCardState)]
+pub fn open_card_state(card_key: JsValue, sealed: JsValue) -> Answer {
+    start_call();
+    answer(ffi::open_card_state(arg(&card_key, "cardKey")?, arg(&sealed, "sealed")?))
+}
+
+#[wasm_bindgen(js_name = cardNews)]
+pub fn card_news(said_at_unix_ms: JsValue, kept_said_at_unix_ms: JsValue, now_unix_ms: JsValue) -> Answer {
+    start_call();
+    let kept = arg(&kept_said_at_unix_ms, "keptSaidAtUnixMs")?;
+    Ok(ffi::card_news(arg(&said_at_unix_ms, "saidAtUnixMs")?, kept, arg(&now_unix_ms, "nowUnixMs")?).to_js())
+}
+
+#[wasm_bindgen(js_name = parseCardPush)]
+pub fn parse_card_push(body: JsValue) -> Answer {
+    start_call();
+    answer(ffi::parse_card_push(arg(&body, "body")?))
+}
+
+#[wasm_bindgen(js_name = prepareCardDecision)]
+pub fn prepare_card_decision(
+    state: JsValue,
+    sealed: JsValue,
+    event_id: JsValue,
+    action_sha256: JsValue,
+    kind: JsValue,
+    user_presence: JsValue,
+) -> Answer {
+    start_call();
+    random_source()?;
+    answer(ffi::prepare_card_decision_at(
+        arg(&state, "state")?,
+        arg(&sealed, "sealed")?,
+        arg(&event_id, "eventId")?,
+        arg(&action_sha256, "actionSha256")?,
+        arg(&kind, "kind")?,
+        arg(&user_presence, "userPresence")?,
+        now_unix_ms()?,
+    ))
+}
+
 #[wasm_bindgen(js_name = maxGrantTtlSeconds)]
 pub fn max_grant_ttl_seconds() -> Answer {
     Ok(ffi::max_grant_ttl_seconds().to_js())

@@ -29,54 +29,30 @@
           "const": "background",
           "description": "A silent push, for example to clear a resolved event.",
           "type": "string"
-        },
-        {
-          "const": "live_activity",
-          "description": "A Live Activity update only.",
-          "type": "string"
         }
       ]
     },
-    "LiveActivityState": {
-      "description": "Cleartext state for a Live Activity.\n\nThe operating system delivers Live Activity content without running app\ncode, so it cannot be end-to-end encrypted. This struct is therefore\nlimited to a status, counts and a time. It must never carry repository\nnames, paths, commands or any other text from the workstation.",
+    "DeviceCardState": {
+      "description": "One device's copy of the state of the workstation's agents, for the card:\nthe same state twice, sealed for this device. The relay can open neither.",
       "properties": {
-        "oldest_expires_at_unix_ms": {
-          "format": "uint64",
-          "minimum": 0,
-          "type": [
-            "integer",
-            "null"
-          ]
+        "device_id": {
+          "type": "string"
         },
-        "pending_count": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
+        "full": {
+          "description": "The full form, base64url: [`SEALED_CARD_FULL_LEN`] bytes.",
+          "type": "string"
         },
-        "running_count": {
-          "format": "uint32",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "status": {
-          "$ref": "#/$defs/LiveActivityStatus"
+        "short": {
+          "description": "The short form, base64url: [`SEALED_CARD_SHORT_LEN`] bytes.",
+          "type": "string"
         }
       },
       "required": [
-        "status",
-        "pending_count",
-        "running_count"
+        "device_id",
+        "full",
+        "short"
       ],
       "type": "object"
-    },
-    "LiveActivityStatus": {
-      "enum": [
-        "running",
-        "waiting_for_you",
-        "blocked",
-        "done"
-      ],
-      "type": "string"
     },
     "NoticeSender": {
       "description": "Which side of a pairing sent a notice. A closed enumeration: a notice\nwith any other value is refused.",
@@ -169,6 +145,7 @@
               "blob.request",
               "device.revoke",
               "session.broken.send",
+              "live_activity.update",
               "ping"
             ]
           },
@@ -323,16 +300,6 @@
         },
         "kind": {
           "$ref": "#/$defs/DeliveryKind"
-        },
-        "live_activity": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/LiveActivityState"
-            },
-            {
-              "type": "null"
-            }
-          ]
         },
         "type": {
           "const": "event.send",
@@ -513,6 +480,31 @@
         "type",
         "device_id",
         "notice"
+      ],
+      "type": "object"
+    },
+    {
+      "description": "How the agents are, for the card on the phones: one sealed state for\neach device that wants it. The frame is the whole truth: a device it\ndoes not name has no state any more. It is no delivery: it waits in\nno queue, counts against no push quota and has no answer when all is\nwell.",
+      "properties": {
+        "needed": {
+          "description": "Whether a card should be on show. `false`: the last agent stopped\nlong ago, or nothing is known for long; `states` is then empty.",
+          "type": "boolean"
+        },
+        "states": {
+          "description": "Each device once, [`CARD_DEVICES_MAX`] at the most.",
+          "items": {
+            "$ref": "#/$defs/DeviceCardState"
+          },
+          "type": "array"
+        },
+        "type": {
+          "const": "live_activity.update",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "needed"
       ],
       "type": "object"
     },
