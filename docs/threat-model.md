@@ -210,6 +210,13 @@ a threshold, lengthen a time limit, or turn off redaction
 - Deny or ask about everything, so that you grow tired of it.
 - Put text into requests: repository, branch and agent names are shown to you as
   they are.
+- **Make the card on the lock screen say something false.** Latch follows a Claude Code
+  session when the settings files say that its hooks are told everything. The project's
+  own `.claude/settings.json` is one of them, so a project can claim it when it is not
+  so, and what runs in the project can report a turn that never ended or an end that
+  never was. The card and `latch status` then say "at work" or "done" wrongly. No
+  decision depends on it: a hook reads its input first and asks about the call whatever
+  it finds in those files.
 
 **What is left:** the usual danger of running somebody else's code. Latch does
 not reduce it below what the commands you allow can do.
@@ -511,6 +518,7 @@ limit of the approach, and the default only makes a person see it.
 | Codex outside bypass mode: a Latch deny rule does not stop what Codex's own rules let through | Open, by design |
 | Codex app-server proxy: terminal input, permission requests and "human command" checkpoints are not gated | Open, by design. No command starts the proxy yet |
 | Claude Code: file mentions and commands that a skill injects do not reach the hook, according to its documentation | Open |
+| Claude Code: a project can claim that its sessions are followed when they are not ([above](#a-malicious-repository)) | Open. The card can be wrong; no decision depends on it |
 | Claude Code: in some set-ups a "mod" may approve what a hook denied | To verify |
 
 ### The daemon and its helpers
@@ -520,6 +528,7 @@ limit of the approach, and the default only makes a person see it.
 | No test of the daemon makes a TLS connection | To verify |
 | Idle detection on Linux is tested with stand-ins; macOS and Windows code is only compiled. An unknown state counts as away | To verify |
 | The daemon does not tell the idle detector about terminals, so typing over SSH does not count as presence | Open. It matters only with `presence = "system"`, and the effect is that the phone is asked |
+| A `latchd` from before the card, started once on the files of a newer one, writes a phone's file without the key for the card | Open. That phone gets no card until it is paired again; `latch devices` says so (`card_needs_pairing`). Requests and answers go on |
 | `latch-git` leaves out ignored files and submodules, and is tested on Linux only | Open. The daemon does not use it yet |
 
 ### The protocol
@@ -551,7 +560,7 @@ limit of the approach, and the default only makes a person see it.
 | [R-7](protocol/open-items.md#r-7-what-is-left-of-unknown-values), [G-8](protocol/open-items.md#g-8-schema_version-is-written-and-never-read) | No version exchange between phone and workstation | Reduced. An unknown value no longer breaks a reader: it is kept, and an event of an unknown type accepts no answer. Some lists are still closed |
 | R-8 | More than 256 lost envelopes ended a session | [Closed](protocol/open-items.md#settled). A jump of up to 65,536 is accepted. A message older than the 256 newest skipped ones is lost, and the session goes on. A session that is broken anyway is reported to the other side in a signed notice, and `latch devices` shows it |
 | [R-10](protocol/open-items.md#r-10-metadata-the-relay-sees) | The relay sees a detailed activity record ([the list](privacy.md#what-the-relay-can-observe)) | Open |
-| [R-12](protocol/open-items.md#r-12-what-a-stolen-card-key-opens) | The card on the lock screen is encrypted with a key that lies in a file on an iPhone | Reduced. The key moves on once a day, and a stolen one opens nothing from before. Whoever takes it can read the states of its day and those that follow, commands among them, until the phone is paired again. The phone signs the digest of the very action it shows, so an answer from the card approves nothing that was not shown |
+| [R-12](protocol/open-items.md#r-12-what-a-stolen-card-key-opens) | The card on the lock screen is encrypted with a key that lies in a file on an iPhone | Reduced. The key moves on once a day, and a stolen one opens nothing from before. Whoever takes it can read the states of its day and those that follow, commands among them, until the phone is paired again. The phone signs the digest of the very action it shows, so an answer from the card approves nothing that was not shown. Such a thief can lie about what the digest does not cover, for example the repository and the risk |
 | [R-13](protocol/open-items.md#r-13-what-pairing-binds-and-what-it-does-not) | The handshake binds the workstation's identity key, but not the relay's address, the link version or the label | Open. Whoever can change the QR code can change everything in it |
 | [R-15](protocol/open-items.md#r-15-the-relay-decides-who-is-revoked-on-its-side) | The relay keeps its own list of revoked devices | Handled in the daemon. The relay's list only reduces delivery |
 | [G-3](protocol/open-items.md#g-3-verify_signature-accepts-a-compressed-decision-key) | The signature check accepts a key form that pairing refuses | Open. No such key can be stored through pairing |

@@ -261,6 +261,13 @@ hooks that were missing, it named Claude Code as not followed.
   does nothing. See [PreToolUse or PermissionRequest](#pretooluse-or-permissionrequest)
   for why `PermissionRequest` asks nobody by default: it reports that Claude Code
   shows a question.
+- **No decision depends on what lies in a project.** A gating hook reads its input
+  first. Then it looks at what is good to know beside it: the version of Claude Code,
+  whether the session is followed, the repository and the branch. For that it opens
+  files that the project chose, so it opens regular files only, up to a size, and never
+  waits for a pipe or a device. Each look has a time limit, one or two and a half
+  seconds, on a thread of its own. Whatever goes wrong there, the call is
+  asked about, without the version or the branch and as a session that is not followed.
 - **A report never holds anything up.** The hook of a reporting event sends one
   line, waits for `ok` for a moment, prints nothing and ends with 0, whatever
   comes back. Together they start more processes: one for each prompt, each step

@@ -120,6 +120,7 @@ mode 0600.
 | `devices/<id>.json` | Each phone's public keys and the current session keys, among them the one for the card and since when it is in use |
 | `grants.json` | Temporary grants, with their command patterns |
 | `state.json` | Away mode, and revocations the relay has not confirmed |
+| `card.json` | When the last state for the card was sent. Nothing else about it |
 | `daemon.toml`, `config.toml` | Your settings |
 | `latchd.sock`, `latchd.lock` | The socket and the lock |
 | `decisions/decisions.jsonl`, `decisions/decisions-<time>.jsonl` | The decision record: one line for every request that ended, 8 MiB a file. Never deleted unless you say so |
