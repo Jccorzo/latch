@@ -37,7 +37,7 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
           rustup default stable
-      - uses: hushrun/hushrun/action/setup@beaab3066192df35d49a57c1cf3c1d2e9264c5b0 # v0.28.0
+      - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
       - run: hushrun run --scope code fmt -- cargo fmt --all --check
 
   clippy:
@@ -65,7 +65,7 @@ jobs:
             ~/.cargo/git/db
             target
           key: clippy-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - uses: hushrun/hushrun/action/setup@beaab3066192df35d49a57c1cf3c1d2e9264c5b0 # v0.28.0
+      - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
       - run: hushrun run --scope code clippy -- cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
@@ -98,7 +98,7 @@ jobs:
             target
           key: test-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
 
-      - uses: hushrun/hushrun/action/setup@beaab3066192df35d49a57c1cf3c1d2e9264c5b0 # v0.28.0
+      - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
       - name: Test (Linux and macOS)
         if: runner.os != 'Windows'
         run: hushrun run --scope code test -- cargo test --workspace --locked
@@ -310,7 +310,7 @@ jobs:
         run: |
           cargo build -p latch-proto --target wasm32-unknown-unknown --features getrandom/wasm_js --locked
           cargo build -p latch-crypto --target wasm32-unknown-unknown --features getrandom/wasm_js --locked
-      - uses: hushrun/hushrun/action/setup@beaab3066192df35d49a57c1cf3c1d2e9264c5b0 # v0.28.0
+      - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
       - name: The bindings
         run: |
           cargo build -p latch-crypto-web --target wasm32-unknown-unknown --locked
@@ -377,7 +377,7 @@ jobs:
       - name: Build
         working-directory: integrations/latch-crypto-web
         run: npm run build
-      - uses: hushrun/hushrun/action/setup@beaab3066192df35d49a57c1cf3c1d2e9264c5b0 # v0.28.0
+      - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
       - name: Type-check
         working-directory: integrations/latch-crypto-web
         run: hushrun run --scope code check -- npm run check
