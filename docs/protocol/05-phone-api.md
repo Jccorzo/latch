@@ -1948,7 +1948,14 @@ one. A phone that offers answers on the card:
   computers can ask the same in directories of the same name;
 - MUST show that `bypass_mode` is `true`, when it offers `APPROVE`;
 - MUST NOT offer `APPROVE` unless `text` is `whole`, and all of it can be read
-  on the card at that moment;
+  on the card at that moment: the command or the arguments, the whole name of the
+  tool, and `cwd`. Two different actions never look the same. So a word that the
+  phone itself breaks into two lines says so: many systems break a line after "/",
+  and then `old/ backup` looks like `old/backup`. A phone MAY leave out what changes
+  nothing that runs: which shell takes the command, and the agent's own description;
+- MUST NOT count a press that was meant for what stood there before. The phone
+  counts from the moment the question was drawn, and it knows the moment of the press
+  only roughly: a system may ask for the unlock first and tell the app afterwards;
 - MUST NOT offer or sign `APPROVE` when a text of the question holds a character
   that a person who reads it does not see: a control character, one that shows
   nothing, or one that turns the direction of the text. An agent chooses these texts,
