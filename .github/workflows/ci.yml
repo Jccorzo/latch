@@ -4,10 +4,12 @@ on:
   push:
   pull_request:
 
-# The jobs only read the repository. No job needs a secret, a token with
-# write access, or the network beyond crates.io.
+# The jobs only read the repository. No job needs a secret or a token that can
+# write to it. `id-token: write` lets a job prove to hushrun which repository it
+# runs for, so that it can skip and record checks; it gives no access to GitHub.
 permissions:
   contents: read
+  id-token: write
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
@@ -35,7 +37,8 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal --component rustfmt --no-self-update
           rustup default stable
-      - run: cargo fmt --all --check
+      - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
+      - run: hushrun run --scope code fmt -- cargo fmt --all --check
 
   clippy:
     # Clippy runs on Linux only. Code behind `cfg(windows)` or
@@ -62,11 +65,14 @@ jobs:
             ~/.cargo/git/db
             target
           key: clippy-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
+      - run: hushrun run --scope code clippy -- cargo clippy --workspace --all-targets --locked -- -D warnings
 
   test:
     name: Tests (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    env:
+      HUSHRUN_VARIANT: ${{ toJSON(matrix) }}
     timeout-minutes: 45
     strategy:
       # One system failing must not hide the result of the others.
@@ -92,9 +98,10 @@ jobs:
             target
           key: test-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
 
+      - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
       - name: Test (Linux and macOS)
         if: runner.os != 'Windows'
-        run: cargo test --workspace --locked
+        run: hushrun run --scope code test -- cargo test --workspace --locked
 
       # The macOS presence source reads `ioreg`. Its parsers are otherwise
       # tested only with text written from documentation. The tests in
@@ -135,7 +142,7 @@ jobs:
       #   compiler for their TLS library, which could not be checked that way.
       - name: Test (Windows)
         if: runner.os == 'Windows'
-        run: cargo test --workspace --locked
+        run: hushrun run --scope code test -- cargo test --workspace --locked
 
   spec:
     # The JSON Schemas, test vectors and examples under docs/protocol are
@@ -303,10 +310,11 @@ jobs:
         run: |
           cargo build -p latch-proto --target wasm32-unknown-unknown --features getrandom/wasm_js --locked
           cargo build -p latch-crypto --target wasm32-unknown-unknown --features getrandom/wasm_js --locked
+      - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
       - name: The bindings
         run: |
           cargo build -p latch-crypto-web --target wasm32-unknown-unknown --locked
-          cargo clippy -p latch-crypto-web --target wasm32-unknown-unknown --locked -- -D warnings
+          hushrun run --scope code wasm-clippy -- cargo clippy -p latch-crypto-web --target wasm32-unknown-unknown --locked -- -D warnings
 
   web:
     # The package a web app uses: integrations/latch-crypto-web. It is built
@@ -369,9 +377,10 @@ jobs:
       - name: Build
         working-directory: integrations/latch-crypto-web
         run: npm run build
+      - uses: hushrun/hushrun/action/setup@ecc3b12f18d0a1f0e27e316c298d96fa8a4e4619 # main, 2026-12-20: extracts the Windows zip without unzip
       - name: Type-check
         working-directory: integrations/latch-crypto-web
-        run: npm run check
+        run: hushrun run --scope code check -- npm run check
       # The native program the tests compare the module with, and which runs
       # the relay and the daemon. Built here so that a failure to build it
       # shows as its own step.
@@ -379,10 +388,10 @@ jobs:
         run: cargo build -p latch-crypto-web --example peer --locked
       - name: Tests in Node
         working-directory: integrations/latch-crypto-web
-        run: npm test
+        run: hushrun run --scope code test -- npm test
       - name: Install Chromium
         working-directory: integrations/latch-crypto-web
         run: npx playwright install --with-deps chromium
       - name: Tests in Chromium, in a page and in a service worker
         working-directory: integrations/latch-crypto-web
-        run: npm run test:browser
+        run: hushrun run --scope code test-browser -- npm run test:browser

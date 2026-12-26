@@ -1,0 +1,19 @@
+# hushrun.yaml: where this repository's events go.
+version: 1
+repository: github.com/Jccorzo/latch
+repository_url: https://api.hushrun.com/l/jccorzot/latch
+backend: https://api.hushrun.com/o/jccorzot
+
+# Documentation nothing in the repository names, left out of `code`, so that a change to
+# only these files skips the checks that run under it. To put a file back, take it out of
+# `exclude`.
+scopes:
+  code:
+    include:
+      - "**"
+    exclude:
+      - "CONTRIBUTING.md"
+
+transparency_log:   # the server's log key
+  origin: api.hushrun.com/l/jccorzot/latch
+  key: "ed25519:/xd/ZXMJVBlXj17ZT3/lqWCIOYqW5gNjd6II92u8J0A="
